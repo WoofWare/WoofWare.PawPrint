@@ -16,7 +16,8 @@ It answers four kinds of question:
   default interface bodies, and variance
 * what the runtime and the JIT decide about concrete types: whether one can be cast to another,
   whether an instantiation satisfies its type parameters' constraints, whether a method runs as
-  shared generic code, whether storage holds GC references.
+  shared generic code, whether storage holds GC references, and what the type loader records about
+  a value type's layout for marshalling.
 
 The motivating consumer, besides PawPrint's interpreter, is an analyser that answers questions about
 a method without running it.
