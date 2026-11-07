@@ -12,11 +12,9 @@ public class Program
     // module's `<Module>`, say) this would read `at <Module>.Thrower(...)` and nothing else in the
     // suite would have noticed.
     //
-    // The assertions are deliberately the *cross-runtime* ones. PawPrint renders a synthesised
-    // method's parameter list as `(…)` because it has no metadata signature to walk, where real
-    // .NET prints `(Int32)`; that gap is recorded in docs/divergences.md. Both runtimes agree on
-    // the two things checked here — that the method's own name is present, and that no type name
-    // precedes it — so this guest returns 0 on either.
+    // `Exception.StackTrace` renders through CoreLib's `StackTrace.ToString`, which recovers the
+    // frame's `DynamicMethod` (through `RuntimeMethodHandle.GetResolver`) and prints its
+    // parameters from that object, since the method has no metadata signature.
     //
     // Returns 0 on success, or the number of the first check that failed.
 
@@ -59,8 +57,9 @@ public class Program
             return 2;
         }
 
-        // The dynamic method's frame is present, named by the name it was minted with.
-        if (trace.IndexOf("at Thrower(", StringComparison.Ordinal) < 0)
+        // The dynamic method's frame is present, named by the name it was minted with, with the
+        // parameter list it was minted with.
+        if (trace.IndexOf("at Thrower(Object)", StringComparison.Ordinal) < 0)
         {
             return 3;
         }

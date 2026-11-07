@@ -257,9 +257,6 @@ unsafe class Program
     /// `[StackTraceHidden]`, which keeps it out of the formatted `StackTrace` but not out of
     /// `new StackTrace(e)`. Measured on real .NET 10 on osx-arm64 with
     /// `DOTNET_EnableHWIntrinsic=0`, for `ArmBase.Yield`, called directly and through a delegate.
-    /// PawPrint does not yet hide `[StackTraceHidden]` frames from the formatted trace
-    /// (`sourcesPure/ExceptionDispatchInfoThrowPreservesTrace.cs`), so only the captured frames
-    /// are compared here.
     [<Test>]
     let ``Scalar-only profile raises PlatformNotSupportedException from CoreCLR's throw helper`` () : unit =
         let source =
@@ -286,6 +283,7 @@ class Program
             if (trace.GetFrame(1).GetMethod().Name != "Pause") return 5;
             if (trace.GetFrame(2).GetMethod().Name != "Main") return 6;
             if (!e.StackTrace.Contains("X86Base.Pause")) return 7;
+            if (e.StackTrace.Contains("ThrowHelpers")) return 8;
             return 0;
         }
     }
