@@ -1100,6 +1100,137 @@ module internal UnaryMetadataCallOps =
         let currentMethod = ctx.CurrentMethod
         let thread = ctx.Thread
 
+        // The JIT imports the call's arguments whatever the token binds to, before `callvirt`'s
+        // null check or any dispatch, and checks each against a parameter whose type is a type
+        // variable the token leaves unbound as the runtime says (`UnboundTypeVariableParameter`).
+        // The receiver is not one of them.
+        let unboundCheck =
+            CallSiteBinding.unboundParameterCheck
+                activeAssy
+                metadataToken
+                true
+                state.ThreadState.[thread].MethodState.PendingPrefix.Constrained.IsSome
+
+        let refuseUndecided
+            (callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>)
+            (reason : string)
+            : 'a
+            =
+            failwith
+                $"TODO: callvirt of %s{MethodOwner.describe callee.Owner}::%s{callee.Name} %s{reason}, before it checks the call's arguments against the parameters whose type is a type variable the token leaves unbound; PawPrint does not decide which comes first"
+
+        // Whether the JIT imported an argument as an object reference, from how the evaluation stack
+        // holds it: `Some false` for a value held as anything else, which was not one in IL either;
+        // `None` where the stack cannot tell. It holds `RuntimeTypeHandle`, `RuntimeMethodHandle` and
+        // `RuntimeFieldHandle` as the reference each wraps (`PrimitiveLikeKind.FlattenToObjectRef`):
+        // null, or one of the sealed CoreLib classes below (the implementers of `IRuntimeMethodInfo`
+        // and `IRuntimeFieldInfo`, RuntimeHandles.cs and System/Reflection, and `RuntimeType`).
+        let handlePayloads : (string * string) list =
+            [
+                "System", "RuntimeType"
+                "System", "RuntimeMethodInfoStub"
+                "System", "RuntimeFieldInfoStub"
+                "System.Reflection", "RuntimeMethodInfo"
+                "System.Reflection", "RuntimeConstructorInfo"
+                "System.Reflection", "RtFieldInfo"
+            ]
+
+        let isReference (value : EvalStackValue) : bool option =
+            match value with
+            | EvalStackValue.ObjectRef addr ->
+                match ManagedHeap.getObjectConcreteType addr state.ManagedHeap with
+                | ConcreteTypeHandle.OneDimArrayZero _
+                | ConcreteTypeHandle.Array _ -> Some true
+                | handle ->
+                    match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
+                    | Some concrete when
+                        concrete.AssemblyFullName = baseClassTypes.Corelib.DefinitionFullName
+                        && List.contains (concrete.Namespace, concrete.Name) handlePayloads
+                        ->
+                        None
+                    | Some _ -> Some true
+                    | None -> None
+            | EvalStackValue.NullObjectRef -> None
+            | EvalStackValue.Int32 _
+            | EvalStackValue.Int64 _
+            | EvalStackValue.NativeInt _
+            | EvalStackValue.Float _
+            | EvalStackValue.ManagedPointer _
+            | EvalStackValue.UserDefinedValueType _ -> Some false
+
+        let stack = state.ThreadState.[thread].MethodState.EvaluationStack
+
+        let argumentKinds
+            (callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>)
+            (parameterCount : int)
+            (unbound : int list)
+            : bool option list
+            =
+            unbound
+            |> List.map (fun index ->
+                match EvalStack.PeekNthFromTop (parameterCount - 1 - index) stack with
+                | Some value -> isReference value
+                | None ->
+                    failwith
+                        $"callvirt of %s{callee.Name}, with %d{parameterCount} parameter(s): the evaluation stack holds no argument for parameter %d{index}"
+            )
+
+        let failsAtArgument : bool =
+            let accepted =
+                UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib)
+
+            match unboundCheck with
+            | UnboundParameterCheck.DoesNotApply -> false
+            | UnboundParameterCheck.Decides (callee, parameterCount, unbound) ->
+                match accepted with
+                | UnboundTypeVariableArgument.NoArgument -> true
+                | UnboundTypeVariableArgument.ObjectReferenceOnly ->
+                    let kinds = argumentKinds callee parameterCount unbound
+
+                    if kinds |> List.forall (fun kind -> kind = Some true) then
+                        false
+                    elif kinds |> List.contains (Some false) then
+                        true
+                    else
+                        failwith
+                            $"TODO: callvirt of %s{MethodOwner.describe callee.Owner}::%s{callee.Name} passes, for a parameter whose type is a type variable the token leaves unbound (one of %A{unbound}), a value the evaluation stack holds as an object reference that may be a value type's. .NET 10's JIT accepts an object reference there and refuses a value type, and the stack holds RuntimeTypeHandle, RuntimeMethodHandle and RuntimeFieldHandle as the reference each wraps, so PawPrint cannot tell which the JIT imported."
+            | UnboundParameterCheck.Undecided (callee, parameterCount, unbound, reason) ->
+                match accepted with
+                | UnboundTypeVariableArgument.NoArgument -> refuseUndecided callee reason
+                | UnboundTypeVariableArgument.ObjectReferenceOnly ->
+                    // Every argument passes, so the call goes on as it would without the check,
+                    // where the binding below loads and checks what the JIT reads first. For a
+                    // MethodSpec that binding runs only for a receiver that is not null, and only
+                    // where the call dispatches; elsewhere it is not reached.
+                    let bindingChecksFirst =
+                        match metadataToken with
+                        | MetadataToken.MethodSpecification _ ->
+                            let receiverNotNull =
+                                match EvalStack.PeekNthFromTop parameterCount stack with
+                                | Some (EvalStackValue.ObjectRef _) -> true
+                                | _ -> false
+
+                            receiverNotNull
+                            && callee.DispatchesVirtually
+                            && not (
+                                activeAssy.TypeDefs.[callee.RequiredDeclaringType.Definition.Get].TypeAttributes.HasFlag
+                                    TypeAttributes.Sealed
+                            )
+                        | _ -> true
+
+                    if
+                        bindingChecksFirst
+                        && argumentKinds callee parameterCount unbound
+                           |> List.forall (fun kind -> kind = Some true)
+                    then
+                        false
+                    else
+                        refuseUndecided callee reason
+
+        if failsAtArgument then
+            raiseCompilationFailure ctx CompilationFailure.ArgumentForUnboundTypeVariable state
+        else
+
         // A MethodSpec over a bare MethodDef binds the method's own generics and nothing about
         // its declaring type's, so when that type is generic the token names the type's
         // *typical* form -- `G<T>` itself rather than any `G<X>` -- just as it does under
@@ -1166,96 +1297,6 @@ module internal UnaryMetadataCallOps =
                     | Some receiver -> Some (method, receiver)
                 | _ -> None
             | _ -> None
-
-        // The JIT imports the call's arguments whatever the token binds to, before `callvirt`'s
-        // null check can run, and checks each against a parameter whose type is a type variable
-        // the token leaves unbound as the runtime says (`UnboundTypeVariableParameter`). The
-        // receiver is not one of them.
-        let unboundCheck =
-            CallSiteBinding.unboundParameterCheck
-                activeAssy
-                metadataToken
-                true
-                state.ThreadState.[thread].MethodState.PendingPrefix.Constrained.IsSome
-
-        let instantiationRefusal
-            (callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>)
-            : string
-            =
-            $"TODO: callvirt of %s{MethodOwner.describe callee.Owner}::%s{callee.Name} through a MethodSpec whose method's generic parameters carry constraints, or whose arguments may not instantiate it, which the JIT checks before it checks the call's arguments against the parameters whose type is a type variable the token leaves unbound; PawPrint does not check them first for a typical instantiation"
-
-        let failsAtArgument : bool =
-            match unboundCheck with
-            | UnboundParameterCheck.DoesNotApply -> false
-            | UnboundParameterCheck.Decides (callee, parameterCount, unbound)
-            | UnboundParameterCheck.AfterInstantiationCheck (callee, parameterCount, unbound) ->
-
-            let instantiationFirst =
-                match unboundCheck with
-                | UnboundParameterCheck.AfterInstantiationCheck _ -> true
-                | UnboundParameterCheck.Decides _
-                | UnboundParameterCheck.DoesNotApply -> false
-
-            match UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib) with
-            | UnboundTypeVariableArgument.NoArgument ->
-                if instantiationFirst then
-                    failwith (instantiationRefusal callee)
-
-                true
-            | UnboundTypeVariableArgument.ObjectReferenceOnly ->
-                let stack = state.ThreadState.[thread].MethodState.EvaluationStack
-
-                let argument (index : int) : EvalStackValue =
-                    match EvalStack.PeekNthFromTop (parameterCount - 1 - index) stack with
-                    | Some value -> value
-                    | None ->
-                        failwith
-                            $"callvirt of %s{callee.Name}, with %d{parameterCount} parameter(s): the evaluation stack holds no argument for parameter %d{index}"
-
-                // Whether the JIT imported the argument as an object reference. A value the stack
-                // holds as anything else was not one in IL either. The stack holds
-                // `RuntimeTypeHandle`, `RuntimeMethodHandle` and `RuntimeFieldHandle` as the
-                // reference each wraps (`PrimitiveLikeKind.FlattenToObjectRef`), to a CoreLib
-                // `RuntimeType`, `IRuntimeMethodInfo` or `IRuntimeFieldInfo`, or null; so a reference
-                // to an object of a type outside CoreLib, or to a string, is one, and any other
-                // reference may not be.
-                let isReference (value : EvalStackValue) : bool option =
-                    match value with
-                    | EvalStackValue.ObjectRef addr ->
-                        let handle = ManagedHeap.getObjectConcreteType addr state.ManagedHeap
-
-                        match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
-                        | Some concrete when
-                            concrete.AssemblyFullName <> baseClassTypes.Corelib.DefinitionFullName
-                            || concrete.Identity = baseClassTypes.String.Identity
-                            ->
-                            Some true
-                        | _ -> None
-                    | EvalStackValue.NullObjectRef -> None
-                    | EvalStackValue.Int32 _
-                    | EvalStackValue.Int64 _
-                    | EvalStackValue.NativeInt _
-                    | EvalStackValue.Float _
-                    | EvalStackValue.ManagedPointer _
-                    | EvalStackValue.UserDefinedValueType _ -> Some false
-
-                let kinds = unbound |> List.map (fun index -> isReference (argument index))
-
-                if kinds |> List.forall (fun kind -> kind = Some true) then
-                    // Every argument passes, so the call goes on as it would without the check: the
-                    // binding below checks the instantiation.
-                    false
-                elif instantiationFirst then
-                    failwith (instantiationRefusal callee)
-                elif kinds |> List.contains (Some false) then
-                    true
-                else
-                    failwith
-                        $"TODO: callvirt of %s{MethodOwner.describe callee.Owner}::%s{callee.Name} passes, for a parameter whose type is a type variable the token leaves unbound (one of %A{unbound}), a value the evaluation stack holds as an object reference that may be a value type's. .NET 10's JIT accepts an object reference there and refuses a value type, and the stack holds RuntimeTypeHandle, RuntimeMethodHandle and RuntimeFieldHandle as the reference each wraps, so PawPrint cannot tell which the JIT imported."
-
-        if failsAtArgument then
-            raiseCompilationFailure ctx CompilationFailure.ArgumentForUnboundTypeVariable state
-        else
 
         match typicalInstantiationTarget with
         | Some (_, EvalStackValue.NullObjectRef) ->

@@ -572,10 +572,12 @@ module TestFabricatedUnboundTypeVariableParameter =
                             "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
             }
             // A reference to an object of no runtime handle's type is one, which .NET 10 accepts.
+            // PawPrint passes it on to the dispatch, which checks it against the receiver's
+            // instantiation of `T`, `string`, and refuses; the real runtime checks nothing there.
             {
                 Method = "ObjectArgument"
                 Call = onG "ObjectArgument"
-                Net10 = both 7 OnPawPrint.Agrees
+                Net10 = both 7 (OnPawPrint.Refuses "Unverifiable callvirt of LenVirtual")
                 Net11 = net11Refuses
             }
             // A result of a class type is loaded before the arguments are imported, and PawPrint

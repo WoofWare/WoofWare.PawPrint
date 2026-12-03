@@ -2,6 +2,7 @@ namespace WoofWare.PawPrint.Test
 
 open System.Collections.Immutable
 open System.Reflection.Metadata
+open System.Reflection.Metadata.Ecma335
 open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
@@ -37,16 +38,19 @@ module TestUnboundTypeVariableParameter =
     let private typeVar : TypeDefn = TypeDefn.GenericTypeParameter 0
     let private methodVar : TypeDefn = TypeDefn.GenericMethodParameter 0
 
-    /// `G<T>.M<U>(parameters)`, named with the declaring type's variables and the method's bound as
-    /// given, each list one long.
+    /// The unbound parameters of `G<T>.M<U>(parameters)`, named with the declaring type's variables
+    /// and the method's bound as given.
     let private unbound
         (declaringType : TypeVariableBinding)
         (method : TypeVariableBinding)
-        (returns : TypeDefn option)
         (parameters : TypeDefn list)
-        : UnboundParameters
+        : int list
         =
-        UnboundTypeVariableParameter.parameters declaringType 1 method 1 (signature returns parameters)
+        UnboundTypeVariableParameter.parameters declaringType method (signature None parameters)
+
+    /// Whether `G<T>.M<U>` with this result and these parameters loads nothing that can fail.
+    let private loadsNothing (returns : TypeDefn option) (parameters : TypeDefn list) : bool =
+        UnboundTypeVariableParameter.loadsNothing 1 1 (signature returns parameters)
 
     [<Test>]
     let ``a parameter that is exactly an unbound variable is counted, through a modifier or a pin`` () : unit =
@@ -59,48 +63,67 @@ module TestUnboundTypeVariableParameter =
                 TypeDefn.PrimitiveType PrimitiveType.Int32
             ]
 
-        unbound TypeVariableBinding.Unbound TypeVariableBinding.Unbound None parameters
-        |> shouldEqual (UnboundParameters.At [ 0 ; 1 ; 2 ; 3 ])
+        unbound TypeVariableBinding.Unbound TypeVariableBinding.Unbound parameters
+        |> shouldEqual [ 0 ; 1 ; 2 ; 3 ]
 
-        unbound TypeVariableBinding.Unbound TypeVariableBinding.Bound None parameters
-        |> shouldEqual (UnboundParameters.At [ 0 ; 2 ])
+        unbound TypeVariableBinding.Unbound TypeVariableBinding.Bound parameters
+        |> shouldEqual [ 0 ; 2 ]
 
-        unbound TypeVariableBinding.Bound TypeVariableBinding.Unbound None parameters
-        |> shouldEqual (UnboundParameters.At [ 1 ; 3 ])
+        unbound TypeVariableBinding.Bound TypeVariableBinding.Unbound parameters
+        |> shouldEqual [ 1 ; 3 ]
 
-        unbound TypeVariableBinding.Bound TypeVariableBinding.Bound None parameters
-        |> shouldEqual (UnboundParameters.At [])
+        unbound TypeVariableBinding.Bound TypeVariableBinding.Bound parameters
+        |> shouldEqual []
 
     [<Test>]
-    let ``a parameter or result built from an unbound variable is not counted`` () : unit =
-        let parameters =
+    let ``a parameter built from an unbound variable is not counted`` () : unit =
+        [
+            TypeDefn.OneDimensionalArrayLowerBoundZero typeVar
+            TypeDefn.Byref typeVar
+            TypeDefn.Pointer methodVar
+            TypeDefn.GenericInstantiation (TypeDefn.PrimitiveType PrimitiveType.Object, ImmutableArray.Create typeVar)
+        ]
+        |> unbound TypeVariableBinding.Unbound TypeVariableBinding.Unbound
+        |> shouldEqual []
+
+    [<Test>]
+    let ``a signature of primitives and in-scope variables, and what is built from them, loads nothing`` () : unit =
+        loadsNothing
+            (Some (TypeDefn.OneDimensionalArrayLowerBoundZero typeVar))
             [
-                TypeDefn.OneDimensionalArrayLowerBoundZero typeVar
-                TypeDefn.Byref typeVar
-                TypeDefn.Pointer methodVar
-                TypeDefn.GenericInstantiation (
-                    TypeDefn.PrimitiveType PrimitiveType.Object,
-                    ImmutableArray.Create typeVar
-                )
+                typeVar
+                TypeDefn.Byref methodVar
+                TypeDefn.Pointer (TypeDefn.PrimitiveType PrimitiveType.Int32)
+                TypeDefn.Pinned typeVar
+                TypeDefn.PrimitiveType PrimitiveType.String
+            ]
+        |> shouldEqual true
+
+        loadsNothing None [] |> shouldEqual true
+
+    [<Test>]
+    let ``a signature naming any other type, or a variable out of scope, may load something that fails`` () : unit =
+        let definition =
+            TypeDefn.FromDefinition (
+                ResolvedTypeIdentity.ofDefinitionInAssembly
+                    "Some, Version=0.0.0.0"
+                    (MetadataTokens.TypeDefinitionHandle 2),
+                SignatureTypeKind.Class
+            )
+
+        let others =
+            [
+                TypeDefn.GenericTypeParameter 1
+                TypeDefn.Byref (TypeDefn.GenericMethodParameter 1)
+                definition
+                TypeDefn.OneDimensionalArrayLowerBoundZero definition
+                modified typeVar
+                TypeDefn.GenericInstantiation (definition, ImmutableArray.Create typeVar)
             ]
 
-        unbound TypeVariableBinding.Unbound TypeVariableBinding.Unbound (Some typeVar) parameters
-        |> shouldEqual (UnboundParameters.At [])
-
-    [<Test>]
-    let ``a variable past the end of its declaration's list is out of scope, wherever it is`` () : unit =
-        let pastTheEnd = TypeDefn.GenericTypeParameter 1
-        let methodPastTheEnd = TypeDefn.GenericMethodParameter 1
-
-        for binding in [ TypeVariableBinding.Bound ; TypeVariableBinding.Unbound ] do
-            unbound binding binding None [ typeVar ; pastTheEnd ]
-            |> shouldEqual UnboundParameters.OutOfScopeVariable
-
-            unbound binding binding None [ TypeDefn.OneDimensionalArrayLowerBoundZero methodPastTheEnd ]
-            |> shouldEqual UnboundParameters.OutOfScopeVariable
-
-            unbound binding binding (Some pastTheEnd) [ typeVar ]
-            |> shouldEqual UnboundParameters.OutOfScopeVariable
+        for other in others do
+            loadsNothing None [ typeVar ; other ] |> shouldEqual false
+            loadsNothing (Some other) [ typeVar ] |> shouldEqual false
 
     [<Test>]
     let ``each runtime accepts what its JIT imports an unbound variable as`` () : unit =

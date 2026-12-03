@@ -140,28 +140,27 @@ type internal ConstrainedPrefixBinding =
 [<RequireQualifiedAccess>]
 [<NoEquality ; NoComparison>]
 type internal UnboundParameterCheck =
-    /// The callee has no such parameter, or the JIT decides the call before it imports the
-    /// arguments: a signature naming a variable out of scope (`BadImageFormatException`),
-    /// `callvirt` of a static method (`MissingMethodException`), `call` of an abstract one
-    /// (`BadImageFormatException`), or a `constrained.` call, which has not been measured.
+    /// The callee has no such parameter, or PawPrint's handling of the token already decides
+    /// what comes first: a generic interface's typical instantiation fails to load
+    /// (`TypeLoadException`, measured), `callvirt` of a static method raises
+    /// `MissingMethodException`, `call` of an abstract one `BadImageFormatException`, and a
+    /// `constrained.` call has not been measured.
     | DoesNotApply
-    /// Nothing the JIT checks before the arguments decides the call, so the arguments of these
-    /// parameters, by index from 0 after `this`, decide it: `callee`, the token's method, with
+    /// Nothing the JIT reads before the arguments can fail, so the arguments of these parameters,
+    /// by index from 0 after `this`, decide the call: `callee`, the token's method, with
     /// `parameterCount` parameters.
     | Decides of
         callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> *
         parameterCount : int *
         unbound : int list
-    /// The token is a MethodSpec, whose arguments the JIT checks first against the method's
-    /// constraints and as an instantiation (`VerificationException`, `BadImageFormatException`),
-    /// and PawPrint does not check them for a typical instantiation: the method's generic
-    /// parameters carry constraints, it supplies the wrong number of arguments, or an argument may
-    /// fail to load or be a byref-like or otherwise invalid one. The parameters are as for `Decides`.
-    | AfterInstantiationCheck of
+    /// The callee has such parameters, as for `Decides`, but something the JIT reads before the
+    /// arguments may fail first, for the reason given, which completes the sentence "callvirt of
+    /// <callee> ...".
+    | Undecided of
         callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> *
         parameterCount : int *
-        unbound : int list
-
+        unbound : int list *
+        reason : string
 
 /// Binds the tokens of `call`, `ldftn` and the `constrained.` prefix as CoreCLR's JIT does when it
 /// compiles the method holding them, against the executing frame's generic context. Each binding
@@ -250,17 +249,9 @@ module internal CallSiteBinding =
         | None -> UnboundParameterCheck.DoesNotApply
         | Some (declaringType, methodBinding, method) ->
 
-        match
-            UnboundTypeVariableParameter.parameters
-                declaringType
-                method.DeclaringTypeGenerics.Length
-                methodBinding
-                method.Generics.Length
-                method.Signature
-        with
-        | UnboundParameters.OutOfScopeVariable
-        | UnboundParameters.At [] -> UnboundParameterCheck.DoesNotApply
-        | UnboundParameters.At unbound ->
+        match UnboundTypeVariableParameter.parameters declaringType methodBinding method.Signature with
+        | [] -> UnboundParameterCheck.DoesNotApply
+        | unbound ->
 
         let isAbstract =
             match method.Body with
@@ -272,13 +263,20 @@ module internal CallSiteBinding =
             | MethodBody.RuntimeProvided _
             | MethodBody.MissingIl -> false
 
+        let declaredOnGenericInterface =
+            not method.DeclaringTypeGenerics.IsEmpty
+            && assembly.TypeDefs.[method.RequiredDeclaringType.Definition.Get].IsInterface
+
         if
             constrainedPrefix
+            || declaredOnGenericInterface
             || (isCallvirt && method.IsStatic)
             || (not isCallvirt && isAbstract)
         then
             UnboundParameterCheck.DoesNotApply
         else
+
+        let parameterCount = method.Signature.ParameterTypes.Length
 
         let instantiationChecked =
             match token with
@@ -300,9 +298,28 @@ module internal CallSiteBinding =
             | _ -> false
 
         if instantiationChecked then
-            UnboundParameterCheck.AfterInstantiationCheck (method, method.Signature.ParameterTypes.Length, unbound)
+            UnboundParameterCheck.Undecided (
+                method,
+                parameterCount,
+                unbound,
+                "through a MethodSpec whose method's generic parameters carry constraints, or whose arguments may not instantiate it, which the JIT checks first"
+            )
+        elif
+            not (
+                UnboundTypeVariableParameter.loadsNothing
+                    method.DeclaringTypeGenerics.Length
+                    method.Generics.Length
+                    method.Signature
+            )
+        then
+            UnboundParameterCheck.Undecided (
+                method,
+                parameterCount,
+                unbound,
+                "names, in its signature, a type other than a primitive or one of its declaration's own type variables (or one built from those), which the JIT may fail to load first"
+            )
         else
-            UnboundParameterCheck.Decides (method, method.Signature.ParameterTypes.Length, unbound)
+            UnboundParameterCheck.Decides (method, parameterCount, unbound)
 
     /// The accessor of a multi-dimensional array type `token` of `assembly` names, if it names one:
     /// a MemberRef row whose parent TypeSpec is `TypeDefn.Array`. `None` for any other token.
@@ -844,8 +861,8 @@ module internal CallSiteBinding =
         // A token that leaves a parameter's type variable unbound is one PawPrint does not bind,
         // but the JIT imports the call's arguments whatever it binds to, and on .NET 11 none of them
         // converts to such a parameter. On .NET 10 the answer depends on the argument's type, which
-        // binding does not see, so such a token stays refused, as does one whose instantiation
-        // the JIT checks first. An `ldftn` passes no arguments.
+        // binding does not see, so such a token stays refused, as does one whose call something
+        // else may decide first (`UnboundParameterCheck.Undecided`). An `ldftn` passes no arguments.
         let failsAtArgument =
             not isLdftn
             && UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib) = UnboundTypeVariableArgument.NoArgument
@@ -853,7 +870,7 @@ module internal CallSiteBinding =
                 match unboundParameterCheck assembly token false constrained.IsSome with
                 | UnboundParameterCheck.Decides _ -> true
                 | UnboundParameterCheck.DoesNotApply
-                | UnboundParameterCheck.AfterInstantiationCheck _ -> false
+                | UnboundParameterCheck.Undecided _ -> false
             )
 
         if failsAtArgument then
