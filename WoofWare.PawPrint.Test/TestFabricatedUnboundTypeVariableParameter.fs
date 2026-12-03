@@ -94,6 +94,7 @@ module TestFabricatedUnboundTypeVariableParameter =
 
         reader.SetReturnType typeof<int>
         reader.SetParameters parameters
+        reader.SetImplementationFlags MethodImplAttributes.NoInlining
 
         let il = reader.GetILGenerator ()
         il.Emit (OpCodes.Ldsfld, TypeBuilder.GetField (owner.MakeGenericType typeParameters, marker))
@@ -115,6 +116,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             |> ignore<GenericTypeParameterBuilder[]>
 
         returner.SetReturnType t
+        returner.SetImplementationFlags MethodImplAttributes.NoInlining
         let il = returner.GetILGenerator ()
         let local = il.DeclareLocal t
         il.Emit (OpCodes.Ldloca, local)
@@ -188,6 +190,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             u.[0].SetGenericParameterAttributes GenericParameterAttributes.NotNullableValueTypeConstraint
             lenConstrained.SetReturnType typeof<int>
             lenConstrained.SetParameters [| t |]
+            lenConstrained.SetImplementationFlags MethodImplAttributes.NoInlining
             let il = lenConstrained.GetILGenerator ()
             il.Emit (OpCodes.Ldsfld, TypeBuilder.GetField (gOfT, marker))
             il.Emit OpCodes.Ret
@@ -352,6 +355,7 @@ module TestFabricatedUnboundTypeVariableParameter =
 
         m.SetReturnType typeof<int>
         m.SetParameters [| mParameters.[0] |]
+        m.SetImplementationFlags MethodImplAttributes.NoInlining
 
         do
             let il = m.GetILGenerator ()
@@ -391,13 +395,11 @@ module TestFabricatedUnboundTypeVariableParameter =
         let net11Refuses = both invalidProgram OnPawPrint.Agrees
 
         [
-            // The receiver's override runs on .NET 10, with its own instantiation of `T`. The
-            // evaluation stack holds some value types as object references, so PawPrint cannot
-            // tell that the JIT imported a reference here, and refuses on .NET 10.
+            // The receiver's override runs on .NET 10, with its own instantiation of `T`.
             {
                 Method = "VirtualString"
                 Call = onG "VirtualString"
-                Net10 = both 7 (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual passes")
+                Net10 = both 7 OnPawPrint.Agrees
                 Net11 = net11Refuses
             }
             {
@@ -409,7 +411,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "NonVirtualString"
                 Call = onG "NonVirtualString"
-                Net10 = both notInstantiated (OnPawPrint.Refuses "TODO: callvirt of .G::LenNonVirtual passes")
+                Net10 = both notInstantiated OnPawPrint.Agrees
                 Net11 = net11Refuses
             }
             {
@@ -437,7 +439,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "BareVirtualString"
                 Call = onG "BareVirtualString"
-                Net10 = both segfault (OnPawPrint.Refuses "TODO: callvirt of .G::PVirtual passes")
+                Net10 = both segfault (OnPawPrint.Refuses "TODO: callvirt of MethodDef .G::PVirtual")
                 Net11 = net11Refuses
             }
             {
@@ -453,7 +455,8 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Net11 = net11Refuses
             }
             // `RuntimeTypeHandle` is a value type, which .NET 10's JIT refuses for the variable;
-            // the evaluation stack holds it as the object reference it wraps.
+            // the evaluation stack holds it as the object reference it wraps, so PawPrint cannot
+            // tell it from a reference, and refuses.
             {
                 Method = "TypeHandleArgument"
                 Call = onG "TypeHandleArgument"
@@ -461,15 +464,13 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Net11 = net11Refuses
             }
             // The JIT checks a MethodSpec's arguments against the method's constraints before it
-            // imports any argument; PawPrint does not check them for a typical instantiation.
+            // imports any argument. On .NET 10 a reference argument passes, and PawPrint checks
+            // the constraints where it binds the call; on .NET 11 it does not check them first,
+            // and refuses.
             {
                 Method = "ConstrainedString"
                 Call = onG "ConstrainedString"
-                Net10 =
-                    both
-                        verification
-                        (OnPawPrint.Refuses
-                            "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
+                Net10 = both verification OnPawPrint.Agrees
                 Net11 =
                     both
                         verification
@@ -477,16 +478,12 @@ module TestFabricatedUnboundTypeVariableParameter =
                             "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
             }
             // A value type as the MethodSpec's argument may be byref-like, which the JIT refuses as
-            // an instantiation before it imports the arguments; PawPrint does not tell, so it
-            // refuses even `Guid`, which is not.
+            // an instantiation before it imports the arguments; on .NET 11 PawPrint does not tell
+            // first, so it refuses even `Guid`, which is not.
             {
                 Method = "ValueTypeInstantiation"
                 Call = onG "ValueTypeInstantiation"
-                Net10 =
-                    both
-                        7
-                        (OnPawPrint.Refuses
-                            "TODO: callvirt of .G::LenVirtual through a MethodSpec whose method's generic parameters carry constraints")
+                Net10 = both 7 OnPawPrint.Agrees
                 Net11 =
                     both
                         invalidProgram
