@@ -1171,10 +1171,20 @@ module internal UnaryMetadataCallOps =
         // null check can run, and checks each against a parameter whose type is a type variable
         // the token leaves unbound as the runtime says (`UnboundTypeVariableParameter`). The
         // receiver is not one of them.
+        let unboundCheck =
+            CallSiteBinding.unboundParameterCheck
+                activeAssy
+                metadataToken
+                true
+                state.ThreadState.[thread].MethodState.PendingPrefix.Constrained.IsSome
+
         let failsAtArgument : bool =
-            match CallSiteBinding.unboundParameters activeAssy metadataToken with
-            | _, [] -> false
-            | parameterCount, unbound ->
+            match unboundCheck with
+            | UnboundParameterCheck.DoesNotApply -> false
+            | UnboundParameterCheck.AfterInstantiationCheck callee ->
+                failwith
+                    $"TODO: callvirt of %s{MethodOwner.describe callee.Owner}::%s{callee.Name} through a MethodSpec whose method's generic parameters carry constraints, or whose arguments may not instantiate it, which the JIT checks before it checks the call's arguments against the parameters whose type is a type variable the token leaves unbound; PawPrint does not check them for a typical instantiation"
+            | UnboundParameterCheck.Decides (callee, parameterCount, unbound) ->
                 match
                     UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib)
                 with
@@ -1182,21 +1192,32 @@ module internal UnaryMetadataCallOps =
                 | UnboundTypeVariableArgument.ObjectReferenceOnly ->
                     let stack = state.ThreadState.[thread].MethodState.EvaluationStack
 
-                    unbound
-                    |> List.exists (fun index ->
+                    let argument (index : int) : EvalStackValue =
                         match EvalStack.PeekNthFromTop (parameterCount - 1 - index) stack with
-                        | Some (EvalStackValue.ObjectRef _)
-                        | Some EvalStackValue.NullObjectRef -> false
-                        | Some (EvalStackValue.Int32 _)
-                        | Some (EvalStackValue.Int64 _)
-                        | Some (EvalStackValue.NativeInt _)
-                        | Some (EvalStackValue.Float _)
-                        | Some (EvalStackValue.ManagedPointer _)
-                        | Some (EvalStackValue.UserDefinedValueType _) -> true
+                        | Some value -> value
                         | None ->
                             failwith
-                                $"callvirt of a method with %d{parameterCount} parameter(s): the evaluation stack holds no argument for parameter %d{index}"
-                    )
+                                $"callvirt of %s{callee.Name}, with %d{parameterCount} parameter(s): the evaluation stack holds no argument for parameter %d{index}"
+
+                    // A value the stack holds as anything but an object reference was not one in
+                    // IL either, so the JIT refuses it. The stack holds some value types as the
+                    // object reference they wrap, so one held as a reference may be either.
+                    let heldAsReference (value : EvalStackValue) : bool =
+                        match value with
+                        | EvalStackValue.ObjectRef _
+                        | EvalStackValue.NullObjectRef -> true
+                        | EvalStackValue.Int32 _
+                        | EvalStackValue.Int64 _
+                        | EvalStackValue.NativeInt _
+                        | EvalStackValue.Float _
+                        | EvalStackValue.ManagedPointer _
+                        | EvalStackValue.UserDefinedValueType _ -> false
+
+                    match unbound |> List.tryFind (fun index -> not (heldAsReference (argument index))) with
+                    | Some _ -> true
+                    | None ->
+                        failwith
+                            $"TODO: callvirt of %s{MethodOwner.describe callee.Owner}::%s{callee.Name} passes, for each parameter whose type is a type variable the token leaves unbound (%A{unbound}), a value the evaluation stack holds as an object reference. .NET 10's JIT accepts an object reference there and refuses a value type, and the stack holds some value types (RuntimeTypeHandle, for one) as the reference they wrap, so PawPrint cannot tell which the JIT imported."
 
         if failsAtArgument then
             raiseCompilationFailure ctx CompilationFailure.ArgumentForUnboundTypeVariable state

@@ -134,6 +134,31 @@ type internal ConstrainedPrefixBinding =
     /// PawPrint cannot bind the prefix's token.
     | Unbound of UnboundToken
 
+/// What CoreCLR's JIT's check of a call's arguments against the parameters whose type is a type
+/// variable the call's token leaves unbound (`UnboundTypeVariableParameter`) means for a `call` or
+/// `callvirt` of a MethodDef, or of a MethodSpec over one.
+[<RequireQualifiedAccess>]
+[<NoEquality ; NoComparison>]
+type internal UnboundParameterCheck =
+    /// The callee has no such parameter, or the JIT decides the call before it imports the
+    /// arguments: `callvirt` of a static method (`MissingMethodException`), `call` of an abstract
+    /// one (`BadImageFormatException`), or a `constrained.` call, which has not been measured.
+    | DoesNotApply
+    /// Nothing the JIT checks before the arguments decides the call, so the arguments of these
+    /// parameters, by index from 0 after `this`, decide it: `callee`, the token's method, with
+    /// `parameterCount` parameters.
+    | Decides of
+        callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> *
+        parameterCount : int *
+        unbound : int list
+    /// The token is a MethodSpec, whose arguments the JIT checks first against the method's
+    /// constraints and as an instantiation (`VerificationException`, `BadImageFormatException`),
+    /// and PawPrint does not check them for a typical instantiation: the method's generic
+    /// parameters carry constraints, or an argument may be a byref-like or otherwise invalid one.
+    | AfterInstantiationCheck of
+        callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>
+
+
 /// Binds the tokens of `call`, `ldftn` and the `constrained.` prefix as CoreCLR's JIT does when it
 /// compiles the method holding them, against the executing frame's generic context. Each binding
 /// returns the state it leaves behind, having loaded assemblies and registered concrete types on
@@ -185,20 +210,47 @@ module internal CallSiteBinding =
             | false, _ -> None
         | _ -> None
 
-    /// The parameters of the method `token` of `assembly` names whose type is a type variable the
-    /// token leaves unbound (`UnboundTypeVariableParameter.parameters`), with the count of all its
-    /// parameters; no parameters for a token `namedMethod` does not read.
-    let unboundParameters (assembly : DumpedAssembly) (token : MetadataToken) : int * int list =
-        match namedMethod assembly token with
-        | None -> 0, []
-        | Some (declaringType, methodBinding, method) ->
-            method.Signature.ParameterTypes.Length,
-            UnboundTypeVariableParameter.parameters declaringType methodBinding method.Signature
+    /// Whether a MethodSpec argument instantiates a method whatever the method's constraints allow:
+    /// a primitive other than `TypedReference` (byref-like), or a class, an array or an
+    /// instantiation of a class. Anything else, a value type or a variable of the calling frame,
+    /// may be byref-like, and a pointer or byref is not a valid instantiation at all.
+    let rec private instantiatesWithoutCheck (argument : TypeDefn) : bool =
+        match argument with
+        | TypeDefn.PrimitiveType PrimitiveType.TypedReference -> false
+        | TypeDefn.PrimitiveType _ -> true
+        | TypeDefn.Array _
+        | TypeDefn.OneDimensionalArrayLowerBoundZero _ -> true
+        | TypeDefn.FromReference (_, kind)
+        | TypeDefn.FromDefinition (_, kind) -> kind = SignatureTypeKind.Class
+        | TypeDefn.GenericInstantiation (generic, _) -> instantiatesWithoutCheck generic
+        | TypeDefn.Modified _
+        | TypeDefn.Pinned _
+        | TypeDefn.Pointer _
+        | TypeDefn.Byref _
+        | TypeDefn.FunctionPointer _
+        | TypeDefn.GenericTypeParameter _
+        | TypeDefn.GenericMethodParameter _
+        | TypeDefn.Void -> false
 
-    /// Whether `token` of `assembly` is a MethodDef, or a MethodSpec over one, of an abstract method.
-    let private namesAbstractMethod (assembly : DumpedAssembly) (token : MetadataToken) : bool =
+    /// What the JIT's argument check against parameters typed as a type variable `token` of
+    /// `assembly` leaves unbound means for a `call` (or a `callvirt`, when `isCallvirt`) of it,
+    /// `constrainedPrefix` saying whether a `constrained.` prefix precedes it.
+    let unboundParameterCheck
+        (assembly : DumpedAssembly)
+        (token : MetadataToken)
+        (isCallvirt : bool)
+        (constrainedPrefix : bool)
+        : UnboundParameterCheck
+        =
         match namedMethod assembly token with
-        | Some (_, _, method) ->
+        | None -> UnboundParameterCheck.DoesNotApply
+        | Some (declaringType, methodBinding, method) ->
+
+        match UnboundTypeVariableParameter.parameters declaringType methodBinding method.Signature with
+        | [] -> UnboundParameterCheck.DoesNotApply
+        | unbound ->
+
+        let isAbstract =
             match method.Body with
             | MethodBody.Abstract -> true
             | MethodBody.Il _
@@ -207,7 +259,35 @@ module internal CallSiteBinding =
             | MethodBody.PInvoke
             | MethodBody.RuntimeProvided _
             | MethodBody.MissingIl -> false
-        | None -> false
+
+        if
+            constrainedPrefix
+            || (isCallvirt && method.IsStatic)
+            || (not isCallvirt && isAbstract)
+        then
+            UnboundParameterCheck.DoesNotApply
+        else
+
+        let instantiationChecked =
+            match token with
+            | MetadataToken.MethodSpecification handle ->
+                let constrained =
+                    method.Generics
+                    |> Seq.exists (fun (_, metadata) ->
+                        metadata.RequiresReferenceType
+                        || metadata.RequiresNonNullableValueType
+                        || metadata.RequiresParameterlessConstructor
+                        || not metadata.Constraints.IsEmpty
+                    )
+
+                constrained
+                || not (assembly.MethodSpecs.[handle].Signature |> Seq.forall instantiatesWithoutCheck)
+            | _ -> false
+
+        if instantiationChecked then
+            UnboundParameterCheck.AfterInstantiationCheck method
+        else
+            UnboundParameterCheck.Decides (method, method.Signature.ParameterTypes.Length, unbound)
 
     /// The accessor of a multi-dimensional array type `token` of `assembly` names, if it names one:
     /// a MemberRef row whose parent TypeSpec is `TypeDefn.Array`. `None` for any other token.
@@ -749,22 +829,21 @@ module internal CallSiteBinding =
         // A token that leaves a parameter's type variable unbound is one PawPrint does not bind,
         // but the JIT imports the call's arguments whatever it binds to, and on .NET 11 none of them
         // converts to such a parameter. On .NET 10 the answer depends on the argument's type, which
-        // binding does not see, so such a token stays refused. An `ldftn` passes no arguments, the
-        // JIT refuses a call of an abstract method before it imports any, and a `constrained.` call
-        // of such a token has not been measured.
+        // binding does not see, so such a token stays refused, as does one whose instantiation
+        // the JIT checks first. An `ldftn` passes no arguments.
         let failsAtArgument =
             not isLdftn
             && UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib) = UnboundTypeVariableArgument.NoArgument
-            && not (snd (unboundParameters assembly token)).IsEmpty
-            && constrained.IsNone
-            && not (namesAbstractMethod assembly token)
+            && (
+                match unboundParameterCheck assembly token false constrained.IsSome with
+                | UnboundParameterCheck.Decides _ -> true
+                | UnboundParameterCheck.DoesNotApply
+                | UnboundParameterCheck.AfterInstantiationCheck _ -> false
+            )
 
-        match token with
-        // A bare MethodDef instantiates nothing for the JIT's earlier checks to refuse. Binding one
-        // that names a generic method stops rather than answering, so this is decided first.
-        | MetadataToken.MethodDef _ when failsAtArgument ->
+        if failsAtArgument then
             state, CallSiteBinding.CompilationFails CompilationFailure.ArgumentForUnboundTypeVariable
-        | _ ->
+        else
 
         match
             MethodTokenBinding.bind
@@ -778,10 +857,6 @@ module internal CallSiteBinding =
                 token
                 state
         with
-        // A MethodSpec's arguments are checked against the method's constraints before the JIT
-        // imports any argument, so its binding's refusals come first.
-        | state, MethodTokenBinding.Unbound _ when failsAtArgument ->
-            state, CallSiteBinding.CompilationFails CompilationFailure.ArgumentForUnboundTypeVariable
         | state, MethodTokenBinding.Unbound unbound -> state, CallSiteBinding.Unbound unbound
         | state, MethodTokenBinding.RefusedParent refusal ->
             state, CallSiteBinding.CompilationFails (CompilationFailure.RefusesTypeOperand refusal)
