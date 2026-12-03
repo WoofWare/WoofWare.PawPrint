@@ -49,6 +49,9 @@ module TestFabricatedUnboundTypeVariableParameter =
     /// `callvirt` named a static method.
     let private missingMethod : int = 203
 
+    /// The type the token names could not be loaded.
+    let private typeLoad : int = 204
+
     /// What PawPrint does with a scenario on one runtime.
     [<RequireQualifiedAccess>]
     type private OnPawPrint =
@@ -184,6 +187,21 @@ module TestFabricatedUnboundTypeVariableParameter =
         let pStatic = reader "PStatic" staticAttributes false [| t |]
         let returnsT = defineDefaultReturner g t "ReturnsT" true
 
+        // `G<T> ReturnsClass<U>(T)`, returning null: a result of a class type, which the JIT loads
+        // before it imports the arguments.
+        let returnsClass = g.DefineMethod ("ReturnsClass", virtualAttributes)
+
+        do
+            returnsClass.DefineGenericParameters [| "U" |]
+            |> ignore<GenericTypeParameterBuilder[]>
+
+            returnsClass.SetReturnType gOfT
+            returnsClass.SetParameters [| t |]
+            returnsClass.SetImplementationFlags MethodImplAttributes.NoInlining
+            let il = returnsClass.GetILGenerator ()
+            il.Emit OpCodes.Ldnull
+            il.Emit OpCodes.Ret
+
         // `int LenConstrained<U>(T) where U : struct`.
         let lenConstrained = g.DefineMethod ("LenConstrained", virtualAttributes)
 
@@ -240,6 +258,32 @@ module TestFabricatedUnboundTypeVariableParameter =
                 receiver il
                 str il
                 il.Emit (OpCodes.Callvirt, lenVirtual.MakeGenericMethod [| typeof<Guid> |])
+            )
+
+        caller
+            "ObjectArgument"
+            (fun il ->
+                receiver il
+                il.Emit (OpCodes.Newobj, typeof<obj>.GetConstructor [||])
+                il.Emit (OpCodes.Callvirt, spec lenVirtual)
+            )
+
+        caller
+            "ClassResult"
+            (fun il ->
+                receiver il
+                str il
+                il.Emit (OpCodes.Callvirt, spec returnsClass)
+                il.Emit OpCodes.Pop
+                il.Emit (OpCodes.Ldc_I4, 14)
+            )
+
+        caller
+            "ConstrainedNullReceiver"
+            (fun il ->
+                il.Emit OpCodes.Ldnull
+                str il
+                il.Emit (OpCodes.Callvirt, spec lenConstrained)
             )
 
         caller
@@ -384,6 +428,48 @@ module TestFabricatedUnboundTypeVariableParameter =
 
         n.CreateType () |> ignore<Type>
 
+        let i =
+            modul.DefineType ("I", TypeAttributes.Public ||| TypeAttributes.Interface ||| TypeAttributes.Abstract)
+
+        let iParameters =
+            i.DefineGenericParameters [| "T" |] |> Array.map (fun p -> p :> Type)
+
+        let iLen =
+            i.DefineMethod (
+                "Len",
+                MethodAttributes.Public
+                ||| MethodAttributes.Virtual
+                ||| MethodAttributes.Abstract
+                ||| MethodAttributes.HideBySig
+                ||| MethodAttributes.NewSlot
+            )
+
+        iLen.DefineGenericParameters [| "U" |] |> ignore<GenericTypeParameterBuilder[]>
+        iLen.SetReturnType typeof<int>
+        iLen.SetParameters [| iParameters.[0] |]
+        i.CreateType () |> ignore<Type>
+
+        let onInterface =
+            modul.DefineType (
+                "OnInterface",
+                TypeAttributes.Public
+                ||| TypeAttributes.Class
+                ||| TypeAttributes.Abstract
+                ||| TypeAttributes.Sealed
+            )
+
+        defineCaller
+            onInterface
+            "NullReceiverString"
+            staticAttributes
+            (fun il ->
+                il.Emit OpCodes.Ldnull
+                str il
+                il.Emit (OpCodes.Callvirt, iLen.MakeGenericMethod [| typeof<string> |])
+            )
+
+        onInterface.CreateType () |> ignore<Type>
+
         use image = new MemoryStream ()
         builder.Save image
         image.ToArray ()
@@ -485,6 +571,50 @@ module TestFabricatedUnboundTypeVariableParameter =
                         (OnPawPrint.Refuses
                             "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
             }
+            // A reference to an object of no runtime handle's type is one, which .NET 10 accepts.
+            {
+                Method = "ObjectArgument"
+                Call = onG "ObjectArgument"
+                Net10 = both 7 OnPawPrint.Agrees
+                Net11 = net11Refuses
+            }
+            // A result of a class type is loaded before the arguments are imported, and PawPrint
+            // decides only for signatures it can show load nothing that can fail: on .NET 11 it
+            // refuses, and on .NET 10, with a reference argument, binds as before.
+            {
+                Method = "ClassResult"
+                Call = onG "ClassResult"
+                Net10 = both 14 OnPawPrint.Agrees
+                Net11 =
+                    both
+                        invalidProgram
+                        (OnPawPrint.Refuses "TODO: callvirt of .G::ReturnsClass names, in its signature")
+            }
+            // With a null receiver nothing binds the constrained instantiation before the null
+            // check, so PawPrint refuses on both runtimes.
+            {
+                Method = "ConstrainedNullReceiver"
+                Call = onG "ConstrainedNullReceiver"
+                Net10 =
+                    both
+                        verification
+                        (OnPawPrint.Refuses
+                            "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
+                Net11 =
+                    both
+                        verification
+                        (OnPawPrint.Refuses
+                            "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
+            }
+            // A generic interface's method: its typical instantiation fails to load
+            // (`TypeLoadException`) before any argument is checked, on both runtimes (measured,
+            // with a null receiver), and PawPrint does not model that.
+            {
+                Method = "NullReceiverString"
+                Call = "OnInterface.NullReceiverString()"
+                Net10 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of Len on generic interface")
+                Net11 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of Len on generic interface")
+            }
             // A value type as the MethodSpec's argument may be byref-like, which the JIT refuses as
             // an instantiation before it imports the arguments; on .NET 11 PawPrint does not tell
             // first, so it refuses even `Guid`, which is not.
@@ -575,6 +705,10 @@ public static class Driver
         catch (MissingMethodException)
         {
             return {{missingMethod}};
+        }
+        catch (TypeLoadException)
+        {
+            return {{typeLoad}};
         }
     }
 }
