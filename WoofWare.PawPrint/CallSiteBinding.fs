@@ -141,8 +141,9 @@ type internal ConstrainedPrefixBinding =
 [<NoEquality ; NoComparison>]
 type internal UnboundParameterCheck =
     /// The callee has no such parameter, or the JIT decides the call before it imports the
-    /// arguments: `callvirt` of a static method (`MissingMethodException`), `call` of an abstract
-    /// one (`BadImageFormatException`), or a `constrained.` call, which has not been measured.
+    /// arguments: a signature naming a variable out of scope (`BadImageFormatException`),
+    /// `callvirt` of a static method (`MissingMethodException`), `call` of an abstract one
+    /// (`BadImageFormatException`), or a `constrained.` call, which has not been measured.
     | DoesNotApply
     /// Nothing the JIT checks before the arguments decides the call, so the arguments of these
     /// parameters, by index from 0 after `this`, decide it: `callee`, the token's method, with
@@ -154,9 +155,12 @@ type internal UnboundParameterCheck =
     /// The token is a MethodSpec, whose arguments the JIT checks first against the method's
     /// constraints and as an instantiation (`VerificationException`, `BadImageFormatException`),
     /// and PawPrint does not check them for a typical instantiation: the method's generic
-    /// parameters carry constraints, or an argument may be a byref-like or otherwise invalid one.
+    /// parameters carry constraints, it supplies the wrong number of arguments, or an argument may
+    /// fail to load or be a byref-like or otherwise invalid one. The parameters are as for `Decides`.
     | AfterInstantiationCheck of
-        callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>
+        callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> *
+        parameterCount : int *
+        unbound : int list
 
 
 /// Binds the tokens of `call`, `ldftn` and the `constrained.` prefix as CoreCLR's JIT does when it
@@ -210,19 +214,19 @@ module internal CallSiteBinding =
             | false, _ -> None
         | _ -> None
 
-    /// Whether a MethodSpec argument instantiates a method whatever the method's constraints allow:
-    /// a primitive other than `TypedReference` (byref-like), or a class, an array or an
-    /// instantiation of a class. Anything else, a value type or a variable of the calling frame,
-    /// may be byref-like, and a pointer or byref is not a valid instantiation at all.
-    let rec private instantiatesWithoutCheck (argument : TypeDefn) : bool =
+    /// Whether a MethodSpec argument instantiates a method whatever the method's constraints allow,
+    /// as far as PawPrint can show without loading it: a primitive other than `TypedReference`
+    /// (byref-like), `string` and `object` included. Anything else may fail to load, be byref-like,
+    /// or (a pointer or byref) not be a valid instantiation at all.
+    let private instantiatesWithoutCheck (argument : TypeDefn) : bool =
         match argument with
         | TypeDefn.PrimitiveType PrimitiveType.TypedReference -> false
         | TypeDefn.PrimitiveType _ -> true
         | TypeDefn.Array _
-        | TypeDefn.OneDimensionalArrayLowerBoundZero _ -> true
-        | TypeDefn.FromReference (_, kind)
-        | TypeDefn.FromDefinition (_, kind) -> kind = SignatureTypeKind.Class
-        | TypeDefn.GenericInstantiation (generic, _) -> instantiatesWithoutCheck generic
+        | TypeDefn.OneDimensionalArrayLowerBoundZero _
+        | TypeDefn.FromReference _
+        | TypeDefn.FromDefinition _
+        | TypeDefn.GenericInstantiation _
         | TypeDefn.Modified _
         | TypeDefn.Pinned _
         | TypeDefn.Pointer _
@@ -246,9 +250,17 @@ module internal CallSiteBinding =
         | None -> UnboundParameterCheck.DoesNotApply
         | Some (declaringType, methodBinding, method) ->
 
-        match UnboundTypeVariableParameter.parameters declaringType methodBinding method.Signature with
-        | [] -> UnboundParameterCheck.DoesNotApply
-        | unbound ->
+        match
+            UnboundTypeVariableParameter.parameters
+                declaringType
+                method.DeclaringTypeGenerics.Length
+                methodBinding
+                method.Generics.Length
+                method.Signature
+        with
+        | UnboundParameters.OutOfScopeVariable
+        | UnboundParameters.At [] -> UnboundParameterCheck.DoesNotApply
+        | UnboundParameters.At unbound ->
 
         let isAbstract =
             match method.Body with
@@ -280,12 +292,15 @@ module internal CallSiteBinding =
                         || not metadata.Constraints.IsEmpty
                     )
 
+                let arguments = assembly.MethodSpecs.[handle].Signature
+
                 constrained
-                || not (assembly.MethodSpecs.[handle].Signature |> Seq.forall instantiatesWithoutCheck)
+                || arguments.Length <> method.Generics.Length
+                || not (arguments |> Seq.forall instantiatesWithoutCheck)
             | _ -> false
 
         if instantiationChecked then
-            UnboundParameterCheck.AfterInstantiationCheck method
+            UnboundParameterCheck.AfterInstantiationCheck (method, method.Signature.ParameterTypes.Length, unbound)
         else
             UnboundParameterCheck.Decides (method, method.Signature.ParameterTypes.Length, unbound)
 

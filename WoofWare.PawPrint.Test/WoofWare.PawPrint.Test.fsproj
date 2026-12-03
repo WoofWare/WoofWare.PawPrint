@@ -463,6 +463,7 @@
     <Compile Include="TestFabricatedCkfinite.fs" />
     <Compile Include="TestFabricatedCallvirtMethodSpecMethodDef.fs" />
     <Compile Include="TestFabricatedUnboundTypeVariableParameter.fs" />
+    <Compile Include="TestUnboundTypeVariableParameter.fs" />
     <Compile Include="TestFabricatedLdlen.fs" />
     <Compile Include="TestFabricatedUnsignedBranchOverPointers.fs" />
     <Compile Include="TestFabricatedNullByrefDereference.fs" />
