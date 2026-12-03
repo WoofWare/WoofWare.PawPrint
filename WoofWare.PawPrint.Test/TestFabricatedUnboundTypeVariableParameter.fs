@@ -230,6 +230,14 @@ module TestFabricatedUnboundTypeVariableParameter =
             )
 
         caller
+            "ValueTypeInstantiation"
+            (fun il ->
+                receiver il
+                str il
+                il.Emit (OpCodes.Callvirt, lenVirtual.MakeGenericMethod [| typeof<Guid> |])
+            )
+
+        caller
             "ConstrainedString"
             (fun il ->
                 receiver il
@@ -467,6 +475,23 @@ module TestFabricatedUnboundTypeVariableParameter =
                         verification
                         (OnPawPrint.Refuses
                             "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
+            }
+            // A value type as the MethodSpec's argument may be byref-like, which the JIT refuses as
+            // an instantiation before it imports the arguments; PawPrint does not tell, so it
+            // refuses even `Guid`, which is not.
+            {
+                Method = "ValueTypeInstantiation"
+                Call = onG "ValueTypeInstantiation"
+                Net10 =
+                    both
+                        7
+                        (OnPawPrint.Refuses
+                            "TODO: callvirt of .G::LenVirtual through a MethodSpec whose method's generic parameters carry constraints")
+                Net11 =
+                    both
+                        invalidProgram
+                        (OnPawPrint.Refuses
+                            "TODO: callvirt of .G::LenVirtual through a MethodSpec whose method's generic parameters carry constraints")
             }
             // `callvirt` of a static method is refused before its arguments are imported, and
             // PawPrint refuses a bare generic method before it gets that far.
