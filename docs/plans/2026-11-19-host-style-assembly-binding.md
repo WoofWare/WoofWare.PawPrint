@@ -1925,3 +1925,79 @@ run, so the guest suites were not run again.
 assembly the guest references comes from the framework.* But on .NET 10 `runtimeDirs ()` includes the test host's
 `bin` directory, so a guest can bind FSharp.Core from it. The docstring now says only that `assembliesFor` adds no
 directory of the guest's. Only a docstring changed, so no suite was run again.
+
+## As built (stage 4b)
+
+Branch `host-binding-4b-assembly-source`, cut from `origin/main` at `6e77e8dfa`. Its first commit records the owner's
+confirmation of decisions 1 to 4, the two corrections put to the owner first, and the locator issue's number. No
+behaviour changes, and no test changes.
+
+### What changed
+
+* `WoofWare.PawPrint.Loader/AssemblySource.fs` holds `type AssemblySource = string seq`. It compiles after
+  `TrustedPlatformAssemblies.fs`, so that stage 5 can point it there, and before `AssemblyProbe.fs`, the first file
+  that takes the binder's input.
+* 146 parameters say `AssemblySource` where they said `string seq`, and each keeps its name: 52 in Loader, 93 in
+  TypeSystem, and one in Analysis (`EscapeAnalysis.create`'s `runtimeDirs`). A script rewrote exactly
+  `dotnetRuntimeDirs : string seq` and `runtimeDirs : string seq`, and listed every other `string seq` in the four
+  projects. It left one: `LoadedAssemblies.DefinitionNames`, which is not the binder's input.
+* Decision 3's "roughly 500" counted mentions of the name. The annotated parameters are those 146.
+
+### What did not change
+
+* **The interpreter.** It holds the binder's input as `ImmutableArray<string>`, not `string seq`:
+  `IlMachineState.DotnetRuntimeDirs`, `ProgramLaunch.DotnetRuntimeDirs`, `GuestConfig.DotnetRuntimeDirs`, the
+  argument of `GuestConfig.Default` and `HostConfig.Default`, and the `dotnetRuntimeDirs` parameter of
+  `IlMachineThreadState.initial`. Naming `AssemblySource` there would change a public type. Its reads pass the
+  array where Loader and TypeSystem take `AssemblySource`.
+* **`UnsupportedRuntimeException`** in Domain, which takes an `ImmutableArray<string>` and cannot see Loader.
+* **`EscapeAnalysisState.RuntimeDirs`**, a private `string list`.
+* **Test helpers.** Five parameters named `runtimeDirs`, and a few other parameters and bindings, take or hold the
+  list as `string seq`. The test project is not published, and this stage is the libraries' signatures.
+
+### The surface oracle
+
+Each side was packed with `dotnet pack --configuration Release` after deleting every `*/obj/*/*/ref` and `refint`
+directory. A script outside the repository took the six `lib/net8.0` assemblies out of the nupkgs and dumped their
+public surface with `MetadataLoadContext`: every visible type, with its base type, interfaces, attributes and
+generic constraints; every public or protected field, constructor, method, property and event; and each
+parameter's type, name, attributes, custom modifiers and default value. The dump is deterministic: two runs on one
+build gave identical files.
+
+* The dumps of `main` and of this branch are identical: 64584 lines over the six assemblies.
+* The oracle sees a parameter's name. Renaming `AssemblyProbe.tryReadFromRuntimeDirs`'s `dotnetRuntimeDirs` to
+  `assemblies` changed exactly that line of the dump. The rename was reverted.
+* `scripts/check-package-dependencies.py` passes on both packs. The six nuspecs are equal once the package versions
+  and the commit are masked, and so are the nupkgs' `lib/` entries.
+* Loader's XML documentation gains one member, `T:WoofWare.PawPrint.AssemblySource`. The other five files are
+  unchanged.
+* The F# compiler's own data changes, as it must for the new name to reach F# consumers.
+  `FSharpSignatureCompressedData` differs in Loader, TypeSystem and Analysis, and TypeSystem's
+  `FSharpOptimizationCompressedData` differs too. Domain, Semantics and `WoofWare.PawPrint` keep theirs byte for
+  byte. A compiled consumer binds by the CLI signatures, which are unchanged.
+
+### For stage 5
+
+* The token rename of decision 3 reaches only what this stage annotated. The interpreter's fields and parameters,
+  `GuestConfig.Default`, `HostConfig.Default`, `UnsupportedRuntimeException` and `EscapeAnalysisState.RuntimeDirs`
+  hold the list as other types, so the semantic commit changes them by hand. The compiler finds each one once the
+  abbreviation names the TPA.
+* The test helpers that take the list as `string seq` change then too, for the same reason.
+
+### Suite
+
+Each its own invocation, at `a26594086`, on the macOS arm64 host, all `Test Run Successful`. `main`'s totals are
+those #2360 reports.
+
+| Selection | Runtime under test | Total | Passed | Skipped | `main` |
+| --- | --- | --- | --- | --- | --- |
+| default | .NET 10 | 6158 | 6119 | 39 | 6158 |
+| `Guest` | .NET 10 | 250 | 250 | 0 | 250 |
+| `GuestSolo` | .NET 10 | 2 | 2 | 0 | 2 |
+| `GuestPure` | .NET 10 | 1210 | 1210 | 0 | 1210 |
+| `GuestImpure` | .NET 10 | 306 | 306 | 0 | 306 |
+| `GuestPure` | .NET 11 | 1210 | 1210 | 0 | 1210 |
+| `GuestImpure` | .NET 11 | 306 | 306 | 0 | 306 |
+
+`fantomas` is clean, `scripts/footprint.py generate` changes nothing, and
+`scripts/check-docstring-attachment-branch.sh` passes.
