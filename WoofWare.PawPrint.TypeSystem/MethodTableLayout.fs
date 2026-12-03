@@ -18,7 +18,7 @@ module MethodTableLayout =
 
     let private signaturesEquivalent
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (skipReturnType : bool)
         (caller : TypeConcretization.SignatureComparand)
@@ -37,7 +37,7 @@ module MethodTableLayout =
 
     let private methodConstraintsMatch
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (impl : TypeConcretization.ConstraintComparand)
         (decl : TypeConcretization.ConstraintComparand)
@@ -56,7 +56,7 @@ module MethodTableLayout =
     /// whether or not it succeeds.
     let private resolveTypeFromRef
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (referencedInAssembly : DumpedAssembly)
         (target : TypeRef)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
@@ -94,7 +94,7 @@ module MethodTableLayout =
     /// A type either signature names that does not bind is the failure.
     let internal candidateFillsSlot
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (candidate : VtableSlot)
         (slot : VtableSlot)
@@ -302,7 +302,7 @@ module MethodTableLayout =
     /// failure.
     let internal nominalIdentityOfSpelling
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (assembly : DumpedAssembly)
@@ -329,7 +329,7 @@ module MethodTableLayout =
     /// CoreCLR refuses to load the owner (`IDS_CLASSLOAD_MI_ILLEGAL_BODY`).
     let internal methodImplBody
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (owner : SlotOwner)
@@ -471,7 +471,7 @@ module MethodTableLayout =
     /// the failure.
     let internal baseOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (owner : SlotOwner)
@@ -637,7 +637,7 @@ module MethodTableLayout =
     /// shares this answer.
     let rec internal placeVirtualMethodsOfDefinitionOwner
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (owner : SlotOwner)
@@ -938,7 +938,7 @@ module MethodTableLayout =
     /// it shares.
     let vtableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
@@ -1023,7 +1023,7 @@ module MethodTableLayout =
     /// undetected.
     let private declarationSlot
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (table : PlacedVtable)
@@ -1366,7 +1366,7 @@ module MethodTableLayout =
     /// are slots, so the cap below cannot fire on metadata that converges at all.
     let private contentAfterBuildMethodTable
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (table : PlacedVtable)
@@ -1590,7 +1590,7 @@ module MethodTableLayout =
     /// placement here would put the declaration back.
     let rec internal contentOfDefinitionOwner
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (table : PlacedVtable)
@@ -1630,7 +1630,7 @@ module MethodTableLayout =
     /// `.override` names the immediately-overridden method rather than skipping a live slot.
     let contentVtableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
@@ -1655,7 +1655,7 @@ module MethodTableLayout =
     /// MethodImpl naming `A::M` writes means knowing which slot `A.M` owns.
     let placedSlotsOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
@@ -1896,7 +1896,7 @@ module MethodTableLayout =
     /// declaring type a guest names is the definition itself.
     let slotTableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
@@ -1950,7 +1950,7 @@ module MethodTableLayout =
     /// instantiation of it inherits: slot layout is a property of the definition.
     let numVirtualsOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)

@@ -246,7 +246,7 @@ module AssemblyBinding =
     /// </remarks>
     let tryBind
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (request : AssemblyLoadRequest)
         (assemblies : LoadedAssemblies)
         : AssemblyBindResult

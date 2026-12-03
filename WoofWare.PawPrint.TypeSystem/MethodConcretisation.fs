@@ -18,7 +18,7 @@ module MethodConcretisation =
     /// its own.
     let methodConstraintVerdict
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (method : WoofWare.PawPrint.MethodInfo<'ty, GenericParamFromMetadata, TypeDefn>)
         (typeGenerics : ImmutableArray<ConcreteTypeHandle>)
@@ -54,7 +54,7 @@ module MethodConcretisation =
     /// `ConstraintSatisfaction` leaves undecided is a failure PawPrint does not model.
     let private methodConstraints
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (method : WoofWare.PawPrint.MethodInfo<'ty, GenericParamFromMetadata, TypeDefn>)
         (declaringType : ConcreteTypeHandle)
@@ -100,7 +100,7 @@ module MethodConcretisation =
 
     let concretizeMethodWithAllGenerics
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (typeGenerics : ImmutableArray<ConcreteTypeHandle>)
         (methodToCall : WoofWare.PawPrint.MethodInfo<'ty, GenericParamFromMetadata, TypeDefn>)
@@ -199,7 +199,7 @@ module MethodConcretisation =
     /// or MemberRef token does, and fails on a generic method.
     let concretizeMethodWithTypeGenerics
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (typeGenerics : ImmutableArray<ConcreteTypeHandle>)
         (methodToCall : WoofWare.PawPrint.MethodInfo<'ty, GenericParamFromMetadata, TypeDefn>)
@@ -268,7 +268,7 @@ module MethodConcretisation =
     /// what CoreCLR loads when it compiles the method. A dynamic method's are not memoised.
     let concretizeLocals
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (method : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
         (state : TypeSystemState)

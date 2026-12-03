@@ -123,7 +123,7 @@ module TypeLoad =
     /// The definition a nominal spelling in `spellingAssembly` names, or why there is none.
     let private definitionOf
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
@@ -318,7 +318,7 @@ module TypeLoad =
     /// brings every type it reaches.
     let private walkSpelling
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (withArguments : bool)
         (atDefinition : ResolvedTypeIdentity -> LoadWalk -> LoadWalk * LoadMiss option)
         (onPart : TypeDefn -> LoadWalk -> LoadWalk * LoadMiss option)
@@ -357,7 +357,7 @@ module TypeLoad =
     /// so it reaches no miss.
     let private staticFieldReference
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
@@ -399,7 +399,7 @@ module TypeLoad =
     /// interface, the arguments that are value types (the others stand as `Object`, unloaded).
     let rec private approximateParent
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
@@ -435,7 +435,7 @@ module TypeLoad =
     /// instantiation's generic definition is loaded, and of its arguments only the value types.
     and private approximateArgument
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
@@ -457,7 +457,7 @@ module TypeLoad =
     /// `CLASS_LOAD_APPROXPARENTS` for a type spelled in `spellingAssembly`.
     and private approximate
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
@@ -479,7 +479,7 @@ module TypeLoad =
     /// reference naming a static one's (`staticFieldReference`).
     and private approximateDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (identity : ResolvedTypeIdentity)
         (walk : LoadWalk)
         : LoadWalk * LoadMiss option
@@ -516,7 +516,7 @@ module TypeLoad =
     /// load. An instantiation's arguments stay at the approximate level until `DoFullyLoad`.
     let rec private exact
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (walk : LoadWalk)
@@ -538,7 +538,7 @@ module TypeLoad =
     /// its exact interfaces.
     and private exactDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (identity : ResolvedTypeIdentity)
         (walk : LoadWalk)
         : LoadWalk * LoadMiss option
@@ -563,7 +563,7 @@ module TypeLoad =
     /// `System.Enum`. A type that cannot be found is not one.
     let private isEnumField
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -735,7 +735,7 @@ module TypeLoad =
     /// then its arguments. This is how a base or an interface is brought to that level.
     let rec private dependencies
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -758,7 +758,7 @@ module TypeLoad =
     /// static.
     and private dependenciesDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
         (walk : LoadWalk)
@@ -797,7 +797,7 @@ module TypeLoad =
     /// type's elements to it; a definition through every level up to it.
     and private loadFresh
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (level : LoadLevel)
         (spellingAssembly : DumpedAssembly)
@@ -855,7 +855,7 @@ module TypeLoad =
     /// is, and later, if it is the type parameter's first constraint, each type its signature names.
     and private constraintSteps
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (definedIn : DumpedAssembly)
         (owner : ConstraintOwner)
@@ -956,7 +956,7 @@ module TypeLoad =
     /// but not a function pointer's signature.
     and private fullyLoad
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -983,7 +983,7 @@ module TypeLoad =
     /// parameters' constraints, and those of each generic method it declares, in metadata order.
     and private fullyLoadDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (identity : ResolvedTypeIdentity)
         (walk : LoadWalk)
@@ -1049,7 +1049,7 @@ module TypeLoad =
     /// </remarks>
     let loadMissFrom
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -1082,7 +1082,7 @@ module TypeLoad =
     /// </summary>
     let loadMiss
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -1116,7 +1116,7 @@ module TypeLoad =
     /// <remarks>A type variable is not a type the load reaches, as for <c>loadMissFrom</c>.</remarks>
     let approximateLoadMissFrom
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
         (loaded : LoadedDefinitions)

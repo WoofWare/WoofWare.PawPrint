@@ -157,7 +157,7 @@ module ConstraintSatisfaction =
     /// </remarks>
     let satisfiesClosed
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (declaringAssembly : string)
@@ -298,7 +298,7 @@ module ConstraintSatisfaction =
     /// </remarks>
     let classConstraints
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (instantiation : ConcreteTypeHandle)

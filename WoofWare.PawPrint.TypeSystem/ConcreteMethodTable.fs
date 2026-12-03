@@ -53,7 +53,7 @@ module ConcreteMethodTable =
     /// `MethodTableLayout.nominalIdentityOfSpelling` against a type system's load context.
     let internal nominalIdentityOfSpelling
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -71,7 +71,7 @@ module ConcreteMethodTable =
     /// `MethodTableLayout.baseOfDefinition` against a type system's load context.
     let internal baseOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -91,7 +91,7 @@ module ConcreteMethodTable =
     /// `MethodTableLayout.methodImplBody` against a type system's load context.
     let internal methodImplBody
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -120,7 +120,7 @@ module ConcreteMethodTable =
     /// `MethodTableLayout.vtableOfDefinition` against a type system's load context.
     let vtableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -135,7 +135,7 @@ module ConcreteMethodTable =
     /// `MethodTableLayout.contentVtableOfDefinition` against a type system's load context.
     let contentVtableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -152,7 +152,7 @@ module ConcreteMethodTable =
     /// `MethodTableLayout.placedSlotsOfDefinition` against a type system's load context.
     let placedSlotsOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -169,7 +169,7 @@ module ConcreteMethodTable =
     /// `MethodTableLayout.slotTableOfDefinition` against a type system's load context.
     let slotTableOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -184,7 +184,7 @@ module ConcreteMethodTable =
     /// `MethodTableLayout.numVirtualsOfDefinition` against a type system's load context.
     let numVirtualsOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -217,7 +217,7 @@ module ConcreteMethodTable =
     /// a table that was built is memoised.
     let rec dispatchTableOfClosed
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -323,7 +323,7 @@ module ConcreteMethodTable =
     /// and a synthesised array's slots are `System.Array`'s.
     let rec vtableOfClosed
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -378,7 +378,7 @@ module ConcreteMethodTable =
 
     let slotTableOfClosed
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -443,7 +443,7 @@ module ConcreteMethodTable =
     /// `MethodTable::GetNumVirtuals()`.
     let numVirtualsOfClosed
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
