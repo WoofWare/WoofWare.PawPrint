@@ -749,6 +749,18 @@ module internal UnaryMetadataCallOps =
         | CompilationFailure.RefusesTypeOperand refusal -> UnaryMetadataIlOpContext.raiseTypeRefusal ctx refusal state
         | CompilationFailure.ViolatesConstraints refusal ->
             UnaryMetadataIlOpContext.raiseConstraintRefusal ctx refusal state
+        | CompilationFailure.ArgumentForUnboundTypeVariable ->
+            // InvalidProgramException's default message (measured).
+            IlMachineStateExecution.raiseRuntimeException
+                ctx.LoggerFactory
+                ctx.BaseClassTypes
+                (IlMachineStateExecution.RaiseOrigin.InstructionResolution (
+                    ResolutionFault.TokenBinding,
+                    ctx.BaseClassTypes.InvalidProgramException
+                ))
+                []
+                ctx.Thread
+                state
 
     /// The type the active frame's pending `constrained.` prefix names, if it has one, and the state
     /// with the prefix cleared: the instruction it precedes consumes it.
@@ -1155,6 +1167,41 @@ module internal UnaryMetadataCallOps =
                 | _ -> None
             | _ -> None
 
+        // The JIT imports the call's arguments whatever the token binds to, before `callvirt`'s
+        // null check can run, and checks each against a parameter whose type is a type variable
+        // the token leaves unbound as the runtime says (`UnboundTypeVariableParameter`). The
+        // receiver is not one of them.
+        let failsAtArgument : bool =
+            match CallSiteBinding.unboundParameters activeAssy metadataToken with
+            | _, [] -> false
+            | parameterCount, unbound ->
+                match
+                    UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib)
+                with
+                | UnboundTypeVariableArgument.NoArgument -> true
+                | UnboundTypeVariableArgument.ObjectReferenceOnly ->
+                    let stack = state.ThreadState.[thread].MethodState.EvaluationStack
+
+                    unbound
+                    |> List.exists (fun index ->
+                        match EvalStack.PeekNthFromTop (parameterCount - 1 - index) stack with
+                        | Some (EvalStackValue.ObjectRef _)
+                        | Some EvalStackValue.NullObjectRef -> false
+                        | Some (EvalStackValue.Int32 _)
+                        | Some (EvalStackValue.Int64 _)
+                        | Some (EvalStackValue.NativeInt _)
+                        | Some (EvalStackValue.Float _)
+                        | Some (EvalStackValue.ManagedPointer _)
+                        | Some (EvalStackValue.UserDefinedValueType _) -> true
+                        | None ->
+                            failwith
+                                $"callvirt of a method with %d{parameterCount} parameter(s): the evaluation stack holds no argument for parameter %d{index}"
+                    )
+
+        if failsAtArgument then
+            raiseCompilationFailure ctx CompilationFailure.ArgumentForUnboundTypeVariable state
+        else
+
         match typicalInstantiationTarget with
         | Some (_, EvalStackValue.NullObjectRef) ->
             IlMachineStateExecution.raiseRuntimeException
@@ -1297,8 +1344,19 @@ module internal UnaryMetadataCallOps =
 
             | MetadataToken.MethodDef defn ->
                 match activeAssy.Methods.TryGetValue defn with
+                | true, method when not method.DeclaringTypeGenerics.IsEmpty ->
+                    // Measured on .NET 10 and .NET 11: a virtual method so named, called on a
+                    // `G<string>` from a `G<int>`, crashes the real runtime with a segmentation fault
+                    // when no argument check refuses the call first.
+                    failwith
+                        $"TODO: callvirt of MethodDef %s{MethodOwner.describe method.Owner}::%s{method.Name}, declared on a generic type, names the typical instantiation, which PawPrint does not model; compilers name such a method through a MemberReference whose TypeSpecification parent carries the instantiation"
                 | true, method ->
-                    let method = method |> MethodInfo.mapTypeGenerics (fun _ -> failwith "not generic")
+                    let method =
+                        method
+                        |> MethodInfo.mapTypeGenerics (fun _ ->
+                            failwith "BUG: a method on a non-generic type has a type generic"
+                        )
+
                     state, Ok (method, None, None, None)
                 | false, _ -> failwith $"could not find method in {activeAssy.Name}"
             | k -> failwith $"Unrecognised kind: %O{k}"

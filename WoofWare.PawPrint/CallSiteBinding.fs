@@ -23,6 +23,10 @@ type internal CompilationFailure =
     /// The token names an instantiation whose constraints reject its arguments: `TypeLoadException`
     /// for the declaring type's, `VerificationException` for the method's.
     | ViolatesConstraints of ConstraintRefusal
+    /// A `call` or `callvirt` passes an argument that the JIT cannot convert to its parameter's
+    /// type, which is a type variable the token leaves unbound (`UnboundTypeVariableParameter`):
+    /// `InvalidProgramException`.
+    | ArgumentForUnboundTypeVariable
 
 /// Which accessor of a multi-dimensional array type a `call` names.
 [<RequireQualifiedAccess>]
@@ -136,6 +140,74 @@ type internal ConstrainedPrefixBinding =
 /// the way, and decides what the instruction does without running any of it.
 [<RequireQualifiedAccess>]
 module internal CallSiteBinding =
+
+    /// The method `token` of `assembly` names, with whether the token binds the declaring type's
+    /// type variables and the method's, for `UnboundTypeVariableParameter.parameters`: for a
+    /// MethodDef, or a MethodSpec over one. `None` for any other token, whose shapes that leave a
+    /// variable unbound PawPrint refuses where it binds them.
+    let private namedMethod
+        (assembly : DumpedAssembly)
+        (token : MetadataToken)
+        : (TypeVariableBinding *
+          TypeVariableBinding *
+          WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>) option
+        =
+        let ofMethodDef
+            (handle : MethodDefinitionHandle)
+            (methodBinding : TypeVariableBinding option)
+            : (TypeVariableBinding *
+              TypeVariableBinding *
+              WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>) option
+            =
+            match assembly.Methods.TryGetValue handle with
+            | false, _ -> None
+            | true, method ->
+                let bindingOf (generics : int) : TypeVariableBinding =
+                    if generics = 0 then
+                        TypeVariableBinding.Bound
+                    else
+                        TypeVariableBinding.Unbound
+
+                Some (
+                    bindingOf method.DeclaringTypeGenerics.Length,
+                    methodBinding |> Option.defaultWith (fun () -> bindingOf method.Generics.Length),
+                    method
+                )
+
+        match token with
+        | MetadataToken.MethodDef handle -> ofMethodDef handle None
+        | MetadataToken.MethodSpecification handle ->
+            match assembly.MethodSpecs.TryGetValue handle with
+            | true, spec ->
+                match spec.Method with
+                | MetadataToken.MethodDef handle -> ofMethodDef handle (Some TypeVariableBinding.Bound)
+                | _ -> None
+            | false, _ -> None
+        | _ -> None
+
+    /// The parameters of the method `token` of `assembly` names whose type is a type variable the
+    /// token leaves unbound (`UnboundTypeVariableParameter.parameters`), with the count of all its
+    /// parameters; no parameters for a token `namedMethod` does not read.
+    let unboundParameters (assembly : DumpedAssembly) (token : MetadataToken) : int * int list =
+        match namedMethod assembly token with
+        | None -> 0, []
+        | Some (declaringType, methodBinding, method) ->
+            method.Signature.ParameterTypes.Length,
+            UnboundTypeVariableParameter.parameters declaringType methodBinding method.Signature
+
+    /// Whether `token` of `assembly` is a MethodDef, or a MethodSpec over one, of an abstract method.
+    let private namesAbstractMethod (assembly : DumpedAssembly) (token : MetadataToken) : bool =
+        match namedMethod assembly token with
+        | Some (_, _, method) ->
+            match method.Body with
+            | MethodBody.Abstract -> true
+            | MethodBody.Il _
+            | MethodBody.AsyncIl _
+            | MethodBody.InternalCall
+            | MethodBody.PInvoke
+            | MethodBody.RuntimeProvided _
+            | MethodBody.MissingIl -> false
+        | None -> false
 
     /// The accessor of a multi-dimensional array type `token` of `assembly` names, if it names one:
     /// a MemberRef row whose parent TypeSpec is `TypeDefn.Array`. `None` for any other token.
@@ -674,6 +746,26 @@ module internal CallSiteBinding =
         (state : IlMachineState)
         : IlMachineState * CallSiteBinding
         =
+        // A token that leaves a parameter's type variable unbound is one PawPrint does not bind,
+        // but the JIT imports the call's arguments whatever it binds to, and on .NET 11 none of them
+        // converts to such a parameter. On .NET 10 the answer depends on the argument's type, which
+        // binding does not see, so such a token stays refused. An `ldftn` passes no arguments, the
+        // JIT refuses a call of an abstract method before it imports any, and a `constrained.` call
+        // of such a token has not been measured.
+        let failsAtArgument =
+            not isLdftn
+            && UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib) = UnboundTypeVariableArgument.NoArgument
+            && not (snd (unboundParameters assembly token)).IsEmpty
+            && constrained.IsNone
+            && not (namesAbstractMethod assembly token)
+
+        match token with
+        // A bare MethodDef instantiates nothing for the JIT's earlier checks to refuse. Binding one
+        // that names a generic method stops rather than answering, so this is decided first.
+        | MetadataToken.MethodDef _ when failsAtArgument ->
+            state, CallSiteBinding.CompilationFails CompilationFailure.ArgumentForUnboundTypeVariable
+        | _ ->
+
         match
             MethodTokenBinding.bind
                 loggerFactory
@@ -686,6 +778,10 @@ module internal CallSiteBinding =
                 token
                 state
         with
+        // A MethodSpec's arguments are checked against the method's constraints before the JIT
+        // imports any argument, so its binding's refusals come first.
+        | state, MethodTokenBinding.Unbound _ when failsAtArgument ->
+            state, CallSiteBinding.CompilationFails CompilationFailure.ArgumentForUnboundTypeVariable
         | state, MethodTokenBinding.Unbound unbound -> state, CallSiteBinding.Unbound unbound
         | state, MethodTokenBinding.RefusedParent refusal ->
             state, CallSiteBinding.CompilationFails (CompilationFailure.RefusesTypeOperand refusal)
