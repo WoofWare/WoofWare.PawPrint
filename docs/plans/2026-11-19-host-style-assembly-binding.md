@@ -2001,3 +2001,8 @@ those #2360 reports.
 
 `fantomas` is clean, `scripts/footprint.py generate` changes nothing, and
 `scripts/check-docstring-attachment-branch.sh` passes.
+
+### Codex review
+
+One round, with no findings. Codex checked that each of the 146 edits names an abbreviation of the same type, that
+no parameter's name or function body changed, and that Loader compiles the abbreviation before its first use.
