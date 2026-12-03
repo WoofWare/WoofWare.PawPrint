@@ -292,7 +292,7 @@ module SignatureComparison =
     /// `ref int` — which differ only by a `modreq(InAttribute)` — are different signatures.
     let rec compareSignatureTypes
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (assemblies : LoadedAssemblies)
         (leftAssembly : DumpedAssembly)
@@ -423,7 +423,7 @@ module SignatureComparison =
     /// return type and each parameter in order.
     let compareDecodedSignatures
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (assemblies : LoadedAssemblies)
         (leftAssembly : DumpedAssembly)
@@ -475,7 +475,7 @@ module SignatureComparison =
     /// shape each declare a property of their own local type.
     let signaturesAreEqual
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (operation : string)
         (assemblies : LoadedAssemblies)
         (leftAssembly : DumpedAssembly)

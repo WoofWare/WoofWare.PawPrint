@@ -48,7 +48,7 @@ module internal EnumBackingType =
 
     let rec private resolveEnum
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (stripping : Set<ConcreteTypeHandle>)
@@ -165,7 +165,7 @@ module internal EnumBackingType =
     /// A cycle is refused; a chain beyond 64 enums reports a PawPrint limit rather than a CLR refusal.
     let tryResolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (handle : ConcreteTypeHandle)

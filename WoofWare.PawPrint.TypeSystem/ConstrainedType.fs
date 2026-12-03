@@ -81,7 +81,7 @@ module ConstrainedType =
     let private slotOf
         (operation : string)
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (method : MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars>)
@@ -109,7 +109,7 @@ module ConstrainedType =
     /// does not bind is the failure.
     let resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (named : ConcreteTypeHandle)
@@ -157,7 +157,7 @@ module ConstrainedType =
     /// type that laying out a method table on the way reaches and that does not bind is the failure.
     let resolveClassMethodOnValueType
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (valueType : ConcreteTypeHandle)

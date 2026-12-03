@@ -36,7 +36,7 @@ module MemberReferenceParent =
     /// and instantiations, and reading a primitive or `void` as its CoreLib type.
     let private identityOfSpelling
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -86,7 +86,7 @@ module MemberReferenceParent =
     /// naming it takes.
     let resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (assemblies : LoadedAssemblies)
         (referencingAssembly : DumpedAssembly)

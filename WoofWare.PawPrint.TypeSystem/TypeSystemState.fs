@@ -333,7 +333,7 @@ module TypeSystemState =
 
     let concretizeType
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (declaringAssemblyFullName : string)
@@ -376,7 +376,7 @@ module TypeSystemState =
     /// custom modifier.
     let concretizeMethodSignature
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (declaringAssemblyFullName : string)
@@ -414,7 +414,7 @@ module TypeSystemState =
     /// two consumers that decide that separately can disagree.
     let concretizeReturnColumn
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (declaringAssemblyFullName : string)
@@ -452,7 +452,7 @@ module TypeSystemState =
     /// not load at all rather than that the method gets a slot of its own.
     let methodConstraintsMatch
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (impl : TypeConcretization.ConstraintComparand)
@@ -495,7 +495,7 @@ module TypeSystemState =
     /// parameter count.
     let signaturesEquivalent
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (skipReturnType : bool)
@@ -530,7 +530,7 @@ module TypeSystemState =
     /// matching makes, in which a type variable on either side is compared by its index alone.
     let signaturesEquivalentWithoutSubstitution
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (skipReturnType : bool)
@@ -566,7 +566,7 @@ module TypeSystemState =
     /// `TypeConcretization.substitutionsEquivalent`.
     let substitutionsEquivalent
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (left : TypeConcretization.SubstitutionContext)
@@ -597,7 +597,7 @@ module TypeSystemState =
 
     let resolveTypeFromRef
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (referencedInAssembly : DumpedAssembly)
         (target : TypeRef)
         (typeGenericArgs : ImmutableArray<TypeDefn>)
@@ -623,7 +623,7 @@ module TypeSystemState =
 
     let resolveType
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (ty : TypeReferenceHandle)
         (genericArgs : ImmutableArray<TypeDefn>)
         (assy : DumpedAssembly)
@@ -643,7 +643,7 @@ module TypeSystemState =
 
     let resolveTypeFromSpec
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (ty : TypeSpecificationHandle)
         (assy : DumpedAssembly)
@@ -676,7 +676,7 @@ module TypeSystemState =
     /// the failure, and what loaded before it stays loaded.
     let lookupTypeDefn
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (activeAssy : DumpedAssembly)
@@ -715,7 +715,7 @@ module TypeSystemState =
     /// frame's context apply it downstream, when concretizing the `TypeDefn` this returns.
     let lookupTypeRef
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (activeAssy : DumpedAssembly)
@@ -737,7 +737,7 @@ module TypeSystemState =
     /// for the caller to concretize against whatever context it means.
     let resolveTypeMetadataToken
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (activeAssy : DumpedAssembly)
@@ -757,7 +757,7 @@ module TypeSystemState =
     /// Resolve a BaseTypeInfo to the assembly and TypeDefn of the base type.
     let resolveBaseTypeInfo
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (currentAssembly : DumpedAssembly)
@@ -794,7 +794,7 @@ module TypeSystemState =
     /// the failure, returned with what loaded before it: CoreCLR would have refused to load the type.
     let resolveBaseConcreteType
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (concreteType : ConcreteTypeHandle)
@@ -933,7 +933,7 @@ module TypeSystemState =
     /// base is `System.Enum`. A base type that does not bind is the failure.
     let isEnumValueType
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (handle : ConcreteTypeHandle)
@@ -963,7 +963,7 @@ module TypeSystemState =
     /// metadata read.
     let enumUnderlyingHandle
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (handle : ConcreteTypeHandle)

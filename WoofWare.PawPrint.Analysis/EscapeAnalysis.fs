@@ -848,7 +848,7 @@ module EscapeAnalysis =
     /// with none, every answer follows from the code alone.
     let create
         (loggerFactory : ILoggerFactory)
-        (runtimeDirs : string seq)
+        (runtimeDirs : AssemblySource)
         (target : JitTarget)
         (profile : HardwareIntrinsicsProfile)
         (assumptions : Set<Assumption>)

@@ -109,7 +109,7 @@ module internal DefaultInterfaceImplementation =
     /// search reaches that does not bind is the failure.
     let internal implementationOnType
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (level : ConcreteTypeHandle)
         (method : SlotIdentity)
@@ -284,7 +284,7 @@ module internal DefaultInterfaceImplementation =
     /// Whether `from` casts to `target`, which for two interfaces is identity or variance.
     let internal castsTo
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (target : ConcreteTypeHandle)
         (state : TypeSystemState)
@@ -299,7 +299,7 @@ module internal DefaultInterfaceImplementation =
     /// instantiation's; on a more specific interface, a MethodImpl of its own naming the method.
     let private candidateOn
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (allowVariance : bool)
         (target : ConcreteTypeHandle)
@@ -370,7 +370,7 @@ module internal DefaultInterfaceImplementation =
     /// candidate a more specific one displaced.
     let private insertCandidate
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (allowVariance : bool)
         (current : Candidate)
@@ -440,7 +440,7 @@ module internal DefaultInterfaceImplementation =
     /// A type the search reaches that does not bind is the failure.
     let internal search
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (allowVariance : bool)
         (receiver : ConcreteTypeHandle)

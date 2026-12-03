@@ -36,7 +36,7 @@ module AssemblyProbe =
     /// </remarks>
     let tryReadFromRuntimeDirs
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (simpleName : string)
         : DumpedAssembly option
         =
