@@ -269,6 +269,15 @@ module TestFabricatedUnboundTypeVariableParameter =
             )
 
         caller
+            "ArrayArgument"
+            (fun il ->
+                receiver il
+                il.Emit OpCodes.Ldc_I4_0
+                il.Emit (OpCodes.Newarr, typeof<obj>)
+                il.Emit (OpCodes.Callvirt, spec lenVirtual)
+            )
+
+        caller
             "ClassResult"
             (fun il ->
                 receiver il
@@ -577,6 +586,13 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "ObjectArgument"
                 Call = onG "ObjectArgument"
+                Net10 = both 7 (OnPawPrint.Refuses "Unverifiable callvirt of LenVirtual")
+                Net11 = net11Refuses
+            }
+            // So is an array, which no runtime handle wraps.
+            {
+                Method = "ArrayArgument"
+                Call = onG "ArrayArgument"
                 Net10 = both 7 (OnPawPrint.Refuses "Unverifiable callvirt of LenVirtual")
                 Net11 = net11Refuses
             }
