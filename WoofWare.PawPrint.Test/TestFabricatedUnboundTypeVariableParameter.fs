@@ -43,6 +43,12 @@ module TestFabricatedUnboundTypeVariableParameter =
     /// code of 128 + SIGSEGV.
     let private segfault : int = 139
 
+    /// The MethodSpec's argument violates the method's constraint.
+    let private verification : int = 202
+
+    /// `callvirt` named a static method.
+    let private missingMethod : int = 203
+
     /// What PawPrint does with a scenario on one runtime.
     [<RequireQualifiedAccess>]
     type private OnPawPrint =
@@ -173,6 +179,19 @@ module TestFabricatedUnboundTypeVariableParameter =
         let pVirtual = reader "PVirtual" virtualAttributes false [| t |]
         let pStatic = reader "PStatic" staticAttributes false [| t |]
         let returnsT = defineDefaultReturner g t "ReturnsT" true
+
+        // `int LenConstrained<U>(T) where U : struct`.
+        let lenConstrained = g.DefineMethod ("LenConstrained", virtualAttributes)
+
+        do
+            let u = lenConstrained.DefineGenericParameters [| "U" |]
+            u.[0].SetGenericParameterAttributes GenericParameterAttributes.NotNullableValueTypeConstraint
+            lenConstrained.SetReturnType typeof<int>
+            lenConstrained.SetParameters [| t |]
+            let il = lenConstrained.GetILGenerator ()
+            il.Emit (OpCodes.Ldsfld, TypeBuilder.GetField (gOfT, marker))
+            il.Emit OpCodes.Ret
+
         let returnsTNonGeneric = defineDefaultReturner g t "ReturnsTNonGeneric" false
 
         let receiver (il : ILGenerator) : unit =
@@ -200,6 +219,22 @@ module TestFabricatedUnboundTypeVariableParameter =
                 receiver il
                 int32 il
                 il.Emit (OpCodes.Callvirt, spec lenVirtual)
+            )
+
+        caller
+            "TypeHandleArgument"
+            (fun il ->
+                receiver il
+                il.Emit (OpCodes.Ldtoken, typeof<string>)
+                il.Emit (OpCodes.Callvirt, spec lenVirtual)
+            )
+
+        caller
+            "ConstrainedString"
+            (fun il ->
+                receiver il
+                str il
+                il.Emit (OpCodes.Callvirt, spec lenConstrained)
             )
 
         caller
@@ -324,6 +359,15 @@ module TestFabricatedUnboundTypeVariableParameter =
                 il.Emit (OpCodes.Call, m)
             )
 
+        defineCaller
+            n
+            "StaticCallvirtString"
+            staticAttributes
+            (fun il ->
+                str il
+                il.Emit (OpCodes.Callvirt, m)
+            )
+
         n.CreateType () |> ignore<Type>
 
         use image = new MemoryStream ()
@@ -339,11 +383,13 @@ module TestFabricatedUnboundTypeVariableParameter =
         let net11Refuses = both invalidProgram OnPawPrint.Agrees
 
         [
-            // The receiver's override runs on .NET 10, with its own instantiation of `T`.
+            // The receiver's override runs on .NET 10, with its own instantiation of `T`. The
+            // evaluation stack holds some value types as object references, so PawPrint cannot
+            // tell that the JIT imported a reference here, and refuses on .NET 10.
             {
                 Method = "VirtualString"
                 Call = onG "VirtualString"
-                Net10 = both 7 OnPawPrint.Agrees
+                Net10 = both 7 (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual passes")
                 Net11 = net11Refuses
             }
             {
@@ -355,7 +401,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "NonVirtualString"
                 Call = onG "NonVirtualString"
-                Net10 = both notInstantiated OnPawPrint.Agrees
+                Net10 = both notInstantiated (OnPawPrint.Refuses "TODO: callvirt of .G::LenNonVirtual passes")
                 Net11 = net11Refuses
             }
             {
@@ -383,7 +429,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "BareVirtualString"
                 Call = onG "BareVirtualString"
-                Net10 = both segfault (OnPawPrint.Refuses "TODO: callvirt of MethodDef .G::PVirtual")
+                Net10 = both segfault (OnPawPrint.Refuses "TODO: callvirt of .G::PVirtual passes")
                 Net11 = net11Refuses
             }
             {
@@ -397,6 +443,38 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Call = "N.GenericMethodString()"
                 Net10 = both notInstantiated (OnPawPrint.Refuses "TODO: the generic method M")
                 Net11 = net11Refuses
+            }
+            // `RuntimeTypeHandle` is a value type, which .NET 10's JIT refuses for the variable;
+            // the evaluation stack holds it as the object reference it wraps.
+            {
+                Method = "TypeHandleArgument"
+                Call = onG "TypeHandleArgument"
+                Net10 = both invalidProgram (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual passes")
+                Net11 = net11Refuses
+            }
+            // The JIT checks a MethodSpec's arguments against the method's constraints before it
+            // imports any argument; PawPrint does not check them for a typical instantiation.
+            {
+                Method = "ConstrainedString"
+                Call = onG "ConstrainedString"
+                Net10 =
+                    both
+                        verification
+                        (OnPawPrint.Refuses
+                            "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
+                Net11 =
+                    both
+                        verification
+                        (OnPawPrint.Refuses
+                            "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
+            }
+            // `callvirt` of a static method is refused before its arguments are imported, and
+            // PawPrint refuses a bare generic method before it gets that far.
+            {
+                Method = "StaticCallvirtString"
+                Call = "N.StaticCallvirtString()"
+                Net10 = both missingMethod (OnPawPrint.Refuses "TODO: the generic method M")
+                Net11 = both missingMethod (OnPawPrint.Refuses "TODO: the generic method M")
             }
             // Parameters and results that mention `T` without being it: neither runtime checks
             // an argument against the variable.
@@ -459,6 +537,14 @@ public static class Driver
         catch (InvalidOperationException e) when (e.Message == NotInstantiated)
         {
             return {{notInstantiated}};
+        }
+        catch (System.Security.VerificationException)
+        {
+            return {{verification}};
+        }
+        catch (MissingMethodException)
+        {
+            return {{missingMethod}};
         }
     }
 }
