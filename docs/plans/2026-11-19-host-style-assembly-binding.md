@@ -1,9 +1,10 @@
 # Bind assemblies as the host does: a TPA from the `deps.json` files (issue #2351)
 
-Status: planned. The questions in "Questions for the decider" are open. Three of them change the public API of
-published packages: Q1 (`GuestConfig`, in `WoofWare.PawPrint`), Q2 (new types in `WoofWare.PawPrint.Loader`) and Q3
-(signatures in Loader, TypeSystem, Analysis and `WoofWare.PawPrint`). Q4 proposes a change to
-`WoofWare.DotnetRuntimeLocator`. The owner wants to see those.
+Status: in progress. Stages 1, 2, 3 and 4a have merged (#2357, #2358, #2359, #2360). The questions in "Questions
+for the decider" are decided; see "Decisions". Three of the decisions change the public API of published packages:
+1 (`GuestConfig`, in `WoofWare.PawPrint`), 2 (new types in `WoofWare.PawPrint.Loader`) and 3 (signatures in Loader,
+TypeSystem, Analysis and `WoofWare.PawPrint`). Decision 4 proposes a change to `WoofWare.DotnetRuntimeLocator`. The
+owner confirmed all four on 2026-12-03.
 
 Measured 2026-11-19 on `origin/main` at `2b38151e8`, on the macOS arm64 host, inside the Nix devshell. "Real .NET 10"
 is 10.0.14 and "real .NET 11" is 11.0.0-rc.3.26522.148, both from the devshell's combined `dotnet`. Each claim is
@@ -677,8 +678,8 @@ store and compared each runtime asset's name, assembly version and file version 
 ## Decisions
 
 Decided 2026-11-19 by the delegated decider, against this plan at `7510a8e8f`. The numbers match the questions
-above. Four decisions change published public API or another repository. Each of those is a recommendation marked
-**Owner to confirm**, with the question to put to the owner.
+above. Four decisions change published public API or another repository. Each of those was a recommendation put to
+the owner, with the question below it. The owner confirmed all four, as written, on 2026-12-03.
 
 Three things were found while deciding. They change the plan.
 
@@ -694,7 +695,7 @@ Three things were found while deciding. They change the plan.
   abbreviation is erased, so a signature that says `AssemblySource` where it said `string seq` is the same
   signature. See decision 3.
 
-### 1. `GuestConfig` holds the TPA: option A — **Owner to confirm**
+### 1. `GuestConfig` holds the TPA: option A — **Confirmed by the owner on 2026-12-03**
 
 `GuestConfig.Assemblies : TrustedPlatformAssemblies` replaces `GuestConfig.DotnetRuntimeDirs`. The type is a
 validated map from simple name to one absolute `.dll` path. It is built only through a function that returns a
@@ -736,7 +737,11 @@ simple name to one absolute `.dll` path with no `AppPaths` field, and may `Unsup
 beside the TPA as a fallback (no break, but a name outside the TPA binds under PawPrint and not on real .NET); or
 store the host's inputs (the `deps.json` bytes and directories) and compute the TPA at launch.
 
-### 2. The function lives in `WoofWare.PawPrint.Loader`: option A — **Owner to confirm**
+**Correction**, put to the owner before they confirmed. The first alternative is not "no break". Keeping the
+directory list beside the TPA adds a field to `GuestConfig`, and adding a field to a public record changes its
+constructor. This corrects only the record of the alternatives; option A is confirmed.
+
+### 2. The function lives in `WoofWare.PawPrint.Loader`: option A — **Confirmed by the owner on 2026-12-03**
 
 Loader gains three public modules with their types: `TrustedPlatformAssemblies` (the validated map), `DepsJson`
 (the parser) and `HostPolicy` (the function, its input and its refusals).
@@ -756,21 +761,28 @@ new public API in `WoofWare.PawPrint.Loader` (modules `HostPolicy`, `DepsJson` a
 Is Loader the right home? The alternatives are a new published package `WoofWare.PawPrint.HostPolicy`, or
 `WoofWare.DotnetRuntimeLocator`.
 
-### 3. One break, after a refactor that breaks nothing: a new option D — **Owner to confirm**
+### 3. One break, after a refactor that breaks nothing: a new option D — **Confirmed by the owner on 2026-12-03**
 
 The plan's options were A (one large break), and B or C (two breaks, with a public `AssemblySource` type in
 between, kept afterwards as a wrapper round the TPA). Decision: neither.
 
 * **Stage 4b, no break.** Loader gains a public type abbreviation, `type AssemblySource = string seq`. Every
   `dotnetRuntimeDirs : string seq` parameter in Loader, TypeSystem, Analysis and the interpreter becomes
-  `assemblies : AssemblySource`. An abbreviation is erased, so every signature is unchanged, for binary and for
-  source consumers. Public record fields keep their names and types. The only public change is the new name
-  `AssemblySource`.
+  `dotnetRuntimeDirs : AssemblySource`, and keeps its name. An abbreviation is erased, so every signature is
+  unchanged, for binary and for source consumers. Public record fields keep their names and types. The only public
+  change is the new name `AssemblySource`.
 * **Stage 5, one break.** The semantic commit points the abbreviation at `TrustedPlatformAssemblies` and fixes the
   places that build or read the value. The roughly 500 annotated parameters do not change in that commit. The last
   commit of the PR replaces the token `AssemblySource` with `TrustedPlatformAssemblies` everywhere, deletes the
   abbreviation, and renames the public fields `IlMachineState.DotnetRuntimeDirs` and
-  `ProgramLaunch.DotnetRuntimeDirs` to `Assemblies`. That commit is a token rename, and a word diff shows it.
+  `ProgramLaunch.DotnetRuntimeDirs` to `Assemblies`. It may rename the parameters too. That commit is a token
+  rename, and a word diff shows it.
+
+**Correction**, put to the owner before they confirmed. An erased abbreviation keeps parameter types, but not
+parameter names, and a C# caller can pass an argument by its name. So stage 4b keeps every parameter's existing
+name (for example `dotnetRuntimeDirs`), and breaks nothing, callers that pass arguments by name included. The
+decision first said each parameter becomes `assemblies`; the first bullet above now says otherwise. Stage 5 is the
+one break, and may rename the parameters then.
 
 Why D:
 
@@ -793,13 +805,13 @@ but a public name that lives until the switch), so that the switch PR then break
 and deletes the abbreviation? The alternatives are: one PR that does everything, with no temporary name; or the
 planner's two breaks, with a real `AssemblySource` type that stays as a wrapper round the TPA.
 
-### 4. The locator returns each framework's name and directory, in `hostfxr`'s order: option B — **Owner to confirm**
+### 4. The locator returns each framework's name and directory, in `hostfxr`'s order: option B — **Confirmed by the owner on 2026-12-03**
 
 `WoofWare.DotnetRuntimeLocator` gains a function beside `SelectForDll`. It returns, for a DLL, the frameworks as
 `hostfxr` resolves them: name, version and directory, highest level first, following each framework's own
 runtimeconfig to its base framework as `read_framework` does. It does not include the application's directory.
 `SelectForDll` is unchanged. `hostfxr` is its oracle, as for the rest of the locator. Filed as
-the locator issue (filed once the owner confirms decision 4), for the locator's repository.
+WoofWare/WoofWare.DotnetRuntimeLocator#226.
 
 Why B: resolving frameworks is `hostfxr`'s job, and the locator already transcribes it. Option A reads the
 framework's name off a directory layout which is a convention, and C writes a second transcription of `hostfxr`.
@@ -923,7 +935,7 @@ in C#, and its generators, its transcription and its real-host test would carry 
   * mutants, beside the plan's: the CoreLib rule removed; the entry-assembly rule removed; a non-empty
     existence-check list accepted; the self-contained parse reading `runtimeTargets`.
 
-**Wait for the owner.**
+**Waited for the owner**, who confirmed decisions 1 to 4 on 2026-12-03.
 
 * **The locator PR** waits for Q4. It is in the locator's repository, with `hostfxr` as its oracle, and ends in a
   release. It can run beside every stage here.
