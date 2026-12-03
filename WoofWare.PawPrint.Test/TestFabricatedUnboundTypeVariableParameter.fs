@@ -40,7 +40,7 @@ module TestFabricatedUnboundTypeVariableParameter =
     let private notInstantiated : int = 201
 
     /// The real runtime crashed with a segmentation fault, which `RealRuntime` reports as an exit
-    /// code of 128 + SIGSEGV.
+    /// code of 128 + SIGSEGV. No scenario returns 139 itself.
     let private segfault : int = 139
 
     /// The MethodSpec's argument violates the method's constraint.
@@ -57,15 +57,17 @@ module TestFabricatedUnboundTypeVariableParameter =
         /// It refuses, with a message beginning with this.
         | Refuses of messagePrefix : string
 
-    /// One call shape, with the real runtime's exit code and PawPrint's outcome on each runtime.
+    /// One call shape, with the real runtime's exit codes and PawPrint's outcome on each runtime.
+    /// More than one code is allowed where the real runtime's answer depends on how the JIT
+    /// compiles the call.
     type private Scenario =
         {
             /// The method of `G<T>` (or, for `onType`, of that type) the driver calls.
             Method : string
             /// The driver's call, as a C# expression of type `int`.
             Call : string
-            Net10 : int * OnPawPrint
-            Net11 : int * OnPawPrint
+            Net10 : int list * OnPawPrint
+            Net11 : int list * OnPawPrint
         }
 
     let private virtualAttributes : MethodAttributes =
@@ -391,7 +393,11 @@ module TestFabricatedUnboundTypeVariableParameter =
     let private onG (name : string) : string = $"new G<int>().%s{name}()"
 
     let private scenarios : Scenario list =
-        let both (code : int) (onPawPrint : OnPawPrint) = code, onPawPrint
+        let both (code : int) (onPawPrint : OnPawPrint) = [ code ], onPawPrint
+
+        // At tier 0 the real runtime segfaults; optimised, it runs the receiver's method, which
+        // returns `returned`.
+        let segfaultUnlessOptimised (returned : int) (onPawPrint : OnPawPrint) = [ segfault ; returned ], onPawPrint
         let net11Refuses = both invalidProgram OnPawPrint.Agrees
 
         [
@@ -439,14 +445,16 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "BareVirtualString"
                 Call = onG "BareVirtualString"
-                Net10 = both segfault (OnPawPrint.Refuses "TODO: callvirt of MethodDef .G::PVirtual")
+                Net10 = segfaultUnlessOptimised 7 (OnPawPrint.Refuses "TODO: callvirt of MethodDef .G::PVirtual")
                 Net11 = net11Refuses
             }
             {
                 Method = "BareVirtualReturnsT"
                 Call = onG "BareVirtualReturnsT"
-                Net10 = both segfault (OnPawPrint.Refuses "TODO: callvirt of MethodDef .G::ReturnsTNonGeneric")
-                Net11 = both segfault (OnPawPrint.Refuses "TODO: callvirt of MethodDef .G::ReturnsTNonGeneric")
+                Net10 =
+                    segfaultUnlessOptimised 12 (OnPawPrint.Refuses "TODO: callvirt of MethodDef .G::ReturnsTNonGeneric")
+                Net11 =
+                    segfaultUnlessOptimised 12 (OnPawPrint.Refuses "TODO: callvirt of MethodDef .G::ReturnsTNonGeneric")
             }
             {
                 Method = "GenericMethodString"
@@ -590,7 +598,7 @@ public static class Driver
         =
         let scenario = scenarios |> List.find (fun s -> s.Method = method)
 
-        let expectedOnHost, onPawPrint =
+        let allowedOnHost, onPawPrint =
             match FrameworkUnderTest.runtime () with
             | EmulatedRuntime.Net10 -> scenario.Net10
             | EmulatedRuntime.Net11 -> scenario.Net11
@@ -598,12 +606,17 @@ public static class Driver
         let onHost, outcome =
             FabricatedGuest.runOnBoth "UnboundTv" image.Value $"UnboundTvDriver%s{method}" (driverSource scenario)
 
-        match onHost with
-        | RealRuntimeResult.NormalExit code -> code |> shouldEqual expectedOnHost
-        | other -> failwith $"real runtime did not exit normally: %O{other}"
+        let onHost =
+            match onHost with
+            | RealRuntimeResult.NormalExit code ->
+                if not (List.contains code allowedOnHost) then
+                    failwith $"the real runtime exited %d{code}, where %A{allowedOnHost} was expected"
+
+                code
+            | other -> failwith $"real runtime did not exit normally: %O{other}"
 
         match onPawPrint, outcome with
-        | OnPawPrint.Agrees, FabricatedOutcome.Exited code -> code |> shouldEqual expectedOnHost
+        | OnPawPrint.Agrees, FabricatedOutcome.Exited code -> code |> shouldEqual onHost
         | OnPawPrint.Agrees, FabricatedOutcome.Failed e ->
             raise (Exception ("PawPrint did not run the guest to completion", e))
         | OnPawPrint.Refuses prefix, FabricatedOutcome.Failed e ->
