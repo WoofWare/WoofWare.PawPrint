@@ -38,9 +38,9 @@ type UnboundTypeVariableArgument =
 [<NoEquality ; NoComparison>]
 type UnboundParameterCheck =
     /// The callee has no such parameter, or something else the JIT checks first decides the call:
-    /// a generic interface's typical instantiation fails to load (`TypeLoadException`, measured),
-    /// `callvirt` of a static method raises `MissingMethodException`, `call` of an abstract one
-    /// `BadImageFormatException`, and a `constrained.` call has not been measured.
+    /// `callvirt` of a static method raises `MissingMethodException`, a call of an abstract one
+    /// that does not dispatch `BadImageFormatException`, and a `constrained.` call has not been
+    /// measured.
     | DoesNotApply
     /// Nothing the JIT reads before the arguments can fail, so the arguments of these parameters,
     /// by index from 0 after `this`, decide the call: `callee`, the token's method, with
@@ -268,11 +268,7 @@ module UnboundTypeVariableParameter =
         | [] -> UnboundParameterCheck.DoesNotApply
         | unbound ->
 
-        let declaredOnGenericInterface =
-            not method.DeclaringTypeGenerics.IsEmpty
-            && assembly.TypeDefs.[method.RequiredDeclaringType.Definition.Get].IsInterface
-
-        if constrainedPrefix || declaredOnGenericInterface then
+        if constrainedPrefix then
             UnboundParameterCheck.DoesNotApply
         else
 
@@ -298,9 +294,19 @@ module UnboundTypeVariableParameter =
             | MethodBody.RuntimeProvided _
             | MethodBody.MissingIl -> false
 
+        // Whether the call dispatches: a `callvirt` of a virtual method that is not final, on a type
+        // that is not sealed.
+        let dispatches =
+            isCallvirt
+            && method.DispatchesVirtually
+            && not (
+                assembly.TypeDefs.[method.RequiredDeclaringType.Definition.Get].TypeAttributes.HasFlag
+                    System.Reflection.TypeAttributes.Sealed
+            )
+
         // What follows the MethodSpec's checks, if any.
         let afterInstantiation : UnboundParameterCheck =
-            if (isCallvirt && method.IsStatic) || (not isCallvirt && isAbstract) then
+            if (isCallvirt && method.IsStatic) || (isAbstract && not dispatches) then
                 UnboundParameterCheck.DoesNotApply
             elif not (loadsNothing method.DeclaringTypeGenerics.Length method.Generics.Length method.Signature) then
                 undecided
