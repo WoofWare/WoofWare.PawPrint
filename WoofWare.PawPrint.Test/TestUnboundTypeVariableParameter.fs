@@ -11,6 +11,7 @@ open WoofWare.PawPrint
 /// fabricate: modified and pinned parameters, and variables past the end of a declaration's list.
 /// `TestFabricatedUnboundTypeVariableParameter` checks the rule against the real runtime.
 [<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
 module TestUnboundTypeVariableParameter =
 
     let private signature (returns : TypeDefn option) (parameters : TypeDefn list) : TypeMethodSignature<TypeDefn> =
