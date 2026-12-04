@@ -69,6 +69,8 @@ module TestFabricatedUnboundTypeVariableParameter =
             Method : string
             /// The driver's call, as a C# expression of type `int`.
             Call : string
+            /// Whether the driver touches `G<string>` and `G<int>` before the call, loading `G`.
+            LoadsG : bool
             Net10 : int list * OnPawPrint
             Net11 : int list * OnPawPrint
         }
@@ -176,6 +178,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             ||| MethodAttributes.HideBySig
 
         let lenVirtual = reader "LenVirtual" virtualAttributes true [| t |]
+        let lenVirtualSpec = lenVirtual.MakeGenericMethod [| typeof<string> |]
 
         let lenNonVirtual = reader "LenNonVirtual" instanceCaller true [| t |]
 
@@ -458,6 +461,27 @@ module TestFabricatedUnboundTypeVariableParameter =
         iLen.SetParameters [| iParameters.[0] |]
         i.CreateType () |> ignore<Type>
 
+        let elsewhere =
+            modul.DefineType (
+                "Elsewhere",
+                TypeAttributes.Public
+                ||| TypeAttributes.Class
+                ||| TypeAttributes.Abstract
+                ||| TypeAttributes.Sealed
+            )
+
+        defineCaller
+            elsewhere
+            "ColdNullReceiverInt"
+            staticAttributes
+            (fun il ->
+                il.Emit OpCodes.Ldnull
+                il.Emit (OpCodes.Ldc_I4, 5)
+                il.Emit (OpCodes.Callvirt, lenVirtualSpec)
+            )
+
+        elsewhere.CreateType () |> ignore<Type>
+
         let onInterface =
             modul.DefineType (
                 "OnInterface",
@@ -500,30 +524,35 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "VirtualString"
                 Call = onG "VirtualString"
+                LoadsG = true
                 Net10 = both 7 OnPawPrint.Agrees
                 Net11 = net11Refuses
             }
             {
                 Method = "VirtualInt"
                 Call = onG "VirtualInt"
+                LoadsG = true
                 Net10 = both invalidProgram OnPawPrint.Agrees
                 Net11 = net11Refuses
             }
             {
                 Method = "NonVirtualString"
                 Call = onG "NonVirtualString"
+                LoadsG = true
                 Net10 = both notInstantiated OnPawPrint.Agrees
                 Net11 = net11Refuses
             }
             {
                 Method = "NonVirtualInt"
                 Call = onG "NonVirtualInt"
+                LoadsG = true
                 Net10 = both invalidProgram OnPawPrint.Agrees
                 Net11 = net11Refuses
             }
             {
                 Method = "StaticString"
                 Call = onG "StaticString"
+                LoadsG = true
                 Net10 =
                     both
                         notInstantiated
@@ -534,18 +563,21 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "BareStaticString"
                 Call = onG "BareStaticString"
+                LoadsG = true
                 Net10 = both notInstantiated (OnPawPrint.Refuses "TODO: call of MethodDef .G::PStatic")
                 Net11 = net11Refuses
             }
             {
                 Method = "BareVirtualString"
                 Call = onG "BareVirtualString"
+                LoadsG = true
                 Net10 = segfaultUnlessOptimised 7 (OnPawPrint.Refuses "TODO: callvirt of MethodDef .G::PVirtual")
                 Net11 = net11Refuses
             }
             {
                 Method = "BareVirtualReturnsT"
                 Call = onG "BareVirtualReturnsT"
+                LoadsG = true
                 Net10 =
                     segfaultUnlessOptimised 12 (OnPawPrint.Refuses "TODO: callvirt of MethodDef .G::ReturnsTNonGeneric")
                 Net11 =
@@ -554,6 +586,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "GenericMethodString"
                 Call = "N.GenericMethodString()"
+                LoadsG = true
                 Net10 = both notInstantiated (OnPawPrint.Refuses "TODO: the generic method M")
                 Net11 = net11Refuses
             }
@@ -563,6 +596,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "TypeHandleArgument"
                 Call = onG "TypeHandleArgument"
+                LoadsG = true
                 Net10 = both invalidProgram (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual passes")
                 Net11 = net11Refuses
             }
@@ -573,12 +607,9 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "ConstrainedString"
                 Call = onG "ConstrainedString"
+                LoadsG = true
                 Net10 = both verification OnPawPrint.Agrees
-                Net11 =
-                    both
-                        verification
-                        (OnPawPrint.Refuses
-                            "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
+                Net11 = both verification OnPawPrint.Agrees
             }
             // A reference to an object of no runtime handle's type is one, which .NET 10 accepts.
             // PawPrint passes it on to the dispatch, which checks it against the receiver's
@@ -586,6 +617,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "ObjectArgument"
                 Call = onG "ObjectArgument"
+                LoadsG = true
                 Net10 = both 7 (OnPawPrint.Refuses "Unverifiable callvirt of LenVirtual")
                 Net11 = net11Refuses
             }
@@ -593,6 +625,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "ArrayArgument"
                 Call = onG "ArrayArgument"
+                LoadsG = true
                 Net10 = both 7 (OnPawPrint.Refuses "Unverifiable callvirt of LenVirtual")
                 Net11 = net11Refuses
             }
@@ -602,27 +635,30 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "ClassResult"
                 Call = onG "ClassResult"
+                LoadsG = true
                 Net10 = both 14 OnPawPrint.Agrees
                 Net11 =
                     both
                         invalidProgram
                         (OnPawPrint.Refuses "TODO: callvirt of .G::ReturnsClass names, in its signature")
             }
-            // With a null receiver nothing binds the constrained instantiation before the null
-            // check, so PawPrint refuses on both runtimes.
+            // The constraint mentions no type variable, so PawPrint checks it first, whatever the
+            // receiver.
             {
                 Method = "ConstrainedNullReceiver"
                 Call = onG "ConstrainedNullReceiver"
-                Net10 =
-                    both
-                        verification
-                        (OnPawPrint.Refuses
-                            "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
-                Net11 =
-                    both
-                        verification
-                        (OnPawPrint.Refuses
-                            "TODO: callvirt of .G::LenConstrained through a MethodSpec whose method's generic parameters carry constraints")
+                LoadsG = true
+                Net10 = both verification OnPawPrint.Agrees
+                Net11 = both verification OnPawPrint.Agrees
+            }
+            // From a caller on another type, with nothing having loaded `G`: the JIT loads the
+            // declaring type first, which PawPrint does not show succeeds, so it refuses.
+            {
+                Method = "ColdNullReceiverInt"
+                Call = "Elsewhere.ColdNullReceiverInt()"
+                LoadsG = false
+                Net10 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual is declared on")
+                Net11 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual is declared on")
             }
             // A generic interface's method: its typical instantiation fails to load
             // (`TypeLoadException`) before any argument is checked, on both runtimes (measured,
@@ -630,6 +666,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "NullReceiverString"
                 Call = "OnInterface.NullReceiverString()"
+                LoadsG = true
                 Net10 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of Len on generic interface")
                 Net11 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of Len on generic interface")
             }
@@ -639,6 +676,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "ValueTypeInstantiation"
                 Call = onG "ValueTypeInstantiation"
+                LoadsG = true
                 Net10 = both 7 OnPawPrint.Agrees
                 Net11 =
                     both
@@ -651,6 +689,7 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "StaticCallvirtString"
                 Call = "N.StaticCallvirtString()"
+                LoadsG = true
                 Net10 = both missingMethod (OnPawPrint.Refuses "TODO: the generic method M")
                 Net11 = both missingMethod (OnPawPrint.Refuses "TODO: the generic method M")
             }
@@ -659,24 +698,28 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "ArrayParameter"
                 Call = onG "ArrayParameter"
+                LoadsG = true
                 Net10 = both 7 OnPawPrint.Agrees
                 Net11 = both 7 OnPawPrint.Agrees
             }
             {
                 Method = "ByrefParameter"
                 Call = onG "ByrefParameter"
+                LoadsG = true
                 Net10 = both 7 OnPawPrint.Agrees
                 Net11 = both 7 OnPawPrint.Agrees
             }
             {
                 Method = "InstantiationParameter"
                 Call = onG "InstantiationParameter"
+                LoadsG = true
                 Net10 = both 7 OnPawPrint.Agrees
                 Net11 = both 7 OnPawPrint.Agrees
             }
             {
                 Method = "ReturnsTypeVariable"
                 Call = onG "ReturnsTypeVariable"
+                LoadsG = true
                 Net10 = both 11 OnPawPrint.Agrees
                 Net11 = both 11 OnPawPrint.Agrees
             }
@@ -685,12 +728,19 @@ module TestFabricatedUnboundTypeVariableParameter =
             {
                 Method = "LoadsPointer"
                 Call = onG "LoadsPointer"
+                LoadsG = true
                 Net10 = both 13 (OnPawPrint.Refuses "TODO: Ldftn of MethodDef .G::PStatic")
                 Net11 = both 13 (OnPawPrint.Refuses "TODO: Ldftn of MethodDef .G::PStatic")
             }
         ]
 
     let private driverSource (scenario : Scenario) : string =
+        let warmUp =
+            if scenario.LoadsG then
+                "        G<string>.Marker = 7;\n        G<int>.Marker = 42;"
+            else
+                ""
+
         $$"""
 using System;
 
@@ -701,8 +751,7 @@ public static class Driver
 
     public static int Main(string[] args)
     {
-        G<string>.Marker = 7;
-        G<int>.Marker = 42;
+{{warmUp}}
 
         try
         {
