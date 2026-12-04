@@ -1,20 +1,20 @@
 ---
 name: mutation-testing
-description: How to confirm a test or guard is load-bearing rather than vacuously green, by deliberately breaking the implementation and watching the test go red. Use before claiming a new test covers a failure mode, and when a fix adds a guard across several symmetric arms.
+description: How to confirm a test or guard catches the failure it claims to rather than being vacuously green, by deliberately breaking the implementation and watching the test go red. Use before claiming a new test covers a failure mode, and when a fix adds a guard across several symmetric arms.
 ---
 
 # Mutation testing in this codebase
 
-Mutation testing — deliberately breaking an implementation to confirm a test catches it — is how you validate that a new test or guard is load-bearing rather than vacuously green. This describes the operational pitfalls found doing it in this repo.
+Mutation testing — deliberately breaking an implementation to confirm a test catches it — is how you validate that a new test or guard catches the failure it claims to, rather than being vacuously green. This describes the operational pitfalls found doing it in this repo.
 
 ## Why mutate
 
 A green suite proves nothing about a *specific* test unless you've watched it turn red for the reason you expect. Two recurring traps produce vacuous coverage:
 
-- **BCL short-circuits.** Writing `LockHeldByOtherThread.cs`, a worker asked `gate.IsHeldByCurrentThread` about a lock the main thread held. It passed — and kept passing when `osThreadIdForGuest` was made to hand every thread the same id — because `IsHeldByCurrentThread` reads `ThreadId.Current_NoInitialize`, which returns the raw `[ThreadStatic]` *without populating it*: a worker that never took a lock reports `IsInitialized = false` and returns `False` before comparing any ids. Fix: make the worker enter an uncontended lock of its own first.
+- **BCL short-circuits.** Writing `LockHeldByOtherThread.cs`, a worker asked `gate.IsHeldByCurrentThread` about a lock the main thread held. It passed — and kept passing when the interpreter was made to hand every guest thread the same OS thread id — because `IsHeldByCurrentThread` reads `ThreadId.Current_NoInitialize`, which returns the raw `[ThreadStatic]` *without populating it*: a worker that never took a lock reports `IsInitialized = false` and returns `False` before comparing any ids. Fix: make the worker enter an uncontended lock of its own first.
 - **Lossless destination slots.** Decoding a byte-underlying enum attribute argument as signed still reads one byte, and the ctor parameter slot truncates -56 back to 200 — no guest can tell, so the e2e case survives and only the decoder's own unit test dies. A mutation table tells you *which layer* a test actually covers; don't claim end-to-end coverage of a property that round-trips losslessly through the slot.
 
-**How to apply:** before claiming a new end-to-end case covers a failure mode, break the implementation and watch it fail — once per mode the file's comment claims — and check the *exit code* is the expected one, not merely that something failed. For a fix that adds a guard across N symmetric arms, mutate each arm separately; a surviving mutant means either a missing test or an unjustified line (in one fix, a helper that survived mutation to the identity was deleted rather than given an invented test, once analysis showed it was unobservable for any metadata-representable shape). Record confirmed mutations in the PR body as a table — it tells a reviewer exactly what the test is load-bearing for.
+**How to apply:** before claiming a new end-to-end case covers a failure mode, break the implementation and watch it fail — once per mode the file's comment claims — and check the *exit code* is the expected one, not merely that something failed. For a fix that adds a guard across N symmetric arms, mutate each arm separately; a surviving mutant means either a missing test or an unjustified line (in one fix, a helper that survived mutation to the identity was deleted rather than given an invented test, once analysis showed it was unobservable for any metadata-representable shape). Record confirmed mutations in the PR body as a table — it tells a reviewer exactly which failures the test catches.
 
 ## Operational hazards: the harness owns the tree
 
@@ -33,7 +33,6 @@ A mutation run — background or scripted — holds exclusive access to the work
   ```
   (`git diff --quiet` alone compares only the worktree against the index, so it misses staged-but-uncommitted changes — always diff against `HEAD`.)
   Commit before each battery. Treat `MUTATION-DID-NOT-APPLY` as "check the file right now", never as "nothing happened".
-- **`--no-build` runs whatever binary is already there.** Reverting a temporary source edit (a probe, a mutation) doesn't take effect until the next build — `git status` describes the source tree, but `--no-build` depends on `bin/`, and those two disagree for exactly as long as it takes to rebuild. When a suite fails on precisely the test you were just poking, suspect the stale binary before suspecting the diff: rebuild and re-run that one test before investigating further.
 
 Prefer running a mutation battery when you have no pending edits at all.
 
