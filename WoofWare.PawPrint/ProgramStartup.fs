@@ -166,7 +166,8 @@ module internal ProgramStartup =
             // as `DumpedAssembly.ContentHash` is of the image's.
             let named =
                 try
-                    Some (System.Security.Cryptography.SHA256.HashData (File.ReadAllBytes path))
+                    use file = File.OpenRead path
+                    Some (System.Security.Cryptography.SHA256.HashData file)
                 with
                 | :? FileNotFoundException
                 | :? DirectoryNotFoundException -> None
@@ -184,20 +185,30 @@ module internal ProgramStartup =
                             System.StringComparison.Ordinal
                         )
                         ->
+                        // Positional reads, in bounded chunks: the stream's position stays where
+                        // the caller's read left it.
                         let handle = image.SafeFileHandle
-                        let bytes = Array.zeroCreate<byte> (int (RandomAccess.GetLength handle))
-                        let mutable read = 0
+                        let length = RandomAccess.GetLength handle
 
-                        while read < bytes.Length do
-                            match
-                                RandomAccess.Read (handle, System.Span (bytes, read, bytes.Length - read), int64 read)
-                            with
+                        use hash =
+                            System.Security.Cryptography.IncrementalHash.CreateHash
+                                System.Security.Cryptography.HashAlgorithmName.SHA256
+
+                        let buffer = Array.zeroCreate<byte> (int (min length 81920L))
+                        let mutable offset = 0L
+
+                        while offset < length do
+                            let wanted = int (min (int64 buffer.Length) (length - offset))
+
+                            match RandomAccess.Read (handle, System.Span (buffer, 0, wanted), offset) with
                             | 0 ->
                                 failwith
-                                    $"the entry image %s{path} ended after %d{read} of its %d{bytes.Length} bytes while it was read"
-                            | n -> read <- read + n
+                                    $"the entry image %s{path} ended after %d{offset} of its %d{length} bytes while it was read"
+                            | n ->
+                                hash.AppendData (buffer, 0, n)
+                                offset <- offset + int64 n
 
-                        Some (System.Security.Cryptography.SHA256.HashData bytes)
+                        Some (hash.GetHashAndReset ())
                     | _ -> None
 
             match named with

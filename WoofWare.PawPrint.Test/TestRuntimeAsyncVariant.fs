@@ -405,19 +405,11 @@ module TestRuntimeAsyncVariant =
             failwith $"%s{assemblyName} declares no %s{ns}.%s{typeName}::%s{methodName}"
 
         let assemblies = LoadedAssemblies.ofAssemblies (image :: List.map snd images)
+        let tpa = TpaFixtures.ofDirectories [ frameworkDirectory ]
 
         methods
         |> List.map (fun method ->
-            method,
-            snd (
-                RuntimeAsyncMethod.asyncVariantOf
-                    loggerFactory
-                    (TpaFixtures.ofDirectories [ frameworkDirectory ])
-                    coreLib
-                    image
-                    method
-                    assemblies
-            )
+            method, snd (RuntimeAsyncMethod.asyncVariantOf loggerFactory tpa coreLib image method assemblies)
         )
 
     /// Each of `methods` has an async variant, whose body is the method's own, of kind `body`.
@@ -564,20 +556,13 @@ public abstract class Holder
             Assembly.read loggerFactory (Some "AsyncVariantShapes.dll") (new MemoryStream (image))
 
         let assemblies = LoadedAssemblies.ofAssemblies [ coreLib ; fixture ]
+        let tpa = TpaFixtures.ofDirectories [ frameworkDirectory ]
 
         fixture.Methods.Values
         |> Seq.filter (fun m -> m.Name <> ".ctor" && m.Name <> "BeginInvoke")
         |> Seq.map (fun method ->
             $"%s{method.RequiredDeclaringType.Name}::%s{method.Name}",
-            snd (
-                RuntimeAsyncMethod.asyncVariantOf
-                    loggerFactory
-                    (TpaFixtures.ofDirectories [ frameworkDirectory ])
-                    coreLib
-                    fixture
-                    method
-                    assemblies
-            )
+            snd (RuntimeAsyncMethod.asyncVariantOf loggerFactory tpa coreLib fixture method assemblies)
         )
         |> Map.ofSeq
 
@@ -817,31 +802,21 @@ public abstract class Holder
                 )
             | MethodInfo.Synthesised _ -> failwith "logic error: a CoreLib method read as synthesised"
 
+        let tpa = TpaFixtures.ofDirectories [ frameworkDirectory ]
+
         let property (returnType : MethodReturnType<TypeDefn>) : unit =
             let ordinary = withReturn returnType
 
             let convention method =
                 match
-                    RuntimeAsyncMethod.hasAsyncCallingConvention
-                        loggerFactory
-                        (TpaFixtures.ofDirectories [ frameworkDirectory ])
-                        coreLib
-                        coreLib
-                        method
-                        assemblies
+                    RuntimeAsyncMethod.hasAsyncCallingConvention loggerFactory tpa coreLib coreLib method assemblies
                 with
                 | _, Ok convention -> convention
                 | _, Error failure -> failwith (TypeBindingFailure.describe failure)
 
             match
                 isPromise spellings returnType,
-                RuntimeAsyncMethod.asyncVariantOf
-                    loggerFactory
-                    (TpaFixtures.ofDirectories [ frameworkDirectory ])
-                    coreLib
-                    coreLib
-                    ordinary
-                    assemblies
+                RuntimeAsyncMethod.asyncVariantOf loggerFactory tpa coreLib coreLib ordinary assemblies
             with
             | true, (_, Ok variant) ->
                 variant.Signature.ReturnType |> shouldEqual (expectedUnwrappedReturn returnType)
@@ -925,20 +900,14 @@ public class Foreign : impostor::System.MulticastDelegate
 
         let assemblies = LoadedAssemblies.ofAssemblies [ coreLib ; impostor ; foreign ]
 
+        let tpa = TpaFixtures.ofDirectories [ frameworkDirectory ]
+
         let outcome (image : DumpedAssembly) (typeName : string) : string =
             let method =
                 image.Methods.Values
                 |> Seq.find (fun m -> m.Name = "Run" && m.RequiredDeclaringType.Name = typeName)
 
-            match
-                RuntimeAsyncMethod.asyncVariantOf
-                    loggerFactory
-                    (TpaFixtures.ofDirectories [ frameworkDirectory ])
-                    coreLib
-                    image
-                    method
-                    assemblies
-            with
+            match RuntimeAsyncMethod.asyncVariantOf loggerFactory tpa coreLib image method assemblies with
             | _, Ok variant -> $"variant (%s{bodyKind variant.Body})"
             | _, Error refusal -> $"%A{refusal}"
 

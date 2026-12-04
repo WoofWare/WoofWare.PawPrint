@@ -475,9 +475,17 @@ public static class Program
                 Program.beginStartup loggerFactory (Some path) image (HostConfig.Default assemblies)
                 |> ignore<Program.Startup>
 
+            // Where startup leaves the image's position when the file opens a second time, which
+            // reading the file through the caller's handle must not change.
+            let expectedPosition =
+                use shared = new FileStream (path, FileMode.Open, FileAccess.Read, FileShare.Read)
+                start shared
+                shared.Position
+
             do
                 use held = File.Open (path, FileMode.Open, FileAccess.Read)
                 start held
+                held.Position |> shouldEqual expectedPosition
 
             do
                 use locked = File.Open (path, FileMode.Open, FileAccess.Read)
