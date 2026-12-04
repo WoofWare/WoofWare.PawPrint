@@ -16,7 +16,8 @@ there. This script reports, as `path:line: message`:
          `dotnet/runtime` or `bin/` name no file here; a bare file name is always
          checked;
        * a dotted name (`A.b`, `A.B.c`, `T::m`) any of whose parts never occurs as a
-         word in a tracked file outside the guidance and `docs/`;
+         word in a tracked file other than Markdown, `docs/`, and this check's own
+         two files;
        * a single name with a capital after its first letter, or an underscore
          (`concretizeType`, `TestPureCases`, `_LoadedAssemblies`), that never occurs
          as such a word.
@@ -85,9 +86,13 @@ def is_guidance(path: str) -> bool:
     return name in ("AGENTS.md", "CLAUDE.md") or (path.startswith(".claude/skills/") and path.endswith(".md"))
 
 
+# This check's own docstring and test fixtures name things that exist nowhere else.
+OWN_FILES = frozenset(["scripts/check-agent-doc-refs.py", "scripts/test_check_agent_doc_refs.py"])
+
+
 def is_corpus(path: str) -> bool:
     """Whether a tracked file's words count as evidence that a name exists."""
-    return not path.endswith(".md") and not path.startswith("docs/")
+    return not path.endswith(".md") and not path.startswith("docs/") and path not in OWN_FILES
 
 
 def blank_fences(text: str) -> str:

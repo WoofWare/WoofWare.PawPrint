@@ -317,6 +317,19 @@ class CommandLine(unittest.TestCase):
         r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
         self.assertEqual(r.returncode, 1, r)
 
+    def test_the_checks_own_files_are_not_evidence(self):
+        # Their docstrings and fixtures name things that exist nowhere else.
+        script = open(SCRIPT).read()
+        d, r = self.run_in(
+            {
+                "scripts/check-agent-doc-refs.py": script,
+                "scripts/test_check_agent_doc_refs.py": "concretiseType\n",
+                "AGENTS.md": "`reportsBirthTime` and `concretiseType`\n",
+            }
+        )
+        self.assertEqual(r.returncode, 1, r)
+        self.assertEqual(len(r.stdout.splitlines()), 2, r.stdout)
+
     def test_clean_guidance_exits_zero(self):
         d, r = self.run_in({"src/Code.fs": "let concretizeType x = x\n", "AGENTS.md": "`concretizeType`\n"})
         self.assertEqual((r.returncode, r.stdout), (0, ""))
