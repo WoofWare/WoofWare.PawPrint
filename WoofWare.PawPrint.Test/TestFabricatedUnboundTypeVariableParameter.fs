@@ -220,6 +220,19 @@ module TestFabricatedUnboundTypeVariableParameter =
 
         let lenConstrainedSpec = lenConstrained.MakeGenericMethod [| typeof<string> |]
 
+        // `static int LenConstrainedStatic<U>(T) where U : struct`.
+        let lenConstrainedStatic = g.DefineMethod ("LenConstrainedStatic", staticAttributes)
+
+        do
+            let u = lenConstrainedStatic.DefineGenericParameters [| "U" |]
+            u.[0].SetGenericParameterAttributes GenericParameterAttributes.NotNullableValueTypeConstraint
+            lenConstrainedStatic.SetReturnType typeof<int>
+            lenConstrainedStatic.SetParameters [| t |]
+            lenConstrainedStatic.SetImplementationFlags MethodImplAttributes.NoInlining
+            let il = lenConstrainedStatic.GetILGenerator ()
+            il.Emit (OpCodes.Ldsfld, TypeBuilder.GetField (gOfT, marker))
+            il.Emit OpCodes.Ret
+
         let returnsTNonGeneric = defineDefaultReturner g t "ReturnsTNonGeneric" false
 
         let receiver (il : ILGenerator) : unit =
@@ -277,6 +290,25 @@ module TestFabricatedUnboundTypeVariableParameter =
                 il.Emit (OpCodes.Ldloca, local)
                 il.Emit (OpCodes.Ldobj, typeof<RuntimeTypeHandle>)
                 il.Emit (OpCodes.Callvirt, spec lenVirtual)
+            )
+
+        // `ldind.ref` through a byref local's address: an object reference in IL, read from storage
+        // that holds a (null) byref.
+        caller
+            "IndirectReferenceArgument"
+            (fun il ->
+                let local = il.DeclareLocal (typeof<int>.MakeByRefType ())
+                receiver il
+                il.Emit (OpCodes.Ldloca, local)
+                il.Emit OpCodes.Ldind_Ref
+                il.Emit (OpCodes.Callvirt, spec lenVirtual)
+            )
+
+        caller
+            "StaticConstrainedCallvirt"
+            (fun il ->
+                str il
+                il.Emit (OpCodes.Callvirt, spec lenConstrainedStatic)
             )
 
         caller
@@ -546,11 +578,11 @@ module TestFabricatedUnboundTypeVariableParameter =
         let net11Refuses = both invalidProgram OnPawPrint.Agrees
 
         [
-            // The receiver's override runs on .NET 10, with its own instantiation of `T`. The
-            // evaluation stack can hold a value type's value as an object reference (a runtime
-            // handle flattens to the reference it wraps, and `ldobj` of one reads whatever the
-            // byref points to), so on .NET 10 PawPrint cannot show an argument held as a reference
-            // was one in IL, and refuses.
+            // The receiver's override runs on .NET 10, with its own instantiation of `T`. Whether
+            // .NET 10's JIT accepts an argument depends on its IL type, which PawPrint's evaluation
+            // stack does not keep (it holds what storage held: a runtime handle as the reference it
+            // wraps, an `ldind.ref` of a byref local as a pointer), so on .NET 10 PawPrint refuses
+            // every call the check applies to.
             {
                 Method = "VirtualString"
                 Call = onG "VirtualString"
@@ -562,7 +594,7 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Method = "VirtualInt"
                 Call = onG "VirtualInt"
                 LoadsG = true
-                Net10 = both invalidProgram OnPawPrint.Agrees
+                Net10 = both invalidProgram (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual passes")
                 Net11 = net11Refuses
             }
             {
@@ -576,7 +608,7 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Method = "NonVirtualInt"
                 Call = onG "NonVirtualInt"
                 LoadsG = true
-                Net10 = both invalidProgram OnPawPrint.Agrees
+                Net10 = both invalidProgram (OnPawPrint.Refuses "TODO: callvirt of .G::LenNonVirtual passes")
                 Net11 = net11Refuses
             }
             {
@@ -620,9 +652,7 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Net10 = both notInstantiated (OnPawPrint.Refuses "TODO: the generic method M")
                 Net11 = net11Refuses
             }
-            // `RuntimeTypeHandle` is a value type, which .NET 10's JIT refuses for the variable;
-            // the evaluation stack holds it as the object reference it wraps, so PawPrint cannot
-            // tell it from a reference, and refuses.
+            // `RuntimeTypeHandle` is a value type, which .NET 10's JIT refuses for the variable.
             {
                 Method = "TypeHandleArgument"
                 Call = onG "TypeHandleArgument"
@@ -646,6 +676,22 @@ module TestFabricatedUnboundTypeVariableParameter =
                 LoadsG = true
                 Net10 = both invalidProgram (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual passes")
                 Net11 = net11Refuses
+            }
+            {
+                Method = "IndirectReferenceArgument"
+                Call = onG "IndirectReferenceArgument"
+                LoadsG = true
+                Net10 = both 7 (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual passes")
+                Net11 = net11Refuses
+            }
+            // The MethodSpec's constraint is checked before `callvirt` of a static method is
+            // refused.
+            {
+                Method = "StaticConstrainedCallvirt"
+                Call = onG "StaticConstrainedCallvirt"
+                LoadsG = true
+                Net10 = both verification OnPawPrint.Agrees
+                Net11 = both verification OnPawPrint.Agrees
             }
             // `object` and an array, as references, are accepted on .NET 10; PawPrint cannot show
             // that from the stack, as for a string.

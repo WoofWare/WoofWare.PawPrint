@@ -140,6 +140,10 @@ module TestUnboundTypeVariableParameter =
             loadsNothing None [ typeVar ; other ] |> shouldEqual false
             loadsNothing (Some other) [ typeVar ] |> shouldEqual false
 
+        // A pin is skipped on a parameter, but not on a result.
+        loadsNothing (Some (TypeDefn.Pinned (TypeDefn.PrimitiveType PrimitiveType.Int32))) [ typeVar ]
+        |> shouldEqual false
+
     [<Test>]
     let ``each runtime accepts what its JIT imports an unbound variable as`` () : unit =
         UnboundTypeVariableParameter.acceptedArgument EmulatedRuntime.Net10
