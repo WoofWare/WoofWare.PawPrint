@@ -113,6 +113,12 @@ module TestAssemblyProbe =
 
             probedName [ imageSimpleName, Path.Combine (root, "absent", imageSimpleName + ".dll") ] imageSimpleName
             |> shouldEqual None
+
+            // A component which is a file, not a directory.
+            File.WriteAllText (Path.Combine (root, "file"), "")
+
+            probedName [ imageSimpleName, Path.Combine (root, "file", imageSimpleName + ".dll") ] imageSimpleName
+            |> shouldEqual None
         )
 
     /// A name the trusted platform assemblies hold that lists but cannot be opened, such as a
