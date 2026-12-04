@@ -463,6 +463,12 @@ module FrameworkUnderTest =
 
             dir
 
+    /// The host settings `environment` gives as relative paths (`CORE_SERVICING`, and each
+    /// directory of `DOTNET_SHARED_STORE`), by variable. The host resolves them against its working
+    /// directory, which for the oracle is the guest's and not the test runner's, so the harness
+    /// refuses them.
+    let relativeHostSettings (environment : string -> string option) : string list = []
+
     /// The RID list of the pinned pack of `flavour`'s RID, most specific first, as its host would
     /// select assets by it, and the platform which names its CoreCLR library.
     let packRids (flavour : SimulatedUnixFlavour) : string list * HostPolicyPlatform =

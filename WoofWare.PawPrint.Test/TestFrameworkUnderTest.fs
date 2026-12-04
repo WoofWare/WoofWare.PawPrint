@@ -704,3 +704,23 @@ module TestFrameworkUnderTest =
         Set.difference (Set.ofList assemblies) (Set.ofList listed)
         |> Set.toList
         |> shouldEqual []
+
+    /// The oracle's host resolves a relative `CORE_SERVICING` or `DOTNET_SHARED_STORE` directory
+    /// against the guest's directory, where the harness would resolve it against the test
+    /// runner's; such a setting is refused.
+    [<Test>]
+    let ``relativeHostSettings names each relative servicing or store directory`` () : unit =
+        let environment (values : (string * string) list) (name : string) : string option =
+            values |> List.tryFind (fun (n, _) -> n = name) |> Option.map snd
+
+        FrameworkUnderTest.relativeHostSettings (environment []) |> shouldEqual []
+
+        FrameworkUnderTest.relativeHostSettings (
+            environment [ "CORE_SERVICING", "/abs" ; "DOTNET_SHARED_STORE", "/a:/b" ]
+        )
+        |> shouldEqual []
+
+        FrameworkUnderTest.relativeHostSettings (
+            environment [ "CORE_SERVICING", "servicing" ; "DOTNET_SHARED_STORE", "/a:store" ]
+        )
+        |> shouldEqual [ "CORE_SERVICING" ; "DOTNET_SHARED_STORE" ]

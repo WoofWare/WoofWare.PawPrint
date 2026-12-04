@@ -482,7 +482,7 @@ public static class Program
 
     /// `image` with its manifest's culture made `culture`, a name the image's string heap already
     /// holds (here, a type's name).
-    let private withCulture (culture : string) (image : byte[]) : byte[] =
+    let internal withCulture (culture : string) (image : byte[]) : byte[] =
         let patched = Array.copy image
 
         use pe =

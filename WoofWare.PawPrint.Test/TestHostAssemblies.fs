@@ -728,3 +728,53 @@ public static class Program
             | other -> failwith $"expected UseRidGraph to be refused, got %A{other}"
         finally
             deleteTree root
+
+    /// The host appends the TFM to the store's directory with `append_path`, which keeps the
+    /// directory when the TFM begins with `/` (a real host traced `<root>/store/<arch>/tmp` for a
+    /// TFM of `/tmp`).
+    [<Test>]
+    let ``gatherSettings appends a TFM beginning with a slash to the store directory`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let beside = Path.Combine (root, "store", arch, "storetfm")
+            let fromEnvironment = Path.Combine (root, "shared")
+            Directory.CreateDirectory beside |> ignore<DirectoryInfo>
+
+            Directory.CreateDirectory (Path.Combine (fromEnvironment, arch, "storetfm"))
+            |> ignore<DirectoryInfo>
+
+            let environment (name : string) : string option =
+                if name = "DOTNET_SHARED_STORE" then
+                    Some fromEnvironment
+                else
+                    None
+
+            (HostAssemblies.gatherSettings environment (Some root) true (Some "/storetfm") [] []).SharedStores
+            |> shouldEqual [ Path.Combine (fromEnvironment, arch, "storetfm") ; beside ]
+        finally
+            deleteTree root
+
+    /// CoreCLR takes a culture spelled `neutral`, in any case, for the neutral culture.
+    [<Test>]
+    let ``entryOf reads a culture spelled neutral as no culture`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dll = Path.Combine (root, "NeutralSpelled.dll")
+
+            Roslyn.compileAssembly
+                "NeutralSpelled"
+                OutputKind.ConsoleApplication
+                []
+                [
+                    "public static class Program { public static void Main() { } } public class Neutral { }"
+                ]
+            |> TestHostBindingWitnesses.withCulture "Neutral"
+            |> fun image -> File.WriteAllBytes (dll, image)
+
+            match HostAssemblies.entryOf dll with
+            | Ok entry -> entry.Culture |> shouldEqual None
+            | Error error -> failwith (HostAssemblies.describe error)
+        finally
+            deleteTree root
