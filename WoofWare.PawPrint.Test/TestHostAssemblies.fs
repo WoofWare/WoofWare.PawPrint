@@ -902,3 +902,208 @@ public static class Program
             | Error error -> failwith (HostAssemblies.describe error)
         finally
             deleteTree root
+
+    // The muxer the App models `dotnet app.dll` through is the one the locator chooses:
+    // WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE, else the first `dotnet` on PATH. These run the App as a
+    // process, since the locator reads the process's own environment.
+
+    /// What the App wrote, and how it exited.
+    type private AppRun =
+        {
+            ExitCode : int
+            Stdout : string
+            Stderr : string
+        }
+
+    /// Run `WoofWare.PawPrint.App` on `dll`, on the test host's own runtime, with `shim`'s directory
+    /// first on PATH if given and WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE set to `locatorDotnet` if
+    /// given, and unset otherwise.
+    let private runApp (shim : string option) (locatorDotnet : string option) (dll : string) : AppRun =
+        // <root>/shared/Microsoft.NETCore.App/<version>
+        let hostMuxer =
+            Path.Combine (
+                Path.GetDirectoryName (Path.GetDirectoryName (Path.GetDirectoryName HostImage.frameworkDirectory)),
+                "dotnet"
+            )
+
+        let psi = ProcessStartInfo hostMuxer
+        psi.ArgumentList.Add (Path.Combine (AppContext.BaseDirectory, "WoofWare.PawPrint.App.dll"))
+        psi.ArgumentList.Add dll
+        psi.UseShellExecute <- false
+        psi.RedirectStandardOutput <- true
+        psi.RedirectStandardError <- true
+        psi.Environment.Remove "DOTNET_STARTUP_HOOKS" |> ignore<bool>
+
+        match shim with
+        | Some shim -> psi.Environment.["PATH"] <- Path.GetDirectoryName shim + ":" + psi.Environment.["PATH"]
+        | None -> ()
+
+        match locatorDotnet with
+        | Some dotnet -> psi.Environment.["WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE"] <- dotnet
+        | None -> psi.Environment.Remove "WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE" |> ignore<bool>
+
+        use proc = Process.Start psi
+        let stdout = proc.StandardOutput.ReadToEndAsync ()
+        let stderr = proc.StandardError.ReadToEndAsync ()
+
+        if not (proc.WaitForExit (TimeSpan.FromMinutes 10.0)) then
+            proc.Kill true
+            failwith $"WoofWare.PawPrint.App on %s{dll} did not exit within ten minutes."
+
+        {
+            ExitCode = proc.ExitCode
+            Stdout = stdout.Result
+            Stderr = stderr.Result
+        }
+
+    /// A `dotnet` in `root`/shim which forwards to the framework under test's muxer, as a version
+    /// manager's shim does: the file is a script, so no link leads from it to the installation.
+    let private writeShim (root : string) : string =
+        let directory = Path.Combine (root, "shim")
+        Directory.CreateDirectory directory |> ignore<DirectoryInfo>
+        let shim = Path.Combine (directory, "dotnet")
+        File.WriteAllText (shim, $"#!/bin/sh\nexec '%s{RealRuntime.muxerPath}' \"$@\"\n")
+        File.SetUnixFileMode (shim, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
+        shim
+
+    /// A second dotnet root in `root`/second: a `dotnet` and the framework under test linked in as
+    /// its only shared framework, with a shared store, `store/<arch>/<tfm>`, beside them. Returns
+    /// the root's `dotnet` and its store.
+    let private writeSecondRoot (root : string) : string * string =
+        let second = Path.Combine (root, "second")
+        let frameworkDir = FrameworkUnderTest.sharedFrameworkDirectory ()
+        let version = Path.GetFileName frameworkDir
+        let tfm = "net" + version.Substring (0, version.IndexOf '.') + ".0"
+        let shared = Path.Combine (second, "shared", "Microsoft.NETCore.App")
+        Directory.CreateDirectory shared |> ignore<DirectoryInfo>
+
+        File.CreateSymbolicLink (Path.Combine (shared, version), frameworkDir)
+        |> ignore<FileSystemInfo>
+
+        let dotnet = writeShim second
+        let rootDotnet = Path.Combine (second, "dotnet")
+        File.Move (dotnet, rootDotnet)
+        let store = Path.Combine (second, "store", arch, tfm)
+        Directory.CreateDirectory store |> ignore<DirectoryInfo>
+        rootDotnet, store
+
+    /// A framework-dependent application in `root`/fd whose `Main` returns 42, naming the
+    /// framework under test.
+    let private writeFrameworkDependent (root : string) : string =
+        let directory = Path.Combine (root, "fd")
+        Directory.CreateDirectory directory |> ignore<DirectoryInfo>
+        let dll = Path.Combine (directory, guestName + ".dll")
+
+        File.WriteAllBytes (
+            dll,
+            Roslyn.compileAssembly
+                guestName
+                OutputKind.ConsoleApplication
+                []
+                [ "public static class Program { public static int Main() { return 42; } }" ]
+        )
+
+        File.WriteAllText (Path.Combine (directory, guestName + ".runtimeconfig.json"), configWith "")
+        dll
+
+    /// A self-contained application in `root`/sc: the guest alone, with a runtimeconfig whose
+    /// `includedFrameworks` names the framework under test. The App's store question is asked
+    /// before anything of the runtime's files is needed.
+    let private writeSelfContained (root : string) : string =
+        let directory = Path.Combine (root, "sc")
+        Directory.CreateDirectory directory |> ignore<DirectoryInfo>
+        let dll = Path.Combine (directory, guestName + ".dll")
+        File.WriteAllBytes (dll, guestImage.Force ())
+        let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
+        let tfm = "net" + version.Substring (0, version.IndexOf '.') + ".0"
+
+        File.WriteAllText (
+            Path.Combine (directory, guestName + ".runtimeconfig.json"),
+            $"""{{"runtimeOptions":{{"tfm":"%s{tfm}","includedFrameworks":[{{"name":"Microsoft.NETCore.App","version":"%s{version}"}}]}}}}"""
+        )
+
+        dll
+
+    /// The remedy the App gives when the chosen `dotnet` has no frameworks for the application.
+    let private remedy : string = "WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE"
+
+    /// `main` read WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE through the locator; the App must again. With
+    /// it naming a second root, the frameworks are that root's, and so is the store beside them,
+    /// which the App refuses as an unmodelled setting.
+    [<Test>]
+    let ``the App resolves a framework-dependent launch through WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dotnet, store = writeSecondRoot root
+            let run = runApp None (Some dotnet) (writeFrameworkDependent root)
+            run.ExitCode |> shouldNotEqual 42
+            run.Stderr |> shouldContainText store
+        finally
+            deleteTree root
+
+    /// A self-contained launch through the muxer probes the store beside it as a framework-dependent
+    /// one does; the App takes that muxer's root from `DotnetEnvironmentInfo.Get ()`, which must
+    /// follow WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE just as `ResolveFrameworksForDll` does.
+    [<Test>]
+    let ``the App takes a self-contained launch's store from WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dotnet, store = writeSecondRoot root
+            let run = runApp None (Some dotnet) (writeSelfContained root)
+            run.Stderr |> shouldContainText store
+        finally
+            deleteTree root
+
+    /// The locator, as the host, cannot see through a shim, so with nothing else to go on the App
+    /// finds no framework, and says what may be done about it.
+    [<Test>]
+    let ``a dotnet shim first on PATH refuses a framework-dependent launch, naming the remedy`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let run = runApp (Some (writeShim root)) None (writeFrameworkDependent root)
+            run.ExitCode |> shouldNotEqual 42
+            run.Stderr |> shouldContainText remedy
+        finally
+            deleteTree root
+
+    [<Test>]
+    let ``a dotnet shim first on PATH refuses a self-contained launch, naming the remedy`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let run = runApp (Some (writeShim root)) None (writeSelfContained root)
+            run.Stderr |> shouldContainText remedy
+        finally
+            deleteTree root
+
+    /// With the shim first on PATH and WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE naming the real muxer, the
+    /// App runs the application as the real host would.
+    [<Test>]
+    let ``a dotnet shim first on PATH runs a framework-dependent launch given the real muxer`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let run =
+                runApp (Some (writeShim root)) (Some RealRuntime.muxerPath) (writeFrameworkDependent root)
+
+            if run.ExitCode <> 42 then
+                failwith $"WoofWare.PawPrint.App exited %d{run.ExitCode}, not 42.\nstderr:\n%s{run.Stderr}"
+        finally
+            deleteTree root
+
+    [<Test>]
+    let ``a dotnet shim first on PATH takes a self-contained launch's store from WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE``
+        ()
+        : unit
+        =
+        let root = freshDirectory ()
+
+        try
+            let dotnet, store = writeSecondRoot root
+            let run = runApp (Some (writeShim root)) (Some dotnet) (writeSelfContained root)
+            run.Stderr |> shouldContainText store
+        finally
+            deleteTree root
