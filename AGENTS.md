@@ -20,7 +20,6 @@ This file holds only what applies across the repository. It is read by every age
 * Run `dotnet` as `nix develop -c dotnet ...`; the Nix devshell provides the toolchain.
 * Without network access, use `nix develop .#offline -c dotnet ...`, which restores NuGet packages only from the Nix store; `README.md`'s "Building and testing offline" says how to bootstrap local tools and refresh the pins.
 * After changes, `nix develop -c dotnet fantomas .` to format.
-* The solution file is `WoofWare.PawPrint.slnx`.
 * The genuine .NET runtime's source is pinned in `flake.nix` and exposed in the devshell as `$DOTNET_RUNTIME_SRC_NET10` (and `$DOTNET_RUNTIME_SRC_NET11`), sparse-checked-out to the trees we read most. Read upstream behaviour there. The `sync-dotnet-runtime` skill says how to bump a pin or widen the checkout. (A sibling checkout `../dotnet`, without the `-runtime` suffix, is the .NET SDK source and is not what you want.)
 * `WoofWare.PawPrint.IlDump` disassembles IL using the interpreter's own reader: `nix develop -c dotnet run --project WoofWare.PawPrint.IlDump -- <dll-path> [TypeName] [MemberName]`. Filters are case-insensitive substrings, and an empty one means "no narrowing"; `--attrs-only` dumps custom attributes instead.
 
@@ -94,7 +93,6 @@ There are two distinct kinds of OS divergence. Do not conflate them.
 * ALWAYS fully-qualify enum cases when constructing them and matching on them (e.g., `PrimitiveType.Int16` not `Int16`).
 * When writing a "TODO" `failwith`, specify in the error message what the condition is that triggers the failure, so that a failing run can easily be traced back to its cause.
 * If a field name begins with an underscore (like `_LoadedAssemblies`), do not mutate it directly. Only mutate it via whatever intermediate methods have been defined for that purpose (like `WithLoadedAssembly`).
-* Recall that in F#, compilation order matters: new functions must go after their dependencies, and later files can only depend on earlier ones from the `.fsproj`.
 * I know LLMs often love the words "load-bearing" and "seam", but those words are very general; please use more specific descriptions instead.
 * When writing docstrings, put only what's relevant to a *caller* on the docstring. If a caller doesn't need to know it, it should be an inline comment instead.
 * No backward-looking or one-time review-focused narrative comments. For example, don't describe what the code used to look like (that's why Git exists!), and don't discuss alternative counterfactual implementations.
@@ -103,7 +101,7 @@ There are two distinct kinds of OS divergence. Do not conflate them.
 
 * When a lookup fails because a value is not represented in that index, do not broaden the lookup to return a related value. Instead, keep lookup helpers honest: they should return exactly what the index contains, or `None`/an error. Hew tightly to the domain: don't mix concerns, but instead transform canonical data into the right form.
   * For example, preserve the distinction between identity and view/projection. Prefer making walks total rather than adding projection helpers. If a traversal over runtime types fails at a structural/synthetic handle, teach the traversal how to step through the appropriate relationship; do not coerce the handle into a different identity just to reuse metadata code.
-* If callers use a classifier, guard, predicate, or DU case to justify a later operation, keep that classifier's contract truthful and load-bearing. Fixes should ensure the classifier/representation is reliable for its callers.
+* If callers use a classifier, guard, predicate, or DU case to justify a later operation, keep that classifier's contract truthful, because those callers rely on it. Fixes should ensure the classifier/representation is reliable for its callers.
 
 When you find yourself making an architectural decision, please come up with at least two genuinely different options and choose explicitly between them.
 "Genuinely different" means structurally different approaches, not adjacent variants of the same idea.
@@ -120,12 +118,11 @@ The right call depends on what downstream code does with the result.
 
 The repository's accumulated guidance lives in `.claude/skills/<name>/SKILL.md`, each with a `description` saying when to read it. Claude Code loads one when the task matches its description; **any other agent should list `.claude/skills/` and read the descriptions**, because nothing will surface them automatically. Each skill exists because the fact in it was expensive to establish and cheap to get wrong.
 
-The project uses deterministic builds and treats warnings as errors to maintain code quality.
-It strongly prefers to avoid special-casing to get around problems, but instead to implement general correct solutions; cases where this has failed to happen are considered to be tech debt and at some point in the future we'll be cleaning them up.
+The project strongly prefers to avoid special-casing to get around problems, but instead to implement general correct solutions; cases where this has failed to happen are considered to be tech debt and at some point in the future we'll be cleaning them up.
 
 An F# `///` block binds to the declaration that *follows* it, so moving a definition without its docstring, or inserting a declaration between a docstring and its subject, silently re-binds the prose. CI checks every pull request for this with `scripts/check-docstring-attachment.py`; run the same check locally with `scripts/check-docstring-attachment-branch.sh`. The script's header says what it reports and what it cannot tell apart. When a report is not a detachment, read it, then add a `Docstring-attachment: reviewed` trailer to a commit in the change, and CI accepts it with a warning. A change that moves definitions between files or projects is also held to `scripts/check-move-is-rename-only.sh`.
 
-Each package's `version.json` `pathFilters`, and `.github/test-footprint.json`, name every path in the repository that the package's build, or the test suite, reads. `scripts/footprint.py` generates them from the projects, and its docstring says how. After changing what a project reads (a reference, an item outside its directory, a file at the repository root), run `nix develop -c python3 scripts/footprint.py generate` and commit the result; CI fails until you do. A read that evaluating the project does not show, such as a test reading a repository file at run time or a target reading one by path, needs a `FootprintInput` item in that project. CI runs the tests in a checkout holding only the test footprint, skips them on a pull request that changes nothing in it, and packs each package from its own footprint to check the result is byte-identical.
+`scripts/footprint.py` generates each package's `version.json` `pathFilters` and `.github/test-footprint.json` from the projects, and CI fails, naming the command to run, until they are regenerated. It cannot see a read that evaluating a project does not show, such as a test reading a repository file at run time: declare that with a `FootprintInput` item in the project, or the test fails in CI's footprint-only checkout.
 
 When managed BCL code fails because it reaches a runtime intrinsic, InternalCall, P/Invoke, or other host-provided primitive, implement the primitive boundary itself rather than mocking or replacing a higher-level managed method that happens to call it.
 For example, add a manual implementation of `System.Type.get_IsGenericType` if `Marshal.SizeOf` needs it; do not mock out `Marshal.SizeOf` just to get past that call path.

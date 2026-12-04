@@ -38,7 +38,7 @@ with
     // Propagate as ExecutionResult.UnhandledException or similar.
 ```
 
-**Where this is used today:** `IlMachineStateExecution.loadClass` (line ~524) re-throws a cached `TypeInitializationException` when a `.cctor` previously failed. The `NullaryIlOp.fs` `Throw` opcode implementation (line ~818) also follows this pattern.
+**Where this is used today:** `IlMachineStateExecution.loadClass` re-throws a cached `TypeInitializationException` when a `.cctor` previously failed. The `NullaryIlOp.fs` `Throw` opcode implementation also follows this pattern.
 
 ## Tier 2: Constructing and throwing a new exception object
 

@@ -103,29 +103,9 @@ The kernel is meant to be usable by a client that has never heard of .NET, so
 **it states POSIX values and no client's encoding of them**: a raw `<errno.h>`
 number, epoll's own readiness conditions, a signo, the set of sockets it will
 create. A conversion between one of those and a .NET encoding goes on PawPrint's
-side, in `WoofWare.PawPrint/Native/`, as a `*Pal.fs` adapter beside the twenty
-that live there (count them with `ls WoofWare.PawPrint/Native/*Pal.fs`):
-
-- errors and signals: `UnixErrorPal` (`Interop.Error`'s numbering),
-  `PosixSignalPal` (the managed `PosixSignal` enum), `KillSignalPal`
-  (`Process.Kill`'s `Interop.Sys.Signals`);
-- sockets and readiness: `SocketEventsPal` (the `SocketEvents` bits),
-  `SocketArgumentsPal` (the `AF_*`/`SOCK_*`/`PT_*` numbering and the shim's
-  argument screens), `SocketShimPal` (compile-time constants the shim
-  reports, such as its socket-address sizes), `SocketOptionPal` (the
-  managed `SocketOptionLevel`/`SocketOptionName` pairs, what the shim does
-  with each, and its `LingerOption`), `PollEventsPal` (the `PollEvents`
-  bits), `SocketFlagsPal` (the `SocketFlags` the shim converts to
-  `recv(2)`'s and `send(2)`'s flag word), `SocketShutdownPal` (the
-  `SocketShutdown` values the shim converts to `shutdown(2)`'s `how`);
-- files: `OpenFlagsPal`, `PipeFlagsPal`, `FileAdvicePal` (the shim's
-  `OpenFlags`, `PipeFlags` and `FileAdvice` numberings and their screens),
-  `FileStatusPal` (`st_flags` as the shim reports it), `FileSystemTypePal`
-  (the shim's filesystem-type numbers), `DirectoryEntryPal` (the shim's
-  `DirectoryEntry`), `NotifyEventsPal` (the shim's inotify event bits);
-- the rest: `ClockPal` (which clock each timestamp entry point reads),
-  `EnvironmentPal` (the PAL's view of the environment), `OsThreadIdPal` (the
-  two widths the shim reports a thread ID in).
+side, in `WoofWare.PawPrint/Native/`, as a `*Pal.fs` adapter beside the others
+(`ls WoofWare.PawPrint/Native/*Pal.fs`; each says in its docstring which encoding
+it converts).
 
 If a conversion seems to need the kernel to know a .NET number, the kernel is
 missing a POSIX concept: ask for that concept (section 5), never for the

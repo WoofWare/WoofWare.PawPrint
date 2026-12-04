@@ -54,23 +54,6 @@ let contextMethodGenerics = currentMethod.Generics
 
 3. **Type forwarding**: Use `LoadedTypeResolution.resolveTypeRef` which handles type forwarding and exported types correctly
 
-## Key Files
-
-- **WoofWare.PawPrint.TypeSystem/TypeConcretisation.fs**: Core type concretization logic
-  - `concretizeType`: Main entry point
-  - `concretizeGenericInstantiation`: Handles generic instantiations like `List<T>`
-  - `ConcretizationContext`: Tracks state during concretization
-
-- **IlMachineState.fs**:
-  - `concretizeMethodForExecution`: Prepares methods for execution
-  - `concretizeFieldForExecution`: Prepares fields for access
-  - Manages the flow of generic contexts through execution
-
-- **WoofWare.PawPrint.Loader/LoadedTypeResolution.fs** (`LoadedTypeResolution`; `TypeResolution` wraps each of these in a load-and-retry loop):
-  - `resolveTypeRef`: Resolves type references across assemblies
-  - `resolveTopLevelTypeFromName`: Discovers top-level types (by namespace + name), falling back to exported types
-  - `resolveTypeFromExport`: Follows type forwarding chains
-
 ## Debugging Type Concretization Issues
 
 When encountering errors:
@@ -109,18 +92,4 @@ When comparing field signatures in generic contexts (e.g., when resolving member
 let state, concreteFieldSig = concretizeType ... fieldSig
 let state, fieldSigConcrete = concretizeType ... fi.Signature
 if fieldSigConcrete = concreteFieldSig then ...
-```
-
-### Static vs Instance Fields
-
-When constructing objects with `Newobj`:
-- Only instance fields should be included in the object
-- Static fields belong to the type, not instances
-- Filter using: `field.Attributes.HasFlag FieldAttributes.Static`
-
-Example:
-```fsharp
-let instanceFields =
-    ctorType.Fields
-    |> List.filter (fun field -> not (field.Attributes.HasFlag FieldAttributes.Static))
 ```
