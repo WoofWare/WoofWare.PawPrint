@@ -1,4 +1,5 @@
-// Scenarios from the mocking libraries of issue #2092, one per argument, each run by
+// Scenarios from the mocking libraries of issue #2092, and the binding scenario of issue #2351, one
+// per argument, each run by
 // TestConsumerCases under PawPrint and under real .NET, which compares the two runs' endings and
 // standard output.
 //
@@ -98,6 +99,7 @@ public static class Program
         ("fie-mhhfail", FieMhhFail),
         ("fie-generic", FieGeneric),
         ("fie-wrap", FieWrap),
+        ("di-version", DiVersion),
     };
 
     public static int Main(string[] args)
@@ -319,6 +321,19 @@ public static class Program
         var twice = c.Twice(4);
         Console.WriteLine("twice " + twice);
         Expect(twice, 20, "the base method over the configured abstract one");
+        return 0;
+    }
+
+    // Issue #2351: the publish carries Microsoft.Extensions.DependencyInjection.Abstractions 9.0.2,
+    // and .NET 11's shared framework carries a higher version of it, which the host binds instead.
+    // The publish's Microsoft.Extensions.DependencyInjection is in no shared framework this project
+    // runs on, so the host binds the publish's copy of it on every runtime.
+    static int DiVersion()
+    {
+        var abstractions = typeof(Microsoft.Extensions.DependencyInjection.IServiceCollection).Assembly.GetName();
+        Console.WriteLine(abstractions.Name + " " + abstractions.Version);
+        var implementation = typeof(Microsoft.Extensions.DependencyInjection.ServiceProvider).Assembly.GetName();
+        Console.WriteLine(implementation.Name + " " + implementation.Version);
         return 0;
     }
 }

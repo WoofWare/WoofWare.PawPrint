@@ -296,18 +296,22 @@ module TestGuestParking =
         |> shouldEqual []
 
     /// Agreement with the real runtime cannot show that a library emitted code: both sides could
-    /// take a path that never does. So on every runtime, each library with a scenario that runs
-    /// there has a scenario running there whose run must print a line that only a generated type
-    /// produces. A parked scenario runs only on the real runtime, so it witnesses nothing.
+    /// take a path that never does. So on every runtime, each code-generating library
+    /// (`TestConsumerCases.libraries`) with a scenario that runs there has a scenario running there
+    /// whose run must print a line that only a generated type produces. A parked scenario runs only
+    /// on the real runtime, so it witnesses nothing. The binding libraries generate nothing.
     [<Test>]
     let ``Every consumer library has a running scenario that shows it generated a type`` () : unit =
         let libraries = Set.ofList TestConsumerCases.libraries
+        let bindingLibraries = Set.ofList TestConsumerCases.bindingLibraries
+
+        Set.intersect libraries bindingLibraries |> Set.toList |> shouldEqual []
 
         // Every scenario names a known library, and every library has a scenario.
         TestConsumerCases.scenarios
         |> List.map TestConsumerCases.libraryOf
         |> Set.ofList
-        |> shouldEqual libraries
+        |> shouldEqual (Set.union libraries bindingLibraries)
 
         for runtime in everyRuntime do
             let parked = (TestConsumerCases.onRuntime runtime).Parked
@@ -318,6 +322,7 @@ module TestGuestParking =
                 TestConsumerCases.scenarios
                 |> List.filter running
                 |> List.map TestConsumerCases.libraryOf
+                |> List.filter libraries.Contains
                 |> Set.ofList
 
             let witnessed =

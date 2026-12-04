@@ -108,20 +108,18 @@ module CrossAssemblyHarness =
             File.WriteAllBytes (Path.Combine (tempDir, assemblyName + ".dll"), bytes)
         )
 
-    /// Run the entry assembly under PawPrint, binding its sibling assemblies from `entryPath`'s
-    /// directory ahead of the framework, and return the guest's exit code. Any other outcome
-    /// (an unhandled guest exception, an abort, a signal, or a host failure inside the
-    /// interpreter) is raised, with the guest's log on stderr.
-    let executeWithPawPrint (entryPath : string) (entryBytes : byte[]) : int =
+    /// Run the entry assembly, read from `entryPath`, under PawPrint, on the framework as located
+    /// with `application`'s assemblies, and return the guest's exit code. Any other outcome (an
+    /// unhandled guest exception, an abort, a signal, or a host failure inside the interpreter) is
+    /// raised, with the guest's log on stderr.
+    let executeWithPawPrintFrom (application : GuestApplication) (entryPath : string) (entryBytes : byte[]) : int =
         let messages, loggerFactory =
             LoggerFactory.makeTestWithProperties [ "entry_assembly", entryPath ]
 
         use _loggerFactoryResource = loggerFactory
 
         let dotnetRuntimeDirs =
-            FrameworkUnderTest.assembliesFor
-                GuestFramework.Located
-                (GuestApplication.DirectoryWithoutDepsJson (Path.GetDirectoryName entryPath))
+            FrameworkUnderTest.assembliesFor GuestFramework.Located application
 
         use peImage = new MemoryStream (entryBytes)
 
@@ -149,6 +147,14 @@ module CrossAssemblyHarness =
                 Console.Error.WriteLine $"{message}"
 
             reraise ()
+
+    /// `executeWithPawPrintFrom` with the sibling assemblies in `entryPath`'s directory, which has
+    /// no `deps.json`.
+    let executeWithPawPrint (entryPath : string) (entryBytes : byte[]) : int =
+        executeWithPawPrintFrom
+            (GuestApplication.DirectoryWithoutDepsJson (Path.GetDirectoryName entryPath))
+            entryPath
+            entryBytes
 
     /// Run the entry assembly on the real runtime, as its own process.
     ///

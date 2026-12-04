@@ -81,6 +81,7 @@
     <Compile Include="FabricatedGuest.fs" />
     <Compile Include="MethodWithoutIlImage.fs" />
     <Compile Include="TestCrossAssemblyOracle.fs" />
+    <Compile Include="TestHostBindingWitnesses.fs" />
     <Compile Include="TypeIdentityTestHelpers.fs" />
     <Compile Include="PointerHashTestHelpers.fs" />
     <Compile Include="AssemblyShape.fs" />
