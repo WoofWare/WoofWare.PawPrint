@@ -334,7 +334,9 @@ module TestFrameworkUnderTest =
 
     /// Each framework's `deps.json` lists exactly the assemblies in its directory (the pack's by
     /// `A pinned runtime pack's deps.json lists exactly the pack's assemblies`), and the frameworks
-    /// list no name twice, so the trusted platform assemblies of an image in memory are those files.
+    /// list no name twice, so the trusted platform assemblies of an image in memory are the files of
+    /// the frameworks its oracle runs it on: `Microsoft.NETCore.App`, and the shared ASP.NET Core
+    /// only when asked for.
     [<Test>]
     let ``assembliesFor of an image in memory names exactly the frameworks' assemblies`` () : unit =
         for framework in guestFrameworks do
@@ -344,27 +346,34 @@ module TestFrameworkUnderTest =
                     FrameworkUnderTest.requireFrameworkPackDirectory (SimulatedUnixPlatform.flavour platform)
                 | GuestFramework.Located -> FrameworkUnderTest.sharedFrameworkDirectory ()
 
-            let expected =
+            let withAspNetCore =
                 Map.fold
                     (fun acc name path -> Map.add name path acc)
                     (assembliesIn (FrameworkUnderTest.aspNetCoreFrameworkDirectory ()))
                     (assembliesIn netCoreApp)
 
-            let actual =
-                FrameworkUnderTest.assembliesFor framework GuestApplication.InMemory
-                |> TrustedPlatformAssemblies.toMap
+            for description, expected, actual in
+                [
+                    "assembliesFor",
+                    assembliesIn netCoreApp,
+                    FrameworkUnderTest.assembliesFor framework GuestApplication.InMemory
+                    "assembliesWithAspNetCoreFor",
+                    withAspNetCore,
+                    FrameworkUnderTest.assembliesWithAspNetCoreFor framework GuestApplication.InMemory
+                ] do
+                let actual = TrustedPlatformAssemblies.toMap actual
 
-            if actual <> expected then
-                let missing =
-                    Map.toList expected
-                    |> List.filter (fun (k, v) -> Map.tryFind k actual <> Some v)
+                if actual <> expected then
+                    let missing =
+                        Map.toList expected
+                        |> List.filter (fun (k, v) -> Map.tryFind k actual <> Some v)
 
-                let extra =
-                    Map.toList actual
-                    |> List.filter (fun (k, v) -> Map.tryFind k expected <> Some v)
+                    let extra =
+                        Map.toList actual
+                        |> List.filter (fun (k, v) -> Map.tryFind k expected <> Some v)
 
-                failwith
-                    $"assembliesFor %A{framework} InMemory differs from the frameworks' assemblies.\nExpected only: %A{missing}\nGiven only: %A{extra}"
+                    failwith
+                        $"%s{description} %A{framework} InMemory differs from the frameworks' assemblies.\nExpected only: %A{missing}\nGiven only: %A{extra}"
 
     /// A directory with no `deps.json`: the host trusts its assemblies at no version, and a
     /// framework's of the same name, stated at a version, replaces one.

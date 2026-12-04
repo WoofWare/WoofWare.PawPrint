@@ -496,6 +496,14 @@ module FrameworkUnderTest =
         | GuestApplication.DirectoryWithoutDepsJson _
         | GuestApplication.Publish _ -> computeAssemblies framework application
 
+    /// `assembliesFor`, for a guest whose oracle runs it on the shared ASP.NET Core as well.
+    and assembliesWithAspNetCoreFor
+        (framework : GuestFramework)
+        (application : GuestApplication)
+        : TrustedPlatformAssemblies
+        =
+        assembliesFor framework application
+
     and private computeAssemblies
         (framework : GuestFramework)
         (application : GuestApplication)
@@ -616,6 +624,7 @@ module FrameworkUnderTest =
                     | value -> Some value
                 )
                 (Some (Path.GetDirectoryName (Path.GetDirectoryName (Path.GetDirectoryName located))))
+                true
                 (Some ("net" + version.Substring (0, version.IndexOf '.') + ".0"))
                 (read |> List.collect (fun (_, probing, _) -> probing))
                 (HostAssemblies.combineProperties (read |> List.collect (fun (_, _, properties) -> properties)))

@@ -350,6 +350,7 @@ module TestSeedForOracle =
                 name "L.dll", SeedEntry.Symlink (target "nx", None)
                 name "Guest.deps.json", SeedEntry.file (bytes "{}")
                 name "guest.DEPS.json", SeedEntry.file (bytes "{}")
+                name "Guest.runtimeconfig.dev.json", SeedEntry.file (bytes "{}")
             ] do
             Assert.Throws (fun () -> RealRuntime.refuseSeedTheHostWouldBind "Guest" (Map.ofList [ refused ]))
             |> ignore<exn>

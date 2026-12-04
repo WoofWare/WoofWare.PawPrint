@@ -582,6 +582,8 @@ module TestHostPolicy =
                     unreproducible (HostPolicyUnreproducible.Tpa (TpaRefusal.HoldsPathListSeparator (name, path)))
                 elif path.EndsWith ' ' then
                     unreproducible (HostPolicyUnreproducible.Tpa (TpaRefusal.EndsWithSpace (name, path)))
+                elif path.Split '/' |> Array.contains ".." then
+                    unreproducible (HostPolicyUnreproducible.Tpa (TpaRefusal.ParentDirectoryComponent (name, path)))
                 elif fileName |> Seq.exists (fun c -> int c > 127) then
                     unreproducible (HostPolicyUnreproducible.Tpa (TpaRefusal.NonAsciiFileName (name, path)))
                 elif
@@ -650,6 +652,7 @@ module TestHostPolicy =
         | TpaRefusal.NonAsciiFileName _ -> "NonAsciiFileName"
         | TpaRefusal.HoldsPathListSeparator _ -> "HoldsPathListSeparator"
         | TpaRefusal.EndsWithSpace _ -> "EndsWithSpace"
+        | TpaRefusal.ParentDirectoryComponent _ -> "ParentDirectoryComponent"
         | TpaRefusal.NoAssemblyExtension _ -> "NoAssemblyExtension"
         | TpaRefusal.NotDll _ -> "NotDll"
         | TpaRefusal.NameIsNotFileStem _ -> "NameIsNotFileStem"

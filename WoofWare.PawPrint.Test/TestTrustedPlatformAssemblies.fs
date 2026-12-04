@@ -107,6 +107,19 @@ module TestTrustedPlatformAssemblies =
         let path = $"/Jos%s{string (char 0xE9)}/A.dll"
         create [ "A", path ] |> shouldBe (Ok (Map.ofList [ "A", path ]))
 
+    [<TestCase "/app/missing/../A.dll">]
+    [<TestCase "/app/../A.dll">]
+    [<TestCase "/../A.dll">]
+    let ``A path with a parent-directory component is refused`` (path : string) =
+        create [ "A", path ]
+        |> shouldBe (Error (TpaRefusal.ParentDirectoryComponent ("A", path)))
+
+    [<TestCase "/app/..x/A.dll">]
+    [<TestCase "/app/x../A.dll">]
+    [<TestCase "/app/./A.dll">]
+    let ``A path whose components only contain dots is accepted`` (path : string) =
+        create [ "A", path ] |> shouldBe (Ok (Map.ofList [ "A", path ]))
+
     [<Test>]
     let ``A path holding NUL is refused`` () =
         let path = "/app/a" + string (char 0) + "b/A.dll"

@@ -704,6 +704,7 @@ module HostPolicy =
         | TpaRefusal.HoldsNul _
         | TpaRefusal.HoldsPathListSeparator _
         | TpaRefusal.EndsWithSpace _
+        | TpaRefusal.ParentDirectoryComponent _
         | TpaRefusal.NonAsciiFileName _
         | TpaRefusal.NotDll _
         | TpaRefusal.NameIsNotFileStem _

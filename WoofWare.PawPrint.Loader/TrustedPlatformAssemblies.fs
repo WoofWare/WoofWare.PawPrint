@@ -14,6 +14,10 @@ type TpaRefusal =
     | HoldsPathListSeparator of name : string * path : string
     /// The path ends with a space, which CoreCLR drops from each entry of the TPA string.
     | EndsWithSpace of name : string * path : string
+    /// The path has a `..` component. CoreCLR opens the path as the operating system reads it,
+    /// climbing from a link's target, where .NET's file APIs remove `..` from the spelling first,
+    /// so PawPrint could open another file.
+    | ParentDirectoryComponent of name : string * path : string
     /// The file name holds a character outside ASCII. CoreCLR folds the case of names and
     /// extensions with its own tables (on Unix, dotless `ı` matches `I`), which PawPrint does not
     /// reproduce.

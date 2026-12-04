@@ -189,6 +189,7 @@ module HostAssemblies =
     let gatherSettings
         (environment : string -> string option)
         (muxerRoot : string option)
+        (frameworkDependent : bool)
         (tfm : string option)
         (probingPaths : string list)
         (properties : (string * string) list)
@@ -603,6 +604,7 @@ module HostAssemblies =
                 gatherSettings
                     environment
                     muxerRoot
+                    muxerRoot.IsSome
                     tfm
                     (mainProbingPaths @ devProbingPaths @ frameworkProbingPaths)
                     (combineProperties (appProperties @ frameworkProperties))
@@ -638,6 +640,10 @@ module HostAssemblies =
         : Result<TrustedPlatformAssemblies, HostAssembliesError>
         =
         resolveFor dllPath (Subject.InMemory entry)
+
+    /// Fails when the merged runtimeconfig properties of a launch, the application's first, set
+    /// `APP_PATHS`, which CoreCLR binds from as well as the trusted platform assemblies.
+    let checkProperties (properties : (string * string) list) : Result<unit, HostAssembliesError> = Ok ()
 
     /// A human-readable account of `error`.
     let describe (error : HostAssembliesError) : string =

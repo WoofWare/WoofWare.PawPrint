@@ -56,7 +56,7 @@ module TestHostAssemblies =
         let root = freshDirectory ()
 
         try
-            HostAssemblies.gatherSettings noEnvironment (Some root) (Some "net10.0") [] []
+            HostAssemblies.gatherSettings noEnvironment (Some root) true (Some "net10.0") [] []
             |> fun s -> s.SharedStores, s.AdditionalProbingPaths, s.AdditionalDepsJsons, s.UseRidGraph, s.SetAppPaths
             |> shouldEqual ([], [], [], false, false)
         finally
@@ -86,13 +86,13 @@ module TestHostAssemblies =
                     None
 
             let settings =
-                HostAssemblies.gatherSettings environment (Some root) (Some "net10.0") [] []
+                HostAssemblies.gatherSettings environment (Some root) true (Some "net10.0") [] []
 
             settings.SharedStores
             |> shouldEqual [ Path.Combine (fromEnvironment, arch, "net10.0") ; beside ]
 
             // Old runtimeconfigs name no tfm, and then the host probes no store.
-            (HostAssemblies.gatherSettings environment (Some root) None [] []).SharedStores
+            (HostAssemblies.gatherSettings environment (Some root) true None [] []).SharedStores
             |> shouldEqual []
         finally
             deleteTree root
@@ -114,6 +114,7 @@ module TestHostAssemblies =
                 HostAssemblies.gatherSettings
                     noEnvironment
                     None
+                    true
                     (Some "net10.0")
                     [
                         plain
@@ -132,7 +133,7 @@ module TestHostAssemblies =
     [<Test>]
     let ``gatherSettings reads the host switches as the host does`` () : unit =
         let settings (properties : (string * string) list) : bool * bool =
-            let s = HostAssemblies.gatherSettings noEnvironment None None [] properties
+            let s = HostAssemblies.gatherSettings noEnvironment None true None [] properties
             s.UseRidGraph, s.SetAppPaths
 
         settings [ "System.Runtime.Loader.UseRidGraph", "TRUE" ]
@@ -150,8 +151,7 @@ module TestHostAssemblies =
         settings [ "Microsoft.NETCore.DotNetHostPolicy.SetAppPaths", "false" ]
         |> shouldEqual (false, false)
 
-    /// `DOTNET_ADDITIONAL_DEPS` is read only for a framework-dependent launch, which the muxer's
-    /// directory stands for.
+    /// `DOTNET_ADDITIONAL_DEPS` is read only for a framework-dependent launch.
     [<Test>]
     let ``gatherSettings reports additional deps.json files of a framework-dependent launch`` () : unit =
         let environment (name : string) : string option =
@@ -160,11 +160,99 @@ module TestHostAssemblies =
             else
                 None
 
-        (HostAssemblies.gatherSettings environment (Some "/root") None [] []).AdditionalDepsJsons
+        (HostAssemblies.gatherSettings environment (Some "/root") true None [] []).AdditionalDepsJsons
         |> shouldEqual [ "/nowhere/extra.deps.json" ]
 
-        (HostAssemblies.gatherSettings environment None None [] []).AdditionalDepsJsons
+        (HostAssemblies.gatherSettings environment None false None [] []).AdditionalDepsJsons
         |> shouldEqual []
+
+        // A self-contained application launched through the muxer still has the muxer's store.
+        (HostAssemblies.gatherSettings environment (Some "/root") false None [] []).AdditionalDepsJsons
+        |> shouldEqual []
+
+    /// `pal::get_default_servicing_directory` logs a servicing directory it cannot read, and the
+    /// host still probes it.
+    [<Test>]
+    let ``gatherSettings reports a servicing directory which cannot be read`` () : unit =
+        if OperatingSystem.IsWindows () then
+            Assert.Ignore "Unix permissions"
+
+        let root = freshDirectory ()
+        let servicing = Path.Combine (root, "servicing")
+        Directory.CreateDirectory servicing |> ignore<DirectoryInfo>
+        File.SetUnixFileMode (servicing, UnixFileMode.UserExecute)
+
+        try
+            let environment (name : string) : string option =
+                if name = "CORE_SERVICING" then Some servicing else None
+
+            (HostAssemblies.gatherSettings environment None true None [] []).ServicingDirectory
+            |> shouldEqual (Some servicing)
+        finally
+            File.SetUnixFileMode (
+                servicing,
+                UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute
+            )
+
+            deleteTree root
+
+    /// `append_probe_fullpath` replaces the first placeholder only, and with the empty TFM when the
+    /// runtimeconfig names none.
+    [<Test>]
+    let ``gatherSettings expands one probing-path placeholder, with the empty TFM when there is none`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            Directory.CreateDirectory (Path.Combine (root, "noTfm", arch))
+            |> ignore<DirectoryInfo>
+
+            Directory.CreateDirectory (Path.Combine (root, "twice", arch, "net10.0", "|arch|", "|tfm|"))
+            |> ignore<DirectoryInfo>
+
+            let noTfm = Path.Combine (root, "noTfm", "|arch|/|tfm|")
+            let twice = Path.Combine (root, "twice", "|arch|/|tfm|", "|arch|/|tfm|")
+
+            (HostAssemblies.gatherSettings noEnvironment None true None [ noTfm ] []).AdditionalProbingPaths
+            |> shouldEqual [ Path.Combine (root, "noTfm", arch) ]
+
+            (HostAssemblies.gatherSettings noEnvironment None true (Some "net10.0") [ twice ] []).AdditionalProbingPaths
+            |> shouldEqual [ Path.Combine (root, "twice", arch, "net10.0", "|arch|", "|tfm|") ]
+        finally
+            deleteTree root
+
+    /// hostfxr reads each framework's dev runtimeconfig as well as its main one; the main one's
+    /// properties win.
+    [<Test>]
+    let ``readFramework reads the framework's dev runtimeconfig too`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            File.WriteAllText (
+                Path.Combine (root, "Fx.runtimeconfig.json"),
+                """{"runtimeOptions":{"configProperties":{"a":"main"}}}"""
+            )
+
+            File.WriteAllText (
+                Path.Combine (root, "Fx.runtimeconfig.dev.json"),
+                """{"runtimeOptions":{"additionalProbingPaths":["/probe"],"configProperties":{"a":"dev","b":"dev"}}}"""
+            )
+
+            match HostAssemblies.readFramework "Fx" root with
+            | Ok (_, probing, properties) ->
+                probing |> shouldEqual [ "/probe" ]
+                properties |> List.sort |> shouldEqual [ "a", "main" ; "b", "dev" ]
+            | Error error -> failwith (HostAssemblies.describe error)
+        finally
+            deleteTree root
+
+    /// A runtimeconfig the host reads may set `APP_PATHS`, and CoreCLR then binds from it as well.
+    [<Test>]
+    let ``checkProperties refuses APP_PATHS`` () : unit =
+        HostAssemblies.checkProperties [ "a", "b" ] |> shouldEqual (Ok ())
+
+        match HostAssemblies.checkProperties [ "a", "b" ; "APP_PATHS", "/somewhere" ] with
+        | Error _ -> ()
+        | Ok () -> failwith "APP_PATHS was accepted"
 
     /// `runtime_config_t::combine_properties`: the first of a name wins.
     [<Test>]
@@ -310,14 +398,9 @@ public static class Program
         psi.RedirectStandardOutput <- true
         psi.RedirectStandardError <- true
 
-        for name in
-            [
-                "CORE_SERVICING"
-                "DOTNET_SHARED_STORE"
-                "DOTNET_ADDITIONAL_DEPS"
-                "DOTNET_STARTUP_HOOKS"
-            ] do
-            psi.Environment.Remove name |> ignore<bool>
+        // Startup hooks would load assemblies the guest does not. The host settings stay as the
+        // test host has them, since `forDll` reads them from this process.
+        psi.Environment.Remove "DOTNET_STARTUP_HOOKS" |> ignore<bool>
 
         use proc = Process.Start psi
         let stdout = proc.StandardOutput.ReadToEndAsync ()
@@ -376,7 +459,9 @@ public static class Program
             deleteTree root
 
     /// A `deps.json` listing the guest and a package whose assembly the framework also has, at a
-    /// higher version, so that the application's entry wins.
+    /// higher version, so that the application's entry wins. The runtimeconfig has a UTF-8 byte
+    /// order mark, which the host skips, and a dev runtimeconfig the host cannot parse, which it
+    /// ignores.
     [<Test>]
     let ``forDll agrees with the real host on an application with a deps.json`` () : unit =
         let root = freshDirectory ()
@@ -384,7 +469,13 @@ public static class Program
         try
             let dll = Path.Combine (root, guestName + ".dll")
             File.WriteAllBytes (dll, guestImage.Force ())
-            File.WriteAllText (Path.Combine (root, guestName + ".runtimeconfig.json"), frameworkDependentConfig ())
+
+            File.WriteAllBytes (
+                Path.Combine (root, guestName + ".runtimeconfig.json"),
+                Array.append [| 0xEFuy ; 0xBBuy ; 0xBFuy |] (Text.Encoding.UTF8.GetBytes (frameworkDependentConfig ()))
+            )
+
+            File.WriteAllText (Path.Combine (root, guestName + ".runtimeconfig.dev.json"), "not JSON")
             File.WriteAllText (Path.Combine (root, "System.Web.HttpUtility.dll"), "")
 
             let deps =
@@ -459,5 +550,52 @@ public static class Program
             )
 
             agreesWithTheHost dll
+        finally
+            deleteTree root
+
+    /// hostfxr reads the first of two members of one name. Here the first `runtimeOptions` names a
+    /// probing path that exists, which turns on the host's existence checks.
+    [<Test>]
+    let ``forDll reads the first of two runtimeOptions, as hostfxr does`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dll = Path.Combine (root, guestName + ".dll")
+            File.WriteAllBytes (dll, guestImage.Force ())
+            let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
+            let tfm = "net" + version.Substring (0, version.IndexOf '.') + ".0"
+            let framework = $"""{{"name":"Microsoft.NETCore.App","version":"%s{version}"}}"""
+
+            File.WriteAllText (
+                Path.Combine (root, guestName + ".runtimeconfig.json"),
+                $"""{{"runtimeOptions":{{"tfm":"%s{tfm}","framework":%s{framework},"additionalProbingPaths":["%s{root}"]}},"runtimeOptions":{{"tfm":"%s{tfm}","framework":%s{framework}}}}}"""
+            )
+
+            match HostAssemblies.forDll dll with
+            | Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible (HostPolicyUnreproducible.UnmodelledSettings _))) ->
+                ()
+            | other -> failwith $"expected the probing path to be refused, got %A{other}"
+        finally
+            deleteTree root
+
+    /// The App's own refusals of a runtimeconfig come back as errors, not exceptions.
+    [<Test>]
+    let ``forDll returns a runtimeconfig setting APP_PATHS as an error`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dll = Path.Combine (root, guestName + ".dll")
+            File.WriteAllBytes (dll, guestImage.Force ())
+            let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
+            let tfm = "net" + version.Substring (0, version.IndexOf '.') + ".0"
+
+            File.WriteAllText (
+                Path.Combine (root, guestName + ".runtimeconfig.json"),
+                $"""{{"runtimeOptions":{{"tfm":"%s{tfm}","framework":{{"name":"Microsoft.NETCore.App","version":"%s{version}"}},"configProperties":{{"APP_PATHS":"%s{root}"}}}}}}"""
+            )
+
+            match HostAssemblies.forDll dll with
+            | Error _ -> ()
+            | Ok _ -> failwith "a runtimeconfig setting APP_PATHS was accepted"
         finally
             deleteTree root
