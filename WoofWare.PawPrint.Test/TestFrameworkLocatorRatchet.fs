@@ -278,18 +278,6 @@ module TestFrameworkLocatorRatchet =
                 Reason = "checks that the oracle's ASP.NET Core directory is one of the framework's own"
             }
             {
-                File = "TestConsumerCases.fs"
-                Locator = "runtimeDirs"
-                Count = 1
-                Reason = "finds the pinned pack's directory, to check that the publish holds no file of the pack's"
-            }
-            {
-                File = "TestConsumerCases.fs"
-                Locator = "runtimeDirsFor"
-                Count = 1
-                Reason = "finds the pinned pack's directory, to check that the publish holds no file of the pack's"
-            }
-            {
                 File = "TestImageAdmission.fs"
                 Locator = "runtimeDirs"
                 Count = 1

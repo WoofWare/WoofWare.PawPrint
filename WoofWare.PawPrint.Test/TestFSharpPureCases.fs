@@ -26,7 +26,6 @@ module TestFSharpPureCases =
                 "WoofWare.PawPrint.Test.FSharpPureCases"
                 "WoofWare.PawPrint.Test.FSharpPureCases.fsproj"
                 "WoofWare.PawPrint.Test.FSharpPureCases"
-                [ FrameworkUnderTest.sharedFrameworkDirectory () ]
 
     /// The cases' assembly, read from the publish.
     let private loadImage () : PublishedGuest * byte array =

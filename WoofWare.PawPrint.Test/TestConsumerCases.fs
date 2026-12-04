@@ -236,19 +236,10 @@ module TestConsumerCases =
                 failwith
                     $"The fixture gives the AppContext property %s{name} the value %s{value}, but the guest project declares %A{declaredValue} in %s{runtimeConfigPath}. Make the guest project's MSBuild agree with the fixture."
 
-    /// The guest's publish, checked by `checkPublish`, and against every framework directory PawPrint
-    /// or the oracle runs it on.
+    /// The guest's publish, checked by `checkPublish`.
     let private published : Lazy<PublishedGuest> =
         lazy
-            let shared = FrameworkUnderTest.sharedFrameworkDirectory ()
-
-            let packs =
-                FrameworkUnderTest.runtimeDirsFor kernel.UnixPlatform
-                |> Seq.except (FrameworkUnderTest.runtimeDirs ())
-                |> List.ofSeq
-
-            let guest =
-                GuestPublish.publish projectName $"%s{projectName}.csproj" projectName (shared :: packs)
+            let guest = GuestPublish.publish projectName $"%s{projectName}.csproj" projectName
 
             checkPublish guest
             guest
