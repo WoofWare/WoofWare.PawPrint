@@ -52,6 +52,12 @@ module TestFabricatedUnboundTypeVariableParameter =
     /// The type the token names could not be loaded.
     let private typeLoad : int = 204
 
+    /// The JIT refused the IL (`BFA_BAD_IL`).
+    let private badImage : int = 205
+
+    /// The call ran, and its null receiver was dereferenced.
+    let private nullReference : int = 206
+
     /// What PawPrint does with a scenario on one runtime.
     [<RequireQualifiedAccess>]
     type private OnPawPrint =
@@ -507,7 +513,57 @@ module TestFabricatedUnboundTypeVariableParameter =
         iLen.DefineGenericParameters [| "U" |] |> ignore<GenericTypeParameterBuilder[]>
         iLen.SetReturnType typeof<int>
         iLen.SetParameters [| iParameters.[0] |]
+
+        // A static method of `I<T>` itself, so that its caller has loaded the interface.
+        defineCaller
+            i
+            "SelfNullReceiverString"
+            staticAttributes
+            (fun il ->
+                il.Emit OpCodes.Ldnull
+                str il
+                il.Emit (OpCodes.Callvirt, iLen.MakeGenericMethod [| typeof<string> |])
+            )
+
         i.CreateType () |> ignore<Type>
+
+        // `A<T>`, abstract and sealed, with an abstract `int M(T)` that nothing can override, and a
+        // static caller of its own.
+        let a =
+            modul.DefineType (
+                "A",
+                TypeAttributes.Public
+                ||| TypeAttributes.Class
+                ||| TypeAttributes.Abstract
+                ||| TypeAttributes.Sealed
+            )
+
+        let aParameters =
+            a.DefineGenericParameters [| "T" |] |> Array.map (fun p -> p :> Type)
+
+        let aM =
+            a.DefineMethod (
+                "M",
+                MethodAttributes.Public
+                ||| MethodAttributes.Virtual
+                ||| MethodAttributes.Abstract
+                ||| MethodAttributes.HideBySig
+                ||| MethodAttributes.NewSlot,
+                typeof<int>,
+                [| aParameters.[0] |]
+            )
+
+        defineCaller
+            a
+            "NullReceiverString"
+            staticAttributes
+            (fun il ->
+                il.Emit OpCodes.Ldnull
+                str il
+                il.Emit (OpCodes.Callvirt, aM)
+            )
+
+        a.CreateType () |> ignore<Type>
 
         let elsewhere =
             modul.DefineType (
@@ -747,15 +803,31 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Net10 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of .G::LenConstrained is declared on")
                 Net11 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of .G::LenConstrained is declared on")
             }
-            // A generic interface's method: its typical instantiation fails to load
-            // (`TypeLoadException`) before any argument is checked, on both runtimes (measured,
-            // with a null receiver), and PawPrint does not model that.
+            // A generic interface's method, from another type, with nothing having loaded the
+            // interface: its load fails first (`TypeLoadException`, measured), as for a class.
             {
                 Method = "NullReceiverString"
                 Call = "OnInterface.NullReceiverString()"
                 LoadsG = true
-                Net10 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of Len on generic interface")
-                Net11 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of Len on generic interface")
+                Net10 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of .I::Len is declared on")
+                Net11 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of .I::Len is declared on")
+            }
+            // From the interface itself, which is then loaded, the argument check decides.
+            {
+                Method = "SelfNullReceiverString"
+                Call = "I<int>.SelfNullReceiverString()"
+                LoadsG = true
+                Net10 = both nullReference (OnPawPrint.Refuses "TODO: callvirt of .I::Len passes")
+                Net11 = net11Refuses
+            }
+            // An abstract method that the call cannot dispatch is refused before any argument
+            // (`BadImageFormatException`), as a `call` of one is.
+            {
+                Method = "AbstractSealed"
+                Call = "A<int>.NullReceiverString()"
+                LoadsG = true
+                Net10 = both badImage (OnPawPrint.Refuses "TODO: callvirt of MethodDef .A::M")
+                Net11 = both badImage (OnPawPrint.Refuses "TODO: callvirt of MethodDef .A::M")
             }
             // A value type as the MethodSpec's argument may be byref-like, which the JIT refuses as
             // an instantiation before it imports the arguments; PawPrint does not tell first, so it
@@ -867,6 +939,14 @@ public static class Driver
         catch (TypeLoadException)
         {
             return {{typeLoad}};
+        }
+        catch (BadImageFormatException)
+        {
+            return {{badImage}};
+        }
+        catch (NullReferenceException)
+        {
+            return {{nullReference}};
         }
     }
 }
