@@ -1,5 +1,7 @@
 namespace WoofWare.PawPrint
 
+open System.Reflection.Metadata
+
 /// Whether a call's token binds one kind of a callee's type variables.
 [<RequireQualifiedAccess>]
 type TypeVariableBinding =
@@ -38,6 +40,50 @@ module UnboundTypeVariableParameter =
         match runtime with
         | EmulatedRuntime.Net10 -> UnboundTypeVariableArgument.ObjectReferenceOnly
         | EmulatedRuntime.Net11 -> UnboundTypeVariableArgument.NoArgument
+
+    /// The method `token` of `assembly` names, with whether the token binds the declaring type's
+    /// type variables and the method's: for a MethodDef, which binds neither of a generic type's
+    /// method or of a generic method, or a MethodSpec over one, which binds the method's. `None`
+    /// for any other token.
+    let namedBy
+        (assembly : DumpedAssembly)
+        (token : MetadataToken)
+        : (TypeVariableBinding *
+          TypeVariableBinding *
+          MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>) option
+        =
+        let bindingOf (generics : int) : TypeVariableBinding =
+            if generics = 0 then
+                TypeVariableBinding.Bound
+            else
+                TypeVariableBinding.Unbound
+
+        let ofMethodDef
+            (handle : MethodDefinitionHandle)
+            (methodBinding : TypeVariableBinding option)
+            : (TypeVariableBinding *
+              TypeVariableBinding *
+              MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>) option
+            =
+            match assembly.Methods.TryGetValue handle with
+            | false, _ -> None
+            | true, method ->
+                Some (
+                    bindingOf method.DeclaringTypeGenerics.Length,
+                    methodBinding |> Option.defaultWith (fun () -> bindingOf method.Generics.Length),
+                    method
+                )
+
+        match token with
+        | MetadataToken.MethodDef handle -> ofMethodDef handle None
+        | MetadataToken.MethodSpecification handle ->
+            match assembly.MethodSpecs.TryGetValue handle with
+            | true, spec ->
+                match spec.Method with
+                | MetadataToken.MethodDef handle -> ofMethodDef handle (Some TypeVariableBinding.Bound)
+                | _ -> None
+            | false, _ -> None
+        | _ -> None
 
     /// The indices, from 0 for the first parameter after `this`, of the parameters of `signature`
     /// (as the call's token names the callee) whose type is exactly a type variable the token leaves

@@ -177,50 +177,6 @@ type internal UnboundParameterCheck =
 [<RequireQualifiedAccess>]
 module internal CallSiteBinding =
 
-    /// The method `token` of `assembly` names, with whether the token binds the declaring type's
-    /// type variables and the method's, for `UnboundTypeVariableParameter.parameters`: for a
-    /// MethodDef, or a MethodSpec over one. `None` for any other token, whose shapes that leave a
-    /// variable unbound PawPrint refuses where it binds them.
-    let private namedMethod
-        (assembly : DumpedAssembly)
-        (token : MetadataToken)
-        : (TypeVariableBinding *
-          TypeVariableBinding *
-          WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>) option
-        =
-        let ofMethodDef
-            (handle : MethodDefinitionHandle)
-            (methodBinding : TypeVariableBinding option)
-            : (TypeVariableBinding *
-              TypeVariableBinding *
-              WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>) option
-            =
-            match assembly.Methods.TryGetValue handle with
-            | false, _ -> None
-            | true, method ->
-                let bindingOf (generics : int) : TypeVariableBinding =
-                    if generics = 0 then
-                        TypeVariableBinding.Bound
-                    else
-                        TypeVariableBinding.Unbound
-
-                Some (
-                    bindingOf method.DeclaringTypeGenerics.Length,
-                    methodBinding |> Option.defaultWith (fun () -> bindingOf method.Generics.Length),
-                    method
-                )
-
-        match token with
-        | MetadataToken.MethodDef handle -> ofMethodDef handle None
-        | MetadataToken.MethodSpecification handle ->
-            match assembly.MethodSpecs.TryGetValue handle with
-            | true, spec ->
-                match spec.Method with
-                | MetadataToken.MethodDef handle -> ofMethodDef handle (Some TypeVariableBinding.Bound)
-                | _ -> None
-            | false, _ -> None
-        | _ -> None
-
     /// Whether a MethodSpec argument instantiates a method whatever the method's constraints allow,
     /// as far as PawPrint can show without loading it: a primitive other than `TypedReference`
     /// (byref-like), `string` and `object` included. Anything else may fail to load, be byref-like,
@@ -255,7 +211,7 @@ module internal CallSiteBinding =
         (callerType : ResolvedTypeIdentity option)
         : UnboundParameterCheck
         =
-        match namedMethod assembly token with
+        match UnboundTypeVariableParameter.namedBy assembly token with
         | None
         | Some (TypeVariableBinding.Bound, TypeVariableBinding.Bound, _) -> UnboundParameterCheck.DoesNotApply
         | Some (declaringType, methodBinding, method) ->
@@ -294,11 +250,7 @@ module internal CallSiteBinding =
 
         // What follows the MethodSpec's checks, if any.
         let afterInstantiation : UnboundParameterCheck =
-            if callerType <> Some method.RequiredDeclaringType.Identity then
-                // The JIT loads the declaring type first, and with nothing having loaded it that
-                // can fail (`TypeLoadException`, measured); the calling method's own type is loaded.
-                undecided "is declared on a type other than the calling method's, which the JIT may fail to load first"
-            elif
+            if
                 not (
                     UnboundTypeVariableParameter.loadsNothing
                         method.DeclaringTypeGenerics.Length
@@ -310,6 +262,13 @@ module internal CallSiteBinding =
                     "names, in its signature, a type other than a primitive or one of its declaration's own type variables (or a legal shape built from those), which the JIT may fail to load first"
             else
                 UnboundParameterCheck.Decides (method, parameterCount, unbound)
+
+        // The JIT loads the declaring type before anything else of the call, and with nothing having
+        // loaded it that can fail (`TypeLoadException`, measured); the calling method's own type is
+        // loaded.
+        if callerType <> Some method.RequiredDeclaringType.Identity then
+            undecided "is declared on a type other than the calling method's, which the JIT may fail to load first"
+        else
 
         match token with
         | MetadataToken.MethodSpecification handle ->
