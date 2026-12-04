@@ -1,5 +1,6 @@
 namespace WoofWare.PawPrint
 
+open System.Collections.Immutable
 open System.Reflection.Metadata
 open Microsoft.Extensions.Logging
 
@@ -23,6 +24,10 @@ type internal CompilationFailure =
     /// The token names an instantiation whose constraints reject its arguments: `TypeLoadException`
     /// for the declaring type's, `VerificationException` for the method's.
     | ViolatesConstraints of ConstraintRefusal
+    /// A `call` or `callvirt` passes an argument that the JIT cannot convert to its parameter's
+    /// type, which is a type variable the token leaves unbound (`UnboundTypeVariableParameter`):
+    /// `InvalidProgramException`.
+    | ArgumentForUnboundTypeVariable
 
 /// Which accessor of a multi-dimensional array type a `call` names.
 [<RequireQualifiedAccess>]
@@ -136,6 +141,91 @@ type internal ConstrainedPrefixBinding =
 /// the way, and decides what the instruction does without running any of it.
 [<RequireQualifiedAccess>]
 module internal CallSiteBinding =
+
+    /// Whether the primitive `arguments` satisfy `callee`'s constraints, which mention no type
+    /// variable (`UnboundParameterCheck.AfterMethodConstraints`): `None` if they do, and what CoreCLR
+    /// refuses if not.
+    let methodConstraintRefusal
+        (loggerFactory : ILoggerFactory)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>)
+        (arguments : ImmutableArray<TypeDefn>)
+        (state : IlMachineState)
+        : IlMachineState * ConstraintRefusal option
+        =
+        let state, concrete =
+            ((state, []), arguments)
+            ||> Seq.fold (fun (state, acc) argument ->
+                let state, handle =
+                    IlMachineState.concretizeType
+                        loggerFactory
+                        baseClassTypes
+                        state
+                        callee.DeclaringAssemblyFullName
+                        ImmutableArray.Empty
+                        ImmutableArray.Empty
+                        argument
+
+                state, handle :: acc
+            )
+
+        let concrete = List.rev concrete
+
+        let typeSystem, verdict =
+            ConstraintSatisfaction.satisfiesClosed
+                loggerFactory
+                state.DotnetRuntimeDirs
+                baseClassTypes
+                state.TypeSystem
+                callee.DeclaringAssemblyFullName
+                ImmutableArray.Empty
+                (ImmutableArray.CreateRange concrete)
+                callee.Generics
+                concrete
+
+        let state = state.WithTypeSystem typeSystem
+
+        match verdict with
+        | Ok ConstraintVerdict.Satisfied -> state, None
+        | Ok (ConstraintVerdict.Violated violation) ->
+            state,
+            Some (ConstraintRefusal.Method (callee.RequiredDeclaringType.Identity, callee.Name, violation.Parameter))
+        | Ok (ConstraintVerdict.Undecided (parameter, _)) ->
+            failwith
+                $"TODO: %s{MethodOwner.describe callee.Owner}::%s{callee.Name}'s generic parameter %d{parameter} has a constraint that is an interface declaring abstract static virtual methods, whose resolution on the argument PawPrint does not check"
+        | Error failure ->
+            failwith
+                $"TODO: checking %s{MethodOwner.describe callee.Owner}::%s{callee.Name}'s constraints against primitive arguments failed to bind: %O{failure}"
+
+    /// The type a method running on `thread` is declared on, for `UnboundTypeVariableParameter.check`.
+    let callerType (thread : ThreadId) (state : IlMachineState) : ResolvedTypeIdentity option =
+        match state.ThreadState.[thread].MethodState.ExecutingMethod.Owner with
+        | MethodOwner.DeclaredOn declaring -> Some declaring.Identity
+        | MethodOwner.DynamicMethodsClass _ -> None
+
+    /// The IL of the method running on `thread`, for `UnboundTypeVariableParameter.check`: `None`
+    /// for a body that is not plain IL.
+    let callerBody (thread : ThreadId) (state : IlMachineState) : (IlOp * int) list option =
+        MethodBody.tryIl state.ThreadState.[thread].MethodState.ExecutingMethod.Body
+        |> Option.map _.Instructions
+
+    /// `check` with any constraints the JIT checks first checked: `Error` with what CoreCLR refuses
+    /// if they fail, and otherwise the check that follows, never `AfterMethodConstraints`.
+    let checkConstraintsFirst
+        (loggerFactory : ILoggerFactory)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (check : UnboundParameterCheck)
+        (state : IlMachineState)
+        : IlMachineState * Result<UnboundParameterCheck, ConstraintRefusal>
+        =
+        match check with
+        | UnboundParameterCheck.AfterMethodConstraints (callee, arguments, thenCheck) ->
+            match methodConstraintRefusal loggerFactory baseClassTypes callee arguments state with
+            | state, Some refusal -> state, Error refusal
+            | state, None -> state, Ok thenCheck
+        | UnboundParameterCheck.DoesNotApply
+        | UnboundParameterCheck.Decides _
+        | UnboundParameterCheck.Undecided _ -> state, Ok check
 
     /// The accessor of a multi-dimensional array type `token` of `assembly` names, if it names one:
     /// a MemberRef row whose parent TypeSpec is `TypeDefn.Array`. `None` for any other token.
@@ -674,6 +764,33 @@ module internal CallSiteBinding =
         (state : IlMachineState)
         : IlMachineState * CallSiteBinding
         =
+        // A token that leaves a parameter's type variable unbound is one PawPrint does not bind,
+        // but the JIT imports the call's arguments whatever it binds to. On .NET 11 only a value of
+        // an unbound variable passes, and `Decides` says none reaches this call. On .NET 10 the
+        // answer depends on the argument's IL type, which binding does not see, so such a token stays
+        // refused, as does one whose call something else may decide first
+        // (`UnboundParameterCheck.Undecided`). An `ldftn` passes no arguments.
+        let check =
+            if isLdftn then
+                UnboundParameterCheck.DoesNotApply
+            else
+                UnboundTypeVariableParameter.check
+                    assembly
+                    token
+                    false
+                    constrained.IsSome
+                    (callerType thread state)
+                    (callerBody thread state)
+
+        match checkConstraintsFirst loggerFactory baseClassTypes check state with
+        | state, Error refusal ->
+            state, CallSiteBinding.CompilationFails (CompilationFailure.ViolatesConstraints refusal)
+        | state, Ok (UnboundParameterCheck.Decides _) when
+            UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib) = UnboundTypeVariableArgument.UnboundVariableValue
+            ->
+            state, CallSiteBinding.CompilationFails CompilationFailure.ArgumentForUnboundTypeVariable
+        | state, Ok _ ->
+
         match
             MethodTokenBinding.bind
                 loggerFactory

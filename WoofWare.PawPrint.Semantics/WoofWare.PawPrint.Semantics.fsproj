@@ -46,6 +46,7 @@
         <Compile Include="UnmanagedTransition.fs" />
         <Compile Include="JitTypeLoads.fs" />
         <Compile Include="SignatureRefusal.fs" />
+        <Compile Include="UnboundTypeVariableParameter.fs" />
         <Compile Include="IntrinsicBody.fs" />
         <EmbeddedResource Include="HardwareIntrinsicTable.Net10.tsv" LogicalName="WoofWare.PawPrint.Semantics.HardwareIntrinsicTable.Net10.tsv" />
         <EmbeddedResource Include="HardwareIntrinsicTable.Net11.tsv" LogicalName="WoofWare.PawPrint.Semantics.HardwareIntrinsicTable.Net11.tsv" />

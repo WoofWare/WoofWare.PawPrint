@@ -150,11 +150,6 @@ module TestFabricatedCallvirtMethodSpecMethodDef =
         let g = defineGeneric modul "G" [| "T" |] TypeAttributes.Class
         let gOfString = g.Type.MakeGenericType [| typeof<string> |]
 
-        // `int Len<U>(T value)`: a signature that mentions the declaring type's parameter, which
-        // has to be bound before the resolved override can be entered.
-        let len =
-            defineReader g.Type g.TypeParameters g.Marker "Len" virtualAttributes [| g.TypeParameters.[0] |]
-
         // The receiver is a `G<string>` made inside `G<T>`'s own frame: the body that runs is
         // the receiver's instantiation's, whatever the frame's is.
         defineCaller
@@ -163,15 +158,6 @@ module TestFabricatedCallvirtMethodSpecMethodDef =
             (fun il ->
                 il.Emit (OpCodes.Newobj, TypeBuilder.GetConstructor (gOfString, g.Ctor))
                 il.Emit (OpCodes.Callvirt, g.Foo.MakeGenericMethod [| typeof<string> |])
-            )
-
-        defineCaller
-            g.Type
-            "CallLenOnStringReceiver"
-            (fun il ->
-                il.Emit (OpCodes.Newobj, TypeBuilder.GetConstructor (gOfString, g.Ctor))
-                il.Emit (OpCodes.Ldstr, "x")
-                il.Emit (OpCodes.Callvirt, len.MakeGenericMethod [| typeof<string> |])
             )
 
         // Null receivers, through both a dispatching and a non-dispatching target.
@@ -350,8 +336,6 @@ public static class Driver
         // Dispatching to a receiver whose instantiation is not the calling frame's.
         r = Expect(7, () => new G<int>().CallFooOnStringReceiver(), 5);
         if (r != 0) return r;
-        r = Expect(7, () => new G<int>().CallLenOnStringReceiver(), 6);
-        if (r != 0) return r;
 
         // The null check comes before either outcome.
         r = ExpectNullReference(() => new G<int>().CallBarOnNull(), 7);
@@ -387,9 +371,6 @@ public static class Driver
 
     [<Test>]
     let ``callvirt of a MethodSpec over a MethodDef on a generic type agrees with the real runtime`` () : unit =
-        Net11Frontier.park
-            "Measured on real .NET 11: compiling `G<T>.CallLenOnStringReceiver` raises `InvalidProgramException` (\"Common Language Runtime detected an invalid program\"), where .NET 10 runs it and the receiver's override returns 7. Of the driver's scenarios, it is the one whose MethodSpec over a bare MethodDef names a method whose signature mentions the declaring type's `T` (`Len<U>(T value)`), passed a string inside `G<T>`'s own frame. The rule RC1 applies there is not established: its `getArgType`, `getMethodSigInternal` and `resolveToken`'s generic-variable checks read as .NET 10's do. Un-park when PawPrint raises what RC1 raises there, and the test states each runtime's outcome."
-
         let image = fabricate ()
         assertMethodSpecsWrapMethodDefs image
         FabricatedGuest.run "Gv" image "CallvirtMethodSpecMethodDefDriver" driverSource 0

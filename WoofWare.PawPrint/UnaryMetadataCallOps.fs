@@ -749,6 +749,18 @@ module internal UnaryMetadataCallOps =
         | CompilationFailure.RefusesTypeOperand refusal -> UnaryMetadataIlOpContext.raiseTypeRefusal ctx refusal state
         | CompilationFailure.ViolatesConstraints refusal ->
             UnaryMetadataIlOpContext.raiseConstraintRefusal ctx refusal state
+        | CompilationFailure.ArgumentForUnboundTypeVariable ->
+            // InvalidProgramException's default message (measured).
+            IlMachineStateExecution.raiseRuntimeException
+                ctx.LoggerFactory
+                ctx.BaseClassTypes
+                (IlMachineStateExecution.RaiseOrigin.InstructionResolution (
+                    ResolutionFault.TokenBinding,
+                    ctx.BaseClassTypes.InvalidProgramException
+                ))
+                []
+                ctx.Thread
+                state
 
     /// The type the active frame's pending `constrained.` prefix names, if it has one, and the state
     /// with the prefix cleared: the instruction it precedes consumes it.
@@ -1088,6 +1100,55 @@ module internal UnaryMetadataCallOps =
         let currentMethod = ctx.CurrentMethod
         let thread = ctx.Thread
 
+        // The JIT imports the call's arguments whatever the token binds to, before `callvirt`'s
+        // null check or any dispatch, and checks each against a parameter whose type is a type
+        // variable the token leaves unbound as the runtime says (`UnboundTypeVariableParameter`).
+        // The receiver is not one of them.
+        let state, unboundCheck =
+            UnboundTypeVariableParameter.check
+                activeAssy
+                metadataToken
+                true
+                state.ThreadState.[thread].MethodState.PendingPrefix.Constrained.IsSome
+                (CallSiteBinding.callerType thread state)
+                (CallSiteBinding.callerBody thread state)
+            |> fun check -> CallSiteBinding.checkConstraintsFirst loggerFactory baseClassTypes check state
+
+        match unboundCheck with
+        | Error refusal -> raiseCompilationFailure ctx (CompilationFailure.ViolatesConstraints refusal) state
+        | Ok unboundCheck ->
+
+        let refuseUndecided
+            (callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>)
+            (reason : string)
+            : 'a
+            =
+            failwith
+                $"TODO: callvirt of %s{MethodOwner.describe callee.Owner}::%s{callee.Name} %s{reason}, before it checks the call's arguments against the parameters whose type is a type variable the token leaves unbound; PawPrint does not decide which comes first"
+
+        let failsAtArgument : bool =
+            match unboundCheck with
+            | UnboundParameterCheck.DoesNotApply -> false
+            | UnboundParameterCheck.AfterMethodConstraints _ ->
+                failwith "BUG: checkConstraintsFirst leaves no AfterMethodConstraints"
+            | UnboundParameterCheck.Undecided (callee, _, _, reason) -> refuseUndecided callee reason
+            | UnboundParameterCheck.Decides (callee, _, unbound) ->
+                match
+                    UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib)
+                with
+                // `Decides` says no argument is a value of an unbound variable.
+                | UnboundTypeVariableArgument.UnboundVariableValue -> true
+                | UnboundTypeVariableArgument.ObjectReference ->
+                    // The evaluation stack holds what storage held, not the IL type the JIT reads:
+                    // a runtime handle as the reference it wraps, an `ldind.ref` of a byref local
+                    // as a pointer. So no value on it decides this either way.
+                    failwith
+                        $"TODO: callvirt of %s{MethodOwner.describe callee.Owner}::%s{callee.Name} passes arguments for parameters whose type is a type variable the token leaves unbound (%A{unbound}). .NET 10's JIT accepts an object reference there and refuses anything else, by the argument's IL type, which PawPrint's evaluation stack does not keep."
+
+        if failsAtArgument then
+            raiseCompilationFailure ctx CompilationFailure.ArgumentForUnboundTypeVariable state
+        else
+
         // A MethodSpec over a bare MethodDef binds the method's own generics and nothing about
         // its declaring type's, so when that type is generic the token names the type's
         // *typical* form -- `G<T>` itself rather than any `G<X>` -- just as it does under
@@ -1297,8 +1358,20 @@ module internal UnaryMetadataCallOps =
 
             | MetadataToken.MethodDef defn ->
                 match activeAssy.Methods.TryGetValue defn with
+                | true, method when not method.DeclaringTypeGenerics.IsEmpty ->
+                    // Measured on .NET 10 and .NET 11: a virtual method so named, called on a
+                    // `G<string>` from a `G<int>` that no argument check refuses first, crashes the
+                    // real runtime with a segmentation fault at tier 0, and runs the receiver's
+                    // method once the JIT optimises the caller.
+                    failwith
+                        $"TODO: callvirt of MethodDef %s{MethodOwner.describe method.Owner}::%s{method.Name}, declared on a generic type, names the typical instantiation, which PawPrint does not model; compilers name such a method through a MemberReference whose TypeSpecification parent carries the instantiation"
                 | true, method ->
-                    let method = method |> MethodInfo.mapTypeGenerics (fun _ -> failwith "not generic")
+                    let method =
+                        method
+                        |> MethodInfo.mapTypeGenerics (fun _ ->
+                            failwith "BUG: a method on a non-generic type has a type generic"
+                        )
+
                     state, Ok (method, None, None, None)
                 | false, _ -> failwith $"could not find method in {activeAssy.Name}"
             | k -> failwith $"Unrecognised kind: %O{k}"
