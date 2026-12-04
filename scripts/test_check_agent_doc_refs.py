@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Executable contract for check-agent-doc-refs.py.
+
+Usage: scripts/test_check_agent_doc_refs.py [path/to/check-agent-doc-refs.py]
+
+The pure core, `check`, is held to a naive oracle over generated guidance: which
+spans it reports as missing, which exemptions it reports as unneeded or unused, and
+on which line, for names and for paths alike; and that nothing inside a fenced code
+block is reported. Line-number citations are held to being reported wherever they
+appear. The command line is held, in throwaway git repositories, to reading what git
+tracks and to its exit statuses.
+
+HYPOTHESIS_PROFILE=explore runs many more examples, randomly; the default is
+derandomized so that the flake check gives the same answer every time.
+"""
+
+import fnmatch
+import importlib.util
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+settings.register_profile(
+    "deterministic",
+    derandomize=True,
+    database=None,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+settings.register_profile(
+    "explore",
+    max_examples=2000,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "deterministic"))
+
+SCRIPT = sys.argv.pop(1) if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "check-agent-doc-refs.py")
+spec = importlib.util.spec_from_file_location("check_agent_doc_refs", SCRIPT)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+# Small alphabets, so that generated names often do and often do not exist.
+PARTS = ["Foo", "bar", "Baz", "quxQuux", "Zip_zap", "Corge"]
+# Each has a capital after its first letter, or an underscore, so is checked on its own.
+SINGLES = ["fooBar", "BazQux", "Zip_zap", "quxQuux", "_Grault"]
+TOP = ["Alpha", "Beta.Gamma", ".claude"]
+SEGMENTS = ["src", "Deep", "skills"]
+FILES = ["One.fs", "two.py", "Three.md", "four.json"]
+
+
+def dotted():
+    return st.lists(st.sampled_from(PARTS), min_size=2, max_size=3).flatmap(
+        lambda ps: st.sampled_from([".", "::"]).map(lambda sep: sep.join(ps))
+    )
+
+
+def name():
+    return st.one_of(st.sampled_from(SINGLES), dotted())
+
+
+def rel_path():
+    return st.tuples(
+        st.sampled_from(TOP),
+        st.lists(st.sampled_from(SEGMENTS), max_size=2),
+        st.sampled_from(FILES),
+    ).map(lambda t: "/".join([t[0], *t[1], t[2]]))
+
+
+def path_span():
+    """A path as guidance might name one: whole, as a tail, as a bare file name, as a
+    directory with or without its slash, or as a glob."""
+    whole = rel_path()
+    return st.one_of(
+        whole,
+        whole.map(lambda p: p.split("/", 1)[1] if "/" in p else p),
+        st.sampled_from(FILES),
+        whole.map(lambda p: p.rsplit("/", 1)[0]),
+        whole.map(lambda p: p.rsplit("/", 1)[0] + "/"),
+        whole.map(lambda p: p.rsplit("/", 1)[0] + "/*" + p.rsplit(".", 1)[1]),
+    )
+
+
+def oracle_name_ok(n: str, words: set) -> bool:
+    return all(part in words for part in n.replace("::", ".").split("."))
+
+
+def oracle_path_checked(p: str, tracked: frozenset) -> bool:
+    """A bare file name is always checked; a path with a slash only when it starts at
+    a directory this repository has, since `origin/main` or `lib/` name no file."""
+    if "/" not in p:
+        return True
+    dir_names = {part for f in tracked for part in f.split("/")[:-1]}
+    return p.split("/", 1)[0] in dir_names
+
+
+# A block is a list of items, one per line: ("span", text), ("exempt", text), ("prose", text).
+def block(item_text):
+    item = st.one_of(
+        item_text.map(lambda t: ("span", t)),
+        item_text.map(lambda t: ("exempt", t)),
+        st.sampled_from(["plain words here", "a `$VAR` span", "`git log -1`"]).map(lambda t: ("prose", t)),
+    )
+    return st.lists(item, min_size=1, max_size=5)
+
+
+def render(blocks_, fenced):
+    """Guidance text, with the line on which each item lands."""
+    lines = []
+    placed = []
+    for b_index, b in enumerate(blocks_):
+        if lines:
+            lines.append("")
+        if fenced[b_index]:
+            lines.append("```")
+            lines.extend(f"`{t}`" for kind, t in b)
+            lines.append("```")
+            continue
+        start = len(lines) + 1
+        for offset, (kind, t) in enumerate(b):
+            lines.append({"span": f"See `{t}` here.", "exempt": f"<!-- external: {t} -->", "prose": t}[kind])
+            placed.append((b_index, start + offset, kind, t))
+    return "\n".join(lines) + "\n", placed
+
+
+def oracle(placed, ok, checked):
+    """The findings `check` should make, as (line, quoted text, kind of finding)."""
+    expected = set()
+    by_block = {}
+    for b_index, line, kind, t in placed:
+        by_block.setdefault(b_index, []).append((line, kind, t))
+    for items in by_block.values():
+        exempt = {}
+        for line, kind, t in items:
+            if kind == "exempt":
+                exempt.setdefault(t, line)
+        used = set()
+        for line, kind, t in items:
+            if kind != "span" or not checked(t):
+                continue
+            if t in exempt:
+                used.add(t)
+                if ok(t):
+                    expected.add((line, t, "unneeded"))
+            elif not ok(t):
+                expected.add((line, t, "missing"))
+        for t, line in exempt.items():
+            if t not in used:
+                expected.add((line, t, "unused"))
+    return expected
+
+
+def kind_of(f) -> str:
+    if "is exempted but exists" in f.message:
+        return "unneeded"
+    if "names no checked span" in f.message:
+        return "unused"
+    if "line-number citation" in f.message:
+        return "citation"
+    return "missing"
+
+
+def actual(findings):
+    out = set()
+    for f in findings:
+        quoted = f.message.split("'")[1]
+        out.add((f.line, quoted, kind_of(f)))
+    return out
+
+
+class Names(unittest.TestCase):
+    @given(
+        st.lists(block(name()), min_size=1, max_size=4).flatmap(
+            lambda bs: st.tuples(st.just(bs), st.lists(st.booleans(), min_size=len(bs), max_size=len(bs)))
+        ),
+        st.sets(st.sampled_from(PARTS + SINGLES)),
+    )
+    def test_reports_exactly_what_the_oracle_does(self, blocks_and_fences, words):
+        blocks_, fenced = blocks_and_fences
+        text, placed = render(blocks_, fenced)
+        tracked = frozenset(["AGENTS.md", "src/A.fs"])
+        findings = m.check({"AGENTS.md": text}, tracked, frozenset(words))
+        self.assertTrue(all(f.path == "AGENTS.md" for f in findings))
+        expected = oracle(placed, lambda t: oracle_name_ok(t, words), lambda t: True)
+        self.assertEqual(actual(findings), expected, text)
+
+
+def reference_path_ok(p: str, tracked: frozenset) -> bool:
+    """Naively: list every file and directory, and every tail of each starting at a
+    component boundary, then look the span up."""
+    p = p.rstrip("/")
+    files, dirs = set(), set()
+    for f in tracked:
+        parts = f.split("/")
+        for i in range(len(parts)):
+            files.add("/".join(parts[i:]))
+            for j in range(i + 1, len(parts)):
+                dirs.add("/".join(parts[i:j]))
+    if "*" in p:
+        return any(fnmatch.fnmatchcase(f, p) for f in files)
+    return p in files or p in dirs
+
+
+class Paths(unittest.TestCase):
+    @given(
+        st.lists(block(path_span()), min_size=1, max_size=4),
+        st.sets(rel_path(), max_size=6),
+    )
+    def test_reports_exactly_what_the_oracle_does(self, blocks_, tracked):
+        tracked = frozenset(tracked)
+        text, placed = render(blocks_, [False] * len(blocks_))
+        findings = m.check({"CLAUDE.md": text}, tracked, frozenset())
+        expected = oracle(
+            placed,
+            lambda t: reference_path_ok(t, tracked),
+            lambda t: oracle_path_checked(t, tracked),
+        )
+        self.assertEqual(actual(findings), expected, (text, sorted(tracked)))
+
+
+CITATIONS = ["line 524", "lines ~40", "Line 3", "Foo.fs:12", "bar.py#L9", "#L39"]
+
+
+class Citations(unittest.TestCase):
+    @given(
+        st.lists(st.sampled_from(["prose", "more prose", "", "```", "`Foo.Bar`"]), max_size=8),
+        st.integers(min_value=0, max_value=8),
+        st.sampled_from(CITATIONS),
+    )
+    def test_a_citation_is_reported_on_its_line_even_in_a_fence(self, lines, at, citation):
+        at = min(at, len(lines))
+        lines = lines[:at] + [f"as at {citation} of it"] + lines[at:]
+        text = "\n".join(lines)
+        findings = [f for f in m.check({"AGENTS.md": text}, frozenset(), frozenset(["Foo", "Bar"])) if kind_of(f) == "citation"]
+        self.assertEqual([f.line for f in findings], [at + 1], text)
+
+    def test_numbers_that_are_not_citations_pass(self):
+        text = "Version `10.0.7`, 3 lines of output, an online 5-step guide, `net8.0`.\n"
+        self.assertEqual(m.check({"AGENTS.md": text}, frozenset(), frozenset()), [])
+
+
+class Spans(unittest.TestCase):
+    @given(
+        st.text(alphabet="ab `", min_size=1, max_size=12).filter(lambda s: s[0] not in " `" and s[-1] not in " `"),
+        st.integers(1, 3),
+    )
+    def test_a_longer_run_quotes_shorter_backtick_runs(self, content, extra):
+        longest = max((len(r) for r in content.replace("a", " ").replace("b", " ").split(" ") if r), default=0)
+        run = "`" * (longest + extra)
+        self.assertEqual([c.strip() for _, c in m.spans(f"x {run} {content} {run} y")], [content])
+
+    def test_an_unmatched_run_is_text(self):
+        self.assertEqual([c for _, c in m.spans("a `` b `c` d")], ["c"])
+
+    def test_a_span_crossing_a_line_break_does_not_shift_later_spans(self):
+        text = "Call `a\nb` then `missingName`.\n"
+        self.assertEqual([(f.line, kind_of(f)) for f in m.check({"AGENTS.md": text}, frozenset(), frozenset())], [(2, "missing")])
+
+
+class CommandLine(unittest.TestCase):
+    def run_in(self, files):
+        d = tempfile.mkdtemp()
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(["git", "init", "-q", d], check=True, env=env)
+        for path, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(d, path)), exist_ok=True)
+            with open(os.path.join(d, path), "w") as fh:
+                fh.write(text)
+        subprocess.run(["git", "-C", d, "add", "-A"], check=True, env=env)
+        return d, subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
+
+    def test_reads_tracked_guidance_and_corpus(self):
+        d, r = self.run_in(
+            {
+                "src/Code.fs": "let concretizeType x = x\n",
+                "AGENTS.md": "Use `concretizeType`, not `concretiseType`, from `Code.fs`.\n",
+                "docs/plan.md": "concretiseType\n",
+                ".claude/skills/s/SKILL.md": "See `src/Gone.fs`.\n",
+            }
+        )
+        self.assertEqual(r.returncode, 1, r)
+        self.assertEqual(
+            r.stdout.splitlines(),
+            [
+                ".claude/skills/s/SKILL.md:1: 'src/Gone.fs': no tracked file or directory",
+                "AGENTS.md:1: 'concretiseType': no such name in the repository",
+            ],
+        )
+
+    def test_untracked_files_are_neither_guidance_nor_corpus(self):
+        d, r = self.run_in({"src/Code.fs": "let a = 1\n", "AGENTS.md": "Nothing to check.\n"})
+        with open(os.path.join(d, "CLAUDE.md"), "w") as fh:
+            fh.write("`missingName`\n")
+        with open(os.path.join(d, "src", "Extra.fs"), "w") as fh:
+            fh.write("let fooBar = 1\n")
+        r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        with open(os.path.join(d, "AGENTS.md"), "w") as fh:
+            fh.write("`fooBar`\n")
+        r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r)
+
+    def test_clean_guidance_exits_zero(self):
+        d, r = self.run_in({"src/Code.fs": "let concretizeType x = x\n", "AGENTS.md": "`concretizeType`\n"})
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_not_a_work_tree_exits_two(self):
+        d = tempfile.mkdtemp()
+        r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": os.path.dirname(d)})
+        self.assertEqual(r.returncode, 2, r)
+
+
+if __name__ == "__main__":
+    unittest.main()
