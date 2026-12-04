@@ -26,7 +26,7 @@ Bumping is an edit to `flake.nix` and `WoofWare.PawPrint.Domain/EmulatedRuntime.
    ```
    If that exact tag isn't published yet (Microsoft cuts servicing releases internally before the public push), fall back to the closest published tag `≤` the runtime version: list with `git ls-remote --tags https://github.com/dotnet/runtime 'v10.0.*'` and pick the highest `≤` ours. Note: locally-cached tags can be stale; trust `git ls-remote`, not a local clone.
 
-   Don't read the tagged tree's `eng/Versions.props` `<PatchVersion>` as a check on the tag: some release commits are tagged *before* the in-tree version is bumped and self-report `Z-1` (`v10.0.7` -> `PatchVersion 6`, `v10.0.8` -> `7`), while others agree with the tag (`v10.0.12` -> `12`). The tag name is the release identity — pin by it, not by the in-tree version string.
+   Don't read the tagged tree's `eng/Versions.props` `<PatchVersion>` as a check on the tag: some release commits are tagged *before* the in-tree version is bumped and self-report `Z-1` (`v10.0.7` -> `PatchVersion 6`, `v10.0.8` -> `7`), while others agree with the tag (`v10.0.12` -> `12`). The tag name is the release identity — pin by it, not by the in-tree version string. <!-- external: eng/Versions.props -->
 
 3. Update the pin in `flake.nix`:
    - In that runtime's entry of `runtimes`, set `expectedRuntimeVersion` to the new version (e.g. `"10.0.8"`).

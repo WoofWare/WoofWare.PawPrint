@@ -2,7 +2,7 @@
 """Check that the agent guidance names only things that exist in this repository.
 
 Agent guidance (every tracked `AGENTS.md` and `CLAUDE.md`, and every Markdown file
-under `.claude/skills/`) is read by agents who act on it without checking, so a name
+under `.claude/skills/` or `.agents/skills/`) is read by agents who act on it without checking, so a name
 in it that has been renamed or deleted sends them looking for something that is not
 there. This script reports, as `path:line: message`:
 
@@ -11,10 +11,10 @@ there. This script reports, as `path:line: message`:
        * a path (a span containing `/`, or ending in a file extension this repository
          uses) that is neither a tracked file, the tail of one, nor a tracked
          directory or the tail of one; a span with a `*` must match at least one
-         tracked file or tail. A path with a `/` is checked only when its first
-         component is the name of a tracked directory, since `origin/main`,
-         `dotnet/runtime` or `bin/` name no file here; a bare file name is always
-         checked;
+         tracked file or tail, a `*` matching within one component as a shell's
+         does. A path with a `/` and no file extension is checked only when its
+         first component is the name of a tracked directory, since `origin/main`,
+         `dotnet/runtime` or `bin/` name no file here;
        * a dotted name (`A.b`, `A.B.c`, `T::m`) any of whose parts never occurs as a
          word in a tracked file other than Markdown, `docs/`, and this check's own
          two files;
@@ -69,7 +69,8 @@ LINE_CITATION = re.compile(
     r"\blines? ~?\d+|\.(?:" + "|".join(sorted(EXTENSIONS)) + r")(?::\d+|#L\d+)\b|#L\d+\b",
     re.IGNORECASE,
 )
-FENCE = re.compile(r"^\s*(```|~~~)")
+FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 
 
 @dataclass(frozen=True, order=True)
@@ -84,7 +85,8 @@ class Finding:
 
 def is_guidance(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
-    return name in ("AGENTS.md", "CLAUDE.md") or (path.startswith(".claude/skills/") and path.endswith(".md"))
+    in_skills = path.startswith((".claude/skills/", ".agents/skills/"))
+    return name in ("AGENTS.md", "CLAUDE.md") or (in_skills and path.endswith(".md"))
 
 
 # This check's own docstring and test fixtures name things that exist nowhere else.
@@ -97,19 +99,24 @@ def is_corpus(path: str) -> bool:
 
 
 def blank_fences(text: str) -> str:
-    """The text with every fenced code block's lines emptied, keeping line numbers."""
+    """The text with every fenced code block's lines emptied, keeping line numbers.
+
+    As CommonMark has it, a fence opens on a run of three or more backticks or tildes
+    (a backtick fence's info string may not contain a backtick), and closes on a bare
+    run of the same character at least as long."""
     out = []
     fenced_by = None
     for line in text.split("\n"):
-        m = FENCE.match(line)
         if fenced_by is None:
-            if m:
+            m = FENCE_OPEN.match(line)
+            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
                 fenced_by = m.group(1)
                 out.append("")
             else:
                 out.append(line)
         else:
-            if m and m.group(1) == fenced_by:
+            m = FENCE_CLOSE.match(line)
+            if m and m.group(1)[0] == fenced_by[0] and len(m.group(1)) >= len(fenced_by):
                 fenced_by = None
             out.append("")
     return "\n".join(out)
@@ -184,7 +191,13 @@ def classify(content: str):
 def path_exists(t: str, tracked: frozenset, directories: frozenset) -> bool:
     t = t.rstrip("/")
     if "*" in t:
-        return any(fnmatch.fnmatchcase(f, t) or fnmatch.fnmatchcase(f, "*/" + t) for f in tracked)
+        want = t.split("/")
+        for f in tracked:
+            parts = f.split("/")
+            tail = parts[len(parts) - len(want) :]
+            if len(tail) == len(want) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(tail, want)):
+                return True
+        return False
     if t in tracked or t in directories:
         return True
     suffix = "/" + t
@@ -218,7 +231,12 @@ def check(guidance: dict, tracked: frozenset, words: frozenset) -> list:
             used = set()
             for offset, content in spans(block):
                 kind, t = classify(content)
-                if kind is None or (kind == "path" and "/" in t and t.split("/", 1)[0] not in directory_names):
+                if kind is None or (
+                    kind == "path"
+                    and "/" in t
+                    and t.rsplit(".", 1)[-1] not in EXTENSIONS
+                    and t.split("/", 1)[0] not in directory_names
+                ):
                     continue
                 line = first + block.count("\n", 0, offset)
                 ok = path_exists(t, tracked, directories) if kind == "path" else name_exists(kind, t, words)
@@ -256,16 +274,19 @@ def main(argv) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--root", default=None, help="the work tree to check (default: this script's repository)")
     args = parser.parse_args(argv)
-    root = args.root
-    if root is None:
-        root = subprocess.run(
-            ["git", "-C", sys.path[0] or ".", "rev-parse", "--show-toplevel"], capture_output=True, text=True
-        ).stdout.strip()
+    start = args.root if args.root is not None else (sys.path[0] or ".")
+    # The top of the work tree holding `start`: `git ls-files` lists only what is below its
+    # current directory, and lists nothing at all in a bare repository.
     try:
-        tracked = git_tracked(root)
-    except (subprocess.CalledProcessError, FileNotFoundError, NotADirectoryError) as e:
-        print(f"not a git work tree: {root!r} ({e})", file=sys.stderr)
+        toplevel = subprocess.run(["git", "-C", start, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    except (FileNotFoundError, NotADirectoryError) as e:
+        print(f"cannot run git in {start!r}: {e}", file=sys.stderr)
         return 2
+    root = toplevel.stdout.strip()
+    if toplevel.returncode != 0 or not root:
+        print(f"not inside a git work tree: {start!r} ({toplevel.stderr.strip()})", file=sys.stderr)
+        return 2
+    tracked = git_tracked(root)
     guidance = {}
     words = set()
     for path in tracked:

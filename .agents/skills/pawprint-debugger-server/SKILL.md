@@ -44,7 +44,7 @@ let source = File.ReadAllText "WoofWare.PawPrint.Test/sourcesPure/CastclassFailu
 File.WriteAllBytes ("/tmp/pawprint-debug/CastclassFailures.dll", Roslyn.compile [ source ])
 ```
 
-`WoofWare.PawPrint.App` currently asks `DotnetRuntimeLocator` for runtime paths from the DLL path, so a standalone Roslyn DLL also needs a sibling `*.runtimeconfig.json`. A minimal net9 config is enough:
+`WoofWare.PawPrint.App` currently asks `DotnetRuntimeLocator` for runtime paths from the DLL path, so a standalone Roslyn DLL also needs a sibling `*.runtimeconfig.json`. A minimal net9 config is enough: <!-- external: *.runtimeconfig.json -->
 
 ```json
 {
