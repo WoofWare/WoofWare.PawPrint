@@ -28,6 +28,7 @@
     <Compile Include="ParkedOn.fs" />
     <Compile Include="SleepAndJoinStatus.fs" />
     <Compile Include="TestFrameworkLocatorRatchet.fs" />
+    <Compile Include="TestNoHostReads.fs" />
     <Compile Include="TestDispatchFailureRatchet.fs" />
     <Compile Include="PatchedCoreLib.fs" />
     <Compile Include="Roslyn.fs" />
