@@ -80,15 +80,14 @@ DOTTED = re.compile(IDENT + r"(?:(?:\.|::)" + IDENT + r")+")
 SINGLE = re.compile(IDENT)
 PATH = re.compile(r"[\w.*/-]+")
 EXEMPTION = re.compile(r"<!--\s*external:([^>]*?)-->")
-def line_citation(extensions: frozenset) -> re.Pattern:
-    """A line-number citation in prose, after a file name with one of `extensions`, or as a
-    URL fragment. `--lines 20`, a command-line option, is a count rather than a citation."""
-    return re.compile(
-        r"(?<![-\w])lines?\s+~?\d+|\.(?:"
-        + "|".join(sorted(map(re.escape, extensions)))
-        + r")`?(?::~?\d+|#L\d+(?:C\d+)?|\(\d+)|#L\d+(?:C\d+)?",
-        re.IGNORECASE,
-    )
+# A line-number citation: in prose, after any file name (including one outside this
+# repository, such as an upstream `.cpp`), or as a URL fragment. `--lines 20`, a command-line
+# option, is a count rather than a citation.
+LINE_CITATION = re.compile(
+    r"(?<![-\w])lines?\s+~?\d+|\.[A-Za-z][A-Za-z0-9]*`?(?::~?\d+|#L\d+(?:C\d+)?|\(\d+)|#L\d+(?:C\d+)?",
+    re.IGNORECASE,
+)
+
 # A fence may open a list item, after its marker.
 FENCE_OPEN = re.compile(r"^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*(`{3,}|~{3,})(.*)$")
 FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
@@ -258,7 +257,7 @@ def check(guidance: dict, tracked: frozenset, words: frozenset) -> list:
     extensions = EXTENSIONS | frozenset(b.rsplit(".", 1)[1] for b in basenames if b.rsplit(".", 1)[0] not in ("", b))
     findings = []
     for path, text in guidance.items():
-        for m in line_citation(extensions).finditer(text):
+        for m in LINE_CITATION.finditer(text):
             line = text.count("\n", 0, m.start()) + 1
             findings.append(Finding(path, line, f"line-number citation {m.group(0)!r}; name the definition instead"))
         unfenced, unclosed = blank_fences(text)
