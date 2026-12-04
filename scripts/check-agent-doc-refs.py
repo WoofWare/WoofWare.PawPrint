@@ -54,8 +54,8 @@ that exemptions are removed with the text they excused.
 Usage:
   scripts/check-agent-doc-refs.py [--root DIR]
 
-Exit status: 0 when nothing is reported, 1 when something is, 2 on a usage error or
-when DIR is not a git work tree.
+Exit status: 0 when nothing is reported, 1 when something is, 2 on a usage error, or
+when DIR is not in a git work tree or is in a sparse one.
 """
 
 import argparse
@@ -69,9 +69,12 @@ from dataclasses import dataclass
 EXTENSIONS = frozenset(
     "c cs csproj fs fsi fsproj fsx h json md nix props py river sh slnx targets toml tsv txt yaml yml".split()
 )
-WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-DOTTED = re.compile(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+")
-SINGLE = re.compile(r"[A-Za-z_]\w*")
+# One identifier grammar for the names in spans and the words of the corpus: a letter or
+# underscore, then letters, digits or underscores, in Unicode's sense.
+IDENT = r"[^\W\d]\w*"
+WORD = re.compile(IDENT)
+DOTTED = re.compile(IDENT + r"(?:(?:\.|::)" + IDENT + r")+")
+SINGLE = re.compile(IDENT)
 PATH = re.compile(r"[\w.*/-]+")
 EXEMPTION = re.compile(r"<!--\s*external:([^>]*?)-->")
 def line_citation(extensions: frozenset) -> re.Pattern:
@@ -216,7 +219,7 @@ def classify(content: str, extensions: frozenset):
 
 def path_exists(t: str, tracked: frozenset, directories: frozenset) -> bool:
     # A trailing slash names a directory, so only directories can satisfy it.
-    candidates = directories if t.endswith("/") else tracked
+    candidates = directories if t.endswith("/") else tracked | directories
     if t.endswith("/") and "*" not in t:
         t = t.rstrip("/")
         return t in directories or any(d.endswith("/" + t) for d in directories)
@@ -335,6 +338,12 @@ def main(argv) -> int:
     root = toplevel.stdout.strip()
     if toplevel.returncode != 0 or not root:
         print(f"not inside a git work tree: {start!r} ({toplevel.stderr.strip()})", file=sys.stderr)
+        return 2
+    # A sparse checkout leaves tracked files out of the work tree on purpose, and they would
+    # read as deleted: guidance among them would go unchecked.
+    listing = subprocess.run(["git", "-C", root, "ls-files", "-t", "-z"], capture_output=True, check=True).stdout
+    if any(entry.startswith(b"S ") for entry in listing.split(b"\0")):
+        print(f"{root!r} is a sparse checkout; run the check in a full one", file=sys.stderr)
         return 2
     # An entry deleted from the work tree but not from the index no longer exists here.
     tracked = [p for p in git_tracked(root) if os.path.lexists(f"{root}/{p}")]

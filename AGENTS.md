@@ -14,7 +14,7 @@ This file holds only what applies across the repository. It is read by every age
 * Do not add inventories (of files, modules, tests, skills, scripts) or anything else that grows as the codebase does. Such a list is out of date as soon as two branches each add to it, and every addition conflicts with every other.
 * A file's purpose goes in that file's own docstring; a project's purpose and contents go in its `README.md`; guidance for one area of work goes in a skill (below) or in a nested `AGENTS.md` beside the code it concerns.
 * Add a fact here only if an agent working anywhere in the repository needs it before it knows where to look.
-* `scripts/check-agent-doc-refs.py`, which CI runs, fails when this file, another `AGENTS.md` or `CLAUDE.md`, or a skill names a path or identifier the repository does not have, or cites a line number. Its docstring says how to exempt a name that lives elsewhere.
+* `scripts/check-agent-doc-refs.py`, which CI runs, fails when this file, another `AGENTS.md` or `CLAUDE.md`, or a skill names in backticks a path or identifier the repository does not have, or cites a line number. It does not follow Markdown links. Its docstring says exactly what it checks, and how to exempt a name that lives elsewhere.
 
 ## Tooling
 
