@@ -32,8 +32,9 @@ there. This script reports, as `path:line: message`:
      that is a symlink, which is not read.
 
 Markdown containers are not tracked: a fence inside a blockquote (`> ~~~`) is not
-recognised, so names inside it are checked, and an indented code block holding a
-fence's backticks is taken for a fence, which is then reported as never closing. A `..` in a path is not resolved, so name
+recognised, so names inside it are checked; an indented code block holding a
+fence's backticks is taken for a fence, which is then reported as never closing; and
+a stray backtick at the end of one list item can pair with one in the next. A `..` in a path is not resolved, so name
 a path from the repository root.
 
 "Occurs as a word" is deliberately weak: a part that occurs anywhere counts, so a
@@ -77,7 +78,9 @@ def line_citation(extensions: frozenset) -> re.Pattern:
     """A line-number citation in prose, after a file name with one of `extensions`, or as a
     URL fragment. `--lines 20`, a command-line option, is a count rather than a citation."""
     return re.compile(
-        r"(?<![-\w])lines? ~?\d+|\.(?:" + "|".join(sorted(map(re.escape, extensions))) + r")(?::\d+|#L\d+(?:C\d+)?)|#L\d+(?:C\d+)?",
+        r"(?<![-\w])lines?\s+~?\d+|\.(?:"
+        + "|".join(sorted(map(re.escape, extensions)))
+        + r")(?::\d+|#L\d+(?:C\d+)?|\(\d+)|#L\d+(?:C\d+)?",
         re.IGNORECASE,
     )
 # A fence may open a list item, after its marker.
@@ -271,6 +274,8 @@ def check(guidance: dict, tracked: frozenset, words: frozenset) -> list:
                 kind, t = classify(content, extensions)
                 while kind == "path" and t.startswith("./"):
                     t = t[2:]
+                if kind == "path" and t == "":
+                    continue  # `./`, the repository's root
                 if kind is None or (
                     kind == "path"
                     and "/" in t
@@ -331,19 +336,33 @@ def main(argv) -> int:
     if toplevel.returncode != 0 or not root:
         print(f"not inside a git work tree: {start!r} ({toplevel.stderr.strip()})", file=sys.stderr)
         return 2
-    tracked = git_tracked(root)
+    # An entry deleted from the work tree but not from the index no longer exists here.
+    tracked = [p for p in git_tracked(root) if os.path.lexists(f"{root}/{p}")]
     guidance = {}
+    unreadable = []
     words = set()
     for path in tracked:
         if is_guidance(path):
-            text = read_text(root, path)
-            if text is not None:
+            if os.path.islink(f"{root}/{path}"):
+                continue  # reported below
+            with open(f"{root}/{path}", "rb") as fh:
+                data = fh.read()
+            text = None
+            if b"\0" not in data:
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    pass
+            if text is None:
+                unreadable.append(Finding(path, 1, "this guidance is not UTF-8 text, so the check cannot read it"))
+            else:
                 guidance[path] = text
         elif is_corpus(path):
             text = read_text(root, path)
             if text is not None:
                 words.update(WORD.findall(text))
     findings = check(guidance, frozenset(tracked), frozenset(words))
+    findings += unreadable
     findings += [
         Finding(path, 1, "this guidance is a symlink, which the check does not read; make it a regular file")
         for path in tracked
