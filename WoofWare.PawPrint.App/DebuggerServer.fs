@@ -668,7 +668,8 @@ module DebuggerServer =
         (argv : string list)
         : SessionState
         =
-        use fileStream = new FileStream (dllPath, FileMode.Open, FileAccess.Read)
+        use fileStream =
+            new FileStream (HostAssemblies.applicationPath dllPath, FileMode.Open, FileAccess.Read)
 
         match
             Program.prepare

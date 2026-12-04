@@ -282,6 +282,17 @@ module RealRuntime =
     /// (see `EnvironmentPal.tryEncodeEntry`), which PawPrint's kernel refuses
     /// and the child would receive altered.
     let private oracleEnvironment (entries : string list) : Map<string, string> =
+        // These change the trusted platform assemblies the host computes, or refuse them, where
+        // PawPrint's are gathered from the test host's environment.
+        let bindingVariables =
+            set
+                [
+                    "DOTNET_ADDITIONAL_DEPS"
+                    "DOTNET_SHARED_STORE"
+                    "CORE_SERVICING"
+                    "DOTNET_RUNTIME_ID"
+                ]
+
         (Map.empty, entries)
         ||> List.fold (fun acc entry ->
             match EnvironmentPal.tryEncodeEntry entry with
@@ -293,6 +304,10 @@ module RealRuntime =
             match entry.IndexOf '=' with
             | index when index > 0 ->
                 let name = entry.Substring (0, index)
+
+                if bindingVariables.Contains name then
+                    failwith
+                        $"RealRuntime: the environment sets %s{name}, which changes the trusted platform assemblies the real host computes, where PawPrint's come from the test host's environment"
 
                 if Map.containsKey name acc then
                     failwith
@@ -713,8 +728,8 @@ module RealRuntime =
     /// the host trusts every entry at its root whose name ends `.dll` or `.exe` in any case, files
     /// and directories alike (`get_dir_assemblies`); PawPrint runs the guest from memory, whose
     /// trusted platform assemblies are the frameworks' alone. A seeded `<assemblyName>.deps.json`
-    /// would be read in place of the listing, and a seeded `<assemblyName>.runtimeconfig.dev.json`
-    /// beside the oracle's runtimeconfig.
+    /// would be read in place of the listing, a seeded `<assemblyName>.runtimeconfig.dev.json`
+    /// beside the oracle's runtimeconfig, and a seeded CoreCLR library ahead of the framework's.
     let refuseSeedTheHostWouldBind (assemblyName : string) (seed : Map<DirectoryEntryName, SeedEntry>) : unit =
         for KeyValue (name, _) in seed do
             match DirectoryEntryName.tryToString name with
@@ -736,6 +751,9 @@ module RealRuntime =
                 then
                     failwith
                         $"The filesystem seed declares \"%s{text}\" at its root, which the real host would read as the guest's deps.json or dev runtimeconfig. Move it into a subdirectory or rename it."
+                elif text = "libcoreclr.so" || text = "libcoreclr.dylib" then
+                    failwith
+                        $"The filesystem seed declares \"%s{text}\" at its root, where the real host looks for the CoreCLR library of an application with no deps.json, before the framework's. Move it into a subdirectory or rename it."
 
     /// Give every directory under `root` (and `root` itself) owner rwx, so that
     /// the tree can be enumerated and deleted.

@@ -170,7 +170,8 @@ module AppProgram =
 
             let assemblies = assembliesFor dllPath
 
-            use fileStream = new FileStream (dllPath, FileMode.Open, FileAccess.Read)
+            use fileStream =
+                new FileStream (HostAssemblies.applicationPath dllPath, FileMode.Open, FileAccess.Read)
 
             // Host-side sink for guest writes. `SystemNative_Write` appends each guest
             // write to `EmulatedKernel.OutputLog` *and* reports it as a

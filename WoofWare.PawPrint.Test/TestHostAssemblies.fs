@@ -220,8 +220,8 @@ module TestHostAssemblies =
         finally
             deleteTree root
 
-    /// hostfxr reads each framework's dev runtimeconfig as well as its main one; the main one's
-    /// properties win.
+    /// hostfxr reads each framework's dev runtimeconfig as well as its main one; which value of a
+    /// property wins depends on the hostfxr, so every entry is kept.
     [<Test>]
     let ``readFramework reads the framework's dev runtimeconfig too`` () : unit =
         let root = freshDirectory ()
@@ -240,7 +240,7 @@ module TestHostAssemblies =
             match HostAssemblies.readFramework "Fx" root with
             | Ok (_, probing, properties) ->
                 probing |> shouldEqual [ "/probe" ]
-                properties |> List.sort |> shouldEqual [ "a", "main" ; "b", "dev" ]
+                properties |> List.sort |> shouldEqual [ "a", "dev" ; "a", "main" ; "b", "dev" ]
             | Error error -> failwith (HostAssemblies.describe error)
         finally
             deleteTree root
@@ -636,10 +636,11 @@ public static class Program
             deleteTree root
 
     /// hostfxr ignores a dev runtimeconfig whose `additionalProbingPaths` is neither a string nor
-    /// an array, or holds a string it cannot decode, as it ignores one it cannot parse.
-    [<TestCase("42")>]
-    [<TestCase("[\"\xff\"]")>]
-    let ``forDll ignores a dev runtimeconfig the host fails to read`` (probing : string) : unit =
+    /// an array, as it ignores one it cannot parse. A probing path which is not UTF-8 is one the
+    /// host keeps, as bytes, and PawPrint cannot read: an error, not an exception.
+    [<TestCase("42", true)>]
+    [<TestCase("[\"\xff\"]", false)>]
+    let ``forDll ignores a dev runtimeconfig the host fails to read`` (probing : string, ignored : bool) : unit =
         let root = freshDirectory ()
 
         try
@@ -653,8 +654,9 @@ public static class Program
                 Text.Encoding.Latin1.GetBytes ("{\"runtimeOptions\":{\"additionalProbingPaths\":" + probing + "}}")
             )
 
-            match HostAssemblies.forDll dll with
-            | Ok _ -> ()
-            | Error error -> failwith $"expected the dev runtimeconfig to be ignored: %s{HostAssemblies.describe error}"
+            match HostAssemblies.forDll dll, ignored with
+            | Ok _, true
+            | Error (HostAssembliesError.Unreadable _), false -> ()
+            | other, _ -> failwith $"expected the dev runtimeconfig to be ignored (%b{ignored}), got %A{other}"
         finally
             deleteTree root

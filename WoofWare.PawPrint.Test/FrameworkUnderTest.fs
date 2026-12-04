@@ -480,8 +480,8 @@ module FrameworkUnderTest =
     /// The trusted platform assemblies to run a guest of `application` along, on `framework`, as
     /// `HostPolicy.resolveTpa` computes them. `Microsoft.NETCore.App` is `framework`'s, and it is
     /// the only framework of a guest in memory or in a directory without `deps.json`, as it is of
-    /// the oracle's runtimeconfig for such a guest; a publish has the frameworks its runtimeconfig
-    /// names. The host settings are gathered as `HostAssemblies.gatherSettings` gathers them for
+    /// the oracle's runtimeconfig for such a guest; a publish must name it alone, since the oracle
+    /// runs a publish on it alone. The host settings are gathered as `HostAssemblies.gatherSettings` gathers them for
     /// the real runtime's oracle, whose muxer is the located framework's. For `Located`, which is
     /// an installed framework, the CoreCLR library check `HostPolicyResolution.CoreClr` asks is
     /// made too; a pack holds no CoreCLR library, and PawPrint binds the TPA's CoreLib whatever
@@ -494,7 +494,7 @@ module FrameworkUnderTest =
     /// `assembliesFor`, with the shared `Microsoft.AspNetCore.App`, as located, above
     /// `Microsoft.NETCore.App` for a guest in memory or in a directory without `deps.json`: for a
     /// guest whose oracle runs it on ASP.NET Core too (`OracleFrameworks.NetCoreAppAndAspNetCoreApp`).
-    /// A publish has the frameworks its runtimeconfig names, as under `assembliesFor`.
+    /// A publish is as under `assembliesFor`.
     and assembliesWithAspNetCoreFor
         (framework : GuestFramework)
         (application : GuestApplication)
@@ -575,10 +575,13 @@ module FrameworkUnderTest =
                     | _, (true, single) -> [ single.GetProperty("name").GetString () ]
                     | _ -> fail $"%s{config} names no framework"
 
-                if List.contains "Microsoft.AspNetCore.App" named then
-                    [ "Microsoft.AspNetCore.App" ; "Microsoft.NETCore.App" ]
-                else
-                    [ "Microsoft.NETCore.App" ]
+                // The oracle runs a publish on Microsoft.NETCore.App alone
+                // (`RealRuntime.captureAssemblyInPlace`).
+                match named with
+                | [ "Microsoft.NETCore.App" ] -> [ "Microsoft.NETCore.App" ]
+                | other ->
+                    fail
+                        $"%s{config} names the frameworks %A{other}, and the real-runtime oracle runs a publish on Microsoft.NETCore.App alone"
 
         let read =
             frameworkNames

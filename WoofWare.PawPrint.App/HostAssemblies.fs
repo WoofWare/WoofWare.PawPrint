@@ -157,70 +157,83 @@ module HostAssemblies =
         use document = document
         let root = document.RootElement
 
+        // `GetString` throws on a string which is not UTF-8, which the host does not validate.
+        let undecodable =
+            Error (HostAssembliesError.Unreadable (path, "a string in runtimeOptions is not UTF-8"))
+
         let stringOf (element : JsonElement) : string option =
             if element.ValueKind = JsonValueKind.String then
                 Some (element.GetString ())
             else
                 None
 
-        if root.ValueKind <> JsonValueKind.Object then
-            Ok (Error (RuntimeConfigError.HostWouldReject "the root is not an object"))
-        else
+        try
+            if root.ValueKind <> JsonValueKind.Object then
+                Ok (Error (RuntimeConfigError.HostWouldReject "the root is not an object"))
+            else
 
-        match RuntimeConfig.tryFindFirstMember "runtimeOptions" root with
-        | None -> Ok (Error (RuntimeConfigError.HostWouldReject "it has no runtimeOptions"))
-        | Some options when options.ValueKind = JsonValueKind.Null -> Ok (Ok noOptions)
-        | Some options when options.ValueKind <> JsonValueKind.Object ->
-            Ok (Error (RuntimeConfigError.HostWouldReject "runtimeOptions is not an object"))
-        | Some options ->
+            match RuntimeConfig.tryFindFirstMember "runtimeOptions" root with
+            | None -> Ok (Error (RuntimeConfigError.HostWouldReject "it has no runtimeOptions"))
+            | Some options when options.ValueKind = JsonValueKind.Null -> Ok (Ok noOptions)
+            | Some options when options.ValueKind <> JsonValueKind.Object ->
+                Ok (Error (RuntimeConfigError.HostWouldReject "runtimeOptions is not an object"))
+            | Some options ->
 
-        let probing =
-            match RuntimeConfig.tryFindFirstMember "additionalProbingPaths" options with
-            | None -> Ok []
-            | Some value when value.ValueKind = JsonValueKind.String -> Ok [ value.GetString () ]
-            | Some value when value.ValueKind = JsonValueKind.Array ->
-                let elements = value.EnumerateArray () |> List.ofSeq
+            let probing =
+                match RuntimeConfig.tryFindFirstMember "additionalProbingPaths" options with
+                | None -> Ok (Ok [])
+                | Some value when value.ValueKind = JsonValueKind.String -> Ok (Ok [ value.GetString () ])
+                | Some value when value.ValueKind = JsonValueKind.Array ->
+                    let elements = value.EnumerateArray () |> List.ofSeq
 
-                match elements |> List.map stringOf with
-                | strings when List.forall Option.isSome strings -> Ok (List.choose id strings)
-                | _ ->
-                    // The host calls `GetString` on each element unchecked.
-                    Error (
-                        HostAssembliesError.Unreadable (
-                            path,
-                            "additionalProbingPaths holds a value which is not a string"
+                    match elements |> List.map stringOf with
+                    | strings when List.forall Option.isSome strings -> Ok (Ok (List.choose id strings))
+                    | _ ->
+                        // The host calls `GetString` on each element unchecked.
+                        Error (
+                            HostAssembliesError.Unreadable (
+                                path,
+                                "additionalProbingPaths holds a value which is not a string"
+                            )
+                        )
+                // The host logs this and fails to parse the file.
+                | Some _ ->
+                    Ok (
+                        Error (
+                            RuntimeConfigError.HostWouldReject "additionalProbingPaths is neither a string nor an array"
                         )
                     )
-            // The host logs this and fails to parse the file.
-            | Some _ ->
-                Error (HostAssembliesError.Unreadable (path, "additionalProbingPaths is neither a string nor an array"))
 
-        let included =
-            match RuntimeConfig.tryFindFirstMember "includedFrameworks" options with
-            | Some frameworks when frameworks.ValueKind = JsonValueKind.Array ->
-                frameworks.EnumerateArray ()
-                |> Seq.tryPick (fun framework ->
-                    if framework.ValueKind <> JsonValueKind.Object then
-                        None
-                    else
-                        let name = RuntimeConfig.tryFindFirstMember "name" framework |> Option.bind stringOf
+            let included =
+                match RuntimeConfig.tryFindFirstMember "includedFrameworks" options with
+                | Some frameworks when frameworks.ValueKind = JsonValueKind.Array ->
+                    frameworks.EnumerateArray ()
+                    |> Seq.tryPick (fun framework ->
+                        if framework.ValueKind <> JsonValueKind.Object then
+                            None
+                        else
+                            let name = RuntimeConfig.tryFindFirstMember "name" framework |> Option.bind stringOf
 
-                        match name with
-                        | Some "Microsoft.NETCore.App" ->
-                            RuntimeConfig.tryFindFirstMember "version" framework |> Option.bind stringOf
-                        | _ -> None
+                            match name with
+                            | Some "Microsoft.NETCore.App" ->
+                                RuntimeConfig.tryFindFirstMember "version" framework |> Option.bind stringOf
+                            | _ -> None
+                    )
+                | _ -> None
+
+            probing
+            |> Result.map (
+                Result.map (fun probing ->
+                    {
+                        ProbingPaths = probing
+                        Tfm = RuntimeConfig.tryFindFirstMember "tfm" options |> Option.bind stringOf
+                        IncludedRuntimeVersion = included
+                    }
                 )
-            | _ -> None
+            )
+        with :? InvalidOperationException ->
+            undecodable
 
-        probing
-        |> Result.map (fun probing ->
-            Ok
-                {
-                    ProbingPaths = probing
-                    Tfm = RuntimeConfig.tryFindFirstMember "tfm" options |> Option.bind stringOf
-                    IncludedRuntimeVersion = included
-                }
-        )
 
     /// The bytes of `path`, or `None` if nothing is there, as the host's `file_exists` asks.
     let private readIfExists (path : string) : Result<byte[] option, HostAssembliesError> =
@@ -238,7 +251,10 @@ module HostAssemblies =
     /// through the `dotnet` muxer, is that muxer's directory; `frameworkDependent` is whether the
     /// launch is, which alone reads `DOTNET_ADDITIONAL_DEPS`; `tfm` is the application's
     /// runtimeconfig's; `probingPaths` are the `additionalProbingPaths` of the runtimeconfigs the
-    /// host reads; `properties` are their merged `configProperties`, the application's first.
+    /// host reads; `properties` are every `configProperties` entry of those runtimeconfigs. Which
+    /// of two values of one property wins depends on the launching hostfxr (.NET 10's takes the
+    /// main runtimeconfig's over the dev one's, .NET 11's the first read, the dev one's), so a
+    /// switch any of them sets on counts as on.
     let gatherSettings
         (environment : string -> string option)
         (muxerRoot : string option)
@@ -315,8 +331,7 @@ module HostAssemblies =
         {
             UseRidGraph =
                 properties
-                |> List.tryFind (fun (key, _) -> key = "System.Runtime.Loader.UseRidGraph")
-                |> Option.exists (snd >> isTrue)
+                |> List.exists (fun (key, value) -> key = "System.Runtime.Loader.UseRidGraph" && isTrue value)
             // The host compares this key ignoring case, and the last of several spellings wins in
             // an order PawPrint does not reproduce, so any spelling set to `true` counts.
             SetAppPaths =
@@ -444,13 +459,18 @@ module HostAssemblies =
 
     /// The entries of `directory` the host's `pal::readdir` gives: regular files and directories,
     /// following links, and nothing a link fails to reach.
+    /// A directory the host cannot open lists nothing.
     let listing (directory : string) : string list =
-        Directory.EnumerateFileSystemEntries directory
-        |> Seq.filter (fun entry -> File.Exists entry || Directory.Exists entry)
-        |> Seq.filter (fun entry -> isNull (FileInfo(entry).LinkTarget) || exists entry)
-        |> Seq.map Path.GetFileName
-        |> Seq.sort
-        |> List.ofSeq
+        try
+            Directory.EnumerateFileSystemEntries directory
+            |> Seq.filter (fun entry -> File.Exists entry || Directory.Exists entry)
+            |> Seq.filter (fun entry -> isNull (FileInfo(entry).LinkTarget) || exists entry)
+            |> Seq.map Path.GetFileName
+            |> Seq.sort
+            |> List.ofSeq
+        with
+        | :? UnauthorizedAccessException
+        | :? IOException -> []
 
     /// `runtime_config_t::combine_properties`: the properties of each runtimeconfig in order, the
     /// application's first, the first of a name winning.
@@ -467,8 +487,8 @@ module HostAssemblies =
         |> snd
 
     /// The framework `name` in `directory`, as the host reads it: its `deps.json`, if it exists, and
-    /// the `additionalProbingPaths` and `configProperties` of its runtimeconfig and its dev
-    /// runtimeconfig.
+    /// the `additionalProbingPaths` and every `configProperties` entry of its runtimeconfig and its
+    /// dev runtimeconfig, the main one's first.
     let readFramework
         (name : string)
         (directory : string)
@@ -483,9 +503,9 @@ module HostAssemblies =
             let! devOptions = optionsOf true frameworkDevConfig
             let! properties = configPropertiesOf false frameworkConfig
             let! devProperties = configPropertiesOf true frameworkDevConfig
-            // hostfxr reads the dev runtimeconfig first, and the main one's properties win.
             let probing = options.ProbingPaths @ devOptions.ProbingPaths
-            let properties = combineProperties (properties @ devProperties)
+            // Which of the two wins depends on the launching hostfxr: see `gatherSettings`.
+            let properties = properties @ devProperties
 
             return
                 {
@@ -550,19 +570,25 @@ module HostAssemblies =
             let! mainOptions = optionsOf false configPath
             let! devOptions = optionsOf true (RuntimeConfig.devPathForAssembly dll)
 
-            let! appProperties =
+            // The application's properties as the host refuses them; then every entry of both
+            // files, for the switches.
+            let! _ =
                 HostRuntimeConfig.tryForAssembly dll
-                |> Result.map (AppContextProperties.toMap >> Map.toList)
                 |> Result.mapError (fun reason -> HostAssembliesError.Unreadable (configPath, reason))
 
-            let tfm = mainOptions.Tfm
+            let! mainProperties = configPropertiesOf false configPath
+            let! devProperties = configPropertiesOf true (RuntimeConfig.devPathForAssembly dll)
+
+            // hostfxr reads the dev runtimeconfig first, and the main one's tfm replaces it only
+            // if there is one.
+            let tfm = mainOptions.Tfm |> Option.orElse devOptions.Tfm
 
             let! entry =
                 match subject with
                 | Subject.Dll -> entryOf dll |> Result.map Some
                 | Subject.InMemory entry -> Ok entry
 
-            let! manifest =
+            let manifest () =
                 let depsPath =
                     Path.Combine (directory, Path.GetFileNameWithoutExtension entryFileName + ".deps.json")
 
@@ -579,12 +605,20 @@ module HostAssemblies =
                         HostPolicyAppManifest.Listing (listing directory, exists (Path.Combine (directory, coreClr)))
                 )
 
-            let application : HostPolicyAppDirectory =
-                {
-                    Directory = directory
-                    Manifest = manifest
-                    EntryFileName = entryFileName
-                }
+            // An image held in memory has no application directory, so nothing of it is read.
+            let! application =
+                match subject with
+                | Subject.InMemory _ -> Ok None
+                | Subject.Dll ->
+                    manifest ()
+                    |> Result.map (fun manifest ->
+                        Some
+                            {
+                                Directory = directory
+                                Manifest = manifest
+                                EntryFileName = entryFileName
+                            }
+                    )
 
             let! frameworks =
                 try
@@ -598,15 +632,15 @@ module HostAssemblies =
                     Error (HostAssembliesError.FrameworksUnresolved (e.GetType().Name, e.Message))
 
             let! launch, runtime, frameworkDependent, frameworkProbingPaths, frameworkProperties =
-                match List.rev frameworks, subject with
-                | [], Subject.InMemory _ ->
+                match List.rev frameworks, application with
+                | [], None ->
                     Error (
                         HostAssembliesError.Unreadable (
                             configPath,
                             "it names no framework, so it describes a self-contained application, which an image held in memory cannot be"
                         )
                     )
-                | [], Subject.Dll ->
+                | [], Some application ->
                     match mainOptions.IncludedRuntimeVersion with
                     | None ->
                         Error (
@@ -640,9 +674,9 @@ module HostAssemblies =
                         let fst3 (a, _, _) = a
 
                         let launchedApplication =
-                            match subject with
-                            | Subject.Dll -> HostPolicyApplication.OnDisk application
-                            | Subject.InMemory _ -> HostPolicyApplication.InMemory
+                            match application with
+                            | Some application -> HostPolicyApplication.OnDisk application
+                            | None -> HostPolicyApplication.InMemory
 
                         return
                             HostPolicyLaunch.FrameworkDependent (
@@ -657,7 +691,7 @@ module HostAssemblies =
                             all |> List.collect (fun (_, _, properties) -> properties)
                     }
 
-            let properties = combineProperties (appProperties @ frameworkProperties)
+            let properties = mainProperties @ devProperties @ frameworkProperties
             do! checkProperties properties
 
             // The launch is `dotnet app.dll`, through the first `dotnet` on `PATH`, whose

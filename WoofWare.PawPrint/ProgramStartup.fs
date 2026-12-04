@@ -164,10 +164,10 @@ module internal ProgramStartup =
                 | :? DirectoryNotFoundException -> None
 
             match named with
-            | Some named when named.ModuleVersionId = dumped.ModuleVersionId -> ()
+            | Some named when named.HasSameContentAs dumped -> ()
             | _ ->
                 failwith
-                    $"the launch's trusted platform assemblies (GuestConfig.Assemblies, or ProgramLaunch.DotnetRuntimeDirs under MultiProgram) name %s{path} for %s{name}, which is the entry assembly %s{dumped.DefinitionFullName}'s simple name, and that file is not the entry image (its module version ID differs, or it cannot be read); CoreCLR would run that file instead of the entry image"
+                    $"the launch's trusted platform assemblies (GuestConfig.Assemblies, or ProgramLaunch.DotnetRuntimeDirs under MultiProgram) name %s{path} for %s{name}, which is the entry assembly %s{dumped.DefinitionFullName}'s simple name, and that file is not the entry image (its content differs, or it cannot be read); CoreCLR would run that file instead of the entry image"
 
         let state =
             IlMachineState.initial loggerFactory dotnetRuntimeDirs dumped
