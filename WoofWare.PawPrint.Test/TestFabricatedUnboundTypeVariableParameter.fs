@@ -317,6 +317,16 @@ module TestFabricatedUnboundTypeVariableParameter =
                 il.Emit (OpCodes.Callvirt, spec lenConstrainedStatic)
             )
 
+        // The result of a call whose result is an unbound `T` (imported as that variable) passed to
+        // a parameter that is one: the types are equal, so the check passes.
+        caller
+            "UnboundResultArgument"
+            (fun il ->
+                receiver il
+                il.Emit (OpCodes.Callvirt, spec returnsT)
+                il.Emit (OpCodes.Call, spec lenStatic)
+            )
+
         caller
             "ObjectArgument"
             (fun il ->
@@ -526,6 +536,56 @@ module TestFabricatedUnboundTypeVariableParameter =
             )
 
         i.CreateType () |> ignore<Type>
+
+        // `name<T>` with `int Len<U>(T)` (abstract, and final when `final`) and a static caller of its
+        // own, as for `I`.
+        let selfCallingInterface (name : string) (typeAttributes : TypeAttributes) (final : bool) : unit =
+            let face =
+                modul.DefineType (
+                    name,
+                    TypeAttributes.Public
+                    ||| TypeAttributes.Interface
+                    ||| TypeAttributes.Abstract
+                    ||| typeAttributes
+                )
+
+            let faceParameters =
+                face.DefineGenericParameters [| "T" |] |> Array.map (fun p -> p :> Type)
+
+            let faceLen =
+                face.DefineMethod (
+                    "Len",
+                    MethodAttributes.Public
+                    ||| MethodAttributes.Virtual
+                    ||| MethodAttributes.Abstract
+                    ||| MethodAttributes.HideBySig
+                    ||| MethodAttributes.NewSlot
+                    ||| (if final then
+                             MethodAttributes.Final
+                         else
+                             enum<MethodAttributes> 0)
+                )
+
+            faceLen.DefineGenericParameters [| "U" |]
+            |> ignore<GenericTypeParameterBuilder[]>
+
+            faceLen.SetReturnType typeof<int>
+            faceLen.SetParameters [| faceParameters.[0] |]
+
+            defineCaller
+                face
+                "SelfNullReceiverString"
+                staticAttributes
+                (fun il ->
+                    il.Emit OpCodes.Ldnull
+                    str il
+                    il.Emit (OpCodes.Callvirt, faceLen.MakeGenericMethod [| typeof<string> |])
+                )
+
+            face.CreateType () |> ignore<Type>
+
+        selfCallingInterface "SealedI" TypeAttributes.Sealed false
+        selfCallingInterface "FinalI" (enum<TypeAttributes> 0) true
 
         // `A<T>`, abstract and sealed, with an abstract `int M(T)` that nothing can override, and a
         // static caller of its own.
@@ -749,6 +809,23 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Net10 = both verification OnPawPrint.Agrees
                 Net11 = both verification OnPawPrint.Agrees
             }
+            // A value of an unbound type variable passes the check, so PawPrint decides nothing for
+            // a call from a method that may produce one, and refuses.
+            {
+                Method = "UnboundResultArgument"
+                Call = onG "UnboundResultArgument"
+                LoadsG = true
+                Net10 =
+                    both
+                        notInstantiated
+                        (OnPawPrint.Refuses
+                            "TODO: call of a MethodSpecification over a MethodDef declared on generic type")
+                Net11 =
+                    both
+                        notInstantiated
+                        (OnPawPrint.Refuses
+                            "TODO: call of a MethodSpecification over a MethodDef declared on generic type")
+            }
             // `object` and an array, as references, are accepted on .NET 10; PawPrint cannot show
             // that from the stack, as for a string.
             {
@@ -818,6 +895,22 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Call = "I<int>.SelfNullReceiverString()"
                 LoadsG = true
                 Net10 = both nullReference (OnPawPrint.Refuses "TODO: callvirt of .I::Len passes")
+                Net11 = net11Refuses
+            }
+            // An interface call dispatches unless its target is not virtual: neither a sealed
+            // interface nor a final method makes it direct.
+            {
+                Method = "SealedInterface"
+                Call = "SealedI<int>.SelfNullReceiverString()"
+                LoadsG = true
+                Net10 = both nullReference (OnPawPrint.Refuses "TODO: callvirt of .SealedI::Len passes")
+                Net11 = net11Refuses
+            }
+            {
+                Method = "FinalInterfaceMethod"
+                Call = "FinalI<int>.SelfNullReceiverString()"
+                LoadsG = true
+                Net10 = both nullReference (OnPawPrint.Refuses "TODO: callvirt of .FinalI::Len passes")
                 Net11 = net11Refuses
             }
             // An abstract method that the call cannot dispatch is refused before any argument
