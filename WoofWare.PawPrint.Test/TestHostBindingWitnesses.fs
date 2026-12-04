@@ -381,3 +381,101 @@ public static class Program
 
         e.Message
         |> shouldContainText "CoreCLR would run that file instead of the entry image"
+
+    /// The trusted platform assemblies name the entry assembly's own file, but the image run is
+    /// another build of it with the same module version ID and a different method body: CoreCLR
+    /// would run the file, so startup refuses. The file's own image starts.
+    [<Test>]
+    let ``Startup refuses an entry image whose content differs from the file the TPA names for it`` () : unit =
+        let entry = "BindingWitness.Rebuilt"
+
+        let original =
+            Roslyn.compileOptimizedAssembly
+                entry
+                Microsoft.CodeAnalysis.OutputKind.ConsoleApplication
+                [ "public static class Program { public static int Main() { return 7; } }" ]
+
+        // `Main`'s tiny-format body: header 0x0A, `ldc.i4.7`, `ret`. Made `ldc.i4.6`.
+        let at =
+            [ 0 .. original.Length - 3 ]
+            |> List.filter (fun i -> original.[i] = 0x0Auy && original.[i + 1] = 0x1Duy && original.[i + 2] = 0x2Auy)
+            |> List.exactlyOne
+
+        let rebuilt = Array.copy original
+        rebuilt.[at + 1] <- 0x1Cuy
+
+        let directory = Path.Combine (Path.GetTempPath (), Path.GetRandomFileName ())
+        Directory.CreateDirectory directory |> ignore<DirectoryInfo>
+
+        try
+            let path = Path.Combine (directory, entry + ".dll")
+            File.WriteAllBytes (path, original)
+
+            let assemblies =
+                FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                |> TpaFixtures.withEntry entry path
+
+            let _, loggerFactory = LoggerFactory.makeTest ()
+            use _loggerFactoryResource = loggerFactory
+
+            let start (image : byte[]) : unit =
+                use peImage = new MemoryStream (image)
+
+                Program.beginStartup loggerFactory (Some path) peImage (HostConfig.Default assemblies)
+                |> ignore<Program.Startup>
+
+            start original
+
+            let e = Assert.Throws<Exception> (fun () -> start rebuilt)
+
+            e.Message
+            |> shouldContainText "CoreCLR would run that file instead of the entry image"
+        finally
+            Directory.Delete (directory, true)
+
+    /// A publish whose runtimeconfig names a framework other than `Microsoft.NETCore.App` is
+    /// refused: the real-runtime oracle runs it on `Microsoft.NETCore.App` alone.
+    [<Test>]
+    let ``assembliesFor refuses a publish naming a framework the oracle does not run it on`` () : unit =
+        let directory = Path.Combine (Path.GetTempPath (), Path.GetRandomFileName ())
+        Directory.CreateDirectory directory |> ignore<DirectoryInfo>
+
+        try
+            let entry = "BindingWitness.AspNetPublish"
+            let dll = Path.Combine (directory, entry + ".dll")
+
+            File.WriteAllBytes (
+                dll,
+                Roslyn.compileAssembly
+                    entry
+                    Microsoft.CodeAnalysis.OutputKind.ConsoleApplication
+                    []
+                    [ "public static class Program { public static void Main() { } }" ]
+            )
+
+            File.WriteAllText (Path.Combine (directory, entry + ".deps.json"), depsJson entry [])
+            let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
+
+            let aspNetVersion =
+                Path.GetFileName (FrameworkUnderTest.aspNetCoreFrameworkDirectory ())
+
+            File.WriteAllText (
+                Path.Combine (directory, entry + ".runtimeconfig.json"),
+                $"""{{"runtimeOptions":{{"frameworks":[{{"name":"Microsoft.NETCore.App","version":"%s{version}"}},{{"name":"Microsoft.AspNetCore.App","version":"%s{aspNetVersion}"}}]}}}}"""
+            )
+
+            let guest : PublishedGuest =
+                {
+                    Directory = directory
+                    Dll = dll
+                }
+
+            let e =
+                Assert.Throws<Exception> (fun () ->
+                    FrameworkUnderTest.assembliesFor GuestFramework.Located (GuestApplication.Publish guest)
+                    |> ignore<TrustedPlatformAssemblies>
+                )
+
+            e.Message |> shouldContainText "Microsoft.AspNetCore.App"
+        finally
+            Directory.Delete (directory, true)

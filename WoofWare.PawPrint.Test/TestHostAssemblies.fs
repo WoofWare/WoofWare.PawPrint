@@ -599,3 +599,62 @@ public static class Program
             | Ok _ -> failwith "a runtimeconfig setting APP_PATHS was accepted"
         finally
             deleteTree root
+
+    /// A runtimeconfig naming the framework under test, with `extra` members in `runtimeOptions`.
+    let private configWith (extra : string) : string =
+        let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
+        let tfm = "net" + version.Substring (0, version.IndexOf '.') + ".0"
+
+        $"""{{"runtimeOptions":{{"tfm":"%s{tfm}","framework":{{"name":"Microsoft.NETCore.App","version":"%s{version}"}}%s{extra}}}}}"""
+
+    /// .NET 11's hostfxr takes the first value of a property, reading the dev runtimeconfig first,
+    /// and .NET 10's the main one's (Codex measured `SetAppPaths` set in the dev file alone making
+    /// .NET 11 set `APP_PATHS`). Either way the switch may be on, so it is refused.
+    [<Test>]
+    let ``forDll refuses SetAppPaths set in the dev runtimeconfig alone`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dll = Path.Combine (root, guestName + ".dll")
+            File.WriteAllBytes (dll, guestImage.Force ())
+
+            File.WriteAllText (
+                Path.Combine (root, guestName + ".runtimeconfig.json"),
+                configWith ""","configProperties":{"Microsoft.NETCore.DotNetHostPolicy.SetAppPaths":false}"""
+            )
+
+            File.WriteAllText (
+                Path.Combine (root, guestName + ".runtimeconfig.dev.json"),
+                """{"runtimeOptions":{"configProperties":{"Microsoft.NETCore.DotNetHostPolicy.SetAppPaths":true}}}"""
+            )
+
+            match HostAssemblies.forDll dll with
+            | Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible HostPolicyUnreproducible.SetsAppPaths)) ->
+                ()
+            | other -> failwith $"expected SetAppPaths to be refused, got %A{other}"
+        finally
+            deleteTree root
+
+    /// hostfxr ignores a dev runtimeconfig whose `additionalProbingPaths` is neither a string nor
+    /// an array, or holds a string it cannot decode, as it ignores one it cannot parse.
+    [<TestCase("42")>]
+    [<TestCase("[\"\xff\"]")>]
+    let ``forDll ignores a dev runtimeconfig the host fails to read`` (probing : string) : unit =
+        let root = freshDirectory ()
+
+        try
+            let dll = Path.Combine (root, guestName + ".dll")
+            File.WriteAllBytes (dll, guestImage.Force ())
+            File.WriteAllText (Path.Combine (root, guestName + ".runtimeconfig.json"), configWith "")
+
+            // Latin-1, so that `\xff` is the single byte 0xFF, which is not UTF-8.
+            File.WriteAllBytes (
+                Path.Combine (root, guestName + ".runtimeconfig.dev.json"),
+                Text.Encoding.Latin1.GetBytes ("{\"runtimeOptions\":{\"additionalProbingPaths\":" + probing + "}}")
+            )
+
+            match HostAssemblies.forDll dll with
+            | Ok _ -> ()
+            | Error error -> failwith $"expected the dev runtimeconfig to be ignored: %s{HostAssemblies.describe error}"
+        finally
+            deleteTree root

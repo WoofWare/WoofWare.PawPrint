@@ -351,6 +351,8 @@ module TestSeedForOracle =
                 name "Guest.deps.json", SeedEntry.file (bytes "{}")
                 name "guest.DEPS.json", SeedEntry.file (bytes "{}")
                 name "Guest.runtimeconfig.dev.json", SeedEntry.file (bytes "{}")
+                name "libcoreclr.dylib", SeedEntry.file (bytes "")
+                name "libcoreclr.so", SeedEntry.file (bytes "")
             ] do
             Assert.Throws (fun () -> RealRuntime.refuseSeedTheHostWouldBind "Guest" (Map.ofList [ refused ]))
             |> ignore<exn>
@@ -363,3 +365,22 @@ module TestSeedForOracle =
                     name "Other.deps.json", SeedEntry.file (bytes "{}")
                     name "d", SeedEntry.directory (Map.ofList [ name "Nested.dll", SeedEntry.file (bytes "x") ])
                 ])
+
+    /// The oracle's environment overlay may not set what changes the host's binding, since
+    /// PawPrint's trusted platform assemblies come from the test host's.
+    [<TestCase "DOTNET_ADDITIONAL_DEPS">]
+    [<TestCase "DOTNET_SHARED_STORE">]
+    [<TestCase "CORE_SERVICING">]
+    [<TestCase "DOTNET_RUNTIME_ID">]
+    let ``the oracle refuses an environment entry which changes the host's binding`` (variable : string) : unit =
+        let e =
+            Assert.Throws<exn> (fun () ->
+                RealRuntime.captureAssemblyInPlace
+                    AppContextProperties.empty
+                    [ variable + "=/nowhere" ]
+                    [||]
+                    "/nowhere/Guest.dll"
+                |> ignore<CapturedRun>
+            )
+
+        e.Message |> shouldContainText variable
