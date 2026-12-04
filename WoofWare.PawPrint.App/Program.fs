@@ -169,9 +169,10 @@ module AppProgram =
             | None -> ()
 
             let assemblies = assembliesFor dllPath
+            // The file the image, its runtimeconfig and its sidecar PDB are read from or beside.
+            let resolvedPath = HostAssemblies.applicationPath dllPath
 
-            use fileStream =
-                new FileStream (HostAssemblies.applicationPath dllPath, FileMode.Open, FileAccess.Read)
+            use fileStream = new FileStream (resolvedPath, FileMode.Open, FileAccess.Read)
 
             // Host-side sink for guest writes. `SystemNative_Write` appends each guest
             // write to `EmulatedKernel.OutputLog` *and* reports it as a
@@ -335,7 +336,7 @@ module AppProgram =
 
             Program.beginStartup
                 loggerFactory
-                (Some dllPath)
+                (Some resolvedPath)
                 fileStream
                 {
                     Guest =
@@ -343,7 +344,7 @@ module AppProgram =
                             Kernel = kernelConfig
                             Argv = args
                             AssemblyPath = Some dllPath
-                            AppContext = HostRuntimeConfig.forAssembly (HostAssemblies.applicationPath dllPath)
+                            AppContext = HostRuntimeConfig.forAssembly resolvedPath
                         }
                     PctSeed = pctSeed
                 }

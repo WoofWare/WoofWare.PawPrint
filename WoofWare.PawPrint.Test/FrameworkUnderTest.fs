@@ -466,15 +466,19 @@ module FrameworkUnderTest =
     /// The host settings `environment` gives as relative paths (`CORE_SERVICING`, and each
     /// directory of `DOTNET_SHARED_STORE`), by variable. The host resolves them against its working
     /// directory, which for the oracle is the guest's and not the test runner's, so the harness
-    /// refuses them.
+    /// refuses them. An empty value or store component is not a relative path: the host ignores
+    /// it.
     let relativeHostSettings (environment : string -> string option) : string list =
+        // `pal::getenv` reads an empty value as unset, and `shared_store.cpp` skips each store
+        // component `realpath` refuses, the empty one among them.
+        let isRelative (path : string) : bool = path <> "" && not (path.StartsWith '/')
+
         [
             match environment "CORE_SERVICING" with
-            | Some value when not (value.StartsWith '/') -> yield "CORE_SERVICING"
+            | Some value when isRelative value -> yield "CORE_SERVICING"
             | _ -> ()
             match environment "DOTNET_SHARED_STORE" with
-            | Some value when value.Split ':' |> Array.exists (fun dir -> not (dir.StartsWith '/')) ->
-                yield "DOTNET_SHARED_STORE"
+            | Some value when value.Split ':' |> Array.exists isRelative -> yield "DOTNET_SHARED_STORE"
             | _ -> ()
         ]
 

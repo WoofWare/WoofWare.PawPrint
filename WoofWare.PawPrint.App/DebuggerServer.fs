@@ -668,13 +668,14 @@ module DebuggerServer =
         (argv : string list)
         : SessionState
         =
-        use fileStream =
-            new FileStream (HostAssemblies.applicationPath dllPath, FileMode.Open, FileAccess.Read)
+        // The file the image, its runtimeconfig and its sidecar PDB are read from or beside.
+        let resolvedPath = HostAssemblies.applicationPath dllPath
+        use fileStream = new FileStream (resolvedPath, FileMode.Open, FileAccess.Read)
 
         match
             Program.prepare
                 loggerFactory
-                (Some dllPath)
+                (Some resolvedPath)
                 fileStream
                 {
                     Guest =
@@ -682,7 +683,7 @@ module DebuggerServer =
                             Kernel = kernelConfig
                             Argv = argv
                             AssemblyPath = Some dllPath
-                            AppContext = HostRuntimeConfig.forAssembly (HostAssemblies.applicationPath dllPath)
+                            AppContext = HostRuntimeConfig.forAssembly resolvedPath
                         }
                     PctSeed = pctSeed
                 }
