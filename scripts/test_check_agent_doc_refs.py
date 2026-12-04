@@ -80,6 +80,8 @@ def path_span():
         whole,
         whole.map(lambda p: p.split("/", 1)[1] if "/" in p else p),
         st.sampled_from(FILES),
+        # A tail that cuts a component, which names nothing.
+        st.sampled_from(FILES).map(lambda f: f[1:]),
         whole.map(lambda p: p.rsplit("/", 1)[0]),
         whole.map(lambda p: p.rsplit("/", 1)[0] + "/"),
         whole.map(lambda p: p.rsplit("/", 1)[0] + "/*" + p.rsplit(".", 1)[1]),
@@ -123,9 +125,13 @@ def render(blocks_, fenced):
         if lines:
             lines.append("")
         if fenced[b_index]:
-            lines.append("```")
-            lines.extend(f"`{t}`" for kind, t in b)
-            lines.append("```")
+            # A blank line inside, so that the fence's own backticks are in a different
+            # block from its closing ones and cannot pair up as one span.
+            fence = "~~~" if b_index % 2 else "```"
+            lines.append(fence + "text")
+            for kind, t in b:
+                lines.extend([f"`{t}`", ""])
+            lines.append(fence)
             continue
         start = len(lines) + 1
         for offset, (kind, t) in enumerate(b):
