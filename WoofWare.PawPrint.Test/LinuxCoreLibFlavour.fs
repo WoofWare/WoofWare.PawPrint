@@ -15,15 +15,12 @@ module LinuxCoreLibFlavour =
     let corelibPath (frameworkDir : string) : string =
         Path.Combine (frameworkDir, "System.Private.CoreLib.dll")
 
-    /// The trusted platform assemblies of an image in memory on the linux-x64 platform's pinned
-    /// pack (`FrameworkUnderTest.assembliesFor`), whose CoreLib is the pack's. Fails unless
-    /// `frameworkDir` is that pack, as `FrameworkUnderTest.requireLinuxFrameworkDirectory` names it.
-    let runtimeDirsPreferringLinux (frameworkDir : string) : TrustedPlatformAssemblies =
-        let tpa =
-            FrameworkUnderTest.assembliesFor
-                (GuestFramework.PinnedPackOf SimulatedUnixPlatform.linuxX64)
-                GuestApplication.InMemory
-
+    /// `tpa`, failing unless its CoreLib is the one in `frameworkDir`.
+    let private checkedPreferringLinux
+        (frameworkDir : string)
+        (tpa : TrustedPlatformAssemblies)
+        : TrustedPlatformAssemblies
+        =
         match TrustedPlatformAssemblies.tryFindIgnoringCase "System.Private.CoreLib" tpa with
         | Some (_, path) when Path.GetDirectoryName path = frameworkDir -> ()
         | coreLib ->
@@ -31,6 +28,26 @@ module LinuxCoreLibFlavour =
                 $"The linux-x64 trusted platform assemblies must name the CoreLib of the pinned linux-x64 framework %s{frameworkDir}, but they name %A{coreLib}."
 
         tpa
+
+    /// The trusted platform assemblies of an image in memory on the linux-x64 platform's pinned
+    /// pack (`FrameworkUnderTest.assembliesFor`), whose CoreLib is the pack's. Fails unless
+    /// `frameworkDir` is that pack, as `FrameworkUnderTest.requireLinuxFrameworkDirectory` names it.
+    let runtimeDirsPreferringLinux (frameworkDir : string) : TrustedPlatformAssemblies =
+        checkedPreferringLinux
+            frameworkDir
+            (FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf SimulatedUnixPlatform.linuxX64)
+                GuestApplication.InMemory)
+
+    /// `runtimeDirsPreferringLinux`, with the shared ASP.NET Core as well, for a guest whose oracle
+    /// runs it on ASP.NET Core too.
+    let runtimeDirsPreferringLinuxWithAspNetCore (frameworkDir : string) : TrustedPlatformAssemblies =
+        checkedPreferringLinux
+            frameworkDir
+            (FrameworkUnderTest.assembliesWithAspNetCoreFor
+                (GuestFramework.PinnedPackOf SimulatedUnixPlatform.linuxX64)
+                GuestApplication.InMemory)
+
 
     let runOnLinuxFramework (name : string) (frameworkDir : string) (source : string) : IlMachineState =
         let image = Roslyn.compile [ source ]

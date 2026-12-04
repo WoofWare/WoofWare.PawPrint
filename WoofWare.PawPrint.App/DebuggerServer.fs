@@ -681,7 +681,7 @@ module DebuggerServer =
                             Kernel = kernelConfig
                             Argv = argv
                             AssemblyPath = Some dllPath
-                            AppContext = HostRuntimeConfig.forAssembly dllPath
+                            AppContext = HostRuntimeConfig.forAssembly (HostAssemblies.applicationPath dllPath)
                         }
                     PctSeed = pctSeed
                 }

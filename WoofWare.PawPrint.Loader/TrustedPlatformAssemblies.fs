@@ -86,6 +86,8 @@ module TrustedPlatformAssemblies =
             Some (TpaRefusal.HoldsPathListSeparator (name, path))
         elif path.EndsWith ' ' then
             Some (TpaRefusal.EndsWithSpace (name, path))
+        elif path.Split '/' |> Array.contains ".." then
+            Some (TpaRefusal.ParentDirectoryComponent (name, path))
         elif fileName |> Seq.exists (fun c -> c > '\u007F') then
             Some (TpaRefusal.NonAsciiFileName (name, path))
         elif not (endsWithIgnoringCase ".dll" path || endsWithIgnoringCase ".exe" path) then
@@ -100,7 +102,8 @@ module TrustedPlatformAssemblies =
 
     /// A TPA mapping each name of `paths` to its path, or why CoreCLR would not bind it so.
     /// Each name must be its path's file name without `.dll`, in ASCII; each path absolute, free
-    /// of `:` and NUL, not ending with a space; and no two names equal ignoring case. The entries are checked in
+    /// of `:`, NUL and `..` components, not ending with a space; and no two names equal ignoring
+    /// case. The entries are checked in
     /// ordinal order of name, and the first refusal is returned.
     let tryCreate (paths : Map<string, string>) : Result<TrustedPlatformAssemblies, TpaRefusal> =
         match paths |> Map.toSeq |> Seq.tryPick (fun (name, path) -> checkEntry name path) with

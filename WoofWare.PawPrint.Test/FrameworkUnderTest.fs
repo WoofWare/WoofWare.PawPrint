@@ -473,38 +473,51 @@ module FrameworkUnderTest =
             [ "osx-arm64" ; "osx" ; "unix-arm64" ; "unix" ; "any" ], HostPolicyPlatform.MacOS
 
     /// The trusted platform assemblies of the frameworks alone, for an image held in memory, by
-    /// framework: they depend on nothing a test changes.
+    /// framework and whether ASP.NET Core is among them: they depend on nothing a test changes.
     let private inMemoryAssemblies =
-        System.Collections.Concurrent.ConcurrentDictionary<GuestFramework, Lazy<TrustedPlatformAssemblies>> ()
+        System.Collections.Concurrent.ConcurrentDictionary<GuestFramework * bool, Lazy<TrustedPlatformAssemblies>> ()
 
     /// The trusted platform assemblies to run a guest of `application` along, on `framework`, as
-    /// `HostPolicy.resolveTpa` computes them: `Microsoft.NETCore.App` is `framework`'s; a guest in
-    /// memory or in a directory without `deps.json` also has the shared `Microsoft.AspNetCore.App`
-    /// as located, and a publish has the frameworks its runtimeconfig names. The host settings
-    /// are gathered as `HostAssemblies.gatherSettings` gathers them for the real runtime's oracle,
-    /// whose muxer is the located framework's. For `Located`, which is an installed framework,
-    /// the CoreCLR library check `HostPolicyResolution.CoreClr` asks is made too; a pack holds no
-    /// CoreCLR library, and PawPrint binds the TPA's CoreLib whatever library a host would load.
+    /// `HostPolicy.resolveTpa` computes them. `Microsoft.NETCore.App` is `framework`'s, and it is
+    /// the only framework of a guest in memory or in a directory without `deps.json`, as it is of
+    /// the oracle's runtimeconfig for such a guest; a publish has the frameworks its runtimeconfig
+    /// names. The host settings are gathered as `HostAssemblies.gatherSettings` gathers them for
+    /// the real runtime's oracle, whose muxer is the located framework's. For `Located`, which is
+    /// an installed framework, the CoreCLR library check `HostPolicyResolution.CoreClr` asks is
+    /// made too; a pack holds no CoreCLR library, and PawPrint binds the TPA's CoreLib whatever
+    /// library a host would load.
     ///
     /// Fails, naming the reason, when the function refuses or the check fails.
     let rec assembliesFor (framework : GuestFramework) (application : GuestApplication) : TrustedPlatformAssemblies =
-        match application with
-        | GuestApplication.InMemory ->
-            inMemoryAssemblies
-                .GetOrAdd(framework, (fun framework -> lazy (computeAssemblies framework application)))
-                .Force ()
-        | GuestApplication.DirectoryWithoutDepsJson _
-        | GuestApplication.Publish _ -> computeAssemblies framework application
+        assembliesOn false framework application
 
-    /// `assembliesFor`, for a guest whose oracle runs it on the shared ASP.NET Core as well.
+    /// `assembliesFor`, with the shared `Microsoft.AspNetCore.App`, as located, above
+    /// `Microsoft.NETCore.App` for a guest in memory or in a directory without `deps.json`: for a
+    /// guest whose oracle runs it on ASP.NET Core too (`OracleFrameworks.NetCoreAppAndAspNetCoreApp`).
+    /// A publish has the frameworks its runtimeconfig names, as under `assembliesFor`.
     and assembliesWithAspNetCoreFor
         (framework : GuestFramework)
         (application : GuestApplication)
         : TrustedPlatformAssemblies
         =
-        assembliesFor framework application
+        assembliesOn true framework application
+
+    and private assembliesOn
+        (aspNetCore : bool)
+        (framework : GuestFramework)
+        (application : GuestApplication)
+        : TrustedPlatformAssemblies
+        =
+        match application with
+        | GuestApplication.InMemory ->
+            inMemoryAssemblies
+                .GetOrAdd((framework, aspNetCore), (fun _ -> lazy (computeAssemblies aspNetCore framework application)))
+                .Force ()
+        | GuestApplication.DirectoryWithoutDepsJson _
+        | GuestApplication.Publish _ -> computeAssemblies aspNetCore framework application
 
     and private computeAssemblies
+        (aspNetCore : bool)
         (framework : GuestFramework)
         (application : GuestApplication)
         : TrustedPlatformAssemblies
@@ -543,7 +556,11 @@ module FrameworkUnderTest =
         let frameworkNames =
             match application with
             | GuestApplication.InMemory
-            | GuestApplication.DirectoryWithoutDepsJson _ -> [ "Microsoft.AspNetCore.App" ; "Microsoft.NETCore.App" ]
+            | GuestApplication.DirectoryWithoutDepsJson _ ->
+                if aspNetCore then
+                    [ "Microsoft.AspNetCore.App" ; "Microsoft.NETCore.App" ]
+                else
+                    [ "Microsoft.NETCore.App" ]
             | GuestApplication.Publish guest ->
                 let config = RuntimeConfig.pathForAssembly guest.Dll
                 use document = System.Text.Json.JsonDocument.Parse (File.ReadAllText config)

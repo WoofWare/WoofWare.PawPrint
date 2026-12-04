@@ -342,7 +342,7 @@ module AppProgram =
                             Kernel = kernelConfig
                             Argv = args
                             AssemblyPath = Some dllPath
-                            AppContext = HostRuntimeConfig.forAssembly dllPath
+                            AppContext = HostRuntimeConfig.forAssembly (HostAssemblies.applicationPath dllPath)
                         }
                     PctSeed = pctSeed
                 }

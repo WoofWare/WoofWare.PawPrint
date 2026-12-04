@@ -207,7 +207,7 @@ module TestAspNetTwoProcess =
         use _loggerFactoryResource = loggerFactory
         let logger = loggerFactory.CreateLogger "TestAspNetTwoProcess"
 
-        let runtimeDirs = runtimeDirsPreferringLinux linuxFramework
+        let runtimeDirs = runtimeDirsPreferringLinuxWithAspNetCore linuxFramework
 
         let machineConfig, processConfig =
             KernelConfig.split

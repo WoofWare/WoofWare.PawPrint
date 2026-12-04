@@ -708,6 +708,35 @@ module RealRuntime =
 
         go "" 0 seed
 
+    /// Fails if `seed`, materialised beside the guest `assemblyName`, would change the trusted
+    /// platform assemblies the host computes for it. The guest's directory has no `deps.json`, so
+    /// the host trusts every entry at its root whose name ends `.dll` or `.exe` in any case, files
+    /// and directories alike (`get_dir_assemblies`); PawPrint runs the guest from memory, whose
+    /// trusted platform assemblies are the frameworks' alone. A seeded `<assemblyName>.deps.json`
+    /// would be read in place of the listing, and a seeded `<assemblyName>.runtimeconfig.dev.json`
+    /// beside the oracle's runtimeconfig.
+    let refuseSeedTheHostWouldBind (assemblyName : string) (seed : Map<DirectoryEntryName, SeedEntry>) : unit =
+        for KeyValue (name, _) in seed do
+            match DirectoryEntryName.tryToString name with
+            | None -> ()
+            | Some text ->
+                let endsWith (suffix : string) =
+                    text.EndsWith (suffix, StringComparison.OrdinalIgnoreCase)
+
+                if endsWith ".dll" || endsWith ".exe" then
+                    failwith
+                        $"The filesystem seed declares \"%s{text}\" at its root, beside the guest, where the real host would trust it as an assembly of the application and PawPrint, which runs the guest from memory, would not. Move it into a subdirectory or rename it."
+                elif
+                    String.Equals (text, assemblyName + ".deps.json", StringComparison.OrdinalIgnoreCase)
+                    || String.Equals (
+                        text,
+                        assemblyName + ".runtimeconfig.dev.json",
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                then
+                    failwith
+                        $"The filesystem seed declares \"%s{text}\" at its root, which the real host would read as the guest's deps.json or dev runtimeconfig. Move it into a subdirectory or rename it."
+
     /// Give every directory under `root` (and `root` itself) owner rwx, so that
     /// the tree can be enumerated and deleted.
     ///
@@ -728,27 +757,6 @@ module RealRuntime =
     /// and its failure mode — a silently leaked scratch tree, since `Delete`'s
     /// exception is swallowed — is invisible. `TestRealRuntimeCleanup` fires it
     /// directly.
-    /// Fails if `seed`, materialised beside the guest `assemblyName`, would change the trusted
-    /// platform assemblies the host computes for it. The guest's directory has no `deps.json`, so
-    /// the host trusts every entry at its root whose name ends `.dll` or `.exe` in any case, files
-    /// and directories alike (`get_dir_assemblies`); PawPrint runs the guest from memory, whose
-    /// trusted platform assemblies are the frameworks' alone. A seeded `<assemblyName>.deps.json`
-    /// would be read in place of the listing.
-    let refuseSeedTheHostWouldBind (assemblyName : string) (seed : Map<DirectoryEntryName, SeedEntry>) : unit =
-        for KeyValue (name, _) in seed do
-            match DirectoryEntryName.tryToString name with
-            | None -> ()
-            | Some text ->
-                let endsWith (suffix : string) =
-                    text.EndsWith (suffix, StringComparison.OrdinalIgnoreCase)
-
-                if endsWith ".dll" || endsWith ".exe" then
-                    failwith
-                        $"The filesystem seed declares \"%s{text}\" at its root, beside the guest, where the real host would trust it as an assembly of the application and PawPrint, which runs the guest from memory, would not. Move it into a subdirectory or rename it."
-                elif String.Equals (text, assemblyName + ".deps.json", StringComparison.OrdinalIgnoreCase) then
-                    failwith
-                        $"The filesystem seed declares \"%s{text}\" at its root, which the real host would read as the guest's deps.json. Move it into a subdirectory or rename it."
-
     let rec makeTreeDeletable (root : string) : unit =
         if not (RuntimeInformation.IsOSPlatform OSPlatform.Windows) then
             // Top-down: a directory must be made searchable before its own children can be listed.
