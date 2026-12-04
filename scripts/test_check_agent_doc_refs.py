@@ -357,6 +357,26 @@ class Spans(unittest.TestCase):
         tracked = frozenset([".claude/skills/a/SKILL.md"])
         self.assertEqual(m.check({"AGENTS.md": "`.claude/skills/*`\n"}, tracked, frozenset()), [])
 
+    def test_an_fsharp_unit_call_is_checked(self):
+        words = frozenset(["Mod", "real"])
+        text = "`Mod.real ()`, `Mod.real()`, `Mod.gone ()`\n"
+        findings = m.check({"AGENTS.md": text}, frozenset(), words)
+        self.assertEqual([f.message.split("'")[1] for f in findings], ["Mod.gone ()"])
+
+    def test_a_primed_name_is_its_own_name(self):
+        findings = m.check({"AGENTS.md": "`Mod.push'`\n"}, frozenset(), frozenset(["Mod", "push"]))
+        self.assertEqual([kind_of(f) for f in findings], ["missing"])
+        self.assertEqual(m.check({"AGENTS.md": "`Mod.push'`\n"}, frozenset(), frozenset(["Mod", "push'"])), [])
+
+    def test_corpus_words_start_at_a_word_boundary(self):
+        words = set(m.WORD.findall("let push' x = 123UL + 0xFF + 'c'"))
+        self.assertIn("push'", words)
+        self.assertFalse({"push", "UL", "xFF", "c"} & words, words)
+
+    def test_a_non_ascii_capital_marks_a_single_name(self):
+        findings = m.check({"AGENTS.md": "`parseÉtat`\n"}, frozenset(), frozenset())
+        self.assertEqual([kind_of(f) for f in findings], ["missing"])
+
     def test_a_trailing_slash_names_a_directory(self):
         tracked = frozenset(["scripts/footprint.py"])
         text = "`scripts/footprint.py/` and `scripts/`\n"
