@@ -257,7 +257,7 @@ class Paths(unittest.TestCase):
         self.assertEqual(actual(findings), expected, (text, sorted(tracked)))
 
 
-CITATIONS = ["line 524", "lines ~40", "Line 3", "Foo.fs:12", "bar.py#L9", "#L39", "Foo.fs#L42C3-L42C10", "#L7C1", "Code.fs(524,7)", "`MethodInfo.fs`:715", "NullaryIlOp.fs:~1017-1158"]
+CITATIONS = ["line 524", "lines ~40", "Line 3", "Foo.fs:12", "bar.py#L9", "#L39", "Foo.fs#L42C3-L42C10", "#L7C1", "Code.fs(524,7)", "`MethodInfo.fs`:715", "NullaryIlOp.fs:~1017-1158", "runtimehandles.cpp:415"]
 
 
 class Citations(unittest.TestCase):
@@ -287,7 +287,7 @@ class Citations(unittest.TestCase):
         self.assertEqual([kind_of(f) for f in findings], ["citation"])
 
     def test_numbers_that_are_not_citations_pass(self):
-        text = "Version `10.0.7`, 3 lines of output, an online 5-step guide, `net8.0`, `head --lines 20 log`.\n"
+        text = "Version `10.0.7`, 3 lines of output, an online 5-step guide, `net8.0`, `head --lines 20 log`, at 10.30:15.\n"
         self.assertEqual(m.check({"AGENTS.md": text}, frozenset(), frozenset()), [])
 
 
