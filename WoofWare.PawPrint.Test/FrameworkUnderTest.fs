@@ -666,10 +666,21 @@ module FrameworkUnderTest =
             fail
                 $"%A{relative} are relative paths, which the oracle's host resolves against the guest's directory and the harness against the test runner's"
 
+        // The oracle runs a guest in a directory from that directory, and a guest held in memory
+        // from a scratch directory holding the image, its runtimeconfig and the guest's seed, which
+        // `RealRuntime.refuseSeedTheHostWouldBind` keeps from holding `opt/coreservicing`.
+        let servicingFallback =
+            match application with
+            | GuestApplication.InMemory -> HostAssemblies.ServicingFallback.KnownAbsent
+            | GuestApplication.DirectoryWithoutDepsJson (directory, _) ->
+                HostAssemblies.ServicingFallback.UnderWorkingDirectory directory
+            | GuestApplication.Publish guest -> HostAssemblies.ServicingFallback.UnderWorkingDirectory guest.Directory
+
         let settings =
             HostAssemblies.gatherSettings
                 environment
                 (Some (Path.GetDirectoryName (Path.GetDirectoryName (Path.GetDirectoryName located))))
+                servicingFallback
                 true
                 (Some ("net" + version.Substring (0, version.IndexOf '.') + ".0"))
                 (read |> List.collect (fun (_, probing, _) -> probing))

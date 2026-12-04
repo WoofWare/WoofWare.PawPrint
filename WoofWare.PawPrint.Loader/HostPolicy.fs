@@ -82,7 +82,8 @@ type HostPolicySettings =
         /// The shared store directories which exist (`DOTNET_SHARED_STORE`, or `store` beside the
         /// `dotnet` muxer).
         SharedStores : string list
-        /// The servicing directory, if it exists (`CORE_SERVICING`, or `/opt/coreservicing`).
+        /// The servicing directory, if it exists (`CORE_SERVICING`, or `opt/coreservicing` under
+        /// the launch's working directory).
         ServicingDirectory : string option
     }
 

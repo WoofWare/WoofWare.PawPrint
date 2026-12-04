@@ -745,8 +745,11 @@ module RealRuntime =
     /// trusted platform assemblies are the frameworks' alone. A seeded `<assemblyName>.deps.json`
     /// would be read in place of the listing, a seeded `<assemblyName>.runtimeconfig.dev.json`
     /// beside the oracle's runtimeconfig, and a seeded CoreCLR library ahead of the framework's.
+    /// The guest runs from that directory, where an entry `opt/coreservicing` of any kind, in any
+    /// case, or a link at `opt`, may give the host its fallback servicing directory, which
+    /// PawPrint's settings do not hold.
     let refuseSeedTheHostWouldBind (assemblyName : string) (seed : Map<DirectoryEntryName, SeedEntry>) : unit =
-        for KeyValue (name, _) in seed do
+        for KeyValue (name, entry) in seed do
             match DirectoryEntryName.tryToString name with
             | None -> ()
             | Some text ->
@@ -772,6 +775,24 @@ module RealRuntime =
                 then
                     failwith
                         $"The filesystem seed declares \"%s{text}\" at its root, where the real host looks for the CoreCLR library of an application with no deps.json, before the framework's. Move it into a subdirectory or rename it."
+                elif String.Equals (text, "opt", StringComparison.OrdinalIgnoreCase) then
+                    let holdsServicing =
+                        match entry with
+                        | SeedEntry.Symlink _ -> true
+                        | SeedEntry.File _
+                        | SeedEntry.CharacterDevice _ -> false
+                        | SeedEntry.Directory (children, _, _) ->
+                            children
+                            |> Map.exists (fun child _ ->
+                                match DirectoryEntryName.tryToString child with
+                                | None -> false
+                                | Some child ->
+                                    String.Equals (child, "coreservicing", StringComparison.OrdinalIgnoreCase)
+                            )
+
+                    if holdsServicing then
+                        failwith
+                            $"The filesystem seed declares \"%s{text}\" at its root, which gives the real host the servicing directory opt/coreservicing beside the guest, and PawPrint's settings hold none. Move it into a subdirectory or rename it."
 
     /// Give every directory under `root` (and `root` itself) owner rwx, so that
     /// the tree can be enumerated and deleted.

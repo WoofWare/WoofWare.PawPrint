@@ -170,6 +170,35 @@ module internal ProgramStartup =
                 with
                 | :? FileNotFoundException
                 | :? DirectoryNotFoundException -> None
+                | :? IOException ->
+                    // .NET takes an advisory lock on every open, and a caller who opened the image
+                    // with `FileShare.None` holds the file exclusively, so a second open fails. When
+                    // the image is a stream on the file the TPA names, its own handle reads the
+                    // file; the remaining case is a file which replaced it at that path and which
+                    // another holder locks.
+                    match launch.Image with
+                    | :? FileStream as image when
+                        System.String.Equals (
+                            Path.GetFullPath image.Name,
+                            Path.GetFullPath path,
+                            System.StringComparison.Ordinal
+                        )
+                        ->
+                        let handle = image.SafeFileHandle
+                        let bytes = Array.zeroCreate<byte> (int (RandomAccess.GetLength handle))
+                        let mutable read = 0
+
+                        while read < bytes.Length do
+                            match
+                                RandomAccess.Read (handle, System.Span (bytes, read, bytes.Length - read), int64 read)
+                            with
+                            | 0 ->
+                                failwith
+                                    $"the entry image %s{path} ended after %d{read} of its %d{bytes.Length} bytes while it was read"
+                            | n -> read <- read + n
+
+                        Some (System.Security.Cryptography.SHA256.HashData bytes)
+                    | _ -> None
 
             match named with
             | Some (named : byte[]) when

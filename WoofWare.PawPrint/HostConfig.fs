@@ -24,7 +24,10 @@ type GuestConfig =
         /// not hold does not bind, nor does one whose file is missing.
         ///
         /// Refused when the run starts if it names the entry assembly's simple name with a file
-        /// other than the entry image: CoreCLR would run that file instead.
+        /// other than the entry image: CoreCLR would run that file instead. That file is read
+        /// afresh; if it cannot be opened, as when the image is a stream the caller opened on it
+        /// with `FileShare.None`, it is read through the image's stream when that is a
+        /// `FileStream` whose full path is the file's, and refused otherwise.
         Assemblies : TrustedPlatformAssemblies
         /// The simulated process's kernel-visible state: environment, processor
         /// count, virtual clock, platform identity.

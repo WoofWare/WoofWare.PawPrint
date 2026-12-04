@@ -307,18 +307,31 @@ module HostAssemblies =
         else
             path + "/" + suffix
 
+    /// Where the host looks for its fallback servicing directory, `opt/coreservicing`, which
+    /// `pal::get_default_servicing_directory` (`hostmisc/pal.unix.cpp`) spells relative to the
+    /// launch's working directory.
+    [<RequireQualifiedAccess>]
+    type ServicingFallback =
+        /// Under the launch's working directory, an absolute path.
+        | UnderWorkingDirectory of workingDirectory : string
+        /// The caller knows that `opt/coreservicing` does not exist under the launch's working
+        /// directory.
+        | KnownAbsent
+
     /// The settings of decision 10 of the host-binding plan, as the host would find them.
     /// `environment` reads an environment variable; `muxerRoot`, when the application is launched
-    /// through the `dotnet` muxer, is that muxer's directory; `frameworkDependent` is whether the
-    /// launch is, which alone reads `DOTNET_ADDITIONAL_DEPS`; `tfm` is the application's
-    /// runtimeconfig's; `probingPaths` are the `additionalProbingPaths` of the runtimeconfigs the
-    /// host reads; `properties` are every `configProperties` entry of those runtimeconfigs. Which
-    /// of two values of one property wins depends on the launching hostfxr (.NET 10's takes the
-    /// main runtimeconfig's over the dev one's, .NET 11's the first read, the dev one's), so a
-    /// switch any of them sets on counts as on.
+    /// through the `dotnet` muxer, is that muxer's directory; `servicingFallback` is where the
+    /// host looks for its servicing directory when `CORE_SERVICING` names none that exists;
+    /// `frameworkDependent` is whether the launch is, which alone reads `DOTNET_ADDITIONAL_DEPS`;
+    /// `tfm` is the application's runtimeconfig's; `probingPaths` are the `additionalProbingPaths`
+    /// of the runtimeconfigs the host reads; `properties` are every `configProperties` entry of
+    /// those runtimeconfigs. Which of two values of one property wins depends on the launching
+    /// hostfxr (.NET 10's takes the main runtimeconfig's over the dev one's, .NET 11's the first
+    /// read, the dev one's), so a switch any of them sets on counts as on.
     let gatherSettings
         (environment : string -> string option)
         (muxerRoot : string option)
+        (servicingFallback : ServicingFallback)
         (frameworkDependent : bool)
         (tfm : string option)
         (probingPaths : string list)
@@ -378,16 +391,19 @@ module HostAssemblies =
             let fromEnvironment =
                 environment "CORE_SERVICING" |> Option.bind realPath |> Option.filter exists
 
-            let candidate =
-                match fromEnvironment with
-                | Some dir -> Some dir
-                | None ->
-                    if exists "/opt/coreservicing" then
-                        Some "/opt/coreservicing"
-                    else
-                        None
+            match fromEnvironment with
+            | Some dir -> Some dir
+            | None ->
+                match servicingFallback with
+                | ServicingFallback.KnownAbsent -> None
+                | ServicingFallback.UnderWorkingDirectory workingDirectory ->
+                    if not (workingDirectory.StartsWith '/') then
+                        invalidArg (nameof servicingFallback) $"%s{workingDirectory} is not an absolute path"
 
-            candidate
+                    // `append_path` of `opt` and then `coreservicing` to the empty string, which the
+                    // host's existence check resolves against its working directory.
+                    let fallback = appendPath (appendPath workingDirectory "opt") "coreservicing"
+                    if exists fallback then Some fallback else None
 
         {
             UseRidGraph =
@@ -581,6 +597,9 @@ module HostAssemblies =
             | "" -> None
             | value -> Some value
 
+        // The modelled `dotnet app.dll` runs in this process's working directory.
+        let workingDirectory = Environment.CurrentDirectory
+
         result {
             let! rids, platform = hostRids ()
 
@@ -764,6 +783,7 @@ module HostAssemblies =
                 gatherSettings
                     environment
                     muxerRoot
+                    (ServicingFallback.UnderWorkingDirectory workingDirectory)
                     frameworkDependent
                     tfm
                     (mainOptions.ProbingPaths @ devOptions.ProbingPaths @ frameworkProbingPaths)
@@ -789,8 +809,8 @@ module HostAssemblies =
         realPath dllPath |> Option.defaultValue dllPath
 
     /// The trusted platform assemblies the host would give CoreCLR to run the application at
-    /// `dllPath` as `dotnet app.dll`, with this process's environment, computed by
-    /// `HostPolicy.resolveTpa` from the files the host would read, and checked as
+    /// `dllPath` as `dotnet app.dll`, with this process's environment and working directory,
+    /// computed by `HostPolicy.resolveTpa` from the files the host would read, and checked as
     /// `HostPolicyResolution.CoreClr` asks.
     let forDll (dllPath : string) : Result<TrustedPlatformAssemblies, HostAssembliesError> =
         resolveFor None dllPath Subject.Dll

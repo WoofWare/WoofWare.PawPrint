@@ -56,9 +56,22 @@ module TestHostAssemblies =
         let root = freshDirectory ()
 
         try
-            HostAssemblies.gatherSettings noEnvironment (Some root) true (Some "net10.0") [] []
-            |> fun s -> s.SharedStores, s.AdditionalProbingPaths, s.AdditionalDepsJsons, s.UseRidGraph, s.SetAppPaths
-            |> shouldEqual ([], [], [], false, false)
+            HostAssemblies.gatherSettings
+                noEnvironment
+                (Some root)
+                (HostAssemblies.ServicingFallback.UnderWorkingDirectory root)
+                true
+                (Some "net10.0")
+                []
+                []
+            |> fun s ->
+                s.SharedStores,
+                s.AdditionalProbingPaths,
+                s.AdditionalDepsJsons,
+                s.UseRidGraph,
+                s.SetAppPaths,
+                s.ServicingDirectory
+            |> shouldEqual ([], [], [], false, false, None)
         finally
             deleteTree root
 
@@ -86,13 +99,28 @@ module TestHostAssemblies =
                     None
 
             let settings =
-                HostAssemblies.gatherSettings environment (Some root) true (Some "net10.0") [] []
+                HostAssemblies.gatherSettings
+                    environment
+                    (Some root)
+                    HostAssemblies.ServicingFallback.KnownAbsent
+                    true
+                    (Some "net10.0")
+                    []
+                    []
 
             settings.SharedStores
             |> shouldEqual [ Path.Combine (fromEnvironment, arch, "net10.0") ; beside ]
 
             // Old runtimeconfigs name no tfm, and then the host probes no store.
-            (HostAssemblies.gatherSettings environment (Some root) true None [] []).SharedStores
+            (HostAssemblies.gatherSettings
+                environment
+                (Some root)
+                HostAssemblies.ServicingFallback.KnownAbsent
+                true
+                None
+                []
+                [])
+                .SharedStores
             |> shouldEqual []
         finally
             deleteTree root
@@ -114,6 +142,7 @@ module TestHostAssemblies =
                 HostAssemblies.gatherSettings
                     noEnvironment
                     None
+                    HostAssemblies.ServicingFallback.KnownAbsent
                     true
                     (Some "net10.0")
                     [
@@ -133,7 +162,16 @@ module TestHostAssemblies =
     [<Test>]
     let ``gatherSettings reads the host switches as the host does`` () : unit =
         let settings (properties : (string * string) list) : bool * bool =
-            let s = HostAssemblies.gatherSettings noEnvironment None true None [] properties
+            let s =
+                HostAssemblies.gatherSettings
+                    noEnvironment
+                    None
+                    HostAssemblies.ServicingFallback.KnownAbsent
+                    true
+                    None
+                    []
+                    properties
+
             s.UseRidGraph, s.SetAppPaths
 
         settings [ "System.Runtime.Loader.UseRidGraph", "TRUE" ]
@@ -160,14 +198,31 @@ module TestHostAssemblies =
             else
                 None
 
-        (HostAssemblies.gatherSettings environment (Some "/root") true None [] []).AdditionalDepsJsons
+        (HostAssemblies.gatherSettings
+            environment
+            (Some "/root")
+            HostAssemblies.ServicingFallback.KnownAbsent
+            true
+            None
+            []
+            [])
+            .AdditionalDepsJsons
         |> shouldEqual [ "/nowhere/extra.deps.json" ]
 
-        (HostAssemblies.gatherSettings environment None false None [] []).AdditionalDepsJsons
+        (HostAssemblies.gatherSettings environment None HostAssemblies.ServicingFallback.KnownAbsent false None [] [])
+            .AdditionalDepsJsons
         |> shouldEqual []
 
         // A self-contained application launched through the muxer still has the muxer's store.
-        (HostAssemblies.gatherSettings environment (Some "/root") false None [] []).AdditionalDepsJsons
+        (HostAssemblies.gatherSettings
+            environment
+            (Some "/root")
+            HostAssemblies.ServicingFallback.KnownAbsent
+            false
+            None
+            []
+            [])
+            .AdditionalDepsJsons
         |> shouldEqual []
 
     /// `pal::get_default_servicing_directory` logs a servicing directory it cannot read, and the
@@ -186,7 +241,8 @@ module TestHostAssemblies =
             let environment (name : string) : string option =
                 if name = "CORE_SERVICING" then Some servicing else None
 
-            (HostAssemblies.gatherSettings environment None true None [] []).ServicingDirectory
+            (HostAssemblies.gatherSettings environment None HostAssemblies.ServicingFallback.KnownAbsent true None [] [])
+                .ServicingDirectory
             |> shouldEqual (Some servicing)
         finally
             File.SetUnixFileMode (
@@ -194,6 +250,50 @@ module TestHostAssemblies =
                 UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute
             )
 
+            deleteTree root
+
+    /// With `CORE_SERVICING` unset, both pinned hosts append `opt` and then `coreservicing` to the
+    /// empty string (`pal::get_default_servicing_directory`), and `append_path` assigns the first:
+    /// the servicing directory is `opt/coreservicing` relative to the launch's working directory,
+    /// not `/opt/coreservicing`.
+    [<Test>]
+    let ``gatherSettings looks for the fallback servicing directory under the working directory`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let servicing (workingDirectory : string) : string option =
+                (HostAssemblies.gatherSettings
+                    noEnvironment
+                    None
+                    (HostAssemblies.ServicingFallback.UnderWorkingDirectory workingDirectory)
+                    true
+                    None
+                    []
+                    [])
+                    .ServicingDirectory
+
+            servicing root |> shouldEqual None
+
+            let fallback = Path.Combine (root, "opt", "coreservicing")
+            Directory.CreateDirectory fallback |> ignore<DirectoryInfo>
+            servicing root |> shouldEqual (Some fallback)
+
+            // An entry of any kind: the host's `directory_exists` is its `file_exists`.
+            Directory.Delete fallback
+            File.WriteAllText (fallback, "")
+            servicing root |> shouldEqual (Some fallback)
+
+            (HostAssemblies.gatherSettings
+                noEnvironment
+                None
+                HostAssemblies.ServicingFallback.KnownAbsent
+                true
+                None
+                []
+                [])
+                .ServicingDirectory
+            |> shouldEqual None
+        finally
             deleteTree root
 
     /// `append_probe_fullpath` replaces the first placeholder only, and with the empty TFM when the
@@ -212,10 +312,26 @@ module TestHostAssemblies =
             let noTfm = Path.Combine (root, "noTfm", "|arch|/|tfm|")
             let twice = Path.Combine (root, "twice", "|arch|/|tfm|", "|arch|/|tfm|")
 
-            (HostAssemblies.gatherSettings noEnvironment None true None [ noTfm ] []).AdditionalProbingPaths
+            (HostAssemblies.gatherSettings
+                noEnvironment
+                None
+                HostAssemblies.ServicingFallback.KnownAbsent
+                true
+                None
+                [ noTfm ]
+                [])
+                .AdditionalProbingPaths
             |> shouldEqual [ Path.Combine (root, "noTfm", arch) ]
 
-            (HostAssemblies.gatherSettings noEnvironment None true (Some "net10.0") [ twice ] []).AdditionalProbingPaths
+            (HostAssemblies.gatherSettings
+                noEnvironment
+                None
+                HostAssemblies.ServicingFallback.KnownAbsent
+                true
+                (Some "net10.0")
+                [ twice ]
+                [])
+                .AdditionalProbingPaths
             |> shouldEqual [ Path.Combine (root, "twice", arch, "net10.0", "|arch|", "|tfm|") ]
         finally
             deleteTree root
@@ -571,7 +687,7 @@ public static class Program
                 $"""{{"runtimeOptions":{{"tfm":"%s{tfm}","framework":%s{framework},"additionalProbingPaths":["%s{root}"]}},"runtimeOptions":{{"tfm":"%s{tfm}","framework":%s{framework}}}}}"""
             )
 
-            match HostAssemblies.forDll dll with
+            match HostAssemblies.forDllThrough RealRuntime.muxerPath dll with
             | Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible (HostPolicyUnreproducible.UnmodelledSettings _))) ->
                 ()
             | other -> failwith $"expected the probing path to be refused, got %A{other}"
@@ -594,9 +710,9 @@ public static class Program
                 $"""{{"runtimeOptions":{{"tfm":"%s{tfm}","framework":{{"name":"Microsoft.NETCore.App","version":"%s{version}"}},"configProperties":{{"APP_PATHS":"%s{root}"}}}}}}"""
             )
 
-            match HostAssemblies.forDll dll with
-            | Error _ -> ()
-            | Ok _ -> failwith "a runtimeconfig setting APP_PATHS was accepted"
+            match HostAssemblies.forDllThrough RealRuntime.muxerPath dll with
+            | Error (HostAssembliesError.Unreadable (_, reason)) when reason.Contains "APP_PATHS" -> ()
+            | other -> failwith $"expected APP_PATHS to be refused, got %A{other}"
         finally
             deleteTree root
 
@@ -628,7 +744,7 @@ public static class Program
                 """{"runtimeOptions":{"configProperties":{"Microsoft.NETCore.DotNetHostPolicy.SetAppPaths":true}}}"""
             )
 
-            match HostAssemblies.forDll dll with
+            match HostAssemblies.forDllThrough RealRuntime.muxerPath dll with
             | Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible HostPolicyUnreproducible.SetsAppPaths)) ->
                 ()
             | other -> failwith $"expected SetAppPaths to be refused, got %A{other}"
@@ -654,7 +770,7 @@ public static class Program
                 Text.Encoding.Latin1.GetBytes ("{\"runtimeOptions\":{\"additionalProbingPaths\":" + probing + "}}")
             )
 
-            match HostAssemblies.forDll dll, ignored with
+            match HostAssemblies.forDllThrough RealRuntime.muxerPath dll, ignored with
             | Ok _, true
             | Error (HostAssembliesError.Unreadable _), false -> ()
             | other, _ -> failwith $"expected the dev runtimeconfig to be ignored (%b{ignored}), got %A{other}"
@@ -677,7 +793,7 @@ public static class Program
                 configWith $""","configProperties":{{"%s{key}":true,"%s{key}":false}}"""
             )
 
-            match HostAssemblies.forDll dll with
+            match HostAssemblies.forDllThrough RealRuntime.muxerPath dll with
             | Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible HostPolicyUnreproducible.SetsAppPaths)) ->
                 ()
             | other -> failwith $"expected SetAppPaths to be refused, got %A{other}"
@@ -701,7 +817,7 @@ public static class Program
                 """{"runtimeOptions":{"configProperties":{"Microsoft.NETCore.DotNetHostPolicy.SetAppPaths":true},"additionalProbingPaths":42}}"""
             )
 
-            match HostAssemblies.forDll dll with
+            match HostAssemblies.forDllThrough RealRuntime.muxerPath dll with
             | Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible HostPolicyUnreproducible.SetsAppPaths)) ->
                 ()
             | other -> failwith $"expected SetAppPaths to be refused, got %A{other}"
@@ -722,7 +838,7 @@ public static class Program
                 configWith ""","configProperties":{"System.Runtime.Loader.UseRidGraph":"true\u0000suffix"}"""
             )
 
-            match HostAssemblies.forDll dll with
+            match HostAssemblies.forDllThrough RealRuntime.muxerPath dll with
             | Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible HostPolicyUnreproducible.UsesRidGraph)) ->
                 ()
             | other -> failwith $"expected UseRidGraph to be refused, got %A{other}"
@@ -750,7 +866,15 @@ public static class Program
                 else
                     None
 
-            (HostAssemblies.gatherSettings environment (Some root) true (Some "/storetfm") [] []).SharedStores
+            (HostAssemblies.gatherSettings
+                environment
+                (Some root)
+                HostAssemblies.ServicingFallback.KnownAbsent
+                true
+                (Some "/storetfm")
+                []
+                [])
+                .SharedStores
             |> shouldEqual [ Path.Combine (fromEnvironment, arch, "storetfm") ; beside ]
         finally
             deleteTree root
