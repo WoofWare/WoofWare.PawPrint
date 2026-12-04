@@ -26,6 +26,8 @@ type HostAssembliesError =
     /// launch, or a setting is in effect which the locator does not model. `kind` is the name of
     /// the exception it threw.
     | FrameworksUnresolved of kind : string * message : string
+    /// No `dotnet` muxer is on `PATH`, so there is no `dotnet app.dll` launch to model.
+    | NoMuxer
     /// The runtime the application runs on, by its version, is not one PawPrint supports.
     | UnsupportedRuntime of version : string
     /// `HostPolicy.resolveTpa` refused.
@@ -46,7 +48,8 @@ type internal HostResultBuilder () =
 
 /// The host reads of `WoofWare.PawPrint.App`: what it gathers from the filesystem and the
 /// environment to compute, as the host would, the trusted platform assemblies a guest binds from
-/// (`HostPolicy.resolveTpa`). It models launching the application as `dotnet app.dll`.
+/// (`HostPolicy.resolveTpa`). It models launching the application as `dotnet app.dll`, through the
+/// first `dotnet` on `PATH`.
 [<RequireQualifiedAccess>]
 module HostAssemblies =
 
@@ -132,6 +135,9 @@ module HostAssemblies =
             Tfm : string option
             /// The version of `Microsoft.NETCore.App` in `includedFrameworks`, if it names one.
             IncludedRuntimeVersion : string option
+            /// Every member of `configProperties`, duplicates included, in document order: a
+            /// string's value, or any other value's JSON text, as the host renders it.
+            Properties : (string * string) list
         }
 
     let private noOptions : ConfigOptions =
@@ -139,6 +145,7 @@ module HostAssemblies =
             ProbingPaths = []
             Tfm = None
             IncludedRuntimeVersion = None
+            Properties = []
         }
 
     /// The `runtimeOptions` of the runtimeconfig `bytes`, read as hostfxr reads them: one UTF-8
@@ -221,14 +228,35 @@ module HostAssemblies =
                     )
                 | _ -> None
 
-            probing
-            |> Result.map (
-                Result.map (fun probing ->
-                    {
-                        ProbingPaths = probing
-                        Tfm = RuntimeConfig.tryFindFirstMember "tfm" options |> Option.bind stringOf
-                        IncludedRuntimeVersion = included
-                    }
+            // The host calls `GetObject` on `configProperties` unchecked.
+            let properties =
+                match RuntimeConfig.tryFindFirstMember "configProperties" options with
+                | None -> Ok []
+                | Some properties when properties.ValueKind = JsonValueKind.Object ->
+                    properties.EnumerateObject ()
+                    |> Seq.map (fun property ->
+                        property.Name,
+                        (if property.Value.ValueKind = JsonValueKind.String then
+                             property.Value.GetString ()
+                         else
+                             property.Value.GetRawText ())
+                    )
+                    |> List.ofSeq
+                    |> Ok
+                | Some _ -> Error (HostAssembliesError.Unreadable (path, "configProperties is not an object"))
+
+            properties
+            |> Result.bind (fun properties ->
+                probing
+                |> Result.map (
+                    Result.map (fun probing ->
+                        {
+                            ProbingPaths = probing
+                            Tfm = RuntimeConfig.tryFindFirstMember "tfm" options |> Option.bind stringOf
+                            IncludedRuntimeVersion = included
+                            Properties = properties
+                        }
+                    )
                 )
             )
         with :? InvalidOperationException ->
@@ -402,33 +430,6 @@ module HostAssemblies =
                             $"CoreCLR loads the CoreLib beside %s{loaded} (%A{beside}), but the trusted platform assemblies name %A{named}"
                     )
 
-    /// The runtimeconfig properties of `path`, as a list in no particular order, or none if it
-    /// does not exist. A dev runtimeconfig (`isDev`) the host cannot read or parse gives none, as
-    /// `ensure_dev_config_parsed` ignores it.
-    let private configPropertiesOf
-        (isDev : bool)
-        (path : string)
-        : Result<(string * string) list, HostAssembliesError>
-        =
-        let bytes =
-            if isDev then
-                try
-                    readIfExists path
-                with _ ->
-                    Ok None
-            else
-                readIfExists path
-
-        match bytes with
-        | Error _ when isDev -> Ok []
-        | Error e -> Error e
-        | Ok None -> Ok []
-        | Ok (Some bytes) ->
-            match RuntimeConfig.parse bytes with
-            | Ok properties -> Ok (AppContextProperties.toMap properties |> Map.toList)
-            | Error (RuntimeConfigError.HostWouldReject _) when isDev -> Ok []
-            | Error e -> Error (HostAssembliesError.Unreadable (path, e.Message))
-
     /// What `HostAssemblies` reads of the `runtimeOptions` of `path`: nothing if it does not
     /// exist, or if it is a dev runtimeconfig (`isDev`) the host cannot read or parse.
     let private optionsOf (isDev : bool) (path : string) : Result<ConfigOptions, HostAssembliesError> =
@@ -501,11 +502,9 @@ module HostAssemblies =
             let! deps = readIfExists (Path.Combine (directory, name + ".deps.json"))
             let! options = optionsOf false frameworkConfig
             let! devOptions = optionsOf true frameworkDevConfig
-            let! properties = configPropertiesOf false frameworkConfig
-            let! devProperties = configPropertiesOf true frameworkDevConfig
             let probing = options.ProbingPaths @ devOptions.ProbingPaths
             // Which of the two wins depends on the launching hostfxr: see `gatherSettings`.
-            let properties = properties @ devProperties
+            let properties = options.Properties @ devOptions.Properties
 
             return
                 {
@@ -576,8 +575,6 @@ module HostAssemblies =
                 HostRuntimeConfig.tryForAssembly dll
                 |> Result.mapError (fun reason -> HostAssembliesError.Unreadable (configPath, reason))
 
-            let! mainProperties = configPropertiesOf false configPath
-            let! devProperties = configPropertiesOf true (RuntimeConfig.devPathForAssembly dll)
 
             // hostfxr reads the dev runtimeconfig first, and the main one's tfm replaces it only
             // if there is one.
@@ -620,9 +617,31 @@ module HostAssemblies =
                             }
                     )
 
+            // The launch is `dotnet app.dll`, through the first `dotnet` on `PATH`, whose
+            // directory, with its links resolved, may hold a shared store.
+            let muxer =
+                environment "PATH"
+                |> Option.map (fun path -> path.Split (':', StringSplitOptions.RemoveEmptyEntries))
+                |> Option.defaultValue [||]
+                |> Array.tryPick (fun dir ->
+                    let candidate = Path.Combine (dir, "dotnet")
+                    // X_OK
+                    if access (candidate, 1) = 0 && File.Exists candidate then
+                        realPath candidate
+                    else
+                        None
+                )
+
+            let! muxer =
+                match muxer with
+                | Some muxer -> Ok muxer
+                | None -> Error HostAssembliesError.NoMuxer
+
+            let muxerRoot = Some (Path.GetDirectoryName muxer)
+
             let! frameworks =
                 try
-                    DotnetRuntime.ResolveFrameworksForDll (dllPath, null) |> List.ofSeq |> Ok
+                    DotnetRuntime.ResolveFrameworksForDll (dllPath, muxer) |> List.ofSeq |> Ok
                 with
                 | :? ArgumentException
                 | :? FileNotFoundException
@@ -691,24 +710,10 @@ module HostAssemblies =
                             all |> List.collect (fun (_, _, properties) -> properties)
                     }
 
-            let properties = mainProperties @ devProperties @ frameworkProperties
-            do! checkProperties properties
+            let properties =
+                mainOptions.Properties @ devOptions.Properties @ frameworkProperties
 
-            // The launch is `dotnet app.dll`, through the first `dotnet` on `PATH`, whose
-            // directory, with its links resolved, may hold a shared store.
-            let muxerRoot =
-                environment "PATH"
-                |> Option.map (fun path -> path.Split (':', StringSplitOptions.RemoveEmptyEntries))
-                |> Option.defaultValue [||]
-                |> Array.tryPick (fun dir ->
-                    let candidate = Path.Combine (dir, "dotnet")
-                    // X_OK
-                    if access (candidate, 1) = 0 && File.Exists candidate then
-                        realPath candidate
-                    else
-                        None
-                )
-                |> Option.map Path.GetDirectoryName
+            do! checkProperties properties
 
             let settings =
                 gatherSettings
@@ -769,6 +774,8 @@ module HostAssemblies =
             $"The host's read of %s{path} cannot be reproduced: %s{reason}"
         | HostAssembliesError.FrameworksUnresolved (kind, message) ->
             $"The frameworks of the application cannot be resolved as hostfxr would (%s{kind}): %s{message}"
+        | HostAssembliesError.NoMuxer ->
+            "No dotnet is on PATH: PawPrint models launching the application as `dotnet app.dll` through the first dotnet on PATH."
         | HostAssembliesError.UnsupportedRuntime version ->
             $"The application runs on .NET %s{version}, whose host PawPrint does not model; it supports CoreLib majors %s{EmulatedRuntime.describeSupported ()}."
         | HostAssembliesError.Refused refusal ->

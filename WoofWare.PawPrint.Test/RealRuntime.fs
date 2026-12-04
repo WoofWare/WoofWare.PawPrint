@@ -176,6 +176,21 @@ module RealRuntime =
         | Error error ->
             failwith $"RealRuntime: the oracle cannot run a guest with these AppContext properties: %s{error.Message}"
 
+        // The host switches that change binding, which the trusted platform assemblies PawPrint
+        // computes for the same guest do not model. The host compares the first key ignoring case.
+        for KeyValue (key, value) in AppContextProperties.toMap configProperties do
+            if
+                (String.Equals (
+                    key,
+                    "Microsoft.NETCore.DotNetHostPolicy.SetAppPaths",
+                    StringComparison.OrdinalIgnoreCase
+                 )
+                 || key = "System.Runtime.Loader.UseRidGraph")
+                && String.Equals (value, "true", StringComparison.OrdinalIgnoreCase)
+            then
+                failwith
+                    $"RealRuntime: the AppContext property %s{key} turns on a host switch that changes binding, which PawPrint's trusted platform assemblies do not model"
+
         let strictUtf8 = UTF8Encoding (false, true)
 
         for KeyValue (key, value) in AppContextProperties.toMap configProperties do
@@ -751,7 +766,10 @@ module RealRuntime =
                 then
                     failwith
                         $"The filesystem seed declares \"%s{text}\" at its root, which the real host would read as the guest's deps.json or dev runtimeconfig. Move it into a subdirectory or rename it."
-                elif text = "libcoreclr.so" || text = "libcoreclr.dylib" then
+                elif
+                    String.Equals (text, "libcoreclr.so", StringComparison.OrdinalIgnoreCase)
+                    || String.Equals (text, "libcoreclr.dylib", StringComparison.OrdinalIgnoreCase)
+                then
                     failwith
                         $"The filesystem seed declares \"%s{text}\" at its root, where the real host looks for the CoreCLR library of an application with no deps.json, before the framework's. Move it into a subdirectory or rename it."
 

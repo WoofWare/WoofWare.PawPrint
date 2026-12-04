@@ -108,9 +108,9 @@ module internal ProgramStartup =
     ///
     /// Fails loudly, before any guest code runs, if `launch.Argv` or `launch.AssemblyPath`
     /// contains a NUL (`CommandLineArgsInit.validate`), if `launch.AppContext` sets
-    /// `APP_PATHS` (`AppContextProperties.appPathsRefusal`), or if `launch.DotnetRuntimeDirs`
-    /// names the entry assembly's simple name with a file that is not the entry image, which
-    /// CoreCLR would run instead.
+    /// `APP_PATHS` (`AppContextProperties.appPathsRefusal`), if the entry assembly has a culture,
+    /// or if `launch.DotnetRuntimeDirs` names the entry assembly's simple name with a file that is not
+    /// the entry image, which CoreCLR would run instead.
     ///
     /// `launch.PctSeed = Some s` selects the PCT scheduling policy seeded with `s`; `None` keeps
     /// the default round-robin policy. Applied before any cctor frame is pushed so the very first
@@ -150,15 +150,23 @@ module internal ProgramStartup =
             failwith
                 $"the launch's AppContext properties (GuestConfig.AppContext, or ProgramLaunch.AppContext under MultiProgram) cannot be seeded: %s{reason}"
 
+        // CoreCLR binds an entry assembly with a culture through the satellite directories under
+        // its resource roots, which PawPrint does not model.
+        if not (AssemblyBinding.isNeutralCulture (Some dumped.CultureName)) then
+            failwith
+                $"the entry assembly %s{dumped.DefinitionFullName} has the culture %s{dumped.CultureName}; CoreCLR binds such an entry assembly through the satellite directories under its resource roots, which PawPrint does not model"
+
         // CoreCLR runs the file the trusted platform assemblies name for the entry assembly's
         // simple name, when they name one, in place of the image it was given (measured on .NET 10
         // and 11). So that file must be this image, or PawPrint would run something else.
         match TrustedPlatformAssemblies.tryFindIgnoringCase dumped.Name.Name dotnetRuntimeDirs with
         | None -> ()
         | Some (name, path) ->
+            // As the file is now, not as a cached read of it left it.
             let named =
                 try
-                    Some (Assembly.readFile loggerFactory path)
+                    use stream = new MemoryStream (File.ReadAllBytes path, false)
+                    Some (Assembly.read loggerFactory (Some path) stream)
                 with
                 | :? FileNotFoundException
                 | :? DirectoryNotFoundException -> None
