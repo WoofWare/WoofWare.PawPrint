@@ -80,13 +80,26 @@ DOTTED = re.compile(IDENT + r"(?:(?:\.|::)" + IDENT + r")+")
 SINGLE = re.compile(IDENT)
 PATH = re.compile(r"[\w.*/-]+")
 EXEMPTION = re.compile(r"<!--\s*external:([^>]*?)-->")
-# A line-number citation: in prose, after any file name (including one outside this
-# repository, such as an upstream `.cpp`), or as a URL fragment. `--lines 20`, a command-line
-# option, is a count rather than a citation.
-LINE_CITATION = re.compile(
-    r"(?<![-\w])lines?\s+~?\d+|\.[A-Za-z][A-Za-z0-9]*`?(?::~?\d+|#L\d+(?:C\d+)?|\(\d+)|#L\d+(?:C\d+)?",
-    re.IGNORECASE,
-)
+def line_citations(text: str, extensions: frozenset):
+    """Yield the offset and text of each line-number citation in `text`: `line 42` (or
+    `` line `42` ``) in prose, but not the option `--lines 20`; `file.ext:42` or
+    `file.ext#L42` after any file name, including one outside this repository such as an
+    upstream `.cpp`, but not a URL's port; a bare `#L42` fragment; and a compiler's
+    `File.fs(42,7)` after one of `extensions`, which a method call such as
+    `Math.Max(1,2)` is not."""
+    pattern = re.compile(
+        r"(?P<prose>(?<![-\w])lines?\s+`?~?\d+)"
+        r"|(?P<file>\.[A-Za-z][A-Za-z0-9]*`?(?::~?\d+|#L\d+(?:C\d+)?))"
+        r"|(?P<compiler>\.(?:" + "|".join(sorted(map(re.escape, extensions))) + r")`?\(\d+,\d+)"
+        r"|(?P<fragment>#L\d+(?:C\d+)?)",
+        re.IGNORECASE,
+    )
+    for m in pattern.finditer(text):
+        if m.group("file"):
+            token_start = max(text.rfind(c, 0, m.start()) for c in " \t\n") + 1
+            if "://" in text[token_start : m.end()]:
+                continue  # a URL's host and port
+        yield m.start(), m.group(0)
 
 # A fence may open a list item, after its marker.
 FENCE_OPEN = re.compile(r"^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*(`{3,}|~{3,})(.*)$")
@@ -257,9 +270,9 @@ def check(guidance: dict, tracked: frozenset, words: frozenset) -> list:
     extensions = EXTENSIONS | frozenset(b.rsplit(".", 1)[1] for b in basenames if b.rsplit(".", 1)[0] not in ("", b))
     findings = []
     for path, text in guidance.items():
-        for m in LINE_CITATION.finditer(text):
-            line = text.count("\n", 0, m.start()) + 1
-            findings.append(Finding(path, line, f"line-number citation {m.group(0)!r}; name the definition instead"))
+        for offset, cited in line_citations(text, extensions):
+            line = text.count("\n", 0, offset) + 1
+            findings.append(Finding(path, line, f"line-number citation {cited!r}; name the definition instead"))
         unfenced, unclosed = blank_fences(text)
         if unclosed is not None:
             findings.append(Finding(path, unclosed, "this fence never closes, so nothing after it is checked"))
