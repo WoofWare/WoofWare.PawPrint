@@ -17,6 +17,7 @@ derandomized so that the flake check gives the same answer every time.
 import fnmatch
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -250,7 +251,7 @@ class Paths(unittest.TestCase):
         self.assertEqual(actual(findings), expected, (text, sorted(tracked)))
 
 
-CITATIONS = ["line 524", "lines ~40", "Line 3", "Foo.fs:12", "bar.py#L9", "#L39"]
+CITATIONS = ["line 524", "lines ~40", "Line 3", "Foo.fs:12", "bar.py#L9", "#L39", "Foo.fs#L42C3-L42C10", "#L7C1"]
 
 
 class Citations(unittest.TestCase):
@@ -333,6 +334,12 @@ class Spans(unittest.TestCase):
         findings = m.check({"AGENTS.md": text}, frozenset(), frozenset())
         self.assertEqual([(f.line, "never closes" in f.message) for f in findings], [(3, True)])
 
+    def test_a_glob_with_a_trailing_slash_names_directories(self):
+        tracked = frozenset(["Test/sourcesPure/A.cs", "scripts/footprint.py"])
+        text = "`Test/sources*/` and `scripts/*.py/`\n"
+        findings = m.check({"AGENTS.md": text}, tracked, frozenset())
+        self.assertEqual([f.message.split("'")[1] for f in findings], ["scripts/*.py/"])
+
     def test_a_trailing_slash_names_a_directory(self):
         tracked = frozenset(["scripts/footprint.py"])
         text = "`scripts/footprint.py/` and `scripts/`\n"
@@ -348,8 +355,13 @@ class Spans(unittest.TestCase):
 
 
 class CommandLine(unittest.TestCase):
-    def run_in(self, files):
+    def tempdir(self) -> str:
         d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        return d
+
+    def run_in(self, files):
+        d = self.tempdir()
         env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
         subprocess.run(["git", "init", "-q", d], check=True, env=env)
         for path, text in files.items():
@@ -432,7 +444,7 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(r.stdout.splitlines(), ["AGENTS.md:1: 'missingName': no such name in the repository"])
 
     def test_a_bare_repository_exits_two(self):
-        d = tempfile.mkdtemp()
+        d = self.tempdir()
         subprocess.run(["git", "init", "-q", "--bare", d], check=True)
         r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
         self.assertEqual(r.returncode, 2, r)
@@ -442,7 +454,7 @@ class CommandLine(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
     def test_not_a_work_tree_exits_two(self):
-        d = tempfile.mkdtemp()
+        d = self.tempdir()
         r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True, env={**os.environ, "GIT_CEILING_DIRECTORIES": os.path.dirname(d)})
         self.assertEqual(r.returncode, 2, r)
 
