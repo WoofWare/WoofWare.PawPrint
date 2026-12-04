@@ -1111,6 +1111,7 @@ module internal UnaryMetadataCallOps =
                 true
                 state.ThreadState.[thread].MethodState.PendingPrefix.Constrained.IsSome
                 (CallSiteBinding.callerType thread state)
+                (CallSiteBinding.callerBody thread state)
             |> fun check -> CallSiteBinding.checkConstraintsFirst loggerFactory baseClassTypes check state
 
         match unboundCheck with

@@ -119,34 +119,42 @@ module UnboundTypeVariableParameter =
             | false, _ -> None
         | _ -> None
 
+    /// Whether `t` is exactly a type variable a token leaves unbound: one of the declaring type's when
+    /// `declaringType` is `Unbound`, and one of the method's when `method` is, through a custom
+    /// modifier or a pin (`PeekElemType` skips the one, and `getArgType` the other).
+    let rec private isUnboundType
+        (declaringType : TypeVariableBinding)
+        (method : TypeVariableBinding)
+        (t : TypeDefn)
+        : bool
+        =
+        match t with
+        | TypeDefn.Modified modified -> isUnboundType declaringType method modified.Unmodified
+        | TypeDefn.Pinned pinned -> isUnboundType declaringType method pinned
+        | TypeDefn.GenericTypeParameter _ -> declaringType = TypeVariableBinding.Unbound
+        | TypeDefn.GenericMethodParameter _ -> method = TypeVariableBinding.Unbound
+        | TypeDefn.PrimitiveType _
+        | TypeDefn.Array _
+        | TypeDefn.Pointer _
+        | TypeDefn.Byref _
+        | TypeDefn.OneDimensionalArrayLowerBoundZero _
+        | TypeDefn.FromReference _
+        | TypeDefn.FromDefinition _
+        | TypeDefn.GenericInstantiation _
+        | TypeDefn.FunctionPointer _
+        | TypeDefn.Void -> false
+
     /// The indices, from 0 for the first parameter after `this`, of the parameters of `signature`
     /// (as the call's token names the callee) whose type is exactly a type variable the token leaves
-    /// unbound: one of the declaring type's when `declaringType` is `Unbound`, and one of the method's
-    /// when `method` is. A custom modifier or a pin does not hide the variable (`PeekElemType` skips
-    /// the one, and `getArgType` the other), but anything built from it does: an array of it, a byref
-    /// to it or an instantiation over it is a class or a byref whatever the variable is.
+    /// unbound (`isUnboundType`). Anything built from such a variable is not one: an array of it, a
+    /// byref to it or an instantiation over it is a class or a byref whatever the variable is.
     let parameters
         (declaringType : TypeVariableBinding)
         (method : TypeVariableBinding)
         (signature : TypeMethodSignature<TypeDefn>)
         : int list
         =
-        let rec isUnbound (parameter : TypeDefn) : bool =
-            match parameter with
-            | TypeDefn.Modified modified -> isUnbound modified.Unmodified
-            | TypeDefn.Pinned pinned -> isUnbound pinned
-            | TypeDefn.GenericTypeParameter _ -> declaringType = TypeVariableBinding.Unbound
-            | TypeDefn.GenericMethodParameter _ -> method = TypeVariableBinding.Unbound
-            | TypeDefn.PrimitiveType _
-            | TypeDefn.Array _
-            | TypeDefn.Pointer _
-            | TypeDefn.Byref _
-            | TypeDefn.OneDimensionalArrayLowerBoundZero _
-            | TypeDefn.FromReference _
-            | TypeDefn.FromDefinition _
-            | TypeDefn.GenericInstantiation _
-            | TypeDefn.FunctionPointer _
-            | TypeDefn.Void -> false
+        let isUnbound = isUnboundType declaringType method
 
         signature.ParameterTypes
         |> List.indexed
@@ -245,10 +253,95 @@ module UnboundTypeVariableParameter =
         | TypeDefn.FromDefinition _
         | TypeDefn.Void -> false
 
+    /// Whether a call through `token` of `assembly` has a result whose type is a type variable the
+    /// token leaves unbound, or may have: a MemberRef whose parent is not a TypeSpec may name a
+    /// generic type without arguments, and one naming a generic method with no MethodSpec leaves
+    /// its variables unbound.
+    let private mayReturnUnbound (assembly : DumpedAssembly) (token : MetadataToken) : bool =
+        let returns
+            (declaringType : TypeVariableBinding)
+            (method : TypeVariableBinding)
+            (signature : TypeMethodSignature<TypeDefn>)
+            : bool
+            =
+            match signature.ReturnType with
+            | MethodReturnType.Returns returned -> isUnboundType declaringType method returned
+            | MethodReturnType.Void -> false
+
+        let ofMemberReference (handle : MemberReferenceHandle) (methodSpecified : bool) : bool =
+            match assembly.Members.TryGetValue handle with
+            | false, _ -> true
+            | true, reference ->
+                let declaringType =
+                    match reference.Parent with
+                    | MetadataToken.TypeSpecification _ -> TypeVariableBinding.Bound
+                    | _ -> TypeVariableBinding.Unbound
+
+                match reference.Signature with
+                | MemberSignature.Method signature ->
+                    let method =
+                        if methodSpecified || signature.GenericParameterCount = 0 then
+                            TypeVariableBinding.Bound
+                        else
+                            TypeVariableBinding.Unbound
+
+                    returns declaringType method signature
+                | MemberSignature.Field (_, fieldType) ->
+                    isUnboundType declaringType TypeVariableBinding.Bound fieldType
+
+        match token with
+        | MetadataToken.MethodDef _ ->
+            match namedBy assembly token with
+            | Some (declaringType, method, callee) -> returns declaringType method callee.Signature
+            | None -> true
+        | MetadataToken.MethodSpecification handle ->
+            match assembly.MethodSpecs.TryGetValue handle with
+            | false, _ -> true
+            | true, spec ->
+                match spec.Method with
+                | MetadataToken.MemberReference reference -> ofMemberReference reference true
+                | _ ->
+                    match namedBy assembly token with
+                    | Some (declaringType, method, callee) -> returns declaringType method callee.Signature
+                    | None -> true
+        | MetadataToken.MemberReference reference -> ofMemberReference reference false
+        | MetadataToken.FieldDefinition handle ->
+            match assembly.Fields.TryGetValue handle with
+            | false, _ -> true
+            | true, field ->
+                let declaringType =
+                    if field.DeclaringType.Generics.IsEmpty then
+                        TypeVariableBinding.Bound
+                    else
+                        TypeVariableBinding.Unbound
+
+                isUnboundType declaringType TypeVariableBinding.Bound field.Signature
+        | _ -> false
+
+    /// Whether some instruction of `body`, of a method in `assembly`, may push a value whose type is
+    /// a type variable its token leaves unbound: the result of a call, or a field it loads. The JIT
+    /// imports such a value as that variable, which on .NET 11 is the one argument that passes the
+    /// check against a parameter of the same kind (its type is equal, `TYP_UNDEF`; measured). An
+    /// operand outside metadata, a dynamic method's, is not read, so may.
+    let private mayPushUnboundValue (assembly : DumpedAssembly) (body : (IlOp * int) list) : bool =
+        body
+        |> List.exists (fun (op, _) ->
+            match op with
+            | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, operand)
+            | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Callvirt, operand)
+            | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Ldfld, operand)
+            | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Ldsfld, operand) ->
+                match operand with
+                | MetadataOperand.FromMetadata sourced -> mayReturnUnbound assembly sourced.Token
+                | _ -> true
+            | _ -> false
+        )
+
     /// What the JIT's argument check against parameters typed as a type variable `token` of
     /// `assembly` leaves unbound means for a `call` (or a `callvirt`, when `isCallvirt`) of it,
     /// `constrainedPrefix` saying whether a `constrained.` prefix precedes it, made by a method
-    /// declared on `callerType` (`None` for a dynamic method). In the order the JIT reads them:
+    /// declared on `callerType` (`None` for a dynamic method) whose IL is `callerBody` (`None` where
+    /// it has none to read). In the order the JIT reads them:
     /// the declaring type, which must load; the MethodSpec's instantiation and constraints; the
     /// target's kind; then the signature's types.
     let check
@@ -257,6 +350,7 @@ module UnboundTypeVariableParameter =
         (isCallvirt : bool)
         (constrainedPrefix : bool)
         (callerType : ResolvedTypeIdentity option)
+        (callerBody : (IlOp * int) list option)
         : UnboundParameterCheck
         =
         match namedBy assembly token with
@@ -294,15 +388,17 @@ module UnboundTypeVariableParameter =
             | MethodBody.RuntimeProvided _
             | MethodBody.MissingIl -> false
 
-        // Whether the call dispatches: a `callvirt` of a virtual method that is not final, on a type
-        // that is not sealed.
+        // Whether the call dispatches (`getCallInfo`): a `callvirt` of an interface's virtual method,
+        // or of a class's virtual method that is not final on a class that is not sealed.
         let dispatches =
+            let declaring = assembly.TypeDefs.[method.RequiredDeclaringType.Definition.Get]
+
             isCallvirt
-            && method.DispatchesVirtually
-            && not (
-                assembly.TypeDefs.[method.RequiredDeclaringType.Definition.Get].TypeAttributes.HasFlag
-                    System.Reflection.TypeAttributes.Sealed
-            )
+            && if declaring.IsInterface then
+                   method.IsVirtual
+               else
+                   method.DispatchesVirtually
+                   && not (declaring.TypeAttributes.HasFlag System.Reflection.TypeAttributes.Sealed)
 
         // What follows the MethodSpec's checks, if any.
         let afterInstantiation : UnboundParameterCheck =
@@ -311,6 +407,13 @@ module UnboundTypeVariableParameter =
             elif not (loadsNothing method.DeclaringTypeGenerics.Length method.Generics.Length method.Signature) then
                 undecided
                     "names, in its signature, a type other than a primitive or one of its declaration's own type variables (or a legal shape built from those), which the JIT may fail to load first"
+            elif
+                (match callerBody with
+                 | None -> true
+                 | Some body -> mayPushUnboundValue assembly body)
+            then
+                undecided
+                    "is called from a method that may pass it a value of an unbound type variable, which the check accepts"
             else
                 UnboundParameterCheck.Decides (method, parameterCount, unbound)
 

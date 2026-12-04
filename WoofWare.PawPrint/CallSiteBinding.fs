@@ -203,6 +203,12 @@ module internal CallSiteBinding =
         | MethodOwner.DeclaredOn declaring -> Some declaring.Identity
         | MethodOwner.DynamicMethodsClass _ -> None
 
+    /// The IL of the method running on `thread`, for `UnboundTypeVariableParameter.check`: `None`
+    /// for a body that is not plain IL.
+    let callerBody (thread : ThreadId) (state : IlMachineState) : (IlOp * int) list option =
+        MethodBody.tryIl state.ThreadState.[thread].MethodState.ExecutingMethod.Body
+        |> Option.map _.Instructions
+
     /// `check` with any constraints the JIT checks first checked: `Error` with what CoreCLR refuses
     /// if they fail, and otherwise the check that follows, never `AfterMethodConstraints`.
     let checkConstraintsFirst
@@ -767,7 +773,13 @@ module internal CallSiteBinding =
             if isLdftn then
                 UnboundParameterCheck.DoesNotApply
             else
-                UnboundTypeVariableParameter.check assembly token false constrained.IsSome (callerType thread state)
+                UnboundTypeVariableParameter.check
+                    assembly
+                    token
+                    false
+                    constrained.IsSome
+                    (callerType thread state)
+                    (callerBody thread state)
 
         match checkConstraintsFirst loggerFactory baseClassTypes check state with
         | state, Error refusal ->
