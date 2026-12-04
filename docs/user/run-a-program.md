@@ -3,12 +3,18 @@
 PawPrint is intended to be used in tests, so is primarily a library.
 
 Use whatever `dotnet build` command you'd usually use to compile an executable DLL, say `/tmp/MyCoolDll.dll`.
-For the most predictable results, I'd probably `dotnet publish --self-contained` this; otherwise you may find [WoofWare.DotnetRuntimeLocator](https://github.com/WoofWare/WoofWare.DotnetRuntimeLocator) fails to locate the correct .NET runtime (although it *should* work).
+Publishing it (`dotnet publish`, framework-dependent or `--self-contained`) gives you the directory the host would run it from, with its `deps.json` and `runtimeconfig.json`.
 
-Besides `WoofWare.PawPrint` itself, the example below needs `WoofWare.DotnetRuntimeLocator` (to find the runtime directories to load the BCL from), `Microsoft.Extensions.Logging`, and `Microsoft.Extensions.Logging.Console`:
+PawPrint binds an assembly reference as CoreCLR does: by simple name, to the file the *trusted platform assemblies* name, a map from simple name to file which the host computes from the `deps.json` files of the application and its frameworks.
+`HostPolicy.resolveTpa` (in `WoofWare.PawPrint.Loader`, which `WoofWare.PawPrint` depends on) computes that map from what the host would read; you read the files and pass their contents in, so that a run never depends on the machine that produced it.
+A name the map does not hold does not bind, and neither does one whose file is missing, exactly as on real .NET.
+
+[WoofWare.PawPrint.App](../../WoofWare.PawPrint.App/HostAssemblies.fs)'s `HostAssemblies.forDll` gathers those inputs as the host would, and is the reference for doing so: it follows links, reads the frameworks' runtimeconfigs, and refuses the host settings the function does not model (additional probing paths, shared stores, a servicing directory, `DOTNET_ADDITIONAL_DEPS`, `DOTNET_RUNTIME_ID`).
+The example below is the short form, for a framework-dependent application on an osx-arm64 host with none of those settings.
+Besides `WoofWare.PawPrint` itself, it needs `WoofWare.DotnetRuntimeLocator` (to resolve the application's frameworks as `hostfxr` does), `Microsoft.Extensions.Logging`, and `Microsoft.Extensions.Logging.Console`:
 
 ```xml
-<PackageReference Include="WoofWare.DotnetRuntimeLocator" Version="0.3.2" />
+<PackageReference Include="WoofWare.DotnetRuntimeLocator" Version="0.6.1" />
 <PackageReference Include="Microsoft.Extensions.Logging" Version="9.0.2" />
 <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="9.0.2" />
 ```
@@ -20,23 +26,79 @@ open Microsoft.Extensions.Logging
 open WoofWare.DotnetRuntimeLocator
 open WoofWare.PawPrint
 
+/// The trusted platform assemblies the host would give CoreCLR to run the framework-dependent
+/// application at `dllPath`, whose entry assembly is named `entryName`.
+let assembliesFor (dllPath : string) (entryName : string) : TrustedPlatformAssemblies =
+    let readFramework (framework : ResolvedFramework) : HostPolicyFramework =
+        let deps = Path.Combine (framework.Directory, framework.Name + ".deps.json")
+
+        {
+            Name = framework.Name
+            Directory = framework.Directory
+            DepsJson = if File.Exists deps then Some (File.ReadAllBytes deps) else None
+        }
+
+    // In hostfxr's order: the highest-level framework first, Microsoft.NETCore.App last.
+    let frameworks =
+        DotnetRuntime.ResolveFrameworksForDll (dllPath, null) |> Seq.map readFramework |> List.ofSeq
+
+    let directory = Path.GetDirectoryName (Path.GetFullPath dllPath)
+    let deps = Path.ChangeExtension (Path.GetFullPath dllPath, ".deps.json")
+
+    let input : HostPolicyInput =
+        {
+            Runtime = EmulatedRuntime.Net10
+            Platform = HostPolicyPlatform.MacOS
+            Launch =
+                HostPolicyLaunch.FrameworkDependent (
+                    HostPolicyApplication.OnDisk
+                        {
+                            Directory = directory
+                            // With no deps.json, pass the directory's listing instead
+                            // (`HostPolicyAppManifest.Listing`).
+                            Manifest = HostPolicyAppManifest.DepsJson (File.ReadAllBytes deps)
+                            EntryFileName = Path.GetFileName dllPath
+                        },
+                    [ "osx-arm64" ; "osx" ; "unix-arm64" ; "unix" ; "any" ],
+                    List.take (frameworks.Length - 1) frameworks,
+                    List.last frameworks
+                )
+            Entry =
+                Some
+                    {
+                        Name = entryName
+                        Culture = None
+                    }
+            Settings =
+                {
+                    UseRidGraph = false
+                    SetAppPaths = false
+                    AdditionalProbingPaths = []
+                    AdditionalDepsJsons = []
+                    SharedStores = []
+                    ServicingDirectory = None
+                }
+        }
+
+    match HostPolicy.resolveTpa input with
+    | Ok resolution -> resolution.Tpa
+    // Either the host would refuse to launch the application, or PawPrint cannot reproduce
+    // what it would do; the refusal says which, and why.
+    | Error refusal -> failwith $"%A{refusal}"
+
 /// Runs the guest program at `dllPath`, returning the exit code it asked for
 /// and everything it wrote to stdout/stderr.
-let runGuest (dllPath : string) : int * ImmutableArray<OutputLogEntry> =
+let runGuest (dllPath : string) (entryName : string) : int * ImmutableArray<OutputLogEntry> =
     use loggerFactory =
         LoggerFactory.Create (fun builder -> builder.AddConsole () |> ignore<ILoggingBuilder>)
 
     use peImage = new FileStream (dllPath, FileMode.Open, FileAccess.Read)
 
-    // `SelectForDll` returns a `string seq` of candidate runtime directories.
-    let dotnetRuntimes =
-        DotnetRuntime.SelectForDll dllPath |> ImmutableArray.CreateRange
-
     // Everything the host supplies to configure the run. `HostConfig.Default` gives
     // you the default kernel state, the round-robin scheduler, no guest argv, and no
     // AppContext properties; override only what you care about.
     let hostConfig =
-        { HostConfig.Default dotnetRuntimes with
+        { HostConfig.Default (assembliesFor dllPath entryName) with
             Kernel =
                 { KernelConfig.Default with
                     // The guest's environment entries, in order, conventionally

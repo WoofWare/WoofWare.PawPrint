@@ -44,11 +44,13 @@ type SelectedFramework =
     /// The runtime that was selected, and that the CoreLib along `FrameworkDirectories` serves.
     member this.Runtime : EmulatedRuntime = this.runtime
 
-    /// The framework's directories. A guest runs along `FrameworkUnderTest.assembliesFor`, which
-    /// puts the guest's own directory, or a pinned pack, ahead of these.
+    /// The framework's directories, as the locator gives them. A guest binds from
+    /// `FrameworkUnderTest.assembliesFor`, the trusted platform assemblies a host would compute,
+    /// and not from these.
     member this.FrameworkDirectories : ImmutableArray<string> = this.runtimeDirs
 
-    /// The CoreLib a guest binds along `FrameworkDirectories`: the first directory holding one.
+    /// The CoreLib along `FrameworkDirectories`: the first directory holding one, which is the
+    /// shared `Microsoft.NETCore.App`'s.
     member this.CoreLibPath : string = this.coreLibPath
 
     /// The shared framework directory (`<root>/shared/Microsoft.NETCore.App/<version>`) that holds
@@ -388,23 +390,20 @@ module FrameworkUnderTest =
             (runtimeSourceVariable runtime)
             $"check against %s{name runtime}'s pinned upstream sources"
 
-    /// The directories of the framework under test, as located. A guest runs along
-    /// `assembliesFor GuestFramework.Located`, which is these behind the guest's own directory.
+    /// The directories of the framework under test, as located: what a test that lists or sweeps
+    /// the framework's images reads. A guest binds from `assembliesFor GuestFramework.Located`.
     let runtimeDirs () : ImmutableArray<string> = (selected ()).FrameworkDirectories
 
     /// The directories of the framework a guest whose emulated kernel is `platform` runs on: the
-    /// runtime under test's pinned runtime pack of `platform`'s flavour, ahead of `runtimeDirs ()`.
-    /// A guest runs along `assembliesFor (GuestFramework.PinnedPackOf platform)`, which is these
-    /// behind the guest's own directory.
+    /// runtime under test's pinned runtime pack of `platform`'s flavour, ahead of `runtimeDirs ()`,
+    /// for a test that sweeps those images. A guest binds from
+    /// `assembliesFor (GuestFramework.PinnedPackOf platform)`.
     ///
     /// CoreLib is compiled per target, so a process on a Linux kernel runs Linux's CoreLib and one
     /// on Darwin's runs Darwin's, and a guest has to as well: on a kernel of the other flavour, a
     /// host's own framework runs code that kernel never meets (Linux's `LowLevelLock` waits on a
-    /// futex, which Darwin has no counterpart of). The pack heads the list on every host, so that
-    /// a guest runs the same CoreLib wherever the suite runs, and `BoundedRun` holds every run to
-    /// it (`assertFlavourServes`). Binding takes the first directory holding an assembly, so the
-    /// pack serves every framework assembly it carries, and `runtimeDirs ()` the rest (ASP.NET
-    /// Core).
+    /// futex, which Darwin has no counterpart of). So a guest runs on the pack on every host, and
+    /// `BoundedRun` holds every run to it (`assertFlavourServes`).
     ///
     /// Outside the Nix devshell, which alone names the packs, this is `runtimeDirs ()`, and the
     /// guest runs on the host's framework whatever its kernel's flavour, unchecked: a non-Nix
@@ -696,7 +695,7 @@ module FrameworkUnderTest =
 
         if not fromPack then
             failwith
-                $"The run's kernel is %A{flavour}, so its CoreLib must be the pinned pack at %s{pack}, but it loaded %A{path}. Run the guest along `FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform)`, which puts that pack ahead of the rest of the framework, and check that the guest's own directory holds no System.Private.CoreLib.dll, since that directory comes ahead of the pack."
+                $"The run's kernel is %A{flavour}, so its CoreLib must be the pinned pack at %s{pack}, but it loaded %A{path}. Run the guest along `FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform)`, which passes that pack as Microsoft.NETCore.App, and check that the trusted platform assemblies name the pack's System.Private.CoreLib.dll."
 
     /// `assertServes` on the final state of `runEnd`.
     let assertOutcomeServes (runEnd : RunEnd) : unit = assertServes (RunEnd.state runEnd)
