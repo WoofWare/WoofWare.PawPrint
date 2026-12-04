@@ -212,6 +212,7 @@ class Names(unittest.TestCase):
 def reference_path_ok(p: str, tracked: frozenset) -> bool:
     """Naively: list every file and directory, and every tail of each starting at a
     component boundary, then look the span up."""
+    trailing_slash = p.endswith("/")
     p = p.rstrip("/")
     if "*" in p:
         # A `*` matches within one component, as a shell's does.
@@ -228,7 +229,7 @@ def reference_path_ok(p: str, tracked: frozenset) -> bool:
             files.add("/".join(parts[i:]))
             for j in range(i + 1, len(parts)):
                 dirs.add("/".join(parts[i:j]))
-    return p in files or p in dirs
+    return p in dirs or (not trailing_slash and p in files)
 
 
 class Paths(unittest.TestCase):
@@ -270,8 +271,12 @@ class Citations(unittest.TestCase):
         findings = m.check({"AGENTS.md": text}, frozenset(["A/B.fsproj"]), frozenset())
         self.assertEqual([f.message.split("'")[1] for f in findings], [".missing.fsproj"])
 
+    def test_a_citation_of_any_tracked_extension_is_reported(self):
+        findings = m.check({"AGENTS.md": "See flake.lock:12.\n"}, frozenset(["flake.lock"]), frozenset())
+        self.assertEqual([kind_of(f) for f in findings], ["citation"])
+
     def test_numbers_that_are_not_citations_pass(self):
-        text = "Version `10.0.7`, 3 lines of output, an online 5-step guide, `net8.0`.\n"
+        text = "Version `10.0.7`, 3 lines of output, an online 5-step guide, `net8.0`, `head --lines 20 log`.\n"
         self.assertEqual(m.check({"AGENTS.md": text}, frozenset(), frozenset()), [])
 
 
@@ -322,6 +327,17 @@ class Spans(unittest.TestCase):
         text = "`typo/flake.lock`, `flake.lock`, `flake.png`\n"
         findings = m.check({"AGENTS.md": text}, tracked, frozenset(["flake"]))
         self.assertEqual(sorted(f.message.split("'")[1] for f in findings), ["flake.png", "typo/flake.lock"])
+
+    def test_an_unclosed_fence_is_reported(self):
+        text = "Fine.\n\n```bash\n`hidden`\n"
+        findings = m.check({"AGENTS.md": text}, frozenset(), frozenset())
+        self.assertEqual([(f.line, "never closes" in f.message) for f in findings], [(3, True)])
+
+    def test_a_trailing_slash_names_a_directory(self):
+        tracked = frozenset(["scripts/footprint.py"])
+        text = "`scripts/footprint.py/` and `scripts/`\n"
+        findings = m.check({"AGENTS.md": text}, tracked, frozenset())
+        self.assertEqual([f.message.split("'")[1] for f in findings], ["scripts/footprint.py/"])
 
     def test_an_unmatched_run_is_text(self):
         self.assertEqual([c for _, c in m.spans("a `` b `c` d")], ["c"])
@@ -396,6 +412,15 @@ class CommandLine(unittest.TestCase):
         subprocess.run(["git", "-C", d, "add", "src/Link.fs"], check=True)
         r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
         self.assertEqual(r.stdout.splitlines(), ["AGENTS.md:1: 'fooBar': no such name in the repository"])
+
+    def test_guidance_that_is_a_symlink_is_reported(self):
+        d, r = self.run_in({"docs/dev.md": "`missingName`\n", "src/A.fs": "let a = 1\n"})
+        os.symlink("docs/dev.md", os.path.join(d, "AGENTS.md"))
+        subprocess.run(["git", "-C", d, "add", "AGENTS.md"], check=True)
+        r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r)
+        self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)
+        self.assertIn("symlink", r.stdout)
 
     def test_codex_skills_are_guidance(self):
         d, r = self.run_in({"src/A.fs": "let a = 1\n", ".agents/skills/s/SKILL.md": "`missingName`\n"})

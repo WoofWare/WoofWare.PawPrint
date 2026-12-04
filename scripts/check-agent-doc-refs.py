@@ -28,6 +28,12 @@ there. This script reports, as `path:line: message`:
      `Foo.fs:12`, `#L39`). Line numbers go stale on the next edit above them, and
      no exemption is accepted: name the function instead.
   3. An exemption that excuses nothing (below).
+  4. A fence that never closes, after which nothing would be checked, and guidance
+     that is a symlink, which is not read.
+
+Markdown containers are not tracked: a fence inside a blockquote (`> ~~~`) is not
+recognised, so names inside it are checked. A `..` in a path is not resolved, so name
+a path from the repository root.
 
 "Occurs as a word" is deliberately weak: a part that occurs anywhere counts, so a
 name moved to another file, or a part that coincides with an unrelated word, passes.
@@ -66,10 +72,13 @@ DOTTED = re.compile(r"[A-Za-z_]\w*(?:(?:\.|::)[A-Za-z_]\w*)+")
 SINGLE = re.compile(r"[A-Za-z_]\w*")
 PATH = re.compile(r"[\w.*/-]+")
 EXEMPTION = re.compile(r"<!--\s*external:([^>]*?)-->")
-LINE_CITATION = re.compile(
-    r"\blines? ~?\d+|\.(?:" + "|".join(sorted(EXTENSIONS)) + r")(?::\d+|#L\d+)\b|#L\d+\b",
-    re.IGNORECASE,
-)
+def line_citation(extensions: frozenset) -> re.Pattern:
+    """A line-number citation in prose, after a file name with one of `extensions`, or as a
+    URL fragment. `--lines 20`, a command-line option, is a count rather than a citation."""
+    return re.compile(
+        r"(?<![-\w])lines? ~?\d+|\.(?:" + "|".join(sorted(map(re.escape, extensions))) + r")(?::\d+|#L\d+)\b|#L\d+\b",
+        re.IGNORECASE,
+    )
 # A fence may open a list item, after its marker.
 FENCE_OPEN = re.compile(r"^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*(`{3,}|~{3,})(.*)$")
 FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
@@ -100,19 +109,22 @@ def is_corpus(path: str) -> bool:
     return not path.endswith(".md") and not path.startswith("docs/") and path not in OWN_FILES
 
 
-def blank_fences(text: str) -> str:
-    """The text with every fenced code block's lines emptied, keeping line numbers.
+def blank_fences(text: str):
+    """The text with every fenced code block's lines emptied, keeping line numbers, and the
+    line on which a fence that never closes opened (or None).
 
     As CommonMark has it, a fence opens on a run of three or more backticks or tildes
     (a backtick fence's info string may not contain a backtick), and closes on a bare
     run of the same character at least as long."""
     out = []
     fenced_by = None
-    for line in text.split("\n"):
+    opened_on = None
+    for number, line in enumerate(text.split("\n"), 1):
         if fenced_by is None:
             m = FENCE_OPEN.match(line)
             if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
                 fenced_by = m.group(1)
+                opened_on = number
                 out.append("")
             else:
                 out.append(line)
@@ -121,7 +133,7 @@ def blank_fences(text: str) -> str:
             if m and m.group(1)[0] == fenced_by[0] and len(m.group(1)) >= len(fenced_by):
                 fenced_by = None
             out.append("")
-    return "\n".join(out)
+    return "\n".join(out), (opened_on if fenced_by is not None else None)
 
 
 def blocks(text: str):
@@ -199,6 +211,9 @@ def classify(content: str, extensions: frozenset):
 
 
 def path_exists(t: str, tracked: frozenset, directories: frozenset) -> bool:
+    if t.endswith("/") and "*" not in t:
+        t = t.rstrip("/")
+        return t in directories or any(d.endswith("/" + t) for d in directories)
     t = t.rstrip("/")
     if "*" in t:
         want = t.split("/")
@@ -231,10 +246,12 @@ def check(guidance: dict, tracked: frozenset, words: frozenset) -> list:
     extensions = EXTENSIONS | frozenset(b.rsplit(".", 1)[1] for b in basenames if b.rsplit(".", 1)[0] not in ("", b))
     findings = []
     for path, text in guidance.items():
-        for m in LINE_CITATION.finditer(text):
+        for m in line_citation(extensions).finditer(text):
             line = text.count("\n", 0, m.start()) + 1
             findings.append(Finding(path, line, f"line-number citation {m.group(0)!r}; name the definition instead"))
-        unfenced = blank_fences(text)
+        unfenced, unclosed = blank_fences(text)
+        if unclosed is not None:
+            findings.append(Finding(path, unclosed, "this fence never closes, so nothing after it is checked"))
         for first, block in blocks(unfenced):
             found_spans = list(spans(block))
             # An exemption shown inside code, as documentation of the syntax, exempts nothing.
@@ -324,6 +341,12 @@ def main(argv) -> int:
             if text is not None:
                 words.update(WORD.findall(text))
     findings = check(guidance, frozenset(tracked), frozenset(words))
+    findings += [
+        Finding(path, 1, "this guidance is a symlink, which the check does not read; make it a regular file")
+        for path in tracked
+        if is_guidance(path) and os.path.islink(f"{root}/{path}")
+    ]
+    findings.sort()
     for f in findings:
         print(f.render())
     if findings:
