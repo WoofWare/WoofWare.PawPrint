@@ -118,7 +118,12 @@ module HostAssemblies =
             Ok
                 {
                     Name = metadata.GetString definition.Name
-                    Culture = if culture = "" then None else Some culture
+                    // `neutral`, in any case, is the neutral culture to CoreCLR.
+                    Culture =
+                        if AssemblyBinding.isNeutralCulture (Some culture) then
+                            None
+                        else
+                            Some culture
                 }
         with
         | :? IOException
@@ -289,6 +294,19 @@ module HostAssemblies =
             | :? IOException
             | :? UnauthorizedAccessException as e -> Error (HostAssembliesError.Unreadable (path, e.Message))
 
+    /// `append_path` (`hostmisc/utils.cpp`): `suffix` after `path`, with one `/` between them
+    /// unless either side supplies it. Unlike `Path.Combine`, a suffix beginning with `/` does
+    /// not replace the path.
+    let private appendPath (path : string) (suffix : string) : string =
+        if suffix = "" then
+            path
+        elif path = "" then
+            suffix
+        elif path.EndsWith '/' || suffix.StartsWith '/' then
+            path + suffix
+        else
+            path + "/" + suffix
+
     /// The settings of decision 10 of the host-binding plan, as the host would find them.
     /// `environment` reads an environment variable; `muxerRoot`, when the application is launched
     /// through the `dotnet` muxer, is that muxer's directory; `frameworkDependent` is whether the
@@ -347,10 +365,10 @@ module HostAssemblies =
                     | Some value ->
                         for token in value.Split ':' do
                             match realPath token with
-                            | Some full -> yield Path.Combine (full, arch, tfm)
+                            | Some full -> yield appendPath (appendPath full arch) tfm
                             | None -> ()
                     match muxerRoot with
-                    | Some root -> yield Path.Combine (root, "store", arch, tfm)
+                    | Some root -> yield appendPath (appendPath (appendPath root "store") arch) tfm
                     | None -> ()
                 ]
                 |> List.filter exists

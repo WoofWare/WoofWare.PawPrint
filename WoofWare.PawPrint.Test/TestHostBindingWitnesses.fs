@@ -272,8 +272,8 @@ public static class Program
     /// framework's `System.Web.HttpUtility` replaced by one at version 0.0.0.0, and a self-contained
     /// `deps.json` and runtimeconfig. The host reads only the application's `deps.json`, so the
     /// guest binds the application's copy (decision 7 of the plan). The guest is run on the real
-    /// host through `dotnet exec`, and under PawPrint through `WoofWare.PawPrint.App`, as a user runs
-    /// it.
+    /// host through the framework under test's `dotnet exec`, and under PawPrint through
+    /// `WoofWare.PawPrint.App`, as a user runs it, on the test host's own runtime.
     [<Test>]
     let ``WoofWare.PawPrint.App binds a self-contained application's own assemblies`` () : unit =
         let root =
@@ -335,10 +335,16 @@ public static class Program
                 failwith
                     $"The real host exited %d{real.ExitCode} with stdout %A{real.Stdout} and stderr %A{real.Stderr}, but the witness expects exit 1 and \"bound 0.0.0.0\": it disagrees with ground truth, so PawPrint was not run."
 
+            // The App runs on the test host's runtime, whose muxer may be another installation's
+            // than the framework under test's: <root>/shared/Microsoft.NETCore.App/<version>.
+            let hostMuxer =
+                Path.Combine (
+                    Path.GetDirectoryName (Path.GetDirectoryName (Path.GetDirectoryName HostImage.frameworkDirectory)),
+                    "dotnet"
+                )
+
             let app =
-                runProcess
-                    RealRuntime.muxerPath
-                    [ Path.Combine (AppContext.BaseDirectory, "WoofWare.PawPrint.App.dll") ; dll ]
+                runProcess hostMuxer [ Path.Combine (AppContext.BaseDirectory, "WoofWare.PawPrint.App.dll") ; dll ]
 
             if app.ExitCode <> real.ExitCode || app.Stdout <> real.Stdout then
                 failwith
@@ -525,7 +531,7 @@ public static class Program
         patched
 
     /// CoreCLR binds an entry assembly with a culture through the satellite directories under its
-    /// resource roots (measured by Codex in stage 3), which PawPrint does not model; startup refuses
+    /// resource roots (measured; the plan's "As built (stage 3)"), which PawPrint does not model; startup refuses
     /// one, whatever the trusted platform assemblies hold.
     [<Test>]
     let ``Startup refuses an entry assembly with a culture`` () : unit =

@@ -467,7 +467,16 @@ module FrameworkUnderTest =
     /// directory of `DOTNET_SHARED_STORE`), by variable. The host resolves them against its working
     /// directory, which for the oracle is the guest's and not the test runner's, so the harness
     /// refuses them.
-    let relativeHostSettings (environment : string -> string option) : string list = []
+    let relativeHostSettings (environment : string -> string option) : string list =
+        [
+            match environment "CORE_SERVICING" with
+            | Some value when not (value.StartsWith '/') -> yield "CORE_SERVICING"
+            | _ -> ()
+            match environment "DOTNET_SHARED_STORE" with
+            | Some value when value.Split ':' |> Array.exists (fun dir -> not (dir.StartsWith '/')) ->
+                yield "DOTNET_SHARED_STORE"
+            | _ -> ()
+        ]
 
     /// The RID list of the pinned pack of `flavour`'s RID, most specific first, as its host would
     /// select assets by it, and the platform which names its CoreCLR library.
@@ -641,14 +650,21 @@ module FrameworkUnderTest =
         // host switches, through the muxer at the root of the located framework.
         let version = Path.GetFileName located
 
+        let environment (name : string) : string option =
+            match Environment.GetEnvironmentVariable name with
+            | null
+            | "" -> None
+            | value -> Some value
+
+        match relativeHostSettings environment with
+        | [] -> ()
+        | relative ->
+            fail
+                $"%A{relative} are relative paths, which the oracle's host resolves against the guest's directory and the harness against the test runner's"
+
         let settings =
             HostAssemblies.gatherSettings
-                (fun name ->
-                    match Environment.GetEnvironmentVariable name with
-                    | null
-                    | "" -> None
-                    | value -> Some value
-                )
+                environment
                 (Some (Path.GetDirectoryName (Path.GetDirectoryName (Path.GetDirectoryName located))))
                 true
                 (Some ("net" + version.Substring (0, version.IndexOf '.') + ".0"))

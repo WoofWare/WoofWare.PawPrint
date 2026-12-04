@@ -608,8 +608,8 @@ public static class Program
         $"""{{"runtimeOptions":{{"tfm":"%s{tfm}","framework":{{"name":"Microsoft.NETCore.App","version":"%s{version}"}}%s{extra}}}}}"""
 
     /// .NET 11's hostfxr takes the first value of a property, reading the dev runtimeconfig first,
-    /// and .NET 10's the main one's (Codex measured `SetAppPaths` set in the dev file alone making
-    /// .NET 11 set `APP_PATHS`). Either way the switch may be on, so it is refused.
+    /// and .NET 10's the main one's: measured, `SetAppPaths` set in the dev file alone makes .NET 11
+    /// set `APP_PATHS`. Either way the switch may be on, so it is refused.
     [<Test>]
     let ``forDll refuses SetAppPaths set in the dev runtimeconfig alone`` () : unit =
         let root = freshDirectory ()
@@ -686,7 +686,7 @@ public static class Program
 
     /// hostfxr reads a runtimeconfig's `configProperties` before its `additionalProbingPaths`,
     /// so a dev runtimeconfig whose probing paths it rejects still sets the switches it read first
-    /// (Codex measured `APP_PATHS` set so on .NET 10).
+    /// (measured: .NET 10 sets `APP_PATHS` so).
     [<Test>]
     let ``forDll keeps the switches of a dev runtimeconfig whose probing paths the host rejects`` () : unit =
         let root = freshDirectory ()
