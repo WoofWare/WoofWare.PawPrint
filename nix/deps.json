@@ -471,8 +471,8 @@
   },
   {
     "pname": "WoofWare.DotnetRuntimeLocator",
-    "version": "0.5.8",
-    "hash": "sha256-2xBa8rENlurubnrnjF3TH0cggkgDT+q+Xrd51xAwxV0="
+    "version": "0.6.1",
+    "hash": "sha256-/PwBvYDrCjQKJzcaQ+cHnXKj1bU6k0oHfUa1EboBQ1w="
   },
   {
     "pname": "WoofWare.Myriad.Plugins",
