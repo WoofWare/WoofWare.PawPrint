@@ -32,7 +32,8 @@ there. This script reports, as `path:line: message`:
      that is a symlink, which is not read.
 
 Markdown containers are not tracked: a fence inside a blockquote (`> ~~~`) is not
-recognised, so names inside it are checked. A `..` in a path is not resolved, so name
+recognised, so names inside it are checked, and an indented code block holding a
+fence's backticks is taken for a fence, which is then reported as never closing. A `..` in a path is not resolved, so name
 a path from the repository root.
 
 "Occurs as a word" is deliberately weak: a part that occurs anywhere counts, so a
@@ -76,7 +77,7 @@ def line_citation(extensions: frozenset) -> re.Pattern:
     """A line-number citation in prose, after a file name with one of `extensions`, or as a
     URL fragment. `--lines 20`, a command-line option, is a count rather than a citation."""
     return re.compile(
-        r"(?<![-\w])lines? ~?\d+|\.(?:" + "|".join(sorted(map(re.escape, extensions))) + r")(?::\d+|#L\d+)\b|#L\d+\b",
+        r"(?<![-\w])lines? ~?\d+|\.(?:" + "|".join(sorted(map(re.escape, extensions))) + r")(?::\d+|#L\d+(?:C\d+)?)|#L\d+(?:C\d+)?",
         re.IGNORECASE,
     )
 # A fence may open a list item, after its marker.
@@ -211,13 +212,15 @@ def classify(content: str, extensions: frozenset):
 
 
 def path_exists(t: str, tracked: frozenset, directories: frozenset) -> bool:
+    # A trailing slash names a directory, so only directories can satisfy it.
+    candidates = directories if t.endswith("/") else tracked
     if t.endswith("/") and "*" not in t:
         t = t.rstrip("/")
         return t in directories or any(d.endswith("/" + t) for d in directories)
     t = t.rstrip("/")
     if "*" in t:
         want = t.split("/")
-        for f in tracked:
+        for f in candidates:
             parts = f.split("/")
             tail = parts[len(parts) - len(want) :]
             if len(tail) == len(want) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(tail, want)):
