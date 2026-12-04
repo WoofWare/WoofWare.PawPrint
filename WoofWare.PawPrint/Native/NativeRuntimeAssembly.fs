@@ -1920,7 +1920,7 @@ module NativeRuntimeAssembly =
             // *every* assembly is that shape: the guest has no filesystem, so
             // there is no path it could open. Synthesising a plausible-looking
             // path would be a fiction the guest cannot act on, and for a
-            // framework assembly resolved from `DotnetRuntimeDirs` it would also
+            // framework assembly bound from `DotnetRuntimeDirs` it would also
             // leak the host machine's layout into the run's replay contract.
             //
             // `internCanonicalEmptyString` rather than a fresh allocation because

@@ -25,7 +25,7 @@ module TestSchedulerVoluntaryYield =
 
     let private baseState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
     /// Frame-less stub thread state: `Scheduler.onStepOutcome` only touches `Status`,
     /// so we never need a real method frame. The sentinel FrameId would crash loudly

@@ -4,7 +4,7 @@ open System
 
 /// Why `TrustedPlatformAssemblies.tryCreate` refused a map from simple name to path.
 [<RequireQualifiedAccess>]
-type internal TpaRefusal =
+type TpaRefusal =
     /// The path does not start with `/`. CoreCLR refuses a TPA holding a relative path, and the
     /// runtime does not start.
     | RelativePath of name : string * path : string
@@ -35,14 +35,14 @@ type internal TpaRefusal =
 /// The trusted platform assemblies: the map from simple name to absolute `.dll` path which the
 /// host gives CoreCLR, and from which CoreCLR binds a name. Build one with
 /// `TrustedPlatformAssemblies.tryCreate`.
-type internal TrustedPlatformAssemblies =
+type TrustedPlatformAssemblies =
     private
         {
             Paths : Map<string, string>
         }
 
 [<RequireQualifiedAccess>]
-module internal TrustedPlatformAssemblies =
+module TrustedPlatformAssemblies =
 
     /// `name` upper-cased as CoreCLR's map compares it, where the other name is ASCII: ASCII letters
     /// upper-cased, and dotless `ı` and the long s read as `I` and `S`, the only characters outside

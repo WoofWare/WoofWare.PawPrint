@@ -52,7 +52,7 @@ module TestNumVirtualsAndStaticVirtuals =
         (bct : BaseClassTypes<DumpedAssembly>)
         : IlMachineState
         =
-        let dirs = ImmutableArray.Create (Path.GetDirectoryName corelibPath)
+        let dirs = TpaFixtures.ofDirectories [ Path.GetDirectoryName corelibPath ]
         let initial = IlMachineState.initial loggerFactory dirs corelib
 
         { initial with

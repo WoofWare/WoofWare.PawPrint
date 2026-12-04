@@ -69,7 +69,7 @@ module TestTypedReferenceArgumentPerRuntime =
         let _, resolved =
             TypeResolution.resolveTypeFromDefn
                 loggerFactory
-                ImmutableArray.Empty
+                TpaFixtures.empty
                 bct
                 spelling
                 ImmutableArray.Empty

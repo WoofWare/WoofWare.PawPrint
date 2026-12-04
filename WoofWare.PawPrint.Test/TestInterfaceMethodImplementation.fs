@@ -46,11 +46,11 @@ module TestInterfaceMethodImplementation =
 
     let internal bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
-    let internal dirs : string seq = HostImage.runtimeDirs :> string seq
+    let internal dirs : TrustedPlatformAssemblies = HostImage.assemblies
 
     /// The host's CoreLib alone, concretised once. Each corpus is added to it.
     let internal coreState : IlMachineState =
-        let initial = IlMachineState.initial loggerFactory HostImage.runtimeDirs corelib
+        let initial = IlMachineState.initial loggerFactory HostImage.assemblies corelib
 
         { initial with
             TypeSystem =

@@ -32,7 +32,7 @@ type PEKindReport =
     /// <c>SimulatedUnixPlatform</c> is not that identity, though two of its three cases do name
     /// an architecture: it models what the guest could learn by asking the OS, not which runtime
     /// build is executing. Do not source the machine from the kernel: the CoreLib flavour comes
-    /// from the runtime-dir list, not the kernel, so a guest could read a linux-x64 native
+    /// from the trusted platform assemblies, not the kernel, so a guest could read a linux-x64 native
     /// identity while interpreting a macOS-arm64 CoreLib, and the <c>Custom</c> case has no
     /// architecture at all. Every ReadyToRun assembly in a shipped shared framework sets the
     /// flag.

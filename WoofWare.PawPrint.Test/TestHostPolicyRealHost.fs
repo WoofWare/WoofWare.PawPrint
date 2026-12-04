@@ -791,8 +791,12 @@ public static class Program
                                         List.take (frameworks.Length - 1) frameworks,
                                         List.last frameworks
                                     )
-                                EntryAssemblyName = guestName
-                                EntryAssemblyCulture = None
+                                Entry =
+                                    Some
+                                        {
+                                            Name = guestName
+                                            Culture = None
+                                        }
                                 Settings = gatherSettings ()
                             }
 
@@ -875,8 +879,12 @@ public static class Program
                                 Manifest = HostPolicyAppManifest.DepsJson (Encoding.UTF8.GetBytes depsText)
                                 EntryFileName = guestName + ".dll"
                             }
-                    EntryAssemblyName = guestName
-                    EntryAssemblyCulture = None
+                    Entry =
+                        Some
+                            {
+                                Name = guestName
+                                Culture = None
+                            }
                     Settings = gatherSettings ()
                 }
 

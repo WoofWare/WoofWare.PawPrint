@@ -499,8 +499,7 @@ public interface IEventInterface
             targetType.Fields |> List.find (fun field -> field.Name = name)
 
         let state : IlMachineState =
-            let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty assembly
+            let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty assembly
 
             initialState.WithLoadedAssembly corelib
 

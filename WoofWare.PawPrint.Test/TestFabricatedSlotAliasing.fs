@@ -150,7 +150,7 @@ public static class Driver
             let dotnetRuntimeDirs =
                 FrameworkUnderTest.assembliesFor
                     GuestFramework.Located
-                    (GuestApplication.DirectoryWithoutDepsJson tempDir)
+                    (GuestApplication.DirectoryWithoutDepsJson (tempDir, Path.GetFileName driverPath))
 
             use peImage = new MemoryStream (driver)
 

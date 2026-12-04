@@ -249,15 +249,8 @@ module TestFrameworkLocatorRatchet =
             {
                 File = "TestFrameworkUnderTest.fs"
                 Locator = "runtimeDirs"
-                Count = 7
-                Reason =
-                    "tests the selection and runtimeDirs itself, and states what assembliesFor returns in terms of it"
-            }
-            {
-                File = "TestFrameworkUnderTest.fs"
-                Locator = "runtimeDirsFor"
-                Count = 3
-                Reason = "tests runtimeDirsFor itself, and states what assembliesFor returns in terms of it"
+                Count = 4
+                Reason = "tests the selection and runtimeDirs itself"
             }
             {
                 File = "TestFrameworkUnderTest.fs"

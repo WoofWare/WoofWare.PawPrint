@@ -1,0 +1,463 @@
+namespace WoofWare.PawPrint.Test
+
+open System
+open System.Diagnostics
+open System.IO
+open System.Runtime.InteropServices
+open System.Text.Json.Nodes
+open FsUnitTyped
+open Microsoft.CodeAnalysis
+open NUnit.Framework
+open WoofWare.PawPrint
+
+/// `HostAssemblies`, the App's host reads: its pieces, and `forDll` against the real host, which
+/// runs a guest that writes the trusted platform assemblies it was given.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+module TestHostAssemblies =
+
+    [<TestCase("osx-arm64", "osx-arm64,osx,unix-arm64,unix,any")>]
+    [<TestCase("osx-x64", "osx-x64,osx,unix-x64,unix,any")>]
+    [<TestCase("linux-x64", "linux-x64,linux,unix-x64,unix,any")>]
+    [<TestCase("linux-arm64", "linux-arm64,linux,unix-arm64,unix,any")>]
+    let ``ridsFor is the portable host's RID list`` (rid : string) (expected : string) : unit =
+        match HostAssemblies.ridsFor rid with
+        | Some (rids, _) -> String.concat "," rids |> shouldEqual expected
+        | None -> failwith $"%s{rid} was refused"
+
+    [<TestCase "linux-musl-x64">]
+    [<TestCase "win-x64">]
+    [<TestCase "osx-x86">]
+    [<TestCase "freebsd-x64">]
+    let ``ridsFor refuses a host it does not model`` (rid : string) : unit =
+        HostAssemblies.ridsFor rid |> shouldEqual None
+
+    let private freshDirectory () : string =
+        HostAssemblies.realPath (Directory.CreateTempSubdirectory "pawprint-host-assemblies-").FullName
+        |> Option.defaultWith (fun () -> failwith "a fresh directory has no real path")
+
+    let private deleteTree (dir : string) : unit =
+        try
+            Directory.Delete (dir, true)
+        with
+        | :? IOException
+        | :? UnauthorizedAccessException -> ()
+
+    let private arch : string =
+        match RuntimeInformation.ProcessArchitecture with
+        | Architecture.Arm64 -> "arm64"
+        | Architecture.X64 -> "x64"
+        | other -> failwith $"no host is modelled for %O{other}"
+
+    let private noEnvironment : string -> string option = fun _ -> None
+
+    [<Test>]
+    let ``gatherSettings reports nothing on a host with none of the settings`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            HostAssemblies.gatherSettings noEnvironment (Some root) (Some "net10.0") [] []
+            |> fun s -> s.SharedStores, s.AdditionalProbingPaths, s.AdditionalDepsJsons, s.UseRidGraph, s.SetAppPaths
+            |> shouldEqual ([], [], [], false, false)
+        finally
+            deleteTree root
+
+    /// `shared_store::get_paths`: `<root>/store/<arch>/<tfm>` beside the muxer, and each directory
+    /// of `DOTNET_SHARED_STORE` with `<arch>/<tfm>` below it, each reported only if it exists.
+    [<Test>]
+    let ``gatherSettings reports the shared stores which exist`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let beside = Path.Combine (root, "store", arch, "net10.0")
+            let fromEnvironment = Path.Combine (root, "shared")
+            let missing = Path.Combine (root, "missing")
+            Directory.CreateDirectory beside |> ignore<DirectoryInfo>
+
+            Directory.CreateDirectory (Path.Combine (fromEnvironment, arch, "net10.0"))
+            |> ignore<DirectoryInfo>
+
+            Directory.CreateDirectory missing |> ignore<DirectoryInfo>
+
+            let environment (name : string) : string option =
+                if name = "DOTNET_SHARED_STORE" then
+                    Some $"%s{fromEnvironment}:%s{missing}"
+                else
+                    None
+
+            let settings =
+                HostAssemblies.gatherSettings environment (Some root) (Some "net10.0") [] []
+
+            settings.SharedStores
+            |> shouldEqual [ Path.Combine (fromEnvironment, arch, "net10.0") ; beside ]
+
+            // Old runtimeconfigs name no tfm, and then the host probes no store.
+            (HostAssemblies.gatherSettings environment (Some root) None [] []).SharedStores
+            |> shouldEqual []
+        finally
+            deleteTree root
+
+    /// `append_probe_fullpath`: a path that exists, else one whose `|arch|/|tfm|` expands to one
+    /// that exists.
+    [<Test>]
+    let ``gatherSettings admits the probing paths which exist`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let plain = Path.Combine (root, "plain")
+            Directory.CreateDirectory plain |> ignore<DirectoryInfo>
+
+            Directory.CreateDirectory (Path.Combine (root, "expanded", arch, "net10.0"))
+            |> ignore<DirectoryInfo>
+
+            let settings =
+                HostAssemblies.gatherSettings
+                    noEnvironment
+                    None
+                    (Some "net10.0")
+                    [
+                        plain
+                        Path.Combine (root, "expanded", "|arch|/|tfm|")
+                        Path.Combine (root, "absent")
+                    ]
+                    []
+
+            settings.AdditionalProbingPaths
+            |> shouldEqual [ plain ; Path.Combine (root, "expanded", arch, "net10.0") ]
+        finally
+            deleteTree root
+
+    /// The host compares `SetAppPaths`'s key ignoring case and `UseRidGraph`'s exactly, and each
+    /// value with `true` ignoring case.
+    [<Test>]
+    let ``gatherSettings reads the host switches as the host does`` () : unit =
+        let settings (properties : (string * string) list) : bool * bool =
+            let s = HostAssemblies.gatherSettings noEnvironment None None [] properties
+            s.UseRidGraph, s.SetAppPaths
+
+        settings [ "System.Runtime.Loader.UseRidGraph", "TRUE" ]
+        |> shouldEqual (true, false)
+
+        settings [ "system.runtime.loader.useridgraph", "true" ]
+        |> shouldEqual (false, false)
+
+        settings [ "System.Runtime.Loader.UseRidGraph", "1" ]
+        |> shouldEqual (false, false)
+
+        settings [ "microsoft.netcore.dotnethostpolicy.setapppaths", "True" ]
+        |> shouldEqual (false, true)
+
+        settings [ "Microsoft.NETCore.DotNetHostPolicy.SetAppPaths", "false" ]
+        |> shouldEqual (false, false)
+
+    /// `DOTNET_ADDITIONAL_DEPS` is read only for a framework-dependent launch, which the muxer's
+    /// directory stands for.
+    [<Test>]
+    let ``gatherSettings reports additional deps.json files of a framework-dependent launch`` () : unit =
+        let environment (name : string) : string option =
+            if name = "DOTNET_ADDITIONAL_DEPS" then
+                Some "/nowhere/extra.deps.json"
+            else
+                None
+
+        (HostAssemblies.gatherSettings environment (Some "/root") None [] []).AdditionalDepsJsons
+        |> shouldEqual [ "/nowhere/extra.deps.json" ]
+
+        (HostAssemblies.gatherSettings environment None None [] []).AdditionalDepsJsons
+        |> shouldEqual []
+
+    /// `runtime_config_t::combine_properties`: the first of a name wins.
+    [<Test>]
+    let ``combineProperties keeps the first of each name`` () : unit =
+        HostAssemblies.combineProperties [ "a", "1" ; "b", "2" ; "a", "3" ; "A", "4" ]
+        |> shouldEqual [ "a", "1" ; "b", "2" ; "A", "4" ]
+
+    let private coreClrName : string =
+        if RuntimeInformation.IsOSPlatform OSPlatform.OSX then
+            "libcoreclr.dylib"
+        else
+            "libcoreclr.so"
+
+    let private platform : HostPolicyPlatform =
+        if RuntimeInformation.IsOSPlatform OSPlatform.OSX then
+            HostPolicyPlatform.MacOS
+        else
+            HostPolicyPlatform.Linux
+
+    /// A resolution whose CoreCLR library is `coreClr` and whose CoreLib is `coreLib`.
+    let private resolution (coreClr : string) (coreLib : string) : HostPolicyResolution =
+        {
+            Tpa = TpaFixtures.ofMap (Map.ofList [ "System.Private.CoreLib", coreLib ])
+            CoreClr = coreClr
+        }
+
+    [<Test>]
+    let ``checkCoreClr follows links to the CoreLib CoreCLR loads`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let real = Path.Combine (root, "real")
+            let linked = Path.Combine (root, "linked")
+            Directory.CreateDirectory real |> ignore<DirectoryInfo>
+            Directory.CreateDirectory linked |> ignore<DirectoryInfo>
+            File.WriteAllText (Path.Combine (real, coreClrName), "")
+            File.WriteAllText (Path.Combine (real, "System.Private.CoreLib.dll"), "")
+            File.WriteAllText (Path.Combine (linked, "System.Private.CoreLib.dll"), "")
+
+            File.CreateSymbolicLink (Path.Combine (linked, coreClrName), Path.Combine (real, coreClrName))
+            |> ignore<FileSystemInfo>
+
+            // The library is found in the real directory, and CoreCLR loads CoreLib beside it.
+            HostAssemblies.checkCoreClr
+                platform
+                (resolution (Path.Combine (real, coreClrName)) (Path.Combine (real, "System.Private.CoreLib.dll")))
+            |> shouldEqual (Ok ())
+
+            // The library found through a link loads the CoreLib beside the link's target, not the
+            // one beside the link.
+            match
+                HostAssemblies.checkCoreClr
+                    platform
+                    (resolution
+                        (Path.Combine (linked, coreClrName))
+                        (Path.Combine (linked, "System.Private.CoreLib.dll")))
+            with
+            | Error (HostAssembliesError.CoreClrMismatch _) -> ()
+            | other -> failwith $"expected a mismatch, got %A{other}"
+
+            // A CoreCLR library which does not exist is not one the host loads.
+            match
+                HostAssemblies.checkCoreClr
+                    platform
+                    (resolution (Path.Combine (root, coreClrName)) (Path.Combine (real, "System.Private.CoreLib.dll")))
+            with
+            | Error (HostAssembliesError.CoreClrMismatch _) -> ()
+            | other -> failwith $"expected a mismatch, got %A{other}"
+        finally
+            deleteTree root
+
+    [<Test>]
+    let ``forDll refuses an application with no runtimeconfig`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dll = Path.Combine (root, "NoConfig.dll")
+
+            File.WriteAllBytes (
+                dll,
+                Roslyn.compileAssembly
+                    "NoConfig"
+                    OutputKind.ConsoleApplication
+                    []
+                    [ "public static class P { public static void Main() { } }" ]
+            )
+
+            match HostAssemblies.forDll dll with
+            | Error (HostAssembliesError.NoRuntimeConfig _) -> ()
+            | other -> failwith $"expected NoRuntimeConfig, got %A{other}"
+        finally
+            deleteTree root
+
+    /// Writes the TPA through `System.IO.File`, which CoreLib holds, so that the guest loads no
+    /// assembly but itself, `System.Runtime` and CoreLib.
+    let private guestName : string = "HostAssembliesGuest"
+
+    let private guestImage : Lazy<byte[]> =
+        lazy
+            (Roslyn.compileAssembly
+                guestName
+                OutputKind.ConsoleApplication
+                []
+                [
+                    """
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        System.IO.File.WriteAllText(args[0], (string)System.AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"));
+        return 0;
+    }
+}
+"""
+                ])
+
+    /// CoreCLR's map of a TPA string: the first path for each name, compared ignoring case, the
+    /// names given with the first path's spelling, and the paths with their links resolved.
+    let private coreClrMap (tpa : string) : Map<string, string> =
+        tpa.Split (':', StringSplitOptions.RemoveEmptyEntries)
+        |> Array.fold
+            (fun (seen : Set<string>, map : Map<string, string>) path ->
+                let file = Path.GetFileName path
+                let stem = file.Substring (0, file.Length - ".dll".Length)
+
+                if seen.Contains (stem.ToUpperInvariant ()) then
+                    seen, map
+                else
+                    seen.Add (stem.ToUpperInvariant ()), Map.add stem (FrameworkUnderTest.resolveLinks path) map
+            )
+            (Set.empty, Map.empty)
+        |> snd
+
+    /// Run the guest at `dll` on the real host through the muxer, as `dotnet exec` does with the
+    /// runtimeconfig beside it, and compare the TPA it was given with `HostAssemblies.forDll`'s.
+    let private agreesWithTheHost (dll : string) : unit =
+        let output = Path.Combine (Path.GetDirectoryName dll, "tpa.txt")
+        let psi = ProcessStartInfo RealRuntime.muxerPath
+        psi.ArgumentList.Add "exec"
+        psi.ArgumentList.Add dll
+        psi.ArgumentList.Add output
+        psi.UseShellExecute <- false
+        psi.RedirectStandardOutput <- true
+        psi.RedirectStandardError <- true
+
+        for name in
+            [
+                "CORE_SERVICING"
+                "DOTNET_SHARED_STORE"
+                "DOTNET_ADDITIONAL_DEPS"
+                "DOTNET_STARTUP_HOOKS"
+            ] do
+            psi.Environment.Remove name |> ignore<bool>
+
+        use proc = Process.Start psi
+        let stdout = proc.StandardOutput.ReadToEndAsync ()
+        let stderr = proc.StandardError.ReadToEndAsync ()
+
+        if not (proc.WaitForExit (TimeSpan.FromMinutes 1.0)) then
+            proc.Kill true
+            failwith $"The guest at %s{dll} did not exit within a minute."
+
+        if proc.ExitCode <> 0 || not (File.Exists output) then
+            failwith
+                $"The guest at %s{dll} exited %d{proc.ExitCode}.\nstdout: %s{stdout.Result}\nstderr: %s{stderr.Result}"
+
+        let host = coreClrMap (File.ReadAllText output)
+        File.Delete output
+
+        let computed =
+            match HostAssemblies.forDll dll with
+            | Ok tpa ->
+                TrustedPlatformAssemblies.toMap tpa
+                |> Map.map (fun _ path -> FrameworkUnderTest.resolveLinks path)
+            | Error error -> failwith $"forDll refused: %s{HostAssemblies.describe error}"
+
+        if computed <> host then
+            let onlyComputed =
+                Map.toList computed |> List.filter (fun (k, v) -> Map.tryFind k host <> Some v)
+
+            let onlyHost =
+                Map.toList host |> List.filter (fun (k, v) -> Map.tryFind k computed <> Some v)
+
+            failwith
+                $"forDll differs from the real host.\nOnly forDll's: %A{onlyComputed}\nOnly the host's: %A{onlyHost}"
+
+    /// A runtimeconfig naming the framework under test at its own version, as the oracle's do.
+    let private frameworkDependentConfig () : string =
+        let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
+        let tfm = "net" + version.Substring (0, version.IndexOf '.') + ".0"
+
+        $"""{{"runtimeOptions":{{"tfm":"%s{tfm}","rollForward":"Disable","framework":{{"name":"Microsoft.NETCore.App","version":"%s{version}"}}}}}}"""
+
+    /// A directory with no `deps.json`, holding the guest, an assembly of its own and a file named
+    /// as a framework assembly, which the framework's replaces. The host reads no assembly but the
+    /// guest, so the other two need not be images.
+    [<Test>]
+    let ``forDll agrees with the real host on an application with no deps.json`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dll = Path.Combine (root, guestName + ".dll")
+            File.WriteAllBytes (dll, guestImage.Force ())
+            File.WriteAllText (Path.Combine (root, guestName + ".runtimeconfig.json"), frameworkDependentConfig ())
+            File.WriteAllText (Path.Combine (root, "Own.dll"), "")
+            File.WriteAllText (Path.Combine (root, "System.Web.HttpUtility.dll"), "")
+            agreesWithTheHost dll
+        finally
+            deleteTree root
+
+    /// A `deps.json` listing the guest and a package whose assembly the framework also has, at a
+    /// higher version, so that the application's entry wins.
+    [<Test>]
+    let ``forDll agrees with the real host on an application with a deps.json`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dll = Path.Combine (root, guestName + ".dll")
+            File.WriteAllBytes (dll, guestImage.Force ())
+            File.WriteAllText (Path.Combine (root, guestName + ".runtimeconfig.json"), frameworkDependentConfig ())
+            File.WriteAllText (Path.Combine (root, "System.Web.HttpUtility.dll"), "")
+
+            let deps =
+                $$"""
+{
+  "runtimeTarget": { "name": ".NETCoreApp,Version=v10.0", "signature": "" },
+  "targets": {
+    ".NETCoreApp,Version=v10.0": {
+      "{{guestName}}/1.0.0": { "runtime": { "{{guestName}}.dll": {} } },
+      "System.Web.HttpUtility/99.0.0": {
+        "runtime": {
+          "lib/net10.0/System.Web.HttpUtility.dll": { "assemblyVersion": "99.0.0.0", "fileVersion": "99.0.0.0" }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "{{guestName}}/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
+    "System.Web.HttpUtility/99.0.0": { "type": "package", "serviceable": false, "sha512": "" }
+  }
+}
+"""
+
+            File.WriteAllText (Path.Combine (root, guestName + ".deps.json"), deps)
+            agreesWithTheHost dll
+        finally
+            deleteTree root
+
+    /// The framework under test's files beside the guest, with a self-contained `deps.json` and a
+    /// runtimeconfig naming `includedFrameworks`: no framework, and the runtime in the
+    /// application's directory.
+    [<Test>]
+    let ``forDll agrees with the real host on a self-contained application`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let frameworkDir = FrameworkUnderTest.sharedFrameworkDirectory ()
+
+            for file in Directory.GetFiles frameworkDir do
+                let name = Path.GetFileName file
+
+                if not (name.StartsWith ("Microsoft.NETCore.App.", StringComparison.Ordinal)) then
+                    let target = Path.Combine (root, name)
+                    File.Copy (file, target)
+                    File.SetAttributes (target, FileAttributes.Normal)
+
+            let dll = Path.Combine (root, guestName + ".dll")
+            File.WriteAllBytes (dll, guestImage.Force ())
+
+            let deps =
+                JsonNode.Parse (File.ReadAllText (Path.Combine (frameworkDir, "Microsoft.NETCore.App.deps.json")))
+
+            let target = deps.["runtimeTarget"].["name"].GetValue<string> ()
+            let guestTarget = JsonObject ()
+            let runtime = JsonObject ()
+            runtime.Add (guestName + ".dll", JsonObject ())
+            guestTarget.Add ("runtime", runtime)
+            deps.["targets"].[target].AsObject().Add ($"%s{guestName}/1.0.0", guestTarget)
+            let guestLibrary = JsonObject ()
+            guestLibrary.Add ("type", JsonValue.Create "project")
+            guestLibrary.Add ("serviceable", JsonValue.Create false)
+            guestLibrary.Add ("sha512", JsonValue.Create "")
+            deps.["libraries"].AsObject().Add ($"%s{guestName}/1.0.0", guestLibrary)
+            File.WriteAllText (Path.Combine (root, guestName + ".deps.json"), deps.ToJsonString ())
+
+            let version = Path.GetFileName frameworkDir
+            let tfm = "net" + version.Substring (0, version.IndexOf '.') + ".0"
+
+            File.WriteAllText (
+                Path.Combine (root, guestName + ".runtimeconfig.json"),
+                $"""{{"runtimeOptions":{{"tfm":"%s{tfm}","includedFrameworks":[{{"name":"Microsoft.NETCore.App","version":"%s{version}"}}]}}}}"""
+            )
+
+            agreesWithTheHost dll
+        finally
+            deleteTree root

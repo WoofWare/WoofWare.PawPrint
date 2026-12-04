@@ -481,7 +481,7 @@ module TestFieldBindingFailure =
     /// What PawPrint answers: `Some` outcome it claims the runtime throws, or `None` where it refuses.
     let private askPawPrint
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
-        (runtimeDirs : string seq)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (analysed : DumpedAssembly)
@@ -518,7 +518,7 @@ module TestFieldBindingFailure =
     [<Test>]
     let ``every answer PawPrint gives for a field reference that binds nothing is the real runtime's`` () : unit =
         let frameworkDir = HostImage.frameworkDirectory
-        let runtimeDirs = HostImage.runtimeDirs
+        let runtimeDirs = HostImage.assemblies
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let corelib =

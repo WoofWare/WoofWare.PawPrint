@@ -121,7 +121,7 @@ module TestConstrainedType =
             let next, handle =
                 TypeSystemState.concretizeType
                     loggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     bct
                     state
                     corelib.DefinitionFullName
@@ -214,7 +214,7 @@ module TestConstrainedType =
                     ConstrainedType.AsNamed handle
 
             let next, actual =
-                ConstrainedType.resolve loggerFactory HostImage.runtimeDirs bct state handle (pawPrintMethod methodInfo)
+                ConstrainedType.resolve loggerFactory HostImage.assemblies bct state handle (pawPrintMethod methodInfo)
                 |> BindingResult.bound
 
             state <- next
@@ -260,7 +260,7 @@ module TestConstrainedType =
             let next, handle =
                 TypeSystemState.concretizeType
                     loggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     bct
                     state
                     corelib.DefinitionFullName
@@ -349,7 +349,7 @@ module TestConstrainedType =
                 let next, actual =
                     ConstrainedType.resolveClassMethodOnValueType
                         loggerFactory
-                        HostImage.runtimeDirs
+                        HostImage.assemblies
                         bct
                         state
                         handle
@@ -714,7 +714,7 @@ module TestConstrainedType =
         let mutable analysis =
             EscapeAnalysis.create
                 loggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 (hostTarget ())
                 HardwareIntrinsicsProfile.ScalarOnly
                 Assumption.all
@@ -1180,7 +1180,7 @@ module TestConstrainedType =
         let mutable analysis =
             EscapeAnalysis.create
                 loggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 (hostTarget ())
                 HardwareIntrinsicsProfile.ScalarOnly
                 Assumption.all

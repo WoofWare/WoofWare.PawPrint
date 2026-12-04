@@ -627,12 +627,12 @@ module TestHostPolicy =
 
             // PawPrint: CoreCLR binds an entry assembly with a culture through the satellite
             // directories.
-            match input.EntryAssemblyCulture with
+            match input.Entry |> Option.bind (fun entry -> entry.Culture) with
             | Some culture -> unreproducible (HostPolicyUnreproducible.EntryAssemblyHasCulture culture)
             | None -> ()
 
             // PawPrint: CoreCLR runs the TPA's file of the entry assembly's name.
-            match findIgnoringCase input.EntryAssemblyName with
+            match input.Entry |> Option.bind (fun entry -> findIgnoringCase entry.Name) with
             | None -> ()
             | Some (name, path) ->
                 match appDirectory with
@@ -717,8 +717,7 @@ module TestHostPolicy =
             /// In host order, highest first.
             Frameworks : FrameworkModel list
             Rids : string list
-            EntryAssemblyName : string
-            EntryAssemblyCulture : string option
+            Entry : HostPolicyEntry option
             Settings : HostPolicySettings
         }
 
@@ -777,8 +776,7 @@ module TestHostPolicy =
             Runtime = case.Runtime
             Platform = case.Platform
             Launch = launch
-            EntryAssemblyName = case.EntryAssemblyName
-            EntryAssemblyCulture = case.EntryAssemblyCulture
+            Entry = case.Entry
             Settings = case.Settings
         }
 
@@ -1313,6 +1311,8 @@ module TestHostPolicy =
 
             let! entryAssemblyName = Gen.frequency [ 9, Gen.constant "Entry" ; 1, Gen.constant "A" ]
             let! entryAssemblyCulture = Gen.frequency [ 49, Gen.constant None ; 1, Gen.constant (Some "fr") ]
+            // No entry assembly, as for an analysis: neither entry rule applies.
+            let! hasEntry = Gen.frequency [ 9, Gen.constant true ; 1, Gen.constant false ]
 
             return
                 {
@@ -1323,8 +1323,15 @@ module TestHostPolicy =
                     App = app
                     Frameworks = frameworks
                     Rids = rids
-                    EntryAssemblyName = entryAssemblyName
-                    EntryAssemblyCulture = entryAssemblyCulture
+                    Entry =
+                        if hasEntry then
+                            Some
+                                {
+                                    Name = entryAssemblyName
+                                    Culture = entryAssemblyCulture
+                                }
+                        else
+                            None
                     Settings = settings
                 }
         }
@@ -1733,8 +1740,12 @@ module TestHostPolicy =
             Runtime = runtime
             Platform = HostPolicyPlatform.MacOS
             Launch = HostPolicyLaunch.FrameworkDependent (application, macRids, higher, lowest)
-            EntryAssemblyName = "Entry"
-            EntryAssemblyCulture = None
+            Entry =
+                Some
+                    {
+                        Name = "Entry"
+                        Culture = None
+                    }
             Settings = noSettings
         }
 
@@ -1973,8 +1984,12 @@ module TestHostPolicy =
             Runtime = EmulatedRuntime.Net10
             Platform = HostPolicyPlatform.MacOS
             Launch = HostPolicyLaunch.SelfContained application
-            EntryAssemblyName = "Entry"
-            EntryAssemblyCulture = None
+            Entry =
+                Some
+                    {
+                        Name = "Entry"
+                        Culture = None
+                    }
             Settings = noSettings
         }
         |> HostPolicy.resolveTpa
@@ -2512,8 +2527,12 @@ module TestHostPolicy =
                 Runtime = EmulatedRuntime.Net10
                 Platform = HostPolicyPlatform.Linux
                 Launch = HostPolicyLaunch.SelfContained (application coreClrExists)
-                EntryAssemblyName = "Entry"
-                EntryAssemblyCulture = None
+                Entry =
+                    Some
+                        {
+                            Name = "Entry"
+                            Culture = None
+                        }
                 Settings = noSettings
             }
 
@@ -2564,8 +2583,12 @@ module TestHostPolicy =
             Runtime = EmulatedRuntime.Net10
             Platform = HostPolicyPlatform.MacOS
             Launch = HostPolicyLaunch.SelfContained application
-            EntryAssemblyName = "Entry"
-            EntryAssemblyCulture = None
+            Entry =
+                Some
+                    {
+                        Name = "Entry"
+                        Culture = None
+                    }
             Settings = noSettings
         }
         |> HostPolicy.resolveTpa
@@ -2627,7 +2650,12 @@ module TestHostPolicy =
             framework "Microsoft.NETCore.App" "/fx/10.0.14" (netCoreApp "10.0.14" [ ManifestSpec.asset "A.dll" ])
 
         { frameworkDependent EmulatedRuntime.Net10 HostPolicyApplication.InMemory [] lowest with
-            EntryAssemblyName = "a"
+            Entry =
+                Some
+                    {
+                        Name = "a"
+                        Culture = None
+                    }
         }
         |> expectRefusal (
             HostPolicyRefusal.NotReproducible (
@@ -2635,12 +2663,35 @@ module TestHostPolicy =
             )
         )
 
+    /// With no entry assembly, as for an analysis, a name the frameworks list is no entry's.
+    [<Test>]
+    let ``No entry assembly: the entry rules do not apply`` () =
+        let lowest =
+            framework "Microsoft.NETCore.App" "/fx/10.0.14" (netCoreApp "10.0.14" [ ManifestSpec.asset "A.dll" ])
+
+        let input =
+            { frameworkDependent EmulatedRuntime.Net10 HostPolicyApplication.InMemory [] lowest with
+                Entry = None
+            }
+
+        match HostPolicy.resolveTpa input with
+        | Ok resolution ->
+            TrustedPlatformAssemblies.toMap resolution.Tpa
+            |> Map.tryFind "A"
+            |> shouldEqual (Some "/fx/10.0.14/A.dll")
+        | Error refusal -> failwith $"refused: %A{refusal}"
+
     /// Measured by Codex on .NET 10 and 11: CoreCLR looked for an entry assembly of culture `fr`
     /// at `<app>/fr/Entry.dll`, and ran a different build found there.
     [<Test>]
     let ``Refused: an entry assembly with a culture`` () =
         { frameworkDependent EmulatedRuntime.Net10 (appWith []) [] baseFramework with
-            EntryAssemblyCulture = Some "fr"
+            Entry =
+                Some
+                    {
+                        Name = "Entry"
+                        Culture = Some "fr"
+                    }
         }
         |> expectRefusal (HostPolicyRefusal.NotReproducible (HostPolicyUnreproducible.EntryAssemblyHasCulture "fr"))
 

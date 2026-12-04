@@ -29,7 +29,7 @@ module TestSchedulerSleepFairness =
 
     let private testAssy = typeof<Marker>.Assembly
 
-    let private dotnetRuntimes : ImmutableArray<string> =
+    let private dotnetRuntimes : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
 
     /// Compiled once and reused across seeds: recompiling per seed would dominate the run

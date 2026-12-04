@@ -43,7 +43,7 @@ module TestSchedulerYieldDebt =
 
     let private baseState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
     /// An unhandled exception for the refusal test to carry; its contents are arbitrary, since
     /// the refusal is keyed on the case alone.

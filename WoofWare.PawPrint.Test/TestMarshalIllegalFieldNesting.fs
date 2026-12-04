@@ -232,7 +232,7 @@ public class LayoutClass { public int A; }
             Marshal.FreeHGlobal buffer
 
     let private baseState : IlMachineState =
-        let dirs = ImmutableArray.CreateRange [ runtimeDir ]
+        let dirs = TpaFixtures.ofDirectories [ runtimeDir ]
         let state = IlMachineState.initial loggerFactory dirs corelib
 
         let state =

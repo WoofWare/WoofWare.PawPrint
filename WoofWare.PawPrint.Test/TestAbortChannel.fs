@@ -32,7 +32,7 @@ module TestAbortChannel =
 
     let private state () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
     let private fatal : FatalError =
         {

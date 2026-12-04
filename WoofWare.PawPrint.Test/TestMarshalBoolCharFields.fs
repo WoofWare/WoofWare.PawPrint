@@ -155,7 +155,7 @@ module TestMarshalBoolCharFields =
         shapes |> List.map (fun shape -> shape, hostAnswerOf (hostType shape))
 
     let private initialState : IlMachineState =
-        let dirs = ImmutableArray.CreateRange [ runtimeDir ]
+        let dirs = TpaFixtures.ofDirectories [ runtimeDir ]
         let state = IlMachineState.initial loggerFactory dirs corelib
 
         { state with

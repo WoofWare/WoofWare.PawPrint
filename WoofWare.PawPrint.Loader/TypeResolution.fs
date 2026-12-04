@@ -20,7 +20,7 @@ type ExportedTypeResolution =
     /// The chain ended at a type definition, in the assembly that declares it.
     | Forwarded of DumpedAssembly * WoofWare.PawPrint.TypeInfo<TypeDefn, TypeDefn>
 
-    /// A reference in the chain names an assembly no runtime directory supplies.
+    /// A reference in the chain names an assembly the trusted platform assemblies do not supply.
     | AssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
 
     /// Every assembly in the chain bound, and none of them declares the type.
@@ -68,7 +68,7 @@ type TypeReferenceIdentity =
     /// The reference names this definition.
     | Resolved of ResolvedTypeIdentity
 
-    /// A reference on the way names an assembly no runtime directory supplies.
+    /// A reference on the way names an assembly the trusted platform assemblies do not supply.
     | AssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
 
     /// Every assembly on the way bound, and the last one does not declare the name.
@@ -100,7 +100,7 @@ type MethodImplDeclarationMiss =
 /// </remarks>
 [<RequireQualifiedAccess>]
 type TypeBindingFailure =
-    /// A reference on the way names an assembly no runtime directory supplies.
+    /// A reference on the way names an assembly the trusted platform assemblies do not supply.
     | AssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
     /// Every assembly on the way bound, and the last one does not declare the name.
     | TypeAbsent of TypeResolutionMiss
@@ -156,14 +156,14 @@ module TypeBindingFailure =
 module TypeResolution =
 
     /// <summary>
-    /// Bind an AssemblyReference to an assembly, loading it from the runtime dirs if this is the
-    /// first time we have needed it. Returns the updated load context, the assembly, and the
+    /// Bind an AssemblyReference to an assembly, loading it from the trusted platform assemblies
+    /// if this is the first time we have needed it. Returns the updated load context, the assembly, and the
     /// assembly's own *definition* identity — which is in general NOT the reference's identity,
     /// so callers must not assume the returned name is what they asked for.
     /// </summary>
     /// <remarks>
-    /// Binding is by simple name: we look for <c>&lt;SimpleName&gt;.dll</c>, ignoring case, in each
-    /// runtime dir in turn (<see cref="AssemblyProbe.tryReadFromRuntimeDirs"/>). Version, culture
+    /// Binding is by simple name: the file the trusted platform assemblies name for it, ignoring
+    /// case (<see cref="AssemblyProbe.tryRead"/>). Version, culture
     /// and public key token in the reference are therefore not honoured, which is exactly why the
     /// reference's identity so often disagrees with the definition identity of what it binds to
     /// (the .NET Framework compatibility facades reference implementation assemblies as
@@ -183,7 +183,7 @@ module TypeResolution =
         | Some v -> Some (assemblies, v, v.Name)
         | None ->
             let assy =
-                AssemblyProbe.tryReadFromRuntimeDirs loggerFactory dotnetRuntimeDirs assemblyRef.Name.Name
+                AssemblyProbe.tryRead loggerFactory dotnetRuntimeDirs assemblyRef.Name.Name
 
             match assy with
             | None -> None
@@ -194,8 +194,8 @@ module TypeResolution =
                 Some (assemblies, canonical, canonical.Name)
 
     /// <summary>
-    /// The interpreter's assembly loader: binds AssemblyReferences by simple name against
-    /// <paramref name="dotnetRuntimeDirs"/>, in order.
+    /// The interpreter's assembly loader: binds AssemblyReferences by simple name to the files
+    /// <paramref name="dotnetRuntimeDirs"/> names.
     /// </summary>
     /// <remarks>
     /// This is the one loader. Tests must use it too rather than hand-rolling an

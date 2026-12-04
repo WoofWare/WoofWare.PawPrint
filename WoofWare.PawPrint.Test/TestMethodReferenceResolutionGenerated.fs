@@ -906,7 +906,7 @@ module TestMethodReferenceResolutionGenerated =
     /// runtime.
     let private declaringTypeArguments
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
-        (runtimeDirs : string seq)
+        (runtimeDirs : TrustedPlatformAssemblies)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (referencing : DumpedAssembly)
         (reference : MemberReferenceHandle)
@@ -999,7 +999,7 @@ module TestMethodReferenceResolutionGenerated =
     [<Test>]
     let ``MemberRefs in generated worlds resolve where the real runtime binds them`` () : unit =
         let frameworkDir = HostImage.frameworkDirectory
-        let runtimeDirs = HostImage.runtimeDirs
+        let runtimeDirs = HostImage.assemblies
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let corelib =
@@ -1175,7 +1175,7 @@ module TestMethodReferenceResolutionGenerated =
     [<Test>]
     let ``a reference whose target depends on the instantiation says so`` () : unit =
         let frameworkDir = HostImage.frameworkDirectory
-        let runtimeDirs = HostImage.runtimeDirs
+        let runtimeDirs = HostImage.assemblies
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let corelib =

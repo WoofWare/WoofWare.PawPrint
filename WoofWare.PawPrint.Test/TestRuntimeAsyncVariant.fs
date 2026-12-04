@@ -190,7 +190,7 @@ module TestRuntimeAsyncVariant =
 
         let loggerFactory, images = readImages frameworkDirectory
         let coreLib = snd images.Head
-        let runtimeDirs = [ frameworkDirectory ]
+        let runtimeDirs = TpaFixtures.ofDirectories [ frameworkDirectory ]
 
         let assemblies = ref (LoadedAssemblies.ofAssemblies (List.map snd images))
         let outcomes = System.Collections.Generic.HashSet<CorpusOutcome> ()
@@ -410,7 +410,13 @@ module TestRuntimeAsyncVariant =
         |> List.map (fun method ->
             method,
             snd (
-                RuntimeAsyncMethod.asyncVariantOf loggerFactory [ frameworkDirectory ] coreLib image method assemblies
+                RuntimeAsyncMethod.asyncVariantOf
+                    loggerFactory
+                    (TpaFixtures.ofDirectories [ frameworkDirectory ])
+                    coreLib
+                    image
+                    method
+                    assemblies
             )
         )
 
@@ -566,7 +572,7 @@ public abstract class Holder
             snd (
                 RuntimeAsyncMethod.asyncVariantOf
                     loggerFactory
-                    [ frameworkDirectory ]
+                    (TpaFixtures.ofDirectories [ frameworkDirectory ])
                     coreLib
                     fixture
                     method
@@ -627,7 +633,7 @@ public abstract class Holder
         match
             RuntimeAsyncMethod.asyncVariantOf
                 loggerFactory
-                [ frameworkDirectory ]
+                (TpaFixtures.ofDirectories [ frameworkDirectory ])
                 coreLib
                 coreLib
                 synthesised
@@ -639,7 +645,7 @@ public abstract class Holder
         match
             RuntimeAsyncMethod.hasAsyncCallingConvention
                 loggerFactory
-                [ frameworkDirectory ]
+                (TpaFixtures.ofDirectories [ frameworkDirectory ])
                 coreLib
                 coreLib
                 synthesised
@@ -818,7 +824,7 @@ public abstract class Holder
                 match
                     RuntimeAsyncMethod.hasAsyncCallingConvention
                         loggerFactory
-                        [ frameworkDirectory ]
+                        (TpaFixtures.ofDirectories [ frameworkDirectory ])
                         coreLib
                         coreLib
                         method
@@ -831,7 +837,7 @@ public abstract class Holder
                 isPromise spellings returnType,
                 RuntimeAsyncMethod.asyncVariantOf
                     loggerFactory
-                    [ frameworkDirectory ]
+                    (TpaFixtures.ofDirectories [ frameworkDirectory ])
                     coreLib
                     coreLib
                     ordinary
@@ -925,7 +931,13 @@ public class Foreign : impostor::System.MulticastDelegate
                 |> Seq.find (fun m -> m.Name = "Run" && m.RequiredDeclaringType.Name = typeName)
 
             match
-                RuntimeAsyncMethod.asyncVariantOf loggerFactory [ frameworkDirectory ] coreLib image method assemblies
+                RuntimeAsyncMethod.asyncVariantOf
+                    loggerFactory
+                    (TpaFixtures.ofDirectories [ frameworkDirectory ])
+                    coreLib
+                    image
+                    method
+                    assemblies
             with
             | _, Ok variant -> $"variant (%s{bodyKind variant.Body})"
             | _, Error refusal -> $"%A{refusal}"
@@ -943,7 +955,7 @@ public class Foreign : impostor::System.MulticastDelegate
         let baseClassTypes = BaseClassTypes.ofCorelib coreLib
         let loaded = LoadedAssemblies.ofAssemblies [ coreLib ]
 
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty coreLib
+        let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty coreLib
 
         let state =
             { initialState with
@@ -966,7 +978,7 @@ public class Foreign : impostor::System.MulticastDelegate
             match
                 RuntimeAsyncMethod.asyncVariantOf
                     loggerFactory
-                    [ Path.GetDirectoryName HostImage.coreLibPath ]
+                    (TpaFixtures.ofDirectories [ Path.GetDirectoryName HostImage.coreLibPath ])
                     coreLib
                     coreLib
                     ordinary

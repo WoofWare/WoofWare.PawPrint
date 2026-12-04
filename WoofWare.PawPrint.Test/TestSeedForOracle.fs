@@ -334,3 +334,31 @@ module TestSeedForOracle =
 
         RealRuntime.canMaterialise (Map.ofList [ name "l", SeedEntry.Symlink (targetOfBytes [ 0xFFuy ], None) ])
         |> shouldEqual true
+
+    /// The oracle runs a Roslyn guest from a directory with no `deps.json`, so the host trusts every
+    /// assembly-named entry beside it, and reads a `deps.json` of the guest's name. PawPrint runs
+    /// the guest from memory, so neither may be seeded there.
+    [<Test>]
+    let ``the oracle refuses a seed the host would read as an assembly or a deps.json`` () : unit =
+        for refused in
+            [
+                name "Extra.dll", SeedEntry.file (bytes "x")
+                name "extra.DLL", SeedEntry.file (bytes "x")
+                name "Tool.exe", SeedEntry.file (bytes "x")
+                name "Native.ni.dll", SeedEntry.file (bytes "x")
+                name "D.dll", SeedEntry.directory Map.empty
+                name "L.dll", SeedEntry.Symlink (target "nx", None)
+                name "Guest.deps.json", SeedEntry.file (bytes "{}")
+                name "guest.DEPS.json", SeedEntry.file (bytes "{}")
+            ] do
+            Assert.Throws (fun () -> RealRuntime.refuseSeedTheHostWouldBind "Guest" (Map.ofList [ refused ]))
+            |> ignore<exn>
+
+        RealRuntime.refuseSeedTheHostWouldBind
+            "Guest"
+            (Map.ofList
+                [
+                    name "notes.dll.txt", SeedEntry.file (bytes "x")
+                    name "Other.deps.json", SeedEntry.file (bytes "{}")
+                    name "d", SeedEntry.directory (Map.ofList [ name "Nested.dll", SeedEntry.file (bytes "x") ])
+                ])

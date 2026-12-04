@@ -95,7 +95,7 @@ public class GenericHolder<T>
             let initialState =
                 IlMachineState.initial
                     loggerFactory
-                    (ImmutableArray.Create (Path.GetDirectoryName corelibPath))
+                    (TpaFixtures.ofDirectories [ Path.GetDirectoryName corelibPath ])
                     assembly
 
             initialState.WithLoadedAssembly corelib
@@ -1257,8 +1257,7 @@ public static class HasRvaData
             |> Seq.find (fun field -> field.RelativeVirtualAddress.IsSome)
 
         let state : IlMachineState =
-            let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty assembly
+            let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty assembly
 
             initialState.WithLoadedAssembly corelib
 
@@ -1470,8 +1469,7 @@ public static class HasRvaData
             |> Seq.find (fun field -> field.RelativeVirtualAddress.IsSome)
 
         let state : IlMachineState =
-            let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty assembly
+            let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty assembly
 
             initialState.WithLoadedAssembly corelib
 

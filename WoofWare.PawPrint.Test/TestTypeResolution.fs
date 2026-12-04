@@ -840,7 +840,7 @@ public class Placeholder { }
             // The host's shared framework has to be on the search path as well as the temp dir
             // holding the forwarding target: resolving `N.Outer.Inner` means loading every
             // assembly on its base-type chain, and that chain runs to System.Object.
-            let runtimeDirs = ImmutableArray.Create (tempDir, HostImage.frameworkDirectory)
+            let runtimeDirs = TpaFixtures.withDirectory tempDir HostImage.assemblies
 
             let state = IlMachineState.initial lf runtimeDirs forwarder
 
@@ -1066,8 +1066,7 @@ public class OpenBox<T> { }
             |> fun (handle, ctx) -> BindingResult.value handle, ctx
 
         let state =
-            let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty defining
+            let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty defining
 
             { initialState with
                 TypeSystem =
@@ -1354,7 +1353,7 @@ public class Outer<T>
             let _, loaded, name =
                 TypeResolution.tryLoadAssembly
                     loggerFactory
-                    [ firstDir ; secondDir ]
+                    (TpaFixtures.ofDirectories [ firstDir ; secondDir ])
                     referencing
                     handle
                     (loadedAssemblies [])

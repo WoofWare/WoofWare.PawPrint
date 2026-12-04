@@ -70,7 +70,7 @@ static class Out
     let private processConfig : ProcessConfig =
         snd (KernelConfig.split KernelConfig.Default)
 
-    let private launchOn (runtimeDirs : ImmutableArray<string>) (name : string) (image : byte[]) : ProgramLaunch =
+    let private launchOn (runtimeDirs : TrustedPlatformAssemblies) (name : string) (image : byte[]) : ProgramLaunch =
         {
             Image = new MemoryStream (image)
             OriginalPath = Some name
@@ -640,7 +640,7 @@ public static class Program
 }
 """
 
-    let private listenerAndConnector (runtimeDirs : ImmutableArray<string>) : unit =
+    let private listenerAndConnector (runtimeDirs : TrustedPlatformAssemblies) : unit =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
 

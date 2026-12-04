@@ -16,8 +16,8 @@ module PatchedCoreLib =
 
     /// A copy of the host's CoreLib whose AssemblyDef row states `major`, written into `dir`.
     ///
-    /// Assembly binding is by simple name and ignores the referenced version, so a directory
-    /// holding this at the head of `DotnetRuntimeDirs` is where the guest's CoreLib comes from.
+    /// Assembly binding is by simple name and ignores the referenced version, so trusted platform
+    /// assemblies naming this for `System.Private.CoreLib` make it the guest's CoreLib.
     let write (major : uint16) (dir : string) : string =
         let bytes = File.ReadAllBytes HostImage.coreLibPath
 

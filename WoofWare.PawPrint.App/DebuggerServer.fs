@@ -662,7 +662,7 @@ module DebuggerServer =
     let private prepareSession
         (loggerFactory : ILoggerFactory)
         (dllPath : string)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (assemblies : TrustedPlatformAssemblies)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
         (argv : string list)
@@ -677,7 +677,7 @@ module DebuggerServer =
                 fileStream
                 {
                     Guest =
-                        { GuestConfig.Default dotnetRuntimeDirs with
+                        { GuestConfig.Default assemblies with
                             Kernel = kernelConfig
                             Argv = argv
                             AssemblyPath = Some dllPath
@@ -2599,7 +2599,7 @@ module DebuggerServer =
     let internal createApp
         (loggerFactory : ILoggerFactory)
         (dllPath : string)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (assemblies : TrustedPlatformAssemblies)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
         (argv : string list)
@@ -2610,7 +2610,7 @@ module DebuggerServer =
         let logger = loggerFactory.CreateLogger "WoofWare.PawPrint.App.DebuggerServer"
 
         let mutable session =
-            prepareSession loggerFactory dllPath dotnetRuntimeDirs kernelConfig pctSeed argv
+            prepareSession loggerFactory dllPath assemblies kernelConfig pctSeed argv
 
         let sessionLock = obj ()
         let stopStateLock = obj ()
@@ -2960,13 +2960,7 @@ module DebuggerServer =
                                         | _ -> responseOnly (textResponse 400 $"Invalid heap address: %s{rawAddress}")
                                     | "POST", [ "reset" ] ->
                                         session <-
-                                            prepareSession
-                                                loggerFactory
-                                                dllPath
-                                                dotnetRuntimeDirs
-                                                kernelConfig
-                                                pctSeed
-                                                argv
+                                            prepareSession loggerFactory dllPath assemblies kernelConfig pctSeed argv
 
                                         jsonResponse
                                             200
@@ -3007,7 +3001,7 @@ module DebuggerServer =
     let run
         (loggerFactory : ILoggerFactory)
         (dllPath : string)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (assemblies : TrustedPlatformAssemblies)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
         (argv : string list)
@@ -3016,15 +3010,7 @@ module DebuggerServer =
         let token = generateBearerToken ()
 
         let app, stopCts =
-            createApp
-                loggerFactory
-                dllPath
-                dotnetRuntimeDirs
-                kernelConfig
-                pctSeed
-                argv
-                token
-                configureLoopbackEphemeralPort
+            createApp loggerFactory dllPath assemblies kernelConfig pctSeed argv token configureLoopbackEphemeralPort
 
         use _stopCts = stopCts
 

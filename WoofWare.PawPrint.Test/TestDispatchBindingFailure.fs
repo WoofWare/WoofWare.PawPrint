@@ -1070,7 +1070,7 @@ module TestDispatchBindingFailure =
             _LoadedAssemblies = LoadedAssemblies.ofAssemblies [ f.Corelib ; f.Analysed ]
         }
 
-    let private dirs = HostImage.runtimeDirs
+    let private dirs = HostImage.assemblies
 
     let private tryConcretize
         (f : Fixture)

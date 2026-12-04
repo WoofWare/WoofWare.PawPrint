@@ -9268,7 +9268,7 @@ module TestImpureCases =
     /// first directory holding an assembly's name winning, and on the real runtime too where the
     /// case's `Oracle` compares on this host. The real run binds from the host's own framework
     /// whatever `dotnetRuntimes` says.
-    let private runTestOn (dotnetRuntimes : ImmutableArray<string>) (case : EndToEndTestCase) : unit =
+    let private runTestOn (dotnetRuntimes : TrustedPlatformAssemblies) (case : EndToEndTestCase) : unit =
         // This fixture ends by reading an exit code off the terminating thread's
         // evaluation stack, which a guest that died of an escaping exception never
         // reaches -- so `ExpectsUnhandledException` has no meaning here, and a case

@@ -22,8 +22,8 @@ type MemberReferenceParent =
     /// is scoped to, so binding the member throws <c>TypeLoadException</c>, whatever the member. The
     /// miss is the first such reference that load reaches.
     | Unresolved of TypeResolutionMiss
-    /// CoreCLR's load of the parent reaches a type reference to an assembly no runtime directory
-    /// supplies, so binding the member throws <c>FileNotFoundException</c>, whatever the member. The
+    /// CoreCLR's load of the parent reaches a type reference to an assembly the trusted
+    /// platform assemblies do not supply, so binding the member throws <c>FileNotFoundException</c>, whatever the member. The
     /// reference is the first such one that load reaches.
     | AssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
     /// The parent, or what loading it reaches, is a shape PawPrint does not implement binding.

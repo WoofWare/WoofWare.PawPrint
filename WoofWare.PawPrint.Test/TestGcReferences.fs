@@ -60,7 +60,7 @@ module TestGcReferences =
                 let next, handle =
                     TypeSystemState.concretizeType
                         loggerFactory
-                        HostImage.runtimeDirs
+                        HostImage.assemblies
                         bct
                         state
                         corelib.DefinitionFullName
@@ -71,7 +71,7 @@ module TestGcReferences =
                 let handle = BindingResult.value handle
 
                 let next, actual =
-                    GcReferences.containsReferences loggerFactory HostImage.runtimeDirs bct next handle
+                    GcReferences.containsReferences loggerFactory HostImage.assemblies bct next handle
                     |> BindingResult.bound
 
                 state <- next

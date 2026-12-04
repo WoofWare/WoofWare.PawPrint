@@ -152,7 +152,7 @@ module CrossAssemblyHarness =
     /// no `deps.json`.
     let executeWithPawPrint (entryPath : string) (entryBytes : byte[]) : int =
         executeWithPawPrintFrom
-            (GuestApplication.DirectoryWithoutDepsJson (Path.GetDirectoryName entryPath))
+            (GuestApplication.DirectoryWithoutDepsJson (Path.GetDirectoryName entryPath, Path.GetFileName entryPath))
             entryPath
             entryBytes
 

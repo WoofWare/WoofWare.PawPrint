@@ -575,7 +575,7 @@ module TestTypeLoadValidity =
                         let next, handle =
                             TypeSystemState.concretizeType
                                 loggerFactory
-                                HostImage.runtimeDirs
+                                HostImage.assemblies
                                 bct
                                 state
                                 corelib.DefinitionFullName
@@ -622,7 +622,7 @@ module TestTypeLoadValidity =
                     let next, result =
                         TypeSystemState.concretizeType
                             loggerFactory
-                            HostImage.runtimeDirs
+                            HostImage.assemblies
                             bct
                             state
                             dumped.DefinitionFullName
@@ -637,7 +637,7 @@ module TestTypeLoadValidity =
                             let next, result =
                                 TypeResolution.resolveTypeFromSpec
                                     loggerFactory
-                                    HostImage.runtimeDirs
+                                    HostImage.assemblies
                                     bct
                                     handle
                                     dumped
@@ -680,7 +680,7 @@ module TestTypeLoadValidity =
                             let next, result =
                                 TypeSystemState.concretizeType
                                     loggerFactory
-                                    HostImage.runtimeDirs
+                                    HostImage.assemblies
                                     bct
                                     state
                                     dumped.DefinitionFullName
@@ -701,7 +701,7 @@ module TestTypeLoadValidity =
                             let next, result =
                                 MethodConcretisation.concretizeMethodWithAllGenerics
                                     loggerFactory
-                                    HostImage.runtimeDirs
+                                    HostImage.assemblies
                                     bct
                                     ImmutableArray.Empty
                                     m

@@ -115,7 +115,7 @@ public class Stranger
     /// step that fails in the `NotPresent` layout.
     let private withLayout
         (layout : LibLayout)
-        (body : ILoggerFactory -> string list -> DumpedAssembly -> ExportedType -> LoadedAssemblies -> 'a)
+        (body : ILoggerFactory -> TrustedPlatformAssemblies -> DumpedAssembly -> ExportedType -> LoadedAssemblies -> 'a)
         : 'a
         =
         let _, loggerFactory = LoggerFactory.makeTest ()
@@ -187,7 +187,12 @@ public class Stranger
                     failwith $"%s{facadeName} has no top-level exported type Fwd.Target; the forwarder did not compile"
                 )
 
-            body loggerFactory [ tempDir ; runtimeDir ] facade exported (LoadedAssemblies.ofAssemblies [ facade ])
+            body
+                loggerFactory
+                (TpaFixtures.ofDirectories [ tempDir ; runtimeDir ])
+                facade
+                exported
+                (LoadedAssemblies.ofAssemblies [ facade ])
         finally
             try
                 if Directory.Exists tempDir then

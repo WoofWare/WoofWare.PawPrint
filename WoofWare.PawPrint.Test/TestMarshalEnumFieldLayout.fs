@@ -222,7 +222,7 @@ public struct NestCharUnicode { public E8 T; public char K; }
         |> Option.defaultWith (fun () -> failwith $"corpus does not contain %s{shape.Name}")
 
     let private baseState : IlMachineState =
-        let dirs = ImmutableArray.CreateRange [ runtimeDir ]
+        let dirs = TpaFixtures.ofDirectories [ runtimeDir ]
         let state = IlMachineState.initial loggerFactory dirs corelib
 
         let state =

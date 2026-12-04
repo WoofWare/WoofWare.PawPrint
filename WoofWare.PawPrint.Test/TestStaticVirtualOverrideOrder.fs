@@ -424,7 +424,7 @@ public static class Caller
         let finalScope = fill schedule.After "H" atCreationScope
 
         let resolve (loaded : LoadedAssemblies) : Result<string, string> * Result<string, string> =
-            let dirs = HostImage.runtimeDirs
+            let dirs = HostImage.assemblies
             let bct = bct.Value
 
             let state =

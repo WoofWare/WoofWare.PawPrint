@@ -153,7 +153,7 @@ public class Outer<A>
 
     let private baseState : IlMachineState =
         let dirs =
-            ImmutableArray.CreateRange [ runtimeDir ; Path.GetDirectoryName fsharpCorePath ]
+            TpaFixtures.ofDirectories [ runtimeDir ; Path.GetDirectoryName fsharpCorePath ]
 
         let state = IlMachineState.initial loggerFactory dirs corelib
 

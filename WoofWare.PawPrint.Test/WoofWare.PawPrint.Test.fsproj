@@ -22,6 +22,7 @@
     <Compile Include="TestCiSelectsEveryExplicitFixture.fs" />
     <Compile Include="TestPublishedXmlDocumentation.fs" />
     <Compile Include="Assembly.fs" />
+    <Compile Include="TpaFixtures.fs" />
     <Compile Include="GuestPublish.fs" />
     <Compile Include="FrameworkUnderTest.fs" />
     <Compile Include="HostImage.fs" />
@@ -93,6 +94,7 @@
     <Compile Include="TestTrustedPlatformAssemblies.fs" />
     <Compile Include="TestHostPolicy.fs" />
     <Compile Include="TestHostPolicyRealHost.fs" />
+    <Compile Include="TestHostAssemblies.fs" />
     <Compile Include="ParamTableReplay.fs" />
     <Compile Include="EmitScopeGen.fs" />
     <Compile Include="TestAssemblyBinding.fs" />

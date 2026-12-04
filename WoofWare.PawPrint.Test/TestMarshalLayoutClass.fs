@@ -384,7 +384,7 @@ module TestMarshalLayoutClass =
         AssemblyApi.read loggerFactory (Some $"%s{corpusNamespace}.dll") stream
 
     let private baseState : IlMachineState =
-        let dirs = ImmutableArray.CreateRange [ runtimeDir ]
+        let dirs = TpaFixtures.ofDirectories [ runtimeDir ]
         let state = IlMachineState.initial loggerFactory dirs corelib
 
         let state =

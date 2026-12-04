@@ -5,12 +5,12 @@ open System
 /// The operating system the host runs on. It names the CoreCLR library which the host looks
 /// for: `libcoreclr.so` on Linux, `libcoreclr.dylib` on macOS.
 [<RequireQualifiedAccess>]
-type internal HostPolicyPlatform =
+type HostPolicyPlatform =
     | Linux
     | MacOS
 
 /// A shared framework, as `hostfxr` resolved it.
-type internal HostPolicyFramework =
+type HostPolicyFramework =
     {
         /// The framework's name, such as `Microsoft.NETCore.App`.
         Name : string
@@ -22,7 +22,7 @@ type internal HostPolicyFramework =
 
 /// What an application's directory tells the host about the assemblies in it.
 [<RequireQualifiedAccess>]
-type internal HostPolicyAppManifest =
+type HostPolicyAppManifest =
     /// The bytes of the application's `deps.json`.
     | DepsJson of contents : byte[]
     /// There is no `deps.json`. `names` are the names of the entries in the directory, in the
@@ -32,18 +32,19 @@ type internal HostPolicyAppManifest =
     | Listing of names : string list * coreClrExists : bool
 
 /// An application in a directory.
-type internal HostPolicyAppDirectory =
+type HostPolicyAppDirectory =
     {
         /// The application's directory, absolute, as the host spells it (with links resolved).
         Directory : string
         Manifest : HostPolicyAppManifest
-        /// The file name of the entry assembly, in `Directory`.
+        /// The file name of the entry assembly, in `Directory`. Read only when
+        /// `HostPolicyInput.Entry` names an entry assembly.
         EntryFileName : string
     }
 
 /// The application whose TPA the host computes.
 [<RequireQualifiedAccess>]
-type internal HostPolicyApplication =
+type HostPolicyApplication =
     | OnDisk of HostPolicyAppDirectory
     /// An image held in memory, with no directory. It has no host counterpart: the TPA holds only
     /// the frameworks' entries.
@@ -51,7 +52,7 @@ type internal HostPolicyApplication =
 
 /// How the host launches the application.
 [<RequireQualifiedAccess>]
-type internal HostPolicyLaunch =
+type HostPolicyLaunch =
     /// On shared frameworks. `higher` are the frameworks above the lowest, in `hostfxr`'s order
     /// (highest first); `lowest` is the last, usually `Microsoft.NETCore.App`. `rids` is the
     /// host's RID list, most specific first, as `DOTNET_RUNTIME_ID` and the host's build give it.
@@ -65,7 +66,7 @@ type internal HostPolicyLaunch =
 
 /// The host settings which turn on file existence checks or add `deps.json` files, as the caller
 /// found them. The host is modelled only with all of them absent.
-type internal HostPolicySettings =
+type HostPolicySettings =
     {
         /// `System.Runtime.Loader.UseRidGraph` is `true` in the runtimeconfig.
         UseRidGraph : bool
@@ -85,22 +86,32 @@ type internal HostPolicySettings =
         ServicingDirectory : string option
     }
 
+/// The entry assembly, as its image's metadata names it.
+type HostPolicyEntry =
+    {
+        /// The entry assembly's simple name.
+        Name : string
+        /// The entry assembly's culture, or `None` if it is neutral.
+        Culture : string option
+    }
+
 /// What `HostPolicy.resolveTpa` computes the TPA of.
-type internal HostPolicyInput =
+type HostPolicyInput =
     {
         /// Whose hostpolicy computes the TPA.
         Runtime : EmulatedRuntime
         Platform : HostPolicyPlatform
         Launch : HostPolicyLaunch
-        /// The entry assembly's simple name, from its metadata.
-        EntryAssemblyName : string
-        /// The entry assembly's culture, from its metadata, or `None` if it is neutral.
-        EntryAssemblyCulture : string option
+        /// The entry assembly launched along the TPA, or `None` when none is: for an analysis, or
+        /// for a caller which checks the entry assembly where its image meets the TPA, as
+        /// `Program`'s startup does for every run. With `None`, neither rule about the entry
+        /// assembly applies.
+        Entry : HostPolicyEntry option
         Settings : HostPolicySettings
     }
 
 /// What `HostPolicy.resolveTpa` found.
-type internal HostPolicyResolution =
+type HostPolicyResolution =
     {
         /// The TPA the host gives CoreCLR.
         Tpa : TrustedPlatformAssemblies
@@ -117,13 +128,13 @@ type internal HostPolicyResolution =
 
 /// Which `deps.json` something came from.
 [<RequireQualifiedAccess>]
-type internal HostPolicyManifest =
+type HostPolicyManifest =
     | Application
     | Framework of name : string
 
 /// A host setting which `HostPolicy.resolveTpa` does not model.
 [<RequireQualifiedAccess>]
-type internal HostPolicySetting =
+type HostPolicySetting =
     | AdditionalProbingPath of path : string
     | AdditionalDepsJson of path : string
     | SharedStore of path : string
@@ -131,7 +142,7 @@ type internal HostPolicySetting =
 
 /// Why the host would fail the launch.
 [<RequireQualifiedAccess>]
-type internal HostPolicyFailure =
+type HostPolicyFailure =
     /// A framework has no `deps.json`.
     | FrameworkDepsJsonMissing of framework : string
     /// The host cannot read the `deps.json`.
@@ -157,7 +168,7 @@ type internal HostPolicyFailure =
 
 /// Why PawPrint cannot reproduce what the host would do.
 [<RequireQualifiedAccess>]
-type internal HostPolicyUnreproducible =
+type HostPolicyUnreproducible =
     /// The runtimeconfig sets `System.Runtime.Loader.UseRidGraph`, so the host selects RID-specific
     /// assets by the RID graph.
     | UsesRidGraph
@@ -198,12 +209,12 @@ type internal HostPolicyUnreproducible =
 
 /// Why `HostPolicy.resolveTpa` gave no TPA.
 [<RequireQualifiedAccess>]
-type internal HostPolicyRefusal =
+type HostPolicyRefusal =
     | HostWouldFail of HostPolicyFailure
     | NotReproducible of HostPolicyUnreproducible
 
 [<RequireQualifiedAccess>]
-module internal HostPolicy =
+module HostPolicy =
 
     /// One `deps.json` the host reads (or, for the application, may lack), and the directory its
     /// entries resolve against. A launch's manifests are the application's, then the frameworks',
@@ -833,7 +844,7 @@ module internal HostPolicy =
             |> Result.bind (fun (tpa, coreClrPath) ->
                 // CoreCLR binds an entry assembly with a culture through the satellite
                 // directories under the resource roots.
-                match input.EntryAssemblyCulture with
+                match input.Entry |> Option.bind (fun entry -> entry.Culture) with
                 | Some culture ->
                     Error (
                         HostPolicyRefusal.NotReproducible (HostPolicyUnreproducible.EntryAssemblyHasCulture culture)
@@ -847,7 +858,11 @@ module internal HostPolicy =
                     application
                     |> Option.map (fun d -> withoutDotComponents (join app.Directory d.EntryFileName))
 
-                match TrustedPlatformAssemblies.tryFindIgnoringCase input.EntryAssemblyName tpa with
+                let shadowing =
+                    input.Entry
+                    |> Option.bind (fun entry -> TrustedPlatformAssemblies.tryFindIgnoringCase entry.Name tpa)
+
+                match shadowing with
                 | Some (name, path) when Some (withoutDotComponents path) <> entryPath ->
                     Error (
                         HostPolicyRefusal.NotReproducible (

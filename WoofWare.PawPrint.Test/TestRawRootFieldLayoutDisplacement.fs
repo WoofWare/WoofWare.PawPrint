@@ -104,7 +104,7 @@ public unsafe struct Nest
 
     /// The state with the corpus loaded and its types concretized, and their handles.
     let private baseState, innerHandle, outerHandle, holderHandle, twinHandle, unionHandle, nestHandle =
-        let dirs = ImmutableArray.Create (Path.GetDirectoryName corelibPath)
+        let dirs = TpaFixtures.ofDirectories [ Path.GetDirectoryName corelibPath ]
         let state = IlMachineState.initial loggerFactory dirs corelib
 
         let state =

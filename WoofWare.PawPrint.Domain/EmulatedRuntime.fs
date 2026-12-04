@@ -1,6 +1,5 @@
 namespace WoofWare.PawPrint
 
-open System.Collections.Immutable
 
 /// A .NET runtime whose host contract PawPrint implements: the allowlist of supported runtimes.
 ///
@@ -166,9 +165,10 @@ module EmulatedRuntime =
 /// `Program.runToFirstFork`) when the CoreLib the guest resolves has an `AssemblyVersion` major
 /// that PawPrint does not support. No guest code has run when it is raised.
 ///
-/// The CoreLib is the first `System.Private.CoreLib.dll` found along `DotnetRuntimeDirs`, so the
-/// remedy is to put a supported framework's directory at the head of that list.
-type UnsupportedRuntimeException (unsupported : UnsupportedRuntime, dotnetRuntimeDirs : ImmutableArray<string>) =
+/// The CoreLib is the file the guest's trusted platform assemblies name for
+/// `System.Private.CoreLib`, so the remedy is to run the guest along trusted platform assemblies
+/// whose CoreLib is a supported runtime's.
+type UnsupportedRuntimeException (unsupported : UnsupportedRuntime) =
     inherit
         System.Exception (
             let from =
@@ -176,13 +176,8 @@ type UnsupportedRuntimeException (unsupported : UnsupportedRuntime, dotnetRuntim
                 | Some path -> $" (read from %s{path})"
                 | None -> ""
 
-            let dirs = dotnetRuntimeDirs |> String.concat ", "
-
-            $"Unsupported runtime: the guest's CoreLib '%s{unsupported.CoreLib}'%s{from} is .NET major %d{unsupported.FoundMajor}, but PawPrint supports CoreLib majors: %s{EmulatedRuntime.describeSupported ()}. CoreLib binds from the first directory in DotnetRuntimeDirs that contains it: [%s{dirs}]."
+            $"Unsupported runtime: the guest's CoreLib '%s{unsupported.CoreLib}'%s{from} is .NET major %d{unsupported.FoundMajor}, but PawPrint supports CoreLib majors: %s{EmulatedRuntime.describeSupported ()}. CoreLib binds from the file the trusted platform assemblies name for System.Private.CoreLib."
         )
 
     /// The CoreLib that was refused, and the major it states.
     member _.Unsupported : UnsupportedRuntime = unsupported
-
-    /// The runtime directories the CoreLib was resolved along.
-    member _.DotnetRuntimeDirs : ImmutableArray<string> = dotnetRuntimeDirs

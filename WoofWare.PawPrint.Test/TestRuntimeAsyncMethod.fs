@@ -108,7 +108,7 @@ public static class Program
                             let assemblies, isAsync =
                                 RuntimeAsyncMethod.isAsyncCall
                                     loggerFactory
-                                    [ frameworkDirectory ]
+                                    (TpaFixtures.ofDirectories [ frameworkDirectory ])
                                     images.Head
                                     image
                                     facts
@@ -124,7 +124,7 @@ public static class Program
                             let assemblies, convention =
                                 RuntimeAsyncMethod.hasAsyncCallingConvention
                                     loggerFactory
-                                    [ frameworkDirectory ]
+                                    (TpaFixtures.ofDirectories [ frameworkDirectory ])
                                     images.Head
                                     image
                                     method
@@ -208,7 +208,7 @@ public static class Methods
                 match
                     RuntimeAsyncMethod.classifyReturn
                         loggerFactory
-                        [ frameworkDirectory ]
+                        (TpaFixtures.ofDirectories [ frameworkDirectory ])
                         coreLib
                         image
                         facts.RawSignature.ReturnType

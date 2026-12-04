@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../WoofWare.PawPrint/WoofWare.PawPrint.fsproj" />
+    <ProjectReference Include="../WoofWare.PawPrint.App/WoofWare.PawPrint.App.fsproj" />
   </ItemGroup>
 
   <ItemGroup>

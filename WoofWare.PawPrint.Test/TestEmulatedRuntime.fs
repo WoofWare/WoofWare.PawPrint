@@ -29,7 +29,7 @@ public static class Program
 """
 
     /// The CoreLib PawPrint resolves when it starts a trivial guest along `runtimeDirs`.
-    let private resolvedCoreLib (runtimeDirs : ImmutableArray<string>) : DumpedAssembly =
+    let private resolvedCoreLib (runtimeDirs : TrustedPlatformAssemblies) : DumpedAssembly =
         let image = Roslyn.compile [ trivialGuest ]
         let _, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
@@ -174,7 +174,8 @@ public static class Program
             let patched = PatchedCoreLib.write major dir
 
             let runtimeDirs =
-                FrameworkUnderTest.assembliesFor GuestFramework.Located (GuestApplication.DirectoryWithoutDepsJson dir)
+                FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                |> TpaFixtures.withEntry "System.Private.CoreLib" patched
 
             let image = Roslyn.compile [ trivialGuest ]
             let _, loggerFactory = LoggerFactory.makeTest ()
@@ -195,7 +196,6 @@ public static class Program
             | Some refusal ->
                 refusal.Unsupported.FoundMajor |> shouldEqual (int major)
                 refusal.Unsupported.CoreLibPath |> shouldEqual (Some patched)
-                refusal.DotnetRuntimeDirs |> shouldEqual runtimeDirs
                 refusal.Message |> shouldContainText $"is .NET major %d{major}"
 
                 refusal.Message

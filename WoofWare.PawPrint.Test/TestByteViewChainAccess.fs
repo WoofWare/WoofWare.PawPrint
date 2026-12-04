@@ -60,7 +60,7 @@ module TestByteViewChainAccess =
     /// does after `Concretization.concretizeMethod`'s priming sweep.
     let private prepared : IlMachineState * Element list =
         let initial =
-            let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+            let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
             { initialState with
                 TypeSystem =

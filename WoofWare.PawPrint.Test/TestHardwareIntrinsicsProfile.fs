@@ -37,7 +37,7 @@ module TestHardwareIntrinsicsProfile =
             TestCaseData("linux-x64").SetArgDisplayNames "pinned linux-x64 CoreLib"
         ]
 
-    let private runtimeDirs (flavour : string) : ImmutableArray<string> =
+    let private runtimeDirs (flavour : string) : TrustedPlatformAssemblies =
         match flavour with
         | "framework under test" -> FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
         | "linux-x64" ->

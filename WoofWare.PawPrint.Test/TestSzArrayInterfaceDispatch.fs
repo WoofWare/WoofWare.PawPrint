@@ -39,7 +39,7 @@ module TestSzArrayInterfaceDispatch =
         loggerFactory
 
     let private state () : IlMachineState =
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
         { initialState with
             TypeSystem =

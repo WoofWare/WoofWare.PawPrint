@@ -268,12 +268,18 @@ public static class Program
 
 [<RequireQualifiedAccess>]
 module private Harness =
-    /// Names this assembly, whose location `DotnetRuntime.SelectForDll` needs to pick the shared
-    /// framework the guests resolve against.
+    /// Names this assembly, whose location `HostAssemblies.forImageOnFrameworksOf` needs to pick the
+    /// shared frameworks the guests bind from.
     type private Marker = class end
 
+    /// The empty trusted platform assemblies, which a benchmark holds until its setup has run.
+    let noAssemblies : TrustedPlatformAssemblies =
+        match TrustedPlatformAssemblies.tryCreate Map.empty with
+        | Ok empty -> empty
+        | Error refusal -> failwith $"logic error: the empty map is refused as trusted platform assemblies: %A{refusal}"
+
     /// Interpret `image` to completion and return the guest's latched exit code.
-    let runPawPrint (sourceName : string) (image : byte array) (dotnetRuntimeDirs : ImmutableArray<string>) : int =
+    let runPawPrint (sourceName : string) (image : byte array) (assemblies : TrustedPlatformAssemblies) : int =
         use peImage = new MemoryStream (image)
 
         match
@@ -281,7 +287,7 @@ module private Harness =
                 NullLoggerFactory.Instance
                 (Some sourceName)
                 peImage
-                (HostConfig.Default dotnetRuntimeDirs)
+                (HostConfig.Default assemblies)
         with
         | RunEnd.Ended (RunOutcome.NormalExit (terminalState, _, _))
         | RunEnd.Ended (RunOutcome.ProcessExit (terminalState, _, _)) -> terminalState.LatchedExitCode
@@ -296,7 +302,7 @@ module private Harness =
 
     /// Compile `source`, establish the expected exit code on real .NET, and check PawPrint agrees
     /// before any timing is taken.
-    let setUp (sourceName : string) (source : string) : byte array * int * ImmutableArray<string> =
+    let setUp (sourceName : string) (source : string) : byte array * int * TrustedPlatformAssemblies =
         let image = Roslyn.compile [ source ]
 
         let expectedExitCode =
@@ -305,16 +311,19 @@ module private Harness =
             | RealRuntimeResult.UnhandledException exn ->
                 failwith $"Real runtime threw unexpectedly while establishing perf baseline oracle: %O{exn}"
 
-        let dotnetRuntimeDirs =
-            DotnetRuntime.SelectForDll (typeof<Marker>.Assembly.Location)
-            |> ImmutableArray.CreateRange
+        let assemblies =
+            match HostAssemblies.forImageOnFrameworksOf typeof<Marker>.Assembly.Location None with
+            | Ok assemblies -> assemblies
+            | Error error ->
+                failwith
+                    $"The guests' trusted platform assemblies cannot be computed: %s{HostAssemblies.describe error}"
 
-        let actualExitCode = runPawPrint sourceName image dotnetRuntimeDirs
+        let actualExitCode = runPawPrint sourceName image assemblies
 
         if actualExitCode <> expectedExitCode then
             failwith $"PawPrint returned %d{actualExitCode}, but real runtime returned %d{expectedExitCode}"
 
-        image, expectedExitCode, dotnetRuntimeDirs
+        image, expectedExitCode, assemblies
 
 [<MemoryDiagnoser>]
 type StackHeavyProgramBenchmarks () =
@@ -322,7 +331,7 @@ type StackHeavyProgramBenchmarks () =
 
     let mutable image : byte array = Array.empty
     let mutable expectedExitCode : int = 0
-    let mutable dotnetRuntimeDirs : ImmutableArray<string> = ImmutableArray.Empty
+    let mutable assemblies : TrustedPlatformAssemblies = Harness.noAssemblies
 
     [<Params(4096)>]
     member val GuestIterations : int = 4096 with get, set
@@ -334,11 +343,11 @@ type StackHeavyProgramBenchmarks () =
 
         image <- img
         expectedExitCode <- expected
-        dotnetRuntimeDirs <- dirs
+        assemblies <- dirs
 
     [<Benchmark(Description = "Run stack-heavy guest program")>]
     member _.RunStackHeavyGuestProgram () : int =
-        let actualExitCode = Harness.runPawPrint sourceName image dotnetRuntimeDirs
+        let actualExitCode = Harness.runPawPrint sourceName image assemblies
 
         if actualExitCode <> expectedExitCode then
             failwith $"PawPrint returned %d{actualExitCode}, but real runtime returned %d{expectedExitCode}"
@@ -354,7 +363,7 @@ type ReferenceArgProgramBenchmarks () =
 
     let mutable image : byte array = Array.empty
     let mutable expectedExitCode : int = 0
-    let mutable dotnetRuntimeDirs : ImmutableArray<string> = ImmutableArray.Empty
+    let mutable assemblies : TrustedPlatformAssemblies = Harness.noAssemblies
 
     [<Params(4096)>]
     member val GuestIterations : int = 4096 with get, set
@@ -366,11 +375,11 @@ type ReferenceArgProgramBenchmarks () =
 
         image <- img
         expectedExitCode <- expected
-        dotnetRuntimeDirs <- dirs
+        assemblies <- dirs
 
     [<Benchmark(Description = "Run reference-argument-heavy guest program")>]
     member _.RunReferenceArgGuestProgram () : int =
-        let actualExitCode = Harness.runPawPrint sourceName image dotnetRuntimeDirs
+        let actualExitCode = Harness.runPawPrint sourceName image assemblies
 
         if actualExitCode <> expectedExitCode then
             failwith $"PawPrint returned %d{actualExitCode}, but real runtime returned %d{expectedExitCode}"
@@ -386,7 +395,7 @@ type VirtualDispatchProgramBenchmarks () =
 
     let mutable image : byte array = Array.empty
     let mutable expectedExitCode : int = 0
-    let mutable dotnetRuntimeDirs : ImmutableArray<string> = ImmutableArray.Empty
+    let mutable assemblies : TrustedPlatformAssemblies = Harness.noAssemblies
 
     [<Params(4096)>]
     member val GuestIterations : int = 4096 with get, set
@@ -398,11 +407,11 @@ type VirtualDispatchProgramBenchmarks () =
 
         image <- img
         expectedExitCode <- expected
-        dotnetRuntimeDirs <- dirs
+        assemblies <- dirs
 
     [<Benchmark(Description = "Run virtual-dispatch-heavy guest program")>]
     member _.RunVirtualDispatchGuestProgram () : int =
-        let actualExitCode = Harness.runPawPrint sourceName image dotnetRuntimeDirs
+        let actualExitCode = Harness.runPawPrint sourceName image assemblies
 
         if actualExitCode <> expectedExitCode then
             failwith $"PawPrint returned %d{actualExitCode}, but real runtime returned %d{expectedExitCode}"

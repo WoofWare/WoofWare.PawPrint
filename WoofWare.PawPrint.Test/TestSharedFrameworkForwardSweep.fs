@@ -29,7 +29,7 @@ module TestSharedFrameworkForwardSweep =
 
     let private loader () : IAssemblyLoad =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        TypeResolution.directoryLoader loggerFactory [ runtimeDir ]
+        TypeResolution.directoryLoader loggerFactory (TpaFixtures.ofDirectories [ runtimeDir ])
 
     /// The .NET Framework compatibility facades. These are the assemblies whose AssemblyReferences
     /// carry `Version=0.0.0.0`, and they are almost entirely type-forwards.
@@ -104,7 +104,7 @@ module TestSharedFrameworkForwardSweep =
                 match
                     TypeResolution.tryResolveTypeFromExport
                         loggerFactory
-                        [ runtimeDir ]
+                        (TpaFixtures.ofDirectories [ runtimeDir ])
                         facade
                         exported
                         ImmutableArray.Empty

@@ -16,8 +16,8 @@ type ProgramLaunch =
         /// Where the host read `Image` from, used only to find a sidecar PDB: see
         /// `Program.prepare`.
         OriginalPath : string option
-        /// See `GuestConfig.DotnetRuntimeDirs`.
-        DotnetRuntimeDirs : ImmutableArray<string>
+        /// See `GuestConfig.Assemblies`.
+        DotnetRuntimeDirs : AssemblySource
         /// How the program's process starts on the machine.
         Process : ProcessConfig
         /// See `GuestConfig.Argv`.
@@ -102,13 +102,15 @@ module internal ProgramStartup =
     /// the setup that needs no guest code.
     ///
     /// Raises `UnsupportedRuntimeException`, before any guest code runs, if the CoreLib the guest
-    /// resolves along `launch.DotnetRuntimeDirs` has an `AssemblyVersion` major that is not in
+    /// binds from `launch.DotnetRuntimeDirs` has an `AssemblyVersion` major that is not in
     /// `EmulatedRuntime.supported`. The run then serves the runtime `EmulatedRuntime.ofCoreLib`
     /// reads from that CoreLib.
     ///
     /// Fails loudly, before any guest code runs, if `launch.Argv` or `launch.AssemblyPath`
-    /// contains a NUL (`CommandLineArgsInit.validate`), or if `launch.AppContext` sets
-    /// `APP_PATHS` (`AppContextProperties.appPathsRefusal`).
+    /// contains a NUL (`CommandLineArgsInit.validate`), if `launch.AppContext` sets
+    /// `APP_PATHS` (`AppContextProperties.appPathsRefusal`), or if `launch.DotnetRuntimeDirs`
+    /// names the entry assembly's simple name with a file that is not the entry image, which
+    /// CoreCLR would run instead.
     ///
     /// `launch.PctSeed = Some s` selects the PCT scheduling policy seeded with `s`; `None` keeps
     /// the default round-robin policy. Applied before any cctor frame is pushed so the very first
@@ -147,6 +149,25 @@ module internal ProgramStartup =
         | Some reason ->
             failwith
                 $"the launch's AppContext properties (GuestConfig.AppContext, or ProgramLaunch.AppContext under MultiProgram) cannot be seeded: %s{reason}"
+
+        // CoreCLR runs the file the trusted platform assemblies name for the entry assembly's
+        // simple name, when they name one, in place of the image it was given (measured on .NET 10
+        // and 11). So that file must be this image, or PawPrint would run something else.
+        match TrustedPlatformAssemblies.tryFindIgnoringCase dumped.Name.Name dotnetRuntimeDirs with
+        | None -> ()
+        | Some (name, path) ->
+            let named =
+                try
+                    Some (Assembly.readFile loggerFactory path)
+                with
+                | :? FileNotFoundException
+                | :? DirectoryNotFoundException -> None
+
+            match named with
+            | Some named when named.ModuleVersionId = dumped.ModuleVersionId -> ()
+            | _ ->
+                failwith
+                    $"the launch's trusted platform assemblies (GuestConfig.Assemblies, or ProgramLaunch.DotnetRuntimeDirs under MultiProgram) name %s{path} for %s{name}, which is the entry assembly %s{dumped.DefinitionFullName}'s simple name, and that file is not the entry image (its module version ID differs, or it cannot be read); CoreCLR would run that file instead of the entry image"
 
         let state =
             IlMachineState.initial loggerFactory dotnetRuntimeDirs dumped
@@ -227,7 +248,7 @@ module internal ProgramStartup =
         // unusable.
         let coreLibBaseTypes (corelib : DumpedAssembly) : BaseClassTypes<DumpedAssembly> =
             match EmulatedRuntime.classify corelib with
-            | Error unsupported -> raise (UnsupportedRuntimeException (unsupported, dotnetRuntimeDirs))
+            | Error unsupported -> raise (UnsupportedRuntimeException unsupported)
             | Ok _ -> BaseClassTypes.ofCorelib corelib
 
         let rec findCoreLibraryAssemblyFromGeneric

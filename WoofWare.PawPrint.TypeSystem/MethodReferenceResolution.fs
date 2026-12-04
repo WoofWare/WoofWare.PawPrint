@@ -55,8 +55,8 @@ type MethodReferenceTarget =
     /// <c>TypeLoadException</c>.
     | ParentTypeMissing of TypeResolutionMiss
 
-    /// CoreCLR's load of the parent reaches a type reference to an assembly no runtime directory
-    /// supplies, so binding the reference throws <c>FileNotFoundException</c>.
+    /// CoreCLR's load of the parent reaches a type reference to an assembly the trusted
+    /// platform assemblies do not supply, so binding the reference throws <c>FileNotFoundException</c>.
     | ParentAssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
 
     /// A type the search had to bind does not: one a signature it compared names, one in the

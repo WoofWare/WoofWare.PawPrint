@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint.Test
 open System
 open System.IO
 open System.Text.Json.Nodes
+open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
@@ -348,3 +349,35 @@ public static class Program
             with
             | :? IOException
             | :? UnauthorizedAccessException -> ()
+
+    /// CoreCLR runs the file the trusted platform assemblies name for the entry assembly's simple
+    /// name in place of the image it was given: measured on .NET 10 and 11, a guest named
+    /// `System.Web.HttpUtility` ran the framework's assembly, and failed with
+    /// `MissingMethodException`. PawPrint refuses at startup, before any guest code runs.
+    [<Test>]
+    let ``Startup refuses an entry assembly whose simple name the trusted platform assemblies give another file``
+        ()
+        : unit
+        =
+        let image =
+            Roslyn.compileAssembly
+                frameworkAssembly
+                Microsoft.CodeAnalysis.OutputKind.ConsoleApplication
+                []
+                [ "public static class Program { public static int Main() { return 0; } }" ]
+
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+        use peImage = new MemoryStream (image)
+
+        let assemblies =
+            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+
+        let e =
+            Assert.Throws<Exception> (fun () ->
+                Program.beginStartup loggerFactory (Some "Guest.cs") peImage (HostConfig.Default assemblies)
+                |> ignore<Program.Startup>
+            )
+
+        e.Message
+        |> shouldContainText "CoreCLR would run that file instead of the entry image"
