@@ -444,6 +444,16 @@ module TestFrameworkUnderTest =
             e.Message |> shouldContainText "ServicingDirectory"
         )
 
+    /// The host resolves a framework runtimeconfig's relative probing path against its working
+    /// directory (`append_probe_fullpath`), which for the oracle is the guest's; such a path is
+    /// refused, and an empty one, which `realpath` refuses, is skipped as the host skips it.
+    [<Test>]
+    let ``relativeProbingPaths names each relative probing path`` () : unit =
+        FrameworkUnderTest.relativeProbingPaths [] |> shouldEqual []
+
+        FrameworkUnderTest.relativeProbingPaths [ "/abs" ; "" ; "packages" ; "|arch|/|tfm|" ; "/x/|arch|/|tfm|" ]
+        |> shouldEqual [ "packages" ; "|arch|/|tfm|" ]
+
     [<TestCase 9us>]
     [<TestCase 12us>]
     let ``A CoreLib of another major does not serve the framework under test`` (major : uint16) : unit =

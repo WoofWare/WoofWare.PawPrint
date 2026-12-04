@@ -26,8 +26,13 @@ type HostAssembliesError =
     /// launch, or a setting is in effect which the locator does not model. `kind` is the name of
     /// the exception it threw.
     | FrameworksUnresolved of kind : string * message : string
-    /// No `dotnet` muxer is on `PATH`, so there is no `dotnet app.dll` launch to model.
-    | NoMuxer
+    /// The `dotnet` the locator chose has no shared framework beside it, so the root a
+    /// self-contained launch's shared store sits in cannot be told.
+    | NoInstalledFrameworks
+    /// The framework directories the locator reported, each of which should be
+    /// `<root>/shared/<name>/<version>`, do not all lie so under one root, so the root the shared
+    /// store sits in cannot be told.
+    | FrameworkRootsDisagree of directories : string list
     /// The runtime the application runs on, by its version, is not one PawPrint supports.
     | UnsupportedRuntime of version : string
     /// `HostPolicy.resolveTpa` refused.
@@ -49,7 +54,8 @@ type internal HostResultBuilder () =
 /// The host reads of `WoofWare.PawPrint.App`: what it gathers from the filesystem and the
 /// environment to compute, as the host would, the trusted platform assemblies a guest binds from
 /// (`HostPolicy.resolveTpa`). It models launching the application as `dotnet app.dll`, through the
-/// first `dotnet` on `PATH`.
+/// `dotnet` which `WoofWare.DotnetRuntimeLocator` chooses: `WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE`, else
+/// the first on `PATH`.
 [<RequireQualifiedAccess>]
 module HostAssemblies =
 
@@ -57,6 +63,11 @@ module HostAssemblies =
 
     [<DllImport("libc", SetLastError = true)>]
     extern int private access(string pathname, int mode)
+
+    /// The remedy for a `dotnet` with no frameworks for the application, which a version manager's
+    /// shim gives: the locator, as the host, cannot see through a script.
+    let private shimRemedy : string =
+        "One possible cause: the dotnet first on PATH forwards to another installation (a version manager's shim, for example), whose frameworks the locator cannot see through it; if so, set WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE to the real dotnet executable. A framework which is really missing gives the same refusal."
 
     [<DllImport("libc", SetLastError = true)>]
     extern IntPtr private realpath(string path, IntPtr resolved)
@@ -577,6 +588,37 @@ module HostAssemblies =
         | Some (_, value) -> Error (HostAssembliesError.AppPathsSet value)
         | None -> Ok ()
 
+    /// The dotnet root holding each of `frameworks`, a name, version and directory, when every
+    /// directory is `<root>/shared/<name>/<version>` under one root: the directory of the muxer
+    /// whose root it is, beside which `shared_store::get_paths` (`hostpolicy/shared_store.cpp`)
+    /// looks for the shared store, since hostfxr on Unix lists only the frameworks of its own root.
+    /// No frameworks is `NoInstalledFrameworks`; any other shape `FrameworkRootsDisagree`.
+    let muxerRootOf (frameworks : (string * string * string) list) : Result<string, HostAssembliesError> =
+        // The parent of `path` if `path`'s last component is `expected`.
+        let parentNamed (expected : string) (path : string) : string option =
+            if Path.GetFileName path = expected then
+                Path.GetDirectoryName path |> Option.ofObj
+            else
+                None
+
+        let rootOf (name : string, version : string, directory : string) : string option =
+            Some directory
+            |> Option.bind (parentNamed version)
+            |> Option.bind (parentNamed name)
+            |> Option.bind (parentNamed "shared")
+
+        match frameworks with
+        | [] -> Error HostAssembliesError.NoInstalledFrameworks
+        | _ ->
+            match frameworks |> List.map rootOf |> List.distinct with
+            | [ Some root ] -> Ok root
+            | _ ->
+                Error (
+                    HostAssembliesError.FrameworkRootsDisagree (
+                        frameworks |> List.map (fun (_, _, directory) -> directory)
+                    )
+                )
+
     /// What `resolveFor` computes the trusted platform assemblies of.
     [<RequireQualifiedAccess>]
     type private Subject =
@@ -675,37 +717,13 @@ module HostAssemblies =
                             }
                     )
 
-            // The launch is `dotnet app.dll`, through the first `dotnet` on `PATH`, whose
-            // directory, with its links resolved, may hold a shared store.
-            // An empty component of `PATH` is the working directory.
-            let onPath () =
-                environment "PATH"
-                |> Option.map (fun path -> path.Split ':' |> Array.map (fun dir -> if dir = "" then "." else dir))
-                |> Option.defaultValue [||]
-                |> Array.tryPick (fun dir ->
-                    let candidate = Path.Combine (dir, "dotnet")
-                    // X_OK
-                    if access (candidate, 1) = 0 && File.Exists candidate then
-                        realPath candidate
-                    else
-                        None
-                )
-
-            let muxer =
-                match chosenMuxer with
-                | Some muxer -> realPath muxer
-                | None -> onPath ()
-
-            let! muxer =
-                match muxer with
-                | Some muxer -> Ok muxer
-                | None -> Error HostAssembliesError.NoMuxer
-
-            let muxerRoot = Some (Path.GetDirectoryName muxer)
-
+            // The launch is `dotnet app.dll`, through the `dotnet` the locator chooses, unless the
+            // caller chose one.
             let! frameworks =
                 try
-                    DotnetRuntime.ResolveFrameworksForDll (dllPath, muxer) |> List.ofSeq |> Ok
+                    DotnetRuntime.ResolveFrameworksForDll (dllPath, Option.toObj chosenMuxer)
+                    |> List.ofSeq
+                    |> Ok
                 with
                 | :? ArgumentException
                 | :? FileNotFoundException
@@ -714,7 +732,7 @@ module HostAssemblies =
                 | :? NotSupportedException as e ->
                     Error (HostAssembliesError.FrameworksUnresolved (e.GetType().Name, e.Message))
 
-            let! launch, runtime, frameworkDependent, frameworkProbingPaths, frameworkProperties =
+            let! launch, muxerRoot, runtime, frameworkDependent, frameworkProbingPaths, frameworkProperties =
                 match List.rev frameworks, application with
                 | [], None ->
                     Error (
@@ -733,10 +751,35 @@ module HostAssemblies =
                             )
                         )
                     | Some version ->
-                        runtimeOf version
-                        |> Result.map (fun runtime ->
-                            HostPolicyLaunch.SelfContained application, runtime, false, [], []
-                        )
+                        result {
+                            let! runtime = runtimeOf version
+
+                            // `dotnet app.dll` runs in muxer mode whatever the application
+                            // (`detect_operating_mode`, `fxr/fx_muxer.cpp`), so the store beside the
+                            // muxer is probed for a self-contained application too. The locator
+                            // does not say which muxer it chose
+                            // (WoofWare/WoofWare.DotnetRuntimeLocator#229), so its root is taken
+                            // from where the same choice finds the installed frameworks.
+                            let! installed =
+                                // Both are documented to throw `Exception` on any failure.
+                                try
+                                    let info =
+                                        match chosenMuxer with
+                                        | Some muxer -> DotnetEnvironmentInfo.GetSpecific (FileInfo muxer)
+                                        | None -> DotnetEnvironmentInfo.Get ()
+
+                                    Ok info
+                                with e ->
+                                    Error (HostAssembliesError.FrameworksUnresolved (e.GetType().Name, e.Message))
+
+                            let! root =
+                                installed.Frameworks
+                                |> Seq.map (fun f -> f.Name, f.Version, Path.Combine (f.Path, f.Version))
+                                |> List.ofSeq
+                                |> muxerRootOf
+
+                            return HostPolicyLaunch.SelfContained application, Some root, runtime, false, [], []
+                        }
                 | lowest :: higherReversed, _ ->
                     let read (framework : ResolvedFramework) =
                         readFramework framework.Name framework.Directory
@@ -753,6 +796,11 @@ module HostAssemblies =
 
                         let! readLowest = read lowest
                         let! runtime = runtimeOf lowest.Version
+
+                        // The locator does not say which muxer it chose
+                        // (WoofWare/WoofWare.DotnetRuntimeLocator#229); the frameworks it resolved
+                        // lie under that muxer's root.
+                        let! root = frameworks |> List.map (fun f -> f.Name, f.Version, f.Directory) |> muxerRootOf
                         let all = readHigher @ [ readLowest ]
                         let fst3 (a, _, _) = a
 
@@ -768,6 +816,7 @@ module HostAssemblies =
                                 readHigher |> List.map fst3,
                                 fst3 readLowest
                             ),
+                            Some root,
                             runtime,
                             true,
                             all |> List.collect (fun (_, probing, _) -> probing),
@@ -815,7 +864,8 @@ module HostAssemblies =
     let forDll (dllPath : string) : Result<TrustedPlatformAssemblies, HostAssembliesError> =
         resolveFor None dllPath Subject.Dll
 
-    /// `forDll`, launched through the `dotnet` muxer at `muxer` rather than the first on `PATH`.
+    /// `forDll`, launched through the `dotnet` muxer at `muxer` rather than the one the locator
+    /// chooses.
     let forDllThrough (muxer : string) (dllPath : string) : Result<TrustedPlatformAssemblies, HostAssembliesError> =
         resolveFor (Some muxer) dllPath Subject.Dll
 
@@ -842,9 +892,12 @@ module HostAssemblies =
         | HostAssembliesError.Unreadable (path, reason) ->
             $"The host's read of %s{path} cannot be reproduced: %s{reason}"
         | HostAssembliesError.FrameworksUnresolved (kind, message) ->
-            $"The frameworks of the application cannot be resolved as hostfxr would (%s{kind}): %s{message}"
-        | HostAssembliesError.NoMuxer ->
-            "No dotnet is on PATH: PawPrint models launching the application as `dotnet app.dll` through the first dotnet on PATH."
+            $"The frameworks of the application cannot be resolved as hostfxr would (%s{kind}): %s{message}\n%s{shimRemedy}"
+        | HostAssembliesError.NoInstalledFrameworks ->
+            $"The dotnet the locator chose has no shared framework beside it, so the shared store beside it cannot be told.\n%s{shimRemedy}"
+        | HostAssembliesError.FrameworkRootsDisagree directories ->
+            let listed = directories |> String.concat ", "
+            $"The framework directories the locator reported are not all <root>/shared/<name>/<version> under one root, so the root of the dotnet whose shared store the host would probe cannot be told: %s{listed}"
         | HostAssembliesError.UnsupportedRuntime version ->
             $"The application runs on .NET %s{version}, whose host PawPrint does not model; it supports CoreLib majors %s{EmulatedRuntime.describeSupported ()}."
         | HostAssembliesError.Refused refusal ->

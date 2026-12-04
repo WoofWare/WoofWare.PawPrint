@@ -482,6 +482,15 @@ module FrameworkUnderTest =
             | _ -> ()
         ]
 
+    /// The `additionalProbingPaths` among `probingPaths`, read from the frameworks'
+    /// runtimeconfigs, which are relative paths. The host resolves each against its working
+    /// directory (`append_probe_fullpath`, `fxr/fx_muxer.cpp`, by `realpath`), which for the oracle
+    /// is the guest's and not the test runner's, so the harness refuses them. An empty one is not
+    /// relative: `realpath` refuses it, and the host skips it.
+    let relativeProbingPaths (probingPaths : string list) : string list =
+        probingPaths
+        |> List.filter (fun path -> path <> "" && not (path.StartsWith '/'))
+
     /// The RID list of the pinned pack of `flavour`'s RID, most specific first, as its host would
     /// select assets by it, and the platform which names its CoreCLR library.
     let packRids (flavour : SimulatedUnixFlavour) : string list * HostPolicyPlatform =
@@ -675,6 +684,12 @@ module FrameworkUnderTest =
             | GuestApplication.DirectoryWithoutDepsJson (directory, _) ->
                 HostAssemblies.ServicingFallback.UnderWorkingDirectory directory
             | GuestApplication.Publish guest -> HostAssemblies.ServicingFallback.UnderWorkingDirectory guest.Directory
+
+        match relativeProbingPaths (read |> List.collect (fun (_, probing, _) -> probing)) with
+        | [] -> ()
+        | relative ->
+            fail
+                $"the frameworks' runtimeconfigs name the probing paths %A{relative}, which are relative paths, which the oracle's host resolves against the guest's directory and the harness against the test runner's"
 
         let settings =
             HostAssemblies.gatherSettings

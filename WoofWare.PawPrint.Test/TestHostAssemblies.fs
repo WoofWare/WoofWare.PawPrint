@@ -1107,3 +1107,37 @@ public static class Program
             run.Stderr |> shouldContainText store
         finally
             deleteTree root
+
+    /// The store sits beside the muxer whose root holds the frameworks, so the root is the one
+    /// every framework directory lies three levels under, as `<root>/shared/<name>/<version>`, or
+    /// none: the App never picks one of several.
+    [<Test>]
+    let ``muxerRootOf is the one root every framework directory lies under, or a refusal naming them`` () : unit =
+        let netCore =
+            "Microsoft.NETCore.App", "10.0.14", "/a/shared/Microsoft.NETCore.App/10.0.14"
+
+        let aspNet =
+            "Microsoft.AspNetCore.App", "10.0.14", "/a/shared/Microsoft.AspNetCore.App/10.0.14"
+
+        HostAssemblies.muxerRootOf [ aspNet ; netCore ] |> shouldEqual (Ok "/a")
+
+        let elsewhere =
+            "Microsoft.AspNetCore.App", "10.0.14", "/b/shared/Microsoft.AspNetCore.App/10.0.14"
+
+        for frameworks in
+            [
+                [ netCore ; elsewhere ]
+                [
+                    "Microsoft.NETCore.App", "10.0.14", "/a/shared/Microsoft.NETCore.App/10.0.13"
+                ]
+                [ "Microsoft.NETCore.App", "10.0.14", "/a/shared/Other/10.0.14" ]
+                [ "Microsoft.NETCore.App", "10.0.14", "/a/packs/Microsoft.NETCore.App/10.0.14" ]
+                [ "Microsoft.NETCore.App", "10.0.14", "Microsoft.NETCore.App/10.0.14" ]
+            ] do
+            HostAssemblies.muxerRootOf frameworks
+            |> shouldEqual (
+                Error (HostAssembliesError.FrameworkRootsDisagree (frameworks |> List.map (fun (_, _, d) -> d)))
+            )
+
+        HostAssemblies.muxerRootOf []
+        |> shouldEqual (Error HostAssembliesError.NoInstalledFrameworks)

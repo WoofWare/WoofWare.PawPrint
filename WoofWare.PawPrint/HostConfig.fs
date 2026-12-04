@@ -27,7 +27,9 @@ type GuestConfig =
         /// other than the entry image: CoreCLR would run that file instead. That file is read
         /// afresh; if it cannot be opened, as when the image is a stream the caller opened on it
         /// with `FileShare.None`, it is read through the image's stream when that is a
-        /// `FileStream` whose full path is the file's, and refused otherwise.
+        /// `FileStream` whose full path, as the caller spelled it and with no link resolved, is
+        /// this path, and refused otherwise. So an image opened exclusively through a link, where
+        /// this names the link's target, is refused; open it with `FileShare.Read` instead.
         Assemblies : TrustedPlatformAssemblies
         /// The simulated process's kernel-visible state: environment, processor
         /// count, virtual clock, platform identity.
