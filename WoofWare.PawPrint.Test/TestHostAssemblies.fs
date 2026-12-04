@@ -1108,6 +1108,57 @@ public static class Program
         finally
             deleteTree root
 
+    /// `shared_store::get_paths` asks for no store when the runtimeconfig names no TFM, so the root of
+    /// the muxer is not needed: a self-contained application with no TFM runs through a muxer whose
+    /// root holds no shared framework, as it does on real .NET.
+    [<Test>]
+    let ``a self-contained launch with no TFM needs no muxer root`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let bare = Path.Combine (root, "bare")
+            Directory.CreateDirectory bare |> ignore<DirectoryInfo>
+            let bareDotnet = Path.Combine (bare, "dotnet")
+            File.Move (writeShim root, bareDotnet)
+
+            let directory = Path.Combine (root, "app")
+            Directory.CreateDirectory directory |> ignore<DirectoryInfo>
+            let frameworkDir = FrameworkUnderTest.sharedFrameworkDirectory ()
+
+            // The runtime's own files, as a self-contained publish carries them.
+            for file in Directory.GetFiles frameworkDir do
+                let name = Path.GetFileName file
+
+                if not (name.StartsWith ("Microsoft.NETCore.App.", StringComparison.Ordinal)) then
+                    let target = Path.Combine (directory, name)
+                    File.Copy (file, target)
+                    File.SetAttributes (target, FileAttributes.Normal)
+
+            let dll = Path.Combine (directory, guestName + ".dll")
+
+            File.WriteAllBytes (
+                dll,
+                Roslyn.compileAssembly
+                    guestName
+                    OutputKind.ConsoleApplication
+                    []
+                    [ "public static class Program { public static int Main() { return 42; } }" ]
+            )
+
+            let version = Path.GetFileName frameworkDir
+
+            File.WriteAllText (
+                Path.Combine (directory, guestName + ".runtimeconfig.json"),
+                $"""{{"runtimeOptions":{{"includedFrameworks":[{{"name":"Microsoft.NETCore.App","version":"%s{version}"}}]}}}}"""
+            )
+
+            let run = runApp None (Some bareDotnet) dll
+
+            if run.ExitCode <> 42 then
+                failwith $"WoofWare.PawPrint.App exited %d{run.ExitCode}, not 42.\nstderr:\n%s{run.Stderr}"
+        finally
+            deleteTree root
+
     /// The store sits beside the muxer whose root holds the frameworks, so the root is the one
     /// every framework directory lies three levels under, as `<root>/shared/<name>/<version>`, or
     /// none: the App never picks one of several.
