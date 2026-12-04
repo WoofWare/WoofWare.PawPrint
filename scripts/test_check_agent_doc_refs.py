@@ -251,6 +251,11 @@ class Citations(unittest.TestCase):
         findings = [f for f in m.check({"AGENTS.md": text}, frozenset(), frozenset(["Foo", "Bar"])) if kind_of(f) == "citation"]
         self.assertEqual([f.line for f in findings], [at + 1], text)
 
+    def test_a_bare_extension_names_a_kind_of_file(self):
+        text = "Each `.fsproj` lists its files; `.missing.fsproj` is a file name.\n"
+        findings = m.check({"AGENTS.md": text}, frozenset(["A/B.fsproj"]), frozenset())
+        self.assertEqual([f.message.split("'")[1] for f in findings], [".missing.fsproj"])
+
     def test_numbers_that_are_not_citations_pass(self):
         text = "Version `10.0.7`, 3 lines of output, an online 5-step guide, `net8.0`.\n"
         self.assertEqual(m.check({"AGENTS.md": text}, frozenset(), frozenset()), [])

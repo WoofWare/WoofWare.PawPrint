@@ -22,7 +22,8 @@ there. This script reports, as `path:line: message`:
          (`concretizeType`, `TestPureCases`, `_LoadedAssemblies`), that never occurs
          as such a word.
      A span is not checked if it is anything else (a command, a code fragment, an
-     English word), if it starts with `$`, `~` or `/`, or if it contains `://`.
+     English word, a bare extension such as `.fsproj`), if it starts with `$`, `~`
+     or `/`, or if it contains `://`.
   2. A line-number citation anywhere in the text (`line 524`, `lines ~40`,
      `Foo.fs:12`, `#L39`). Line numbers go stale on the next edit above them, and
      no exemption is accepted: name the function instead.
@@ -169,6 +170,8 @@ def classify(content: str):
     if t.endswith("()"):
         t = t[:-2]
     has_extension = "." in t and t.rsplit(".", 1)[1] in EXTENSIONS
+    if has_extension and t.rsplit(".", 1)[0] == "":
+        return None, t  # `.fsproj` names a kind of file, not a file
     if PATH.fullmatch(t) and ("/" in t or has_extension):
         return "path", t
     if DOTTED.fullmatch(t):
