@@ -257,7 +257,7 @@ class Paths(unittest.TestCase):
         self.assertEqual(actual(findings), expected, (text, sorted(tracked)))
 
 
-CITATIONS = ["line 524", "lines ~40", "Line 3", "Foo.fs:12", "bar.py#L9", "#L39", "Foo.fs#L42C3-L42C10", "#L7C1", "Code.fs(524,7)"]
+CITATIONS = ["line 524", "lines ~40", "Line 3", "Foo.fs:12", "bar.py#L9", "#L39", "Foo.fs#L42C3-L42C10", "#L7C1", "Code.fs(524,7)", "`MethodInfo.fs`:715", "NullaryIlOp.fs:~1017-1158"]
 
 
 class Citations(unittest.TestCase):
@@ -362,6 +362,10 @@ class Spans(unittest.TestCase):
         text = "`Mod.real ()`, `Mod.real()`, `Mod.gone ()`\n"
         findings = m.check({"AGENTS.md": text}, frozenset(), words)
         self.assertEqual([f.message.split("'")[1] for f in findings], ["Mod.gone ()"])
+
+    def test_an_exemption_names_a_unit_call_without_its_parentheses(self):
+        text = "Call `External.lookup ()`. <!-- external: External.lookup -->\n"
+        self.assertEqual(m.check({"AGENTS.md": text}, frozenset(), frozenset()), [])
 
     def test_a_primed_name_is_its_own_name(self):
         findings = m.check({"AGENTS.md": "`Mod.push'`\n"}, frozenset(), frozenset(["Mod", "push"]))
