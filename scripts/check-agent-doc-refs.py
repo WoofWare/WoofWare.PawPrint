@@ -47,7 +47,8 @@ HTML comment in the same block (a run of non-blank lines):
 
     <!-- external: reportsBirthTime creatingOpenRules -->
 
-Each word of the comment is the exact text of one span in that block. An exemption
+Each word of the comment is the exact text of one span in that block (a call spelt
+`f ()` is exempted as `f`). An exemption
 that names no span in its block, or a span that would pass anyway, is reported, so
 that exemptions are removed with the text they excused.
 
@@ -85,7 +86,7 @@ def line_citation(extensions: frozenset) -> re.Pattern:
     return re.compile(
         r"(?<![-\w])lines?\s+~?\d+|\.(?:"
         + "|".join(sorted(map(re.escape, extensions)))
-        + r")(?::\d+|#L\d+(?:C\d+)?|\(\d+)|#L\d+(?:C\d+)?",
+        + r")`?(?::~?\d+|#L\d+(?:C\d+)?|\(\d+)|#L\d+(?:C\d+)?",
         re.IGNORECASE,
     )
 # A fence may open a list item, after its marker.
@@ -291,6 +292,8 @@ def check(guidance: dict, tracked: frozenset, words: frozenset) -> list:
                 line = first + block.count("\n", 0, offset)
                 ok = path_exists(t, tracked, directories) if kind == "path" else name_exists(kind, t, words)
                 key = content.strip()
+                if key not in exempt and kind != "path" and t in exempt:
+                    key = t  # `f ()` is exempted as `f`, since an exemption's words are split on spaces
                 if key in exempt:
                     if ok:
                         findings.append(Finding(path, line, f"{key!r} is exempted but exists; remove the exemption"))
