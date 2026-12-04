@@ -1187,3 +1187,38 @@ public static class Program
                     |]
                 )
             )
+
+    /// The oracle's runtimeconfig may not turn on the host switches that change binding, which the
+    /// trusted platform assemblies PawPrint computes for the same guest do not model.
+    [<TestCase("Microsoft.NETCore.DotNetHostPolicy.SetAppPaths")>]
+    [<TestCase("microsoft.netcore.dotnethostpolicy.setapppaths")>]
+    [<TestCase("System.Runtime.Loader.UseRidGraph")>]
+    let ``the oracle refuses a property turning on a host binding switch`` (key : string) : unit =
+        let directory = Path.Combine (Path.GetTempPath (), Path.GetRandomFileName ())
+        Directory.CreateDirectory directory |> ignore<DirectoryInfo>
+
+        try
+            let dll = Path.Combine (directory, "SwitchGuest.dll")
+
+            File.WriteAllBytes (
+                dll,
+                Roslyn.compileAssembly
+                    "SwitchGuest"
+                    OutputKind.ConsoleApplication
+                    []
+                    [ "public static class P { public static void Main() { } }" ]
+            )
+
+            let e =
+                Assert.Throws<exn> (fun () ->
+                    RealRuntime.captureAssemblyInPlace
+                        (AppContextProperties.ofMap (Map.ofList [ key, "true" ]))
+                        []
+                        [||]
+                        dll
+                    |> ignore<CapturedRun>
+                )
+
+            e.Message |> shouldContainText key
+        finally
+            Directory.Delete (directory, true)

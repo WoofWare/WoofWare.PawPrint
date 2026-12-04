@@ -660,3 +660,26 @@ public static class Program
             | other, _ -> failwith $"expected the dev runtimeconfig to be ignored (%b{ignored}), got %A{other}"
         finally
             deleteTree root
+
+    /// Two values of one switch in one `configProperties`: which the host takes depends on its
+    /// version, so a `true` among them counts.
+    [<Test>]
+    let ``forDll refuses SetAppPaths set true by either of two members of one name`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dll = Path.Combine (root, guestName + ".dll")
+            File.WriteAllBytes (dll, guestImage.Force ())
+            let key = "Microsoft.NETCore.DotNetHostPolicy.SetAppPaths"
+
+            File.WriteAllText (
+                Path.Combine (root, guestName + ".runtimeconfig.json"),
+                configWith $""","configProperties":{{"%s{key}":true,"%s{key}":false}}"""
+            )
+
+            match HostAssemblies.forDll dll with
+            | Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible HostPolicyUnreproducible.SetsAppPaths)) ->
+                ()
+            | other -> failwith $"expected SetAppPaths to be refused, got %A{other}"
+        finally
+            deleteTree root

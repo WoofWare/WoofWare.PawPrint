@@ -353,6 +353,7 @@ module TestSeedForOracle =
                 name "Guest.runtimeconfig.dev.json", SeedEntry.file (bytes "{}")
                 name "libcoreclr.dylib", SeedEntry.file (bytes "")
                 name "libcoreclr.so", SeedEntry.file (bytes "")
+                name "LIBCORECLR.DYLIB", SeedEntry.file (bytes "")
             ] do
             Assert.Throws (fun () -> RealRuntime.refuseSeedTheHostWouldBind "Guest" (Map.ofList [ refused ]))
             |> ignore<exn>

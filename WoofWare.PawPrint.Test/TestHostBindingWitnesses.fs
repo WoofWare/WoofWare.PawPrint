@@ -479,3 +479,130 @@ public static class Program
             e.Message |> shouldContainText "Microsoft.AspNetCore.App"
         finally
             Directory.Delete (directory, true)
+
+    /// `image` with its manifest's culture made `culture`, a name the image's string heap already
+    /// holds (here, a type's name).
+    let private withCulture (culture : string) (image : byte[]) : byte[] =
+        let patched = Array.copy image
+
+        use pe =
+            new System.Reflection.PortableExecutable.PEReader (
+                System.Collections.Immutable.ImmutableArray.Create<byte> image
+            )
+
+        let metadata = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader pe
+
+        let cultureName =
+            metadata.TypeDefinitions
+            |> Seq.map (fun h -> (metadata.GetTypeDefinition h).Name)
+            |> Seq.find (fun h -> metadata.GetString h = culture)
+
+        let heapIndex (heap : System.Reflection.Metadata.Ecma335.HeapIndex) : int =
+            if System.Reflection.Metadata.Ecma335.MetadataReaderExtensions.GetHeapSize (metadata, heap) < 65536 then
+                2
+            else
+                4
+
+        // ECMA-335 II.22.2: HashAlgId (4), four version parts (8), Flags (4), PublicKey, Name, Culture.
+        let offset =
+            pe.PEHeaders.MetadataStartOffset
+            + System.Reflection.Metadata.Ecma335.MetadataReaderExtensions.GetTableMetadataOffset (
+                metadata,
+                System.Reflection.Metadata.Ecma335.TableIndex.Assembly
+            )
+            + 16
+            + heapIndex System.Reflection.Metadata.Ecma335.HeapIndex.Blob
+            + heapIndex System.Reflection.Metadata.Ecma335.HeapIndex.String
+
+        let value =
+            System.Reflection.Metadata.Ecma335.MetadataTokens.GetHeapOffset cultureName
+
+        if heapIndex System.Reflection.Metadata.Ecma335.HeapIndex.String = 2 then
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian (Span (patched, offset, 2), uint16 value)
+        else
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian (Span (patched, offset, 4), value)
+
+        patched
+
+    /// CoreCLR binds an entry assembly with a culture through the satellite directories under its
+    /// resource roots (measured by Codex in stage 3), which PawPrint does not model; startup refuses
+    /// one, whatever the trusted platform assemblies hold.
+    [<Test>]
+    let ``Startup refuses an entry assembly with a culture`` () : unit =
+        let image =
+            Roslyn.compileAssembly
+                "BindingWitness.Cultured"
+                Microsoft.CodeAnalysis.OutputKind.ConsoleApplication
+                []
+                [
+                    "public static class Program { public static int Main() { return 0; } } public class fr { }"
+                ]
+            |> withCulture "fr"
+
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+        use peImage = new MemoryStream (image)
+
+        (Assembly.read loggerFactory None (new MemoryStream (image))).CultureName
+        |> shouldEqual "fr"
+
+        let assemblies =
+            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+
+        let e =
+            Assert.Throws<Exception> (fun () ->
+                Program.beginStartup loggerFactory (Some "Guest.cs") peImage (HostConfig.Default assemblies)
+                |> ignore<Program.Startup>
+            )
+
+        e.Message |> shouldContainText "culture"
+
+    /// The file the TPA names for the entry is compared as it is now, not as an earlier read of the
+    /// same path, length and timestamp left it.
+    [<Test>]
+    let ``Startup compares the entry image with the file's present content`` () : unit =
+        let entry = "BindingWitness.Replaced"
+
+        let first =
+            Roslyn.compileOptimizedAssembly
+                entry
+                Microsoft.CodeAnalysis.OutputKind.ConsoleApplication
+                [ "public static class Program { public static int Main() { return 7; } }" ]
+
+        let at =
+            [ 0 .. first.Length - 3 ]
+            |> List.filter (fun i -> first.[i] = 0x0Auy && first.[i + 1] = 0x1Duy && first.[i + 2] = 0x2Auy)
+            |> List.exactlyOne
+
+        let second = Array.copy first
+        second.[at + 1] <- 0x1Cuy
+
+        let directory = Path.Combine (Path.GetTempPath (), Path.GetRandomFileName ())
+        Directory.CreateDirectory directory |> ignore<DirectoryInfo>
+
+        try
+            let path = Path.Combine (directory, entry + ".dll")
+            File.WriteAllBytes (path, first)
+            let stamp = File.GetLastWriteTimeUtc path
+
+            let assemblies =
+                FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                |> TpaFixtures.withEntry entry path
+
+            let _, loggerFactory = LoggerFactory.makeTest ()
+            use _loggerFactoryResource = loggerFactory
+
+            let start (image : byte[]) : unit =
+                use peImage = new MemoryStream (image)
+
+                Program.beginStartup loggerFactory (Some path) peImage (HostConfig.Default assemblies)
+                |> ignore<Program.Startup>
+
+            start first
+
+            // The same length and timestamp, other content.
+            File.WriteAllBytes (path, second)
+            File.SetLastWriteTimeUtc (path, stamp)
+            start second
+        finally
+            Directory.Delete (directory, true)
