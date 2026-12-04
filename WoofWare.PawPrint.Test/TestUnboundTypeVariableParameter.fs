@@ -87,7 +87,10 @@ module TestUnboundTypeVariableParameter =
         |> shouldEqual []
 
     [<Test>]
-    let ``a signature of primitives and in-scope variables, and what is built from them, loads nothing`` () : unit =
+    let ``a signature of primitives and in-scope variables, and legal arrays, pointers and byrefs of them, loads nothing``
+        ()
+        : unit
+        =
         loadsNothing
             (Some (TypeDefn.OneDimensionalArrayLowerBoundZero typeVar))
             [
@@ -96,13 +99,19 @@ module TestUnboundTypeVariableParameter =
                 TypeDefn.Pointer (TypeDefn.PrimitiveType PrimitiveType.Int32)
                 TypeDefn.Pinned typeVar
                 TypeDefn.PrimitiveType PrimitiveType.String
+                TypeDefn.Array (methodVar, 32)
+                TypeDefn.Pointer TypeDefn.Void
+                TypeDefn.PrimitiveType PrimitiveType.TypedReference
             ]
         |> shouldEqual true
 
         loadsNothing None [] |> shouldEqual true
 
     [<Test>]
-    let ``a signature naming any other type, or a variable out of scope, may load something that fails`` () : unit =
+    let ``a signature naming any other type, an illegal shape, or a variable out of scope, may load something that fails``
+        ()
+        : unit
+        =
         let definition =
             TypeDefn.FromDefinition (
                 ResolvedTypeIdentity.ofDefinitionInAssembly
@@ -119,6 +128,11 @@ module TestUnboundTypeVariableParameter =
                 TypeDefn.OneDimensionalArrayLowerBoundZero definition
                 modified typeVar
                 TypeDefn.GenericInstantiation (definition, ImmutableArray.Create typeVar)
+                TypeDefn.Array (typeVar, 33)
+                TypeDefn.OneDimensionalArrayLowerBoundZero (TypeDefn.Byref typeVar)
+                TypeDefn.OneDimensionalArrayLowerBoundZero (TypeDefn.PrimitiveType PrimitiveType.TypedReference)
+                TypeDefn.Pointer (TypeDefn.Byref typeVar)
+                TypeDefn.Byref (TypeDefn.Byref typeVar)
             ]
 
         for other in others do

@@ -1,5 +1,6 @@
 namespace WoofWare.PawPrint
 
+open System.Collections.Immutable
 open System.Reflection.Metadata
 open Microsoft.Extensions.Logging
 
@@ -161,6 +162,13 @@ type internal UnboundParameterCheck =
         parameterCount : int *
         unbound : int list *
         reason : string
+    /// The token is a MethodSpec whose primitive `arguments` the JIT checks against `callee`'s
+    /// constraints first (`VerificationException`), which mention no type variable; if they pass,
+    /// `thenCheck`, `Decides` or `Undecided`, says what follows.
+    | AfterMethodConstraints of
+        callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> *
+        arguments : ImmutableArray<TypeDefn> *
+        thenCheck : UnboundParameterCheck
 
 /// Binds the tokens of `call`, `ldftn` and the `constrained.` prefix as CoreCLR's JIT does when it
 /// compiles the method holding them, against the executing frame's generic context. Each binding
@@ -237,16 +245,19 @@ module internal CallSiteBinding =
 
     /// What the JIT's argument check against parameters typed as a type variable `token` of
     /// `assembly` leaves unbound means for a `call` (or a `callvirt`, when `isCallvirt`) of it,
-    /// `constrainedPrefix` saying whether a `constrained.` prefix precedes it.
+    /// `constrainedPrefix` saying whether a `constrained.` prefix precedes it, made by a method
+    /// declared on `callerType` (`None` for a dynamic method).
     let unboundParameterCheck
         (assembly : DumpedAssembly)
         (token : MetadataToken)
         (isCallvirt : bool)
         (constrainedPrefix : bool)
+        (callerType : ResolvedTypeIdentity option)
         : UnboundParameterCheck
         =
         match namedMethod assembly token with
-        | None -> UnboundParameterCheck.DoesNotApply
+        | None
+        | Some (TypeVariableBinding.Bound, TypeVariableBinding.Bound, _) -> UnboundParameterCheck.DoesNotApply
         | Some (declaringType, methodBinding, method) ->
 
         match UnboundTypeVariableParameter.parameters declaringType methodBinding method.Signature with
@@ -278,48 +289,161 @@ module internal CallSiteBinding =
 
         let parameterCount = method.Signature.ParameterTypes.Length
 
-        let instantiationChecked =
-            match token with
-            | MetadataToken.MethodSpecification handle ->
-                let constrained =
-                    method.Generics
-                    |> Seq.exists (fun (_, metadata) ->
-                        metadata.RequiresReferenceType
-                        || metadata.RequiresNonNullableValueType
-                        || metadata.RequiresParameterlessConstructor
-                        || not metadata.Constraints.IsEmpty
+        let undecided (reason : string) : UnboundParameterCheck =
+            UnboundParameterCheck.Undecided (method, parameterCount, unbound, reason)
+
+        // What follows the MethodSpec's checks, if any.
+        let afterInstantiation : UnboundParameterCheck =
+            if callerType <> Some method.RequiredDeclaringType.Identity then
+                // The JIT loads the declaring type first, and with nothing having loaded it that
+                // can fail (`TypeLoadException`, measured); the calling method's own type is loaded.
+                undecided "is declared on a type other than the calling method's, which the JIT may fail to load first"
+            elif
+                not (
+                    UnboundTypeVariableParameter.loadsNothing
+                        method.DeclaringTypeGenerics.Length
+                        method.Generics.Length
+                        method.Signature
+                )
+            then
+                undecided
+                    "names, in its signature, a type other than a primitive or one of its declaration's own type variables (or a legal shape built from those), which the JIT may fail to load first"
+            else
+                UnboundParameterCheck.Decides (method, parameterCount, unbound)
+
+        match token with
+        | MetadataToken.MethodSpecification handle ->
+            let arguments = assembly.MethodSpecs.[handle].Signature
+
+            let rec mentionsVariable (t : TypeDefn) : bool =
+                match t with
+                | TypeDefn.GenericTypeParameter _
+                | TypeDefn.GenericMethodParameter _ -> true
+                | TypeDefn.Array (element, _)
+                | TypeDefn.Pinned element
+                | TypeDefn.Pointer element
+                | TypeDefn.Byref element
+                | TypeDefn.OneDimensionalArrayLowerBoundZero element -> mentionsVariable element
+                | TypeDefn.Modified modified ->
+                    mentionsVariable modified.Unmodified || mentionsVariable modified.Modifier
+                | TypeDefn.GenericInstantiation (generic, args) ->
+                    mentionsVariable generic || Seq.exists mentionsVariable args
+                | TypeDefn.FunctionPointer pointee ->
+                    List.exists mentionsVariable pointee.ParameterTypes
+                    || (
+                        match pointee.ReturnType with
+                        | MethodReturnType.Returns returned -> mentionsVariable returned
+                        | MethodReturnType.Void -> false
                     )
+                | TypeDefn.PrimitiveType _
+                | TypeDefn.FromReference _
+                | TypeDefn.FromDefinition _
+                | TypeDefn.Void -> false
 
-                let arguments = assembly.MethodSpecs.[handle].Signature
+            let constrained =
+                method.Generics
+                |> Seq.exists (fun (_, metadata) ->
+                    metadata.RequiresReferenceType
+                    || metadata.RequiresNonNullableValueType
+                    || metadata.RequiresParameterlessConstructor
+                    || not metadata.Constraints.IsEmpty
+                )
 
-                constrained
-                || arguments.Length <> method.Generics.Length
+            let constraintsMentionVariables =
+                method.Generics
+                |> Seq.exists (fun (_, metadata) -> metadata.Constraints |> Seq.exists mentionsVariable)
+
+            if
+                arguments.Length <> method.Generics.Length
                 || not (arguments |> Seq.forall instantiatesWithoutCheck)
-            | _ -> false
+                || constraintsMentionVariables
+            then
+                undecided
+                    "through a MethodSpec whose method's generic parameters carry constraints that mention a type variable, or whose arguments may not instantiate it, which the JIT checks first"
+            elif constrained then
+                UnboundParameterCheck.AfterMethodConstraints (method, arguments, afterInstantiation)
+            else
+                afterInstantiation
+        | _ -> afterInstantiation
 
-        if instantiationChecked then
-            UnboundParameterCheck.Undecided (
-                method,
-                parameterCount,
-                unbound,
-                "through a MethodSpec whose method's generic parameters carry constraints, or whose arguments may not instantiate it, which the JIT checks first"
+    /// Whether the primitive `arguments` satisfy `callee`'s constraints, which mention no type
+    /// variable (`UnboundParameterCheck.AfterMethodConstraints`): `None` if they do, and what CoreCLR
+    /// refuses if not.
+    let methodConstraintRefusal
+        (loggerFactory : ILoggerFactory)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>)
+        (arguments : ImmutableArray<TypeDefn>)
+        (state : IlMachineState)
+        : IlMachineState * ConstraintRefusal option
+        =
+        let state, concrete =
+            ((state, []), arguments)
+            ||> Seq.fold (fun (state, acc) argument ->
+                let state, handle =
+                    IlMachineState.concretizeType
+                        loggerFactory
+                        baseClassTypes
+                        state
+                        callee.DeclaringAssemblyFullName
+                        ImmutableArray.Empty
+                        ImmutableArray.Empty
+                        argument
+
+                state, handle :: acc
             )
-        elif
-            not (
-                UnboundTypeVariableParameter.loadsNothing
-                    method.DeclaringTypeGenerics.Length
-                    method.Generics.Length
-                    method.Signature
-            )
-        then
-            UnboundParameterCheck.Undecided (
-                method,
-                parameterCount,
-                unbound,
-                "names, in its signature, a type other than a primitive or one of its declaration's own type variables (or one built from those), which the JIT may fail to load first"
-            )
-        else
-            UnboundParameterCheck.Decides (method, parameterCount, unbound)
+
+        let concrete = List.rev concrete
+
+        let typeSystem, verdict =
+            ConstraintSatisfaction.satisfiesClosed
+                loggerFactory
+                state.DotnetRuntimeDirs
+                baseClassTypes
+                state.TypeSystem
+                callee.DeclaringAssemblyFullName
+                ImmutableArray.Empty
+                (ImmutableArray.CreateRange concrete)
+                callee.Generics
+                concrete
+
+        let state = state.WithTypeSystem typeSystem
+
+        match verdict with
+        | Ok ConstraintVerdict.Satisfied -> state, None
+        | Ok (ConstraintVerdict.Violated violation) ->
+            state,
+            Some (ConstraintRefusal.Method (callee.RequiredDeclaringType.Identity, callee.Name, violation.Parameter))
+        | Ok (ConstraintVerdict.Undecided (parameter, _)) ->
+            failwith
+                $"TODO: %s{MethodOwner.describe callee.Owner}::%s{callee.Name}'s generic parameter %d{parameter} has a constraint that is an interface declaring abstract static virtual methods, whose resolution on the argument PawPrint does not check"
+        | Error failure ->
+            failwith
+                $"TODO: checking %s{MethodOwner.describe callee.Owner}::%s{callee.Name}'s constraints against primitive arguments failed to bind: %O{failure}"
+
+    /// The type a method running on `thread` is declared on, for `unboundParameterCheck`.
+    let callerType (thread : ThreadId) (state : IlMachineState) : ResolvedTypeIdentity option =
+        match state.ThreadState.[thread].MethodState.ExecutingMethod.Owner with
+        | MethodOwner.DeclaredOn declaring -> Some declaring.Identity
+        | MethodOwner.DynamicMethodsClass _ -> None
+
+    /// `check` with any constraints the JIT checks first checked: `Error` with what CoreCLR refuses
+    /// if they fail, and otherwise the check that follows, never `AfterMethodConstraints`.
+    let checkConstraintsFirst
+        (loggerFactory : ILoggerFactory)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (check : UnboundParameterCheck)
+        (state : IlMachineState)
+        : IlMachineState * Result<UnboundParameterCheck, ConstraintRefusal>
+        =
+        match check with
+        | UnboundParameterCheck.AfterMethodConstraints (callee, arguments, thenCheck) ->
+            match methodConstraintRefusal loggerFactory baseClassTypes callee arguments state with
+            | state, Some refusal -> state, Error refusal
+            | state, None -> state, Ok thenCheck
+        | UnboundParameterCheck.DoesNotApply
+        | UnboundParameterCheck.Decides _
+        | UnboundParameterCheck.Undecided _ -> state, Ok check
 
     /// The accessor of a multi-dimensional array type `token` of `assembly` names, if it names one:
     /// a MemberRef row whose parent TypeSpec is `TypeDefn.Array`. `None` for any other token.
@@ -863,19 +987,20 @@ module internal CallSiteBinding =
         // converts to such a parameter. On .NET 10 the answer depends on the argument's type, which
         // binding does not see, so such a token stays refused, as does one whose call something
         // else may decide first (`UnboundParameterCheck.Undecided`). An `ldftn` passes no arguments.
-        let failsAtArgument =
-            not isLdftn
-            && UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib) = UnboundTypeVariableArgument.NoArgument
-            && (
-                match unboundParameterCheck assembly token false constrained.IsSome with
-                | UnboundParameterCheck.Decides _ -> true
-                | UnboundParameterCheck.DoesNotApply
-                | UnboundParameterCheck.Undecided _ -> false
-            )
+        let check =
+            if isLdftn then
+                UnboundParameterCheck.DoesNotApply
+            else
+                unboundParameterCheck assembly token false constrained.IsSome (callerType thread state)
 
-        if failsAtArgument then
+        match checkConstraintsFirst loggerFactory baseClassTypes check state with
+        | state, Error refusal ->
+            state, CallSiteBinding.CompilationFails (CompilationFailure.ViolatesConstraints refusal)
+        | state, Ok (UnboundParameterCheck.Decides _) when
+            UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib) = UnboundTypeVariableArgument.NoArgument
+            ->
             state, CallSiteBinding.CompilationFails CompilationFailure.ArgumentForUnboundTypeVariable
-        else
+        | state, Ok _ ->
 
         match
             MethodTokenBinding.bind

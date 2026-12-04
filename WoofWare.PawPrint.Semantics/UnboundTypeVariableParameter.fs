@@ -74,32 +74,45 @@ module UnboundTypeVariableParameter =
 
     /// Whether every type `signature` names, in its result and its parameters, is a primitive, one of
     /// the declaring type's `declaringTypeArity` type variables or the method's `methodArity`, or an
-    /// array, byref or pointer built from those. Reading such a signature loads no type that can fail
-    /// to load, nor any variable out of scope, so nothing in it can fail before the JIT checks the
-    /// call's arguments. Anything else may (`FileNotFoundException`, `TypeLoadException`,
-    /// `BadImageFormatException`), depending on how deep the JIT reads that position, which this
-    /// does not model.
+    /// array (of rank 1 to 32, `MAX_RANK`) or pointer built from those, behind at most one byref at
+    /// the top. An array's element is neither a byref, `void` nor `TypedReference`, and a pointer's
+    /// pointee is no byref. Reading such a signature loads no type that can fail to load, nor any
+    /// variable out of scope, so nothing in it can fail before the JIT checks the call's arguments.
+    /// Anything else may (`FileNotFoundException`, `TypeLoadException`, `BadImageFormatException`),
+    /// depending on how deep the JIT reads that position, which this does not model.
     let loadsNothing (declaringTypeArity : int) (methodArity : int) (signature : TypeMethodSignature<TypeDefn>) : bool =
-        let rec plain (t : TypeDefn) : bool =
+        // A type an array may hold, a pointer may point to, or a byref may refer to.
+        let rec inner (t : TypeDefn) : bool =
             match t with
-            | TypeDefn.PrimitiveType _
-            | TypeDefn.Void -> true
+            | TypeDefn.PrimitiveType PrimitiveType.TypedReference -> false
+            | TypeDefn.PrimitiveType _ -> true
             | TypeDefn.GenericTypeParameter index -> index < declaringTypeArity
             | TypeDefn.GenericMethodParameter index -> index < methodArity
-            | TypeDefn.Array (element, _)
-            | TypeDefn.OneDimensionalArrayLowerBoundZero element
-            | TypeDefn.Byref element
-            | TypeDefn.Pointer element
-            | TypeDefn.Pinned element -> plain element
+            | TypeDefn.Array (element, rank) -> rank >= 1 && rank <= 32 && inner element
+            | TypeDefn.OneDimensionalArrayLowerBoundZero element -> inner element
+            | TypeDefn.Pointer TypeDefn.Void -> true
+            | TypeDefn.Pointer pointee -> inner pointee
+            | TypeDefn.Void
+            | TypeDefn.Byref _
+            | TypeDefn.Pinned _
             | TypeDefn.Modified _
             | TypeDefn.FromReference _
             | TypeDefn.FromDefinition _
             | TypeDefn.GenericInstantiation _
             | TypeDefn.FunctionPointer _ -> false
 
-        List.forall plain signature.ParameterTypes
+        // A parameter's type, or a result's.
+        let top (t : TypeDefn) : bool =
+            match t with
+            | TypeDefn.PrimitiveType PrimitiveType.TypedReference -> true
+            | TypeDefn.Byref referent
+            | TypeDefn.Pinned (TypeDefn.Byref referent) -> inner referent
+            | TypeDefn.Pinned pinned -> inner pinned
+            | other -> inner other
+
+        List.forall top signature.ParameterTypes
         && (
             match signature.ReturnType with
-            | MethodReturnType.Returns returned -> plain returned
+            | MethodReturnType.Returns returned -> top returned
             | MethodReturnType.Void -> true
         )

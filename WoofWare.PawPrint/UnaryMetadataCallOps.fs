@@ -1104,12 +1104,18 @@ module internal UnaryMetadataCallOps =
         // null check or any dispatch, and checks each against a parameter whose type is a type
         // variable the token leaves unbound as the runtime says (`UnboundTypeVariableParameter`).
         // The receiver is not one of them.
-        let unboundCheck =
+        let state, unboundCheck =
             CallSiteBinding.unboundParameterCheck
                 activeAssy
                 metadataToken
                 true
                 state.ThreadState.[thread].MethodState.PendingPrefix.Constrained.IsSome
+                (CallSiteBinding.callerType thread state)
+            |> fun check -> CallSiteBinding.checkConstraintsFirst loggerFactory baseClassTypes check state
+
+        match unboundCheck with
+        | Error refusal -> raiseCompilationFailure ctx (CompilationFailure.ViolatesConstraints refusal) state
+        | Ok unboundCheck ->
 
         let refuseUndecided
             (callee : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>)
@@ -1181,6 +1187,8 @@ module internal UnaryMetadataCallOps =
 
             match unboundCheck with
             | UnboundParameterCheck.DoesNotApply -> false
+            | UnboundParameterCheck.AfterMethodConstraints _ ->
+                failwith "BUG: checkConstraintsFirst leaves no AfterMethodConstraints"
             | UnboundParameterCheck.Decides (callee, parameterCount, unbound) ->
                 match accepted with
                 | UnboundTypeVariableArgument.NoArgument -> true
