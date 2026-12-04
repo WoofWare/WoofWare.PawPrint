@@ -724,3 +724,10 @@ module TestFrameworkUnderTest =
             environment [ "CORE_SERVICING", "servicing" ; "DOTNET_SHARED_STORE", "/a:store" ]
         )
         |> shouldEqual [ "CORE_SERVICING" ; "DOTNET_SHARED_STORE" ]
+
+        // The host skips an empty store component, as `realpath` refuses it, and reads an empty
+        // `CORE_SERVICING` as unset.
+        FrameworkUnderTest.relativeHostSettings (
+            environment [ "CORE_SERVICING", "" ; "DOTNET_SHARED_STORE", ":/a::/b:" ]
+        )
+        |> shouldEqual []
