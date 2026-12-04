@@ -263,6 +263,20 @@ module TestFabricatedUnboundTypeVariableParameter =
                 il.Emit (OpCodes.Callvirt, lenVirtual.MakeGenericMethod [| typeof<Guid> |])
             )
 
+        // A string local read through its address as a `RuntimeTypeHandle`: a value type in IL,
+        // whose single reference field the read fills with the string.
+        caller
+            "ReinterpretedHandleArgument"
+            (fun il ->
+                let local = il.DeclareLocal typeof<string>
+                str il
+                il.Emit (OpCodes.Stloc, local)
+                receiver il
+                il.Emit (OpCodes.Ldloca, local)
+                il.Emit (OpCodes.Ldobj, typeof<RuntimeTypeHandle>)
+                il.Emit (OpCodes.Callvirt, spec lenVirtual)
+            )
+
         caller
             "ObjectArgument"
             (fun il ->
@@ -520,12 +534,16 @@ module TestFabricatedUnboundTypeVariableParameter =
         let net11Refuses = both invalidProgram OnPawPrint.Agrees
 
         [
-            // The receiver's override runs on .NET 10, with its own instantiation of `T`.
+            // The receiver's override runs on .NET 10, with its own instantiation of `T`. The
+            // evaluation stack can hold a value type's value as an object reference (a runtime
+            // handle flattens to the reference it wraps, and `ldobj` of one reads whatever the
+            // byref points to), so on .NET 10 PawPrint cannot show an argument held as a reference
+            // was one in IL, and refuses.
             {
                 Method = "VirtualString"
                 Call = onG "VirtualString"
                 LoadsG = true
-                Net10 = both 7 OnPawPrint.Agrees
+                Net10 = both 7 (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual passes")
                 Net11 = net11Refuses
             }
             {
@@ -539,7 +557,7 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Method = "NonVirtualString"
                 Call = onG "NonVirtualString"
                 LoadsG = true
-                Net10 = both notInstantiated OnPawPrint.Agrees
+                Net10 = both notInstantiated (OnPawPrint.Refuses "TODO: callvirt of .G::LenNonVirtual passes")
                 Net11 = net11Refuses
             }
             {
@@ -571,7 +589,7 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Method = "BareVirtualString"
                 Call = onG "BareVirtualString"
                 LoadsG = true
-                Net10 = segfaultUnlessOptimised 7 (OnPawPrint.Refuses "TODO: callvirt of MethodDef .G::PVirtual")
+                Net10 = segfaultUnlessOptimised 7 (OnPawPrint.Refuses "TODO: callvirt of .G::PVirtual passes")
                 Net11 = net11Refuses
             }
             {
@@ -601,9 +619,8 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Net11 = net11Refuses
             }
             // The JIT checks a MethodSpec's arguments against the method's constraints before it
-            // imports any argument. On .NET 10 a reference argument passes, and PawPrint checks
-            // the constraints where it binds the call; on .NET 11 it does not check them first,
-            // and refuses.
+            // imports any argument, and so does PawPrint, for constraints that mention no type
+            // variable.
             {
                 Method = "ConstrainedString"
                 Call = onG "ConstrainedString"
@@ -611,32 +628,36 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Net10 = both verification OnPawPrint.Agrees
                 Net11 = both verification OnPawPrint.Agrees
             }
-            // A reference to an object of no runtime handle's type is one, which .NET 10 accepts.
-            // PawPrint passes it on to the dispatch, which checks it against the receiver's
-            // instantiation of `T`, `string`, and refuses; the real runtime checks nothing there.
+            {
+                Method = "ReinterpretedHandleArgument"
+                Call = onG "ReinterpretedHandleArgument"
+                LoadsG = true
+                Net10 = both invalidProgram (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual passes")
+                Net11 = net11Refuses
+            }
+            // `object` and an array, as references, are accepted on .NET 10; PawPrint cannot show
+            // that from the stack, as for a string.
             {
                 Method = "ObjectArgument"
                 Call = onG "ObjectArgument"
                 LoadsG = true
-                Net10 = both 7 (OnPawPrint.Refuses "Unverifiable callvirt of LenVirtual")
+                Net10 = both 7 (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual passes")
                 Net11 = net11Refuses
             }
-            // So is an array, which no runtime handle wraps.
             {
                 Method = "ArrayArgument"
                 Call = onG "ArrayArgument"
                 LoadsG = true
-                Net10 = both 7 (OnPawPrint.Refuses "Unverifiable callvirt of LenVirtual")
+                Net10 = both 7 (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual passes")
                 Net11 = net11Refuses
             }
             // A result of a class type is loaded before the arguments are imported, and PawPrint
-            // decides only for signatures it can show load nothing that can fail: on .NET 11 it
-            // refuses, and on .NET 10, with a reference argument, binds as before.
+            // decides only for signatures it can show load nothing that can fail, so it refuses.
             {
                 Method = "ClassResult"
                 Call = onG "ClassResult"
                 LoadsG = true
-                Net10 = both 14 OnPawPrint.Agrees
+                Net10 = both 14 (OnPawPrint.Refuses "TODO: callvirt of .G::ReturnsClass names, in its signature")
                 Net11 =
                     both
                         invalidProgram
@@ -671,13 +692,17 @@ module TestFabricatedUnboundTypeVariableParameter =
                 Net11 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of Len on generic interface")
             }
             // A value type as the MethodSpec's argument may be byref-like, which the JIT refuses as
-            // an instantiation before it imports the arguments; on .NET 11 PawPrint does not tell
-            // first, so it refuses even `Guid`, which is not.
+            // an instantiation before it imports the arguments; PawPrint does not tell first, so it
+            // refuses even `Guid`, which is not.
             {
                 Method = "ValueTypeInstantiation"
                 Call = onG "ValueTypeInstantiation"
                 LoadsG = true
-                Net10 = both 7 OnPawPrint.Agrees
+                Net10 =
+                    both
+                        7
+                        (OnPawPrint.Refuses
+                            "TODO: callvirt of .G::LenVirtual through a MethodSpec whose method's generic parameters carry constraints")
                 Net11 =
                     both
                         invalidProgram
