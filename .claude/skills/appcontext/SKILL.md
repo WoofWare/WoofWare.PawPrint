@@ -4,6 +4,7 @@ description: How PawPrint seeds AppContext feature switches from runtimeconfig.j
 ---
 
 # AppContext and `runtimeconfig.json`
+<!-- external: runtimeconfig.json -->
 
 BCL feature switches (`System.Diagnostics.Tracing.EventSource.IsSupported`, `System.Globalization.Invariant`, …) are read through `AppContext.GetData`/`TryGetSwitch`. Nothing in managed code populates that store: on CoreCLR the VM calls `AppContext.Setup(char**, char**, int)` from `CorHost2::CreateAppDomainWithManager`, with arrays `hostpolicy` built from `runtimeOptions.configProperties`.
 
@@ -18,5 +19,5 @@ What we seed is *only* `configProperties`. A real host also populates `TRUSTED_P
 
 A property named exactly `APP_PATHS` is refused, from a runtimeconfig (`RuntimeConfig.combine`) and from a hand-built `GuestConfig` (at the start of every run). CoreCLR reads it into its binder as application paths, which PawPrint's binder does not model (`AppContextProperties.appPathsRefusal`).
 
-Values that are reals, arrays or objects are *refused* rather than approximated: `hostpolicy` renders them with rapidjson's `Writer` (Grisu2 plus `dtoa.h`'s `Prettify`, so `1e2` becomes `100.0`), which PawPrint does not reproduce. Both files are in the pinned runtime source under `$DOTNET_RUNTIME_SRC_NET10/src/native/`.
+Values that are reals, arrays or objects are *refused* rather than approximated: `hostpolicy` renders them with rapidjson's `Writer` (Grisu2 plus `dtoa.h`'s `Prettify`, so `1e2` becomes `100.0`), which PawPrint does not reproduce. Both files are in the pinned runtime source under `$DOTNET_RUNTIME_SRC_NET10/src/native/`. <!-- external: dtoa.h -->
 

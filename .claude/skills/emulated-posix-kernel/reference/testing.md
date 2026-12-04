@@ -25,7 +25,7 @@ also the right home for *divergent* rows, not only unanimous ones.
 
 Three details that are easy to get wrong:
 
-- Derive `hostPlatform` as a **function**, not a module-level value: F# module
+- Make the host-platform lookup a **function**, not a module-level value: F# module
   values initialise on first touch of the file, so a `failwith` for "not a Unix"
   fires before the test's own `Assert.Ignore`.
 - **The test must not construct the expected value itself.** Obtain it from the

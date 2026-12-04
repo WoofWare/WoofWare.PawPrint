@@ -343,6 +343,18 @@
               python3 ${./scripts/test_footprint.py} ${./scripts/footprint.py}
               touch $out
             '';
+          # scripts/check-agent-doc-refs.py is what CI's `check-agent-doc-refs` relies on to say that
+          # the agent guidance names only things that exist, so it is held to a naive oracle over
+          # generated guidance. Runs here so that a change to the script cannot quietly retire it.
+          agent-doc-refs =
+            pkgs.runCommand "agent-doc-refs" {
+              buildInputs = [python pkgs.git];
+            }
+            ''
+              export HOME=$TMPDIR
+              python3 ${./scripts/test_check_agent_doc_refs.py} ${./scripts/check-agent-doc-refs.py}
+              touch $out
+            '';
           # scripts/check-package-dependencies.py is what `expected-pack` relies on to say that no
           # published package gained a dependency, so it is held to properties over generated
           # nupkgs. Runs here so that a change to the script cannot quietly retire it.
