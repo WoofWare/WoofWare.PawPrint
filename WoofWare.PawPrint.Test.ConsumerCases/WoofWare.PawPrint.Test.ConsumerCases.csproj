@@ -40,6 +40,9 @@
     <PackageReference Include="Moq" Version="4.20.72" />
     <PackageReference Include="NSubstitute" Version="5.1.0" />
     <PackageReference Include="FakeItEasy" Version="8.0.0" />
+    <!-- Older than the Microsoft.Extensions.DependencyInjection.Abstractions which .NET 11's shared
+         framework carries, so that the `di-version` scenario shows which copy the host binds. -->
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="9.0.2" />
   </ItemGroup>
 
 </Project>

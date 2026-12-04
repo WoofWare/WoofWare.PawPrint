@@ -69,11 +69,12 @@ public static class Program
         else
             HostPolicyPlatform.Linux
 
-    /// The settings of decision 10 as the child has them. `launch` removes the variables which
-    /// give them, so only the filesystem can: a store beside the muxer, or the default servicing
+    /// The settings of decision 10 as the child `launch` runs in `scratch` has them. `launch`
+    /// removes the variables which give them, so only the filesystem can: a store beside the
+    /// muxer, or the default servicing directory, `opt/coreservicing` under the child's working
     /// directory. This errs towards reporting one; the trace check in `compare` catches one
     /// missed here.
-    let private gatherSettings () : HostPolicySettings =
+    let private gatherSettings (scratch : string) : HostPolicySettings =
         // `shared_store::get_paths` names `<store>/<arch>/<tfm>`, and the host probes it only if it
         // exists.
         let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
@@ -94,10 +95,8 @@ public static class Program
             // The host's `pal::directory_exists` is its `file_exists`: an entry of any kind counts.
             SharedStores = if Path.Exists besideMuxer then [ besideMuxer ] else []
             ServicingDirectory =
-                if Path.Exists "/opt/coreservicing" then
-                    Some "/opt/coreservicing"
-                else
-                    None
+                let fallback = Path.Combine (scratch, "opt", "coreservicing")
+                if Path.Exists fallback then Some fallback else None
         }
 
     /// What one run of the guest left behind.
@@ -791,9 +790,13 @@ public static class Program
                                         List.take (frameworks.Length - 1) frameworks,
                                         List.last frameworks
                                     )
-                                EntryAssemblyName = guestName
-                                EntryAssemblyCulture = None
-                                Settings = gatherSettings ()
+                                Entry =
+                                    Some
+                                        {
+                                            Name = guestName
+                                            Culture = None
+                                        }
+                                Settings = gatherSettings scratch
                             }
 
                         yield compare $"case %d{case}, seed %d{seed}: %s{description}" input run
@@ -875,9 +878,13 @@ public static class Program
                                 Manifest = HostPolicyAppManifest.DepsJson (Encoding.UTF8.GetBytes depsText)
                                 EntryFileName = guestName + ".dll"
                             }
-                    EntryAssemblyName = guestName
-                    EntryAssemblyCulture = None
-                    Settings = gatherSettings ()
+                    Entry =
+                        Some
+                            {
+                                Name = guestName
+                                Culture = None
+                            }
+                    Settings = gatherSettings scratch
                 }
 
             match compare "self-contained" input run with

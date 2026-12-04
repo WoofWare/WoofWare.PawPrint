@@ -24,7 +24,7 @@ module HostRuntimeConfig =
     /// That does *not* cover a file hostpolicy reads happily and PawPrint cannot reproduce
     /// (`RuntimeConfigError.NotReproducible`); a real launch acts on such a file, so
     /// dropping it would silently change the guest's property set.
-    let private devPropertiesFor (dllPath : string) : AppContextProperties =
+    let private devPropertiesFor (dllPath : string) : Result<AppContextProperties, string> =
         let devPath = RuntimeConfig.devPathForAssembly dllPath
 
         let contents =
@@ -40,34 +40,34 @@ module HostRuntimeConfig =
                 None
 
         match contents with
-        | None -> AppContextProperties.empty
+        | None -> Ok AppContextProperties.empty
         | Some bytes ->
 
         match RuntimeConfig.parse bytes with
-        | Ok properties -> properties
-        | Error (RuntimeConfigError.HostWouldReject _) -> AppContextProperties.empty
+        | Ok properties -> Ok properties
+        | Error (RuntimeConfigError.HostWouldReject _) -> Ok AppContextProperties.empty
         | Error (RuntimeConfigError.NotReproducible message) ->
             // Only hostpolicy's own failures are ignorable here, and this is not one of them:
             // a real host reads this file and acts on it, so dropping it would launch the
             // guest with a different property set (and would hide the duplicate-name check,
             // since a dev sidecar naming a host-owned property is fatal to a real launch).
-            failwith $"Could not read %s{devPath}: %s{message}"
+            Error $"Could not read %s{devPath}: %s{message}"
 
     /// Read the AppContext properties for a guest assembly from the `runtimeconfig.json` the
     /// SDK emits beside it, as `hostpolicy` does.
     ///
-    /// A missing main config yields no properties, because PawPrint is routinely pointed at a
-    /// bare dll. `runtime_config_t::ensure_parsed` also treats "not existing" as success, but
-    /// do not read that as agreement: a real launch then finds no framework reference, decides
-    /// the app is self-contained, and dies looking for `hostpolicy` beside it, so no guest ever
-    /// observes the no-config case. This is a deliberate divergence, recorded in
-    /// docs/divergences.md, not a match.
-    /// A file that is present but invalid *is* an error, and throws — silently treating it as
+    /// A missing main config yields no properties. `runtime_config_t::ensure_parsed` also treats
+    /// "not existing" as success, but do not read that as agreement: a real launch then finds no
+    /// framework reference, decides the app is self-contained, and dies looking for `hostpolicy`
+    /// beside it, so no guest ever observes the no-config case. The App's own launch refuses such
+    /// a DLL before it reads its properties (`HostAssemblies.forDll`), and `HostAssemblies` reads
+    /// the properties of a DLL whose config exists.
+    /// A file that is present but invalid *is* an error — silently treating it as
     /// empty would drop the guest's feature switches and leave it running with quietly
     /// different behaviour. This present/absent split is exactly why `RuntimeConfig.parse`
     /// rejects a document with no `runtimeOptions` while this function tolerates no document
     /// at all.
-    let forAssembly (dllPath : string) : AppContextProperties =
+    let tryForAssembly (dllPath : string) : Result<AppContextProperties, string> =
         let configPath = RuntimeConfig.pathForAssembly dllPath
 
         // Attempt the read and treat only a genuine absence as absence, because that is the
@@ -79,25 +79,41 @@ module HostRuntimeConfig =
         // no properties at all.
         let contents =
             try
-                Some (File.ReadAllBytes configPath)
+                Ok (Some (File.ReadAllBytes configPath))
             with
             | :? FileNotFoundException
-            | :? DirectoryNotFoundException -> None
+            | :? DirectoryNotFoundException -> Ok None
+            | :? IOException
+            | :? System.UnauthorizedAccessException as e -> Error $"Could not read %s{configPath}: %s{e.Message}"
 
         let main =
-            match contents with
-            | None -> AppContextProperties.empty
-            | Some bytes ->
-
-            match RuntimeConfig.parse bytes with
-            | Ok properties -> properties
-            | Error e -> failwith $"Could not read %s{configPath}: %s{e.Message}"
+            contents
+            |> Result.bind (fun contents ->
+                match contents with
+                | None -> Ok AppContextProperties.empty
+                | Some bytes ->
+                    RuntimeConfig.parse bytes
+                    |> Result.mapError (fun e -> $"Could not read %s{configPath}: %s{e.Message}")
+            )
 
         // Through `combine` rather than `overlay`, because the hosting layer's names are only
         // detectable once both files are in hand: a real host merges them into one property
         // set and finds the duplicate there. That is also why a host-owned name in the dev
         // sidecar is fatal despite this function ignoring that file's *parse* failures — the
         // real host keeps such a property and dies on it rather than dropping it.
-        match RuntimeConfig.combine (devPropertiesFor dllPath) main with
+        main
+        |> Result.bind (fun main ->
+            devPropertiesFor dllPath
+            |> Result.bind (fun dev ->
+                RuntimeConfig.combine dev main
+                |> Result.mapError (fun e ->
+                    $"Could not use the runtime configuration beside %s{dllPath}: %s{e.Message}"
+                )
+            )
+        )
+
+    /// `tryForAssembly`, failing with its reason.
+    let forAssembly (dllPath : string) : AppContextProperties =
+        match tryForAssembly dllPath with
         | Ok properties -> properties
-        | Error e -> failwith $"Could not use the runtime configuration beside %s{dllPath}: %s{e.Message}"
+        | Error reason -> failwith reason

@@ -135,7 +135,7 @@ module TestMethodReferenceResolution =
     [<TestCaseSource(nameof assemblyNames)>]
     let ``every method MemberRef resolves where the real runtime binds it`` (assemblyName : string) : unit =
         let frameworkDir = HostImage.frameworkDirectory
-        let runtimeDirs = HostImage.runtimeDirs
+        let runtimeDirs = HostImage.assemblies
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let reflected = Assembly.Load (AssemblyName assemblyName)
@@ -236,7 +236,7 @@ module TestMethodReferenceResolution =
     [<Test>]
     let ``a reference whose parent type the provider no longer declares says so`` () : unit =
         let frameworkDir = HostImage.frameworkDirectory
-        let runtimeDirs = HostImage.runtimeDirs
+        let runtimeDirs = HostImage.assemblies
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let compile (name : string) (references : byte[] list) (text : string) : byte[] =
@@ -362,7 +362,7 @@ public static class Uses
     [<Test>]
     let ``a reference whose signature names a type the provider no longer declares binds no method`` () : unit =
         let frameworkDir = HostImage.frameworkDirectory
-        let runtimeDirs = HostImage.runtimeDirs
+        let runtimeDirs = HostImage.assemblies
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let compile (name : string) (references : byte[] list) (text : string) : byte[] =

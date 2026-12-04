@@ -1,7 +1,7 @@
 namespace WoofWare.PawPrint.Test
 
-open System.Collections.Immutable
 open System.IO
+open WoofWare.PawPrint
 
 /// The test host's own CoreLib, as an image for PawPrint to read in a test.
 ///
@@ -31,9 +31,46 @@ module HostImage =
         | null -> failwith $"The test host's CoreLib path %s{coreLibPath} has no directory"
         | dir -> dir
 
-    /// The `DotnetRuntimeDirs` along which to resolve framework assemblies alongside `coreLibPath`,
-    /// for a same-image oracle: the test host's shared framework directory alone.
-    let runtimeDirs : ImmutableArray<string> = ImmutableArray.Create frameworkDirectory
+    /// The trusted platform assemblies from which to bind framework assemblies alongside
+    /// `coreLibPath`, for a same-image oracle: those of the test host's shared
+    /// `Microsoft.NETCore.App` alone, as `HostPolicy.resolveTpa` computes them for an image held in
+    /// memory, with no host setting.
+    let assemblies : TrustedPlatformAssemblies =
+        let orFail (result : Result<'a, HostAssembliesError>) : 'a =
+            match result with
+            | Ok a -> a
+            | Error error -> failwith $"The test host's framework cannot be read: %s{HostAssemblies.describe error}"
+
+        let rids, platform = orFail (HostAssemblies.hostRids ())
+
+        let framework, _, _ =
+            orFail (HostAssemblies.readFramework "Microsoft.NETCore.App" frameworkDirectory)
+
+        let runtime =
+            match EmulatedRuntime.ofCoreLibMajor (typeof<obj>.Assembly.GetName().Version.Major) with
+            | Some runtime -> runtime
+            | None -> failwith "The test host runs on a runtime PawPrint does not support"
+
+        let input : HostPolicyInput =
+            {
+                Runtime = runtime
+                Platform = platform
+                Launch = HostPolicyLaunch.FrameworkDependent (HostPolicyApplication.InMemory, rids, [], framework)
+                Entry = None
+                Settings =
+                    {
+                        UseRidGraph = false
+                        SetAppPaths = false
+                        AdditionalProbingPaths = []
+                        AdditionalDepsJsons = []
+                        SharedStores = []
+                        ServicingDirectory = None
+                    }
+            }
+
+        match HostPolicy.resolveTpa input with
+        | Ok resolution -> resolution.Tpa
+        | Error refusal -> failwith $"The test host's framework's trusted platform assemblies are refused: %A{refusal}"
 
     /// The test host's `Microsoft.AspNetCore.App` shared framework directory, which a guest that
     /// uses ASP.NET Core is compiled against, as every guest is compiled against the test host's

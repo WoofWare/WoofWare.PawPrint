@@ -27,7 +27,7 @@ module TestScheduleFork =
 
     let private assy = typeof<RunResult>.Assembly
 
-    let private dotnetRuntimes : ImmutableArray<string> =
+    let private dotnetRuntimes : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
 
     let private guestConfig : GuestConfig = GuestConfig.Default dotnetRuntimes

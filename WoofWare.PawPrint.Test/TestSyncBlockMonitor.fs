@@ -31,7 +31,7 @@ module TestSyncBlockMonitor =
 
     let private baseState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
     /// ThreadState placeholder: monitor transitions only touch `Status`,
     /// so a frame-less stub is sufficient. `ActiveMethodState` is set to

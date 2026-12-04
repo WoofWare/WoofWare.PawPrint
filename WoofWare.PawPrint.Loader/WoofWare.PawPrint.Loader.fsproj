@@ -36,7 +36,6 @@
         <Compile Include="DepsJson.fs" />
         <Compile Include="TrustedPlatformAssemblies.fs" />
         <Compile Include="HostPolicy.fs" />
-        <Compile Include="AssemblySource.fs" />
         <Compile Include="AssemblyProbe.fs" />
         <Compile Include="AssemblyBinding.fs" />
         <Compile Include="TypeResolution.fs" />

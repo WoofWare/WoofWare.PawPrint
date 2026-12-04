@@ -97,6 +97,8 @@ public static class Program
             |> Set.ofArray
 
         let actual =
+            let tpa = TpaFixtures.ofDirectories [ frameworkDirectory ]
+
             let _, lines =
                 ((LoadedAssemblies.ofAssemblies images, []), List.zip assemblyNames images)
                 ||> List.fold (fun (assemblies, lines) (name, image) ->
@@ -106,13 +108,7 @@ public static class Program
                             let facts = MethodInfo.requireMetadata "TestRuntimeAsyncMethod" method
 
                             let assemblies, isAsync =
-                                RuntimeAsyncMethod.isAsyncCall
-                                    loggerFactory
-                                    [ frameworkDirectory ]
-                                    images.Head
-                                    image
-                                    facts
-                                    assemblies
+                                RuntimeAsyncMethod.isAsyncCall loggerFactory tpa images.Head image facts assemblies
 
                             let isAsync =
                                 match isAsync with
@@ -124,7 +120,7 @@ public static class Program
                             let assemblies, convention =
                                 RuntimeAsyncMethod.hasAsyncCallingConvention
                                     loggerFactory
-                                    [ frameworkDirectory ]
+                                    tpa
                                     images.Head
                                     image
                                     method
@@ -200,6 +196,8 @@ public static class Methods
         let methods =
             image.TypeDefs.Values |> Seq.find (fun ty -> ty.Name = "Methods") |> _.Methods
 
+        let tpa = TpaFixtures.ofDirectories [ frameworkDirectory ]
+
         let _, kinds =
             ((LoadedAssemblies.ofAssemblies [ coreLib ; image ], Map.empty), methods)
             ||> List.fold (fun (assemblies, kinds) method ->
@@ -208,7 +206,7 @@ public static class Methods
                 match
                     RuntimeAsyncMethod.classifyReturn
                         loggerFactory
-                        [ frameworkDirectory ]
+                        tpa
                         coreLib
                         image
                         facts.RawSignature.ReturnType

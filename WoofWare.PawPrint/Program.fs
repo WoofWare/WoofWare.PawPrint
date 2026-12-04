@@ -207,7 +207,7 @@ module Program =
     /// to `RoundRobin`, and `withPctSeed` simply overwrites it.
     ///
     /// Raises `UnsupportedRuntimeException`, before any guest code runs, if the CoreLib the guest
-    /// resolves along `hostConfig.Guest.DotnetRuntimeDirs` has an `AssemblyVersion` major that is
+    /// binds from `hostConfig.Guest.Assemblies` has an `AssemblyVersion` major that is
     /// not in `EmulatedRuntime.supported`. The run then serves the runtime `EmulatedRuntime.ofCoreLib`
     /// reads from that CoreLib.
     let beginStartup
@@ -224,7 +224,7 @@ module Program =
             {
                 Image = fileStream
                 OriginalPath = originalPath
-                DotnetRuntimeDirs = hostConfig.Guest.DotnetRuntimeDirs
+                Assemblies = hostConfig.Guest.Assemblies
                 Process = processConfig
                 Argv = hostConfig.Guest.Argv
                 AssemblyPath = hostConfig.Guest.AssemblyPath

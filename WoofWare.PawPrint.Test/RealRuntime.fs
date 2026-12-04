@@ -176,6 +176,21 @@ module RealRuntime =
         | Error error ->
             failwith $"RealRuntime: the oracle cannot run a guest with these AppContext properties: %s{error.Message}"
 
+        // The host switches that change binding, which the trusted platform assemblies PawPrint
+        // computes for the same guest do not model. The host compares the first key ignoring case.
+        for KeyValue (key, value) in AppContextProperties.toMap configProperties do
+            if
+                (String.Equals (
+                    key,
+                    "Microsoft.NETCore.DotNetHostPolicy.SetAppPaths",
+                    StringComparison.OrdinalIgnoreCase
+                 )
+                 || key = "System.Runtime.Loader.UseRidGraph")
+                && String.Equals (value, "true", StringComparison.OrdinalIgnoreCase)
+            then
+                failwith
+                    $"RealRuntime: the AppContext property %s{key} turns on a host switch that changes binding, which PawPrint's trusted platform assemblies do not model"
+
         let strictUtf8 = UTF8Encoding (false, true)
 
         for KeyValue (key, value) in AppContextProperties.toMap configProperties do
@@ -282,6 +297,17 @@ module RealRuntime =
     /// (see `EnvironmentPal.tryEncodeEntry`), which PawPrint's kernel refuses
     /// and the child would receive altered.
     let private oracleEnvironment (entries : string list) : Map<string, string> =
+        // These change the trusted platform assemblies the host computes, or refuse them, where
+        // PawPrint's are gathered from the test host's environment.
+        let bindingVariables =
+            set
+                [
+                    "DOTNET_ADDITIONAL_DEPS"
+                    "DOTNET_SHARED_STORE"
+                    "CORE_SERVICING"
+                    "DOTNET_RUNTIME_ID"
+                ]
+
         (Map.empty, entries)
         ||> List.fold (fun acc entry ->
             match EnvironmentPal.tryEncodeEntry entry with
@@ -293,6 +319,10 @@ module RealRuntime =
             match entry.IndexOf '=' with
             | index when index > 0 ->
                 let name = entry.Substring (0, index)
+
+                if bindingVariables.Contains name then
+                    failwith
+                        $"RealRuntime: the environment sets %s{name}, which changes the trusted platform assemblies the real host computes, where PawPrint's come from the test host's environment"
 
                 if Map.containsKey name acc then
                     failwith
@@ -708,6 +738,62 @@ module RealRuntime =
 
         go "" 0 seed
 
+    /// Fails if `seed`, materialised beside the guest `assemblyName`, would change the trusted
+    /// platform assemblies the host computes for it. The guest's directory has no `deps.json`, so
+    /// the host trusts every entry at its root whose name ends `.dll` or `.exe` in any case, files
+    /// and directories alike (`get_dir_assemblies`); PawPrint runs the guest from memory, whose
+    /// trusted platform assemblies are the frameworks' alone. A seeded `<assemblyName>.deps.json`
+    /// would be read in place of the listing, a seeded `<assemblyName>.runtimeconfig.dev.json`
+    /// beside the oracle's runtimeconfig, and a seeded CoreCLR library ahead of the framework's.
+    /// The guest runs from that directory, where an entry `opt/coreservicing` of any kind, in any
+    /// case, or a link at `opt`, may give the host its fallback servicing directory, which
+    /// PawPrint's settings do not hold.
+    let refuseSeedTheHostWouldBind (assemblyName : string) (seed : Map<DirectoryEntryName, SeedEntry>) : unit =
+        for KeyValue (name, entry) in seed do
+            match DirectoryEntryName.tryToString name with
+            | None -> ()
+            | Some text ->
+                let endsWith (suffix : string) =
+                    text.EndsWith (suffix, StringComparison.OrdinalIgnoreCase)
+
+                if endsWith ".dll" || endsWith ".exe" then
+                    failwith
+                        $"The filesystem seed declares \"%s{text}\" at its root, beside the guest, where the real host would trust it as an assembly of the application and PawPrint, which runs the guest from memory, would not. Move it into a subdirectory or rename it."
+                elif
+                    String.Equals (text, assemblyName + ".deps.json", StringComparison.OrdinalIgnoreCase)
+                    || String.Equals (
+                        text,
+                        assemblyName + ".runtimeconfig.dev.json",
+                        StringComparison.OrdinalIgnoreCase
+                    )
+                then
+                    failwith
+                        $"The filesystem seed declares \"%s{text}\" at its root, which the real host would read as the guest's deps.json or dev runtimeconfig. Move it into a subdirectory or rename it."
+                elif
+                    String.Equals (text, "libcoreclr.so", StringComparison.OrdinalIgnoreCase)
+                    || String.Equals (text, "libcoreclr.dylib", StringComparison.OrdinalIgnoreCase)
+                then
+                    failwith
+                        $"The filesystem seed declares \"%s{text}\" at its root, where the real host looks for the CoreCLR library of an application with no deps.json, before the framework's. Move it into a subdirectory or rename it."
+                elif String.Equals (text, "opt", StringComparison.OrdinalIgnoreCase) then
+                    let holdsServicing =
+                        match entry with
+                        | SeedEntry.Symlink _ -> true
+                        | SeedEntry.File _
+                        | SeedEntry.CharacterDevice _ -> false
+                        | SeedEntry.Directory (children, _, _) ->
+                            children
+                            |> Map.exists (fun child _ ->
+                                match DirectoryEntryName.tryToString child with
+                                | None -> false
+                                | Some child ->
+                                    String.Equals (child, "coreservicing", StringComparison.OrdinalIgnoreCase)
+                            )
+
+                    if holdsServicing then
+                        failwith
+                            $"The filesystem seed declares \"%s{text}\" at its root, which gives the real host the servicing directory opt/coreservicing beside the guest, and PawPrint's settings hold none. Move it into a subdirectory or rename it."
+
     /// Give every directory under `root` (and `root` itself) owner rwx, so that
     /// the tree can be enumerated and deleted.
     ///
@@ -864,6 +950,7 @@ module RealRuntime =
             let dllPath = Path.Combine (tempDir, assemblyName + ".dll")
 
             validateSeedForOracle [ assemblyName + ".dll" ; assemblyName + ".runtimeconfig.json" ] seed
+            refuseSeedTheHostWouldBind assemblyName seed
 
             File.WriteAllBytes (dllPath, assemblyBytes)
             File.WriteAllText (Path.Combine (tempDir, assemblyName + ".runtimeconfig.json"), runtimeConfig)

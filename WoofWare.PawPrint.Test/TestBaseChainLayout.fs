@@ -227,7 +227,7 @@ public static class LayoutProbe
         unbox<int[]> boxed |> List.ofArray
 
     let private baseState : IlMachineState =
-        let dirs = ImmutableArray.CreateRange [ runtimeDir ]
+        let dirs = TpaFixtures.ofDirectories [ runtimeDir ]
         let state = IlMachineState.initial loggerFactory dirs corelib
 
         let state =

@@ -20,7 +20,7 @@ module TestRaces =
         let source = Assembly.getEmbeddedResourceAsString sourceName assy
         Roslyn.compile [ source ]
 
-    let private dotnetRuntimes : ImmutableArray<string> =
+    let private dotnetRuntimes : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
 
     /// Everything about the simulated process except which of its schedules we

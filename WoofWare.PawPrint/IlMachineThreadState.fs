@@ -412,7 +412,7 @@ module IlMachineThreadState =
 
     let initial
         (lf : ILoggerFactory)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (entryAssembly : DumpedAssembly)
         : IlMachineState
         =
@@ -435,7 +435,7 @@ module IlMachineThreadState =
                 LatchedExitCode = 0
                 Statics = StaticStorage.empty
                 TypeInitTable = ImmutableDictionary.Empty
-                DotnetRuntimeDirs = dotnetRuntimeDirs
+                Assemblies = dotnetRuntimeDirs
                 TypeHandles = TypeHandleRegistry.empty ()
                 GcHandles = GcHandleRegistry.empty ()
                 EvpDigests = EvpDigestRegistry.empty ()

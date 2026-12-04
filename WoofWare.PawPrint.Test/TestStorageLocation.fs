@@ -272,8 +272,7 @@ module TestStorageLocationResolve =
     let private freshState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
-        let initialState =
-            IlMachineState.initial loggerFactory System.Collections.Immutable.ImmutableArray.Empty corelib
+        let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
         { initialState with
             TypeSystem =

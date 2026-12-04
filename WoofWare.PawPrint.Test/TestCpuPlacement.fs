@@ -169,7 +169,7 @@ module TestCpuPlacement =
     let private machineWith (count : int) : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory TpaFixtures.empty corelib
         |> fun state -> state.MapKernel (fun _ -> kernelWith count)
 
     let private cpuOf (thread : ThreadId) (state : IlMachineState) : CpuId =

@@ -108,7 +108,7 @@ public unsafe class FnPtrHolder<T>
 
     let private initialState : IlMachineState =
         let withAssemblies =
-            (IlMachineState.initial loggerFactory ImmutableArray.Empty guest).WithLoadedAssembly corelib
+            (IlMachineState.initial loggerFactory TpaFixtures.empty guest).WithLoadedAssembly corelib
 
         { withAssemblies with
             TypeSystem =

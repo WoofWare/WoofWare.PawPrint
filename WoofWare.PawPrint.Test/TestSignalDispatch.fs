@@ -61,7 +61,7 @@ module TestSignalDispatch =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let initialState =
-            IlMachineState.initial loggerFactory ImmutableArray.Empty fixture.CoreLib
+            IlMachineState.initial loggerFactory TpaFixtures.empty fixture.CoreLib
 
         { initialState with
             TypeSystem =

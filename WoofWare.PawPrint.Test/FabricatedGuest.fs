@@ -59,12 +59,13 @@ module FabricatedGuest =
             | :? IOException
             | :? UnauthorizedAccessException -> ()
 
-    /// PawPrint's runtime directories for a driver laid out in `tempDir`: that directory first, so
-    /// the fabricated assembly resolves from it, then the framework under test.
-    let private runtimeDirs (tempDir : string) : ImmutableArray<string> =
+    /// PawPrint's trusted platform assemblies for the driver at `driverPath`, in a directory with no
+    /// `deps.json` beside the fabricated assembly, on the framework under test: the host trusts the
+    /// directory's assemblies, unless the framework has one of the same name.
+    let private runtimeDirs (driverPath : string) : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor
             (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
-            (GuestApplication.DirectoryWithoutDepsJson tempDir)
+            (GuestApplication.DirectoryWithoutDepsJson (Path.GetDirectoryName driverPath, Path.GetFileName driverPath))
 
     /// PawPrint's final state for a run that exited, or the failure of one that did not, with the
     /// captured log written to stderr when there is one.
@@ -132,7 +133,7 @@ module FabricatedGuest =
                                 loggerFactory
                                 (Some driverPath)
                                 peImage
-                                (let host = HostConfig.Default (runtimeDirs tempDir)
+                                (let host = HostConfig.Default (runtimeDirs driverPath)
 
                                  { host with
                                      Guest =
@@ -187,7 +188,7 @@ module FabricatedGuest =
                             driverName
                             (Some driverPath)
                             peImage
-                            (HostConfig.Default (runtimeDirs tempDir))
+                            (HostConfig.Default (runtimeDirs driverPath))
                     )
             )
 
@@ -220,7 +221,7 @@ module FabricatedGuest =
                                 loggerFactory
                                 (Some driverPath)
                                 peImage
-                                (HostConfig.Default (runtimeDirs tempDir))
+                                (HostConfig.Default (runtimeDirs driverPath))
                         )
 
                 match exited with

@@ -15,8 +15,7 @@ module TestAssemblyProbe =
     /// The image the tests copy about: a small one, because `Assembly.readFile` keeps every parse
     /// it makes, keyed by full path, for the life of the process, and each test here reads a
     /// fresh copy. A copy of the ten-megabyte test assembly per read is more than the test host's
-    /// capped heap can keep. This image also sits in the test host's output directory, which is
-    /// its current directory.
+    /// capped heap can keep.
     let private imageSimpleName = "WoofWare.PawPrint.Logging"
 
     let private imagePath : string =
@@ -34,14 +33,18 @@ module TestAssemblyProbe =
         finally
             Directory.Delete (root, true)
 
-    let private copyImage (dir : string) (fileName : string) : unit =
+    let private copyImage (dir : string) (fileName : string) : string =
         Directory.CreateDirectory dir |> ignore<DirectoryInfo>
-        File.Copy (imagePath, Path.Combine (dir, fileName))
+        let path = Path.Combine (dir, fileName)
+        File.Copy (imagePath, path)
+        path
 
-    let private probedName (dirs : string list) (simpleName : string) : string option =
+    /// The simple name of what the probe reads for `simpleName` from trusted platform assemblies
+    /// naming `paths`.
+    let private probedName (paths : (string * string) list) (simpleName : string) : string option =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
 
-        AssemblyProbe.tryReadFromRuntimeDirs loggerFactory dirs simpleName
+        AssemblyProbe.tryRead loggerFactory (TpaFixtures.ofMap (Map.ofList paths)) simpleName
         |> Option.map (fun assy -> assy.Name.Name)
 
     let private recase (upper : bool list) (s : string) : string =
@@ -55,104 +58,104 @@ module TestAssemblyProbe =
                 Char.ToLowerInvariant c
         )
 
+    /// CoreCLR's map of the trusted platform assemblies compares names ignoring case.
     [<Test>]
-    let ``any casing of the request finds any casing of the file`` () =
+    let ``any casing of the request finds the name in any casing`` () =
         let caseFlags (length : int) : Gen<bool list> =
             Gen.listOfLength length (Gen.elements [ true ; false ])
 
         let gen =
             gen {
-                let! fileCase = caseFlags (imageSimpleName.Length + 4)
+                let! nameCase = caseFlags imageSimpleName.Length
                 let! requestCase = caseFlags imageSimpleName.Length
-                return fileCase, requestCase
+                return nameCase, requestCase
             }
 
-        let property (fileCase : bool list, requestCase : bool list) : unit =
+        let property (nameCase : bool list, requestCase : bool list) : unit =
             withTempRoot (fun root ->
-                copyImage root (recase fileCase (imageSimpleName + ".dll"))
+                let name = recase nameCase imageSimpleName
+                let path = copyImage root (name + ".dll")
 
-                probedName [ root ] (recase requestCase imageSimpleName)
+                probedName [ name, path ] (recase requestCase imageSimpleName)
                 |> shouldEqual (Some imageSimpleName)
             )
 
         Check.One (Config.QuickThrowOnFailure.WithMaxTest 30, Prop.forAll (Arb.fromGen gen) property)
 
     [<Test>]
-    let ``a name no file carries is a miss`` () =
+    let ``a name the trusted platform assemblies do not hold is a miss`` () =
         withTempRoot (fun root ->
-            copyImage root (imageSimpleName + ".dll")
-            probedName [ root ] "WoofWare.PawPrint.Tes" |> shouldEqual None
-            probedName [ root ] (imageSimpleName + "X") |> shouldEqual None
+            let path = copyImage root (imageSimpleName + ".dll")
+            probedName [ imageSimpleName, path ] "WoofWare.PawPrint.Tes" |> shouldEqual None
+            probedName [ imageSimpleName, path ] (imageSimpleName + "X") |> shouldEqual None
         )
 
-    /// The empty runtime-dir entry, which is how `Path.GetDirectoryName` spells a bare file name's
-    /// directory, is the current directory. Tested as a pure mapping because the current
-    /// directory is process-wide and this fixture runs in parallel.
-    [<TestCase("", ".")>]
-    [<TestCase(".", ".")>]
-    [<TestCase("sub", "sub")>]
-    [<TestCase("/abs/dir", "/abs/dir")>]
-    let ``the empty runtime dir is the current directory`` (dir : string) (expected : string) =
-        AssemblyProbe.runtimeDirPath dir |> shouldEqual expected
-
-    /// End to end through the probe: the test host's current directory is its output directory,
-    /// which holds the image. Nothing in the suite changes the current directory.
+    /// No directory is listed: a file beside one the trusted platform assemblies name is not
+    /// bound unless they name it too.
     [<Test>]
-    let ``the empty runtime dir finds an assembly in the current directory`` () =
-        if not (File.Exists (imageSimpleName + ".dll")) then
-            Assert.Ignore "the test host's current directory does not hold the image"
-
-        probedName [ "" ] imageSimpleName |> shouldEqual (Some imageSimpleName)
-
-    [<Test>]
-    let ``a directory that does not exist is skipped`` () =
+    let ``a file the trusted platform assemblies do not name is a miss, though it sits beside one they do`` () =
         withTempRoot (fun root ->
-            let present = Path.Combine (root, "present")
-            copyImage present (imageSimpleName + ".dll")
-
-            probedName [ Path.Combine (root, "absent") ; present ] imageSimpleName
-            |> shouldEqual (Some imageSimpleName)
+            let other = copyImage root "Other.dll"
+            copyImage root (imageSimpleName + ".dll") |> ignore<string>
+            probedName [ "Other", other ] imageSimpleName |> shouldEqual None
         )
 
-    /// The first directory holding the name is the binding, so a later one is never read: here
-    /// a later directory holds a file of that name which is not an image at all.
+    /// CoreCLR then looks along `APP_PATHS`, which is unset, so the bind fails, though another file
+    /// of the name exists.
     [<Test>]
-    let ``a later directory is not read once an earlier one holds the name`` () =
+    let ``a named file which is missing is a miss, though another file of its name exists`` () =
         withTempRoot (fun root ->
-            let first = Path.Combine (root, "first")
-            let second = Path.Combine (root, "second")
-            copyImage first (imageSimpleName + ".dll")
-            Directory.CreateDirectory second |> ignore<DirectoryInfo>
-            File.WriteAllText (Path.Combine (second, imageSimpleName + ".dll"), "not an image")
+            copyImage (Path.Combine (root, "elsewhere")) (imageSimpleName + ".dll")
+            |> ignore<string>
 
-            probedName [ first ; second ] imageSimpleName
-            |> shouldEqual (Some imageSimpleName)
+            probedName [ imageSimpleName, Path.Combine (root, imageSimpleName + ".dll") ] imageSimpleName
+            |> shouldEqual None
+
+            probedName [ imageSimpleName, Path.Combine (root, "absent", imageSimpleName + ".dll") ] imageSimpleName
+            |> shouldEqual None
+
+            // A component which is a file, not a directory.
+            File.WriteAllText (Path.Combine (root, "file"), "")
+
+            probedName [ imageSimpleName, Path.Combine (root, "file", imageSimpleName + ".dll") ] imageSimpleName
+            |> shouldEqual None
         )
 
-    /// A directory that exists but cannot be listed is not the same as one that does not exist:
-    /// skipping it would bind from a later directory, and the runtime-dir order is what picks the
-    /// CoreLib flavour. Here the directory sits beneath an ancestor without search permission,
-    /// for which `Directory.Exists` answers false.
+    /// A name the trusted platform assemblies hold that lists but cannot be opened, such as a
+    /// dangling symlink, holds nothing either.
     [<Test>]
-    let ``a runtime dir that cannot be searched is an error, not a miss`` () =
+    let ``a dangling symlink is a miss`` () =
+        withTempRoot (fun root ->
+            let link = Path.Combine (root, imageSimpleName + ".dll")
+
+            File.CreateSymbolicLink (link, Path.Combine (root, "nowhere.dll"))
+            |> ignore<FileSystemInfo>
+
+            copyImage (Path.Combine (root, "elsewhere")) (imageSimpleName + ".dll")
+            |> ignore<string>
+
+            probedName [ imageSimpleName, link ] imageSimpleName |> shouldEqual None
+        )
+
+    /// A file which exists but cannot be read is not a miss: here it sits beneath a directory
+    /// without search permission.
+    [<Test>]
+    let ``a named file that cannot be reached is an error, not a miss`` () =
         if OperatingSystem.IsWindows () then
             Assert.Ignore "Unix permissions"
 
         withTempRoot (fun root ->
             let locked = Path.Combine (root, "locked")
-            let inner = Path.Combine (locked, "inner")
-            let later = Path.Combine (root, "later")
-            copyImage inner (imageSimpleName + ".dll")
-            copyImage later (imageSimpleName + ".dll")
+            let path = copyImage locked (imageSimpleName + ".dll")
 
             File.SetUnixFileMode (locked, UnixFileMode.None)
 
             try
-                if Directory.Exists inner then
+                if File.Exists path then
                     Assert.Ignore "permissions are not enforced for this user"
 
                 Assert.Throws<UnauthorizedAccessException> (fun () ->
-                    probedName [ inner ; later ] imageSimpleName |> ignore<string option>
+                    probedName [ imageSimpleName, path ] imageSimpleName |> ignore<string option>
                 )
                 |> ignore<UnauthorizedAccessException>
             finally
@@ -162,44 +165,14 @@ module TestAssemblyProbe =
                 )
         )
 
-    /// A directory entry that lists under the name but cannot be opened, such as a dangling
-    /// symlink, holds nothing, and the probe goes on to the next directory.
+    /// The trusted platform assemblies hold one file per name, so a file that is not an image is
+    /// an error rather than a reason to look elsewhere.
     [<Test>]
-    let ``a dangling symlink is skipped in favour of a later directory`` () =
+    let ``a named file that is not an image is an error, not a miss`` () =
         withTempRoot (fun root ->
-            let first = Path.Combine (root, "first")
-            let second = Path.Combine (root, "second")
-            Directory.CreateDirectory first |> ignore<DirectoryInfo>
+            let path = Path.Combine (root, imageSimpleName + ".dll")
+            File.WriteAllText (path, "not an image")
 
-            File.CreateSymbolicLink (
-                Path.Combine (first, imageSimpleName + ".dll"),
-                Path.Combine (root, "nowhere.dll")
-            )
-            |> ignore<FileSystemInfo>
-
-            copyImage second (imageSimpleName + ".dll")
-
-            probedName [ first ; second ] imageSimpleName
-            |> shouldEqual (Some imageSimpleName)
-        )
-
-    /// Two files differing only by case are a collision however the request spells the name, so
-    /// the answer cannot depend on the request's casing. Only a case-sensitive filesystem can
-    /// hold the pair.
-    [<Test>]
-    let ``files differing only by case are refused whatever the request's casing`` () =
-        withTempRoot (fun root ->
-            copyImage root (imageSimpleName + ".dll")
-            let lower = imageSimpleName.ToLowerInvariant () + ".dll"
-
-            if File.Exists (Path.Combine (root, lower)) then
-                Assert.Ignore "the filesystem is case-insensitive, so the pair cannot exist"
-
-            copyImage root lower
-
-            for name in [ imageSimpleName ; imageSimpleName.ToLowerInvariant () ] do
-                let exn =
-                    Assert.Throws<Exception> (fun () -> probedName [ root ] name |> ignore<string option>)
-
-                exn.Message |> shouldContainText "differing only by case"
+            Assert.Catch (fun () -> probedName [ imageSimpleName, path ] imageSimpleName |> ignore<string option>)
+            |> ignore<exn>
         )

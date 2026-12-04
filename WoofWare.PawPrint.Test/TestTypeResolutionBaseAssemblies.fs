@@ -52,7 +52,10 @@ module TestTypeResolutionBaseAssemblies =
     /// FSharp.Core's base-type TypeRefs point at. Also asserts that the scenario is still live:
     /// the pure walk over an FSharp.Core type must fail in this state, or the tests below would
     /// pass vacuously.
-    let private setUp () : DumpedAssembly * BaseClassTypes<DumpedAssembly> * LoadedAssemblies * string list =
+    let private setUp
+        ()
+        : DumpedAssembly * BaseClassTypes<DumpedAssembly> * LoadedAssemblies * TrustedPlatformAssemblies
+        =
         let corelib = readAssembly Netstandard21FSharpCore.corelibPath
         let fsharpCore = readAssembly Netstandard21FSharpCore.path.Value
         let baseTypes = BaseClassTypes.ofCorelib corelib
@@ -75,7 +78,7 @@ module TestTypeResolutionBaseAssemblies =
                 "Expected the base-chain walk over Microsoft.FSharp.Core.Unit to fail before resolution primed it; this test no longer exercises the bug."
         | Error msg -> msg |> shouldContainText "seems pretty unlikely"
 
-        fsharpCore, baseTypes, loaded, [ Netstandard21FSharpCore.runtimeDir ]
+        fsharpCore, baseTypes, loaded, TpaFixtures.ofDirectories [ Netstandard21FSharpCore.runtimeDir ]
 
     /// `FSharpFunc<int, string>`, spelled as the metadata would.
     let private fsharpFuncIntString (fsharpCore : DumpedAssembly) : TypeDefn =
@@ -226,8 +229,7 @@ public class Holder
 
         let corelib = readAssembly Netstandard21FSharpCore.corelibPath
 
-        let state =
-            IlMachineState.initial loggerFactory (ImmutableArray.CreateRange runtimeDirs) fsharpCore
+        let state = IlMachineState.initial loggerFactory runtimeDirs fsharpCore
 
         let state = state.WithLoadedAssembly corelib
 

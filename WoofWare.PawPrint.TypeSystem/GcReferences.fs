@@ -42,7 +42,7 @@ module GcReferences =
     // `ConcreteTypeHandle` already identifies identity *and* instantiation.
     let rec private containsReferencesIn
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (seenSoFar : ImmutableDictionary<ConcreteTypeHandle, Status>)
@@ -165,7 +165,7 @@ module GcReferences =
     /// failure, returned with what loaded before it.
     let containsReferences
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (handle : ConcreteTypeHandle)

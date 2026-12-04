@@ -238,9 +238,8 @@ class Program
         File.WriteAllBytes (dllPath, compile [ source ])
         tempDir, dllPath
 
-    let private startServerWith (compile : string list -> byte[]) (source : string) : RunningServer =
-        let tempDir, dllPath = compileToTempDllWith compile source
-
+    /// A debugger server on the application at `dllPath`, which deletes `tempDir` when disposed.
+    let private startServerOn (tempDir : string) (dllPath : string) : RunningServer =
         let dotnetRuntimes =
             FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
 
@@ -249,7 +248,7 @@ class Program
         let app, stopCts =
             DebuggerServer.createApp
                 loggerFactory
-                dllPath
+                (HostAssemblies.applicationPath dllPath)
                 dotnetRuntimes
                 KernelConfig.Default
                 None
@@ -266,6 +265,10 @@ class Program
             BaseUrl = DebuggerServer.baseUrl app
             TempDir = tempDir
         }
+
+    let private startServerWith (compile : string list -> byte[]) (source : string) : RunningServer =
+        let tempDir, dllPath = compileToTempDllWith compile source
+        startServerOn tempDir dllPath
 
     let private startServer (source : string) : RunningServer = startServerWith Roslyn.compile source
 
@@ -760,6 +763,47 @@ class Program
             location.ValueKind |> shouldNotEqual JsonValueKind.Null
 
             location.GetProperty("documentPath").GetString () |> shouldEqual "File0.cs"
+
+            location.GetProperty("startLine").GetInt32 ()
+            |> shouldEqual (lineContaining "// SPIN" recursiveSourceWithSymbols)
+        }
+
+    /// The sidecar PDB of an application reached through a symbolic link is the one beside the
+    /// file its image is read from, the link's target, as with every other file the host reads
+    /// beside the application.
+    [<Test>]
+    let ``a frame of an application reached through a symbolic link reads the PDB beside its target`` () : Task =
+        task {
+            let image, pdb = Roslyn.compileWithSidecarSymbols [ recursiveSourceWithSymbols ]
+
+            let suffix = Guid.NewGuid().ToString "N"
+
+            let tempDir =
+                Path.Combine (Path.GetTempPath (), $"pawprint-debugger-test-%s{suffix}")
+
+            let realDir = Path.Combine (tempDir, "real")
+            let linkDir = Path.Combine (tempDir, "link")
+            Directory.CreateDirectory realDir |> ignore<DirectoryInfo>
+            Directory.CreateDirectory linkDir |> ignore<DirectoryInfo>
+            let target = Path.Combine (realDir, "DebuggerHttpTest.dll")
+            File.WriteAllBytes (target, image)
+            File.WriteAllBytes (Path.Combine (realDir, "DebuggerHttpTest.pdb"), pdb)
+            let link = Path.Combine (linkDir, "DebuggerHttpTest.dll")
+            File.CreateSymbolicLink (link, target) |> ignore<FileSystemInfo>
+
+            use server = startServerOn tempDir link
+            use client = client server (Some token)
+
+            let! run = client.PostAsync ("run?maxSteps=200", emptyContent ())
+            run.StatusCode |> shouldEqual HttpStatusCode.OK
+
+            let! thread = client.GetAsync "thread/0"
+            thread.StatusCode |> shouldEqual HttpStatusCode.OK
+
+            use! threadJson = jsonDocument thread
+            let location = (activeFrame threadJson.RootElement).GetProperty "sourceLocation"
+
+            location.ValueKind |> shouldEqual JsonValueKind.Object
 
             location.GetProperty("startLine").GetInt32 ()
             |> shouldEqual (lineContaining "// SPIN" recursiveSourceWithSymbols)

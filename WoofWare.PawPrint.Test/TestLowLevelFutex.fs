@@ -467,7 +467,7 @@ unsafe class Program
     /// some other call would. A Linux CoreLib run under a Darwin kernel makes these calls.
     [<Test>]
     let ``Under a Darwin kernel each call is refused, advising a Linux kernel`` () : unit =
-        let darwin (dotnetRuntimes : ImmutableArray<string>) : HostConfig =
+        let darwin (dotnetRuntimes : TrustedPlatformAssemblies) : HostConfig =
             let config = HostConfig.Default dotnetRuntimes
 
             { config with

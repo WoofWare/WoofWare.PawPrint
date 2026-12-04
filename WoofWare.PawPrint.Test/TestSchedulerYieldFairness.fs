@@ -37,7 +37,7 @@ module TestSchedulerYieldFairness =
     /// The pack of the default kernel's flavour, on every host: the step count depends on which
     /// CoreLib code path each thread takes (Darwin's `StartHelper.RunWorker` checks for an
     /// autorelease pool, Linux's does not), so a host's own flavour would measure something else.
-    let private dotnetRuntimes : ImmutableArray<string> =
+    let private dotnetRuntimes : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor
             (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
             GuestApplication.InMemory

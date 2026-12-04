@@ -661,27 +661,28 @@ module DebuggerServer =
 
     let private prepareSession
         (loggerFactory : ILoggerFactory)
-        (dllPath : string)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (application : HostAssemblies.ApplicationPath)
+        (assemblies : TrustedPlatformAssemblies)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
         (argv : string list)
         : SessionState
         =
-        use fileStream = new FileStream (dllPath, FileMode.Open, FileAccess.Read)
+        use fileStream =
+            new FileStream (application.Resolved, FileMode.Open, FileAccess.Read)
 
         match
             Program.prepare
                 loggerFactory
-                (Some dllPath)
+                (Some application.Resolved)
                 fileStream
                 {
                     Guest =
-                        { GuestConfig.Default dotnetRuntimeDirs with
+                        { GuestConfig.Default assemblies with
                             Kernel = kernelConfig
                             Argv = argv
-                            AssemblyPath = Some dllPath
-                            AppContext = HostRuntimeConfig.forAssembly dllPath
+                            AssemblyPath = Some application.Given
+                            AppContext = HostRuntimeConfig.forAssembly application.Resolved
                         }
                     PctSeed = pctSeed
                 }
@@ -2598,8 +2599,8 @@ module DebuggerServer =
 
     let internal createApp
         (loggerFactory : ILoggerFactory)
-        (dllPath : string)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (application : HostAssemblies.ApplicationPath)
+        (assemblies : TrustedPlatformAssemblies)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
         (argv : string list)
@@ -2610,7 +2611,7 @@ module DebuggerServer =
         let logger = loggerFactory.CreateLogger "WoofWare.PawPrint.App.DebuggerServer"
 
         let mutable session =
-            prepareSession loggerFactory dllPath dotnetRuntimeDirs kernelConfig pctSeed argv
+            prepareSession loggerFactory application assemblies kernelConfig pctSeed argv
 
         let sessionLock = obj ()
         let stopStateLock = obj ()
@@ -2962,8 +2963,8 @@ module DebuggerServer =
                                         session <-
                                             prepareSession
                                                 loggerFactory
-                                                dllPath
-                                                dotnetRuntimeDirs
+                                                application
+                                                assemblies
                                                 kernelConfig
                                                 pctSeed
                                                 argv
@@ -3006,8 +3007,8 @@ module DebuggerServer =
 
     let run
         (loggerFactory : ILoggerFactory)
-        (dllPath : string)
-        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (application : HostAssemblies.ApplicationPath)
+        (assemblies : TrustedPlatformAssemblies)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
         (argv : string list)
@@ -3018,8 +3019,8 @@ module DebuggerServer =
         let app, stopCts =
             createApp
                 loggerFactory
-                dllPath
-                dotnetRuntimeDirs
+                application
+                assemblies
                 kernelConfig
                 pctSeed
                 argv

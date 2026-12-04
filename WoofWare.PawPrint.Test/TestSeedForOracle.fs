@@ -334,3 +334,81 @@ module TestSeedForOracle =
 
         RealRuntime.canMaterialise (Map.ofList [ name "l", SeedEntry.Symlink (targetOfBytes [ 0xFFuy ], None) ])
         |> shouldEqual true
+
+    /// The oracle runs a Roslyn guest from a directory with no `deps.json`, so the host trusts every
+    /// assembly-named entry beside it, and reads a `deps.json` of the guest's name. PawPrint runs
+    /// the guest from memory, so neither may be seeded there.
+    [<Test>]
+    let ``the oracle refuses a seed the host would read as an assembly or a deps.json`` () : unit =
+        for refused in
+            [
+                name "Extra.dll", SeedEntry.file (bytes "x")
+                name "extra.DLL", SeedEntry.file (bytes "x")
+                name "Tool.exe", SeedEntry.file (bytes "x")
+                name "Native.ni.dll", SeedEntry.file (bytes "x")
+                name "D.dll", SeedEntry.directory Map.empty
+                name "L.dll", SeedEntry.Symlink (target "nx", None)
+                name "Guest.deps.json", SeedEntry.file (bytes "{}")
+                name "guest.DEPS.json", SeedEntry.file (bytes "{}")
+                name "Guest.runtimeconfig.dev.json", SeedEntry.file (bytes "{}")
+                name "libcoreclr.dylib", SeedEntry.file (bytes "")
+                name "libcoreclr.so", SeedEntry.file (bytes "")
+                name "LIBCORECLR.DYLIB", SeedEntry.file (bytes "")
+            ] do
+            Assert.Throws (fun () -> RealRuntime.refuseSeedTheHostWouldBind "Guest" (Map.ofList [ refused ]))
+            |> ignore<exn>
+
+        RealRuntime.refuseSeedTheHostWouldBind
+            "Guest"
+            (Map.ofList
+                [
+                    name "notes.dll.txt", SeedEntry.file (bytes "x")
+                    name "Other.deps.json", SeedEntry.file (bytes "{}")
+                    name "d", SeedEntry.directory (Map.ofList [ name "Nested.dll", SeedEntry.file (bytes "x") ])
+                ])
+
+    /// The host's servicing directory, with `CORE_SERVICING` unset, is `opt/coreservicing` relative
+    /// to its working directory, which for a guest held in memory is the scratch directory the seed
+    /// is materialised in. Whatever kind of entry `coreservicing` is, the host's existence check
+    /// accepts it, and a link at `opt` may lead to one; a case-insensitive filesystem matches any
+    /// case.
+    [<Test>]
+    let ``the oracle refuses a seed which gives the host a servicing directory`` () : unit =
+        for refused in
+            [
+                name "opt", SeedEntry.directory (Map.ofList [ name "coreservicing", SeedEntry.directory Map.empty ])
+                name "opt", SeedEntry.directory (Map.ofList [ name "coreservicing", SeedEntry.file (bytes "") ])
+                name "opt",
+                SeedEntry.directory (Map.ofList [ name "coreservicing", SeedEntry.Symlink (target "nx", None) ])
+                name "OPT", SeedEntry.directory (Map.ofList [ name "CoreServicing", SeedEntry.directory Map.empty ])
+                name "opt", SeedEntry.Symlink (target "elsewhere", None)
+            ] do
+            Assert.Throws (fun () -> RealRuntime.refuseSeedTheHostWouldBind "Guest" (Map.ofList [ refused ]))
+            |> ignore<exn>
+
+        RealRuntime.refuseSeedTheHostWouldBind
+            "Guest"
+            (Map.ofList
+                [
+                    name "opt", SeedEntry.directory (Map.ofList [ name "other", SeedEntry.directory Map.empty ])
+                    name "d", SeedEntry.directory (Map.ofList [ name "coreservicing", SeedEntry.directory Map.empty ])
+                ])
+
+    /// The oracle's environment overlay may not set what changes the host's binding, since
+    /// PawPrint's trusted platform assemblies come from the test host's.
+    [<TestCase "DOTNET_ADDITIONAL_DEPS">]
+    [<TestCase "DOTNET_SHARED_STORE">]
+    [<TestCase "CORE_SERVICING">]
+    [<TestCase "DOTNET_RUNTIME_ID">]
+    let ``the oracle refuses an environment entry which changes the host's binding`` (variable : string) : unit =
+        let e =
+            Assert.Throws<exn> (fun () ->
+                RealRuntime.captureAssemblyInPlace
+                    AppContextProperties.empty
+                    [ variable + "=/nowhere" ]
+                    [||]
+                    "/nowhere/Guest.dll"
+                |> ignore<CapturedRun>
+            )
+
+        e.Message |> shouldContainText variable

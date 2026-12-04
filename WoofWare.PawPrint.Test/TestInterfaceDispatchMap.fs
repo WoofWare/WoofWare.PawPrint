@@ -38,7 +38,7 @@ module TestInterfaceDispatchMap =
     let private stateOf (assemblies : DumpedAssembly list) : IlMachineState =
         let loaded = LoadedAssemblies.ofAssemblies (corelib :: assemblies)
 
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
         { initialState with
             TypeSystem =

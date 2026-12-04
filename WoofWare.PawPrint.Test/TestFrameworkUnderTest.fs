@@ -238,7 +238,7 @@ module TestFrameworkUnderTest =
         | other -> failwith $"expected the guest to exit normally, got %O{other}"
 
     /// A guest returning 3, run along `dirs` on a kernel of `platform`.
-    let private runTrivialOn (platform : SimulatedUnixPlatform) (dirs : ImmutableArray<string>) : RunEnd =
+    let private runTrivialOn (platform : SimulatedUnixPlatform) (dirs : TrustedPlatformAssemblies) : RunEnd =
         let image =
             Roslyn.compile [ "public static class Program { public static int Main() { return 3; } }" ]
 
@@ -269,10 +269,13 @@ module TestFrameworkUnderTest =
     let ``A guest runs on the pinned CoreLib of its kernel's flavour`` (flavour : SimulatedUnixFlavour) : unit =
         let pack = FrameworkUnderTest.requireFrameworkPackDirectory flavour
         let platform = HostPlatform.platformOf flavour
-        let dirs = FrameworkUnderTest.runtimeDirsFor platform
 
-        List.ofSeq dirs
-        |> shouldEqual (pack :: List.ofSeq (FrameworkUnderTest.runtimeDirs ()))
+        let dirs =
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
+
+        TrustedPlatformAssemblies.toMap dirs
+        |> Map.tryFind "System.Private.CoreLib"
+        |> shouldEqual (Some (Path.Combine (pack, "System.Private.CoreLib.dll")))
 
         match ExpectRun.ended (runTrivialOn platform dirs) with
         | RunOutcome.NormalExit (state, _, _) ->
@@ -301,8 +304,10 @@ module TestFrameworkUnderTest =
 
         for dirs in
             [
-                FrameworkUnderTest.runtimeDirs ()
-                FrameworkUnderTest.runtimeDirsFor (HostPlatform.platformOf other)
+                FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                FrameworkUnderTest.assembliesFor
+                    (GuestFramework.PinnedPackOf (HostPlatform.platformOf other))
+                    GuestApplication.InMemory
             ] do
             let e =
                 Assert.Throws<Exception> (fun () -> runTrivialOn platform dirs |> ignore<RunEnd>)
@@ -320,49 +325,134 @@ module TestFrameworkUnderTest =
             ]
             |> List.map GuestFramework.PinnedPackOf)
 
-    /// Every `GuestApplication`, with directories that need not exist: `assembliesFor` reads no file.
-    let private guestApplications : GuestApplication list =
-        let root = Path.Combine (Path.GetTempPath (), "assembliesFor")
+    /// The `.dll` files directly in `directory`, by file name without `.dll`.
+    let private assembliesIn (directory : string) : Map<string, string> =
+        Directory.EnumerateFiles directory
+        |> Seq.filter (fun path -> path.EndsWith (".dll", StringComparison.Ordinal))
+        |> Seq.map (fun path -> Path.GetFileNameWithoutExtension path, path)
+        |> Map.ofSeq
 
-        [
-            GuestApplication.InMemory
-            GuestApplication.DirectoryWithoutDepsJson (Path.Combine (root, "siblings"))
-            GuestApplication.Publish
-                {
-                    Directory = Path.Combine (root, "publish")
-                    Dll = Path.Combine (root, "publish", "Guest.dll")
-                }
-        ]
-
-    /// The directory list a guest of `application` runs along on `framework`, spelled from
-    /// `runtimeDirsFor` and `runtimeDirs ()` as the harness's guest runners spell it: an image in
-    /// memory runs along the framework's directories alone; a directory of siblings, or a publish,
-    /// is searched ahead of them.
-    let private expectedAssemblies (framework : GuestFramework) (application : GuestApplication) : string list =
-        let frameworkDirs =
-            match framework with
-            | GuestFramework.PinnedPackOf platform -> FrameworkUnderTest.runtimeDirsFor platform
-            | GuestFramework.Located -> FrameworkUnderTest.runtimeDirs ()
-
-        match application with
-        | GuestApplication.InMemory -> List.ofSeq frameworkDirs
-        | GuestApplication.DirectoryWithoutDepsJson directory ->
-            seq {
-                yield directory
-                yield! frameworkDirs
-            }
-            |> List.ofSeq
-        | GuestApplication.Publish guest -> List.ofSeq (frameworkDirs.Insert (0, guest.Directory))
-
+    /// Each framework's `deps.json` lists exactly the assemblies in its directory (the pack's by
+    /// `A pinned runtime pack's deps.json lists exactly the pack's assemblies`), and the frameworks
+    /// list no name twice, so the trusted platform assemblies of an image in memory are the files of
+    /// the frameworks its oracle runs it on: `Microsoft.NETCore.App`, and the shared ASP.NET Core
+    /// only when asked for.
     [<Test>]
-    let ``assembliesFor is the directory list the harness runs each application along`` () : unit =
+    let ``assembliesFor of an image in memory names exactly the frameworks' assemblies`` () : unit =
         for framework in guestFrameworks do
-            for application in guestApplications do
-                let actual = FrameworkUnderTest.assembliesFor framework application |> List.ofSeq
+            let netCoreApp =
+                match framework with
+                | GuestFramework.PinnedPackOf platform ->
+                    FrameworkUnderTest.requireFrameworkPackDirectory (SimulatedUnixPlatform.flavour platform)
+                | GuestFramework.Located -> FrameworkUnderTest.sharedFrameworkDirectory ()
 
-                if actual <> expectedAssemblies framework application then
+            let withAspNetCore =
+                Map.fold
+                    (fun acc name path -> Map.add name path acc)
+                    (assembliesIn (FrameworkUnderTest.aspNetCoreFrameworkDirectory ()))
+                    (assembliesIn netCoreApp)
+
+            for description, expected, actual in
+                [
+                    "assembliesFor",
+                    assembliesIn netCoreApp,
+                    FrameworkUnderTest.assembliesFor framework GuestApplication.InMemory
+                    "assembliesWithAspNetCoreFor",
+                    withAspNetCore,
+                    FrameworkUnderTest.assembliesWithAspNetCoreFor framework GuestApplication.InMemory
+                ] do
+                let actual = TrustedPlatformAssemblies.toMap actual
+
+                if actual <> expected then
+                    let missing =
+                        Map.toList expected
+                        |> List.filter (fun (k, v) -> Map.tryFind k actual <> Some v)
+
+                    let extra =
+                        Map.toList actual
+                        |> List.filter (fun (k, v) -> Map.tryFind k expected <> Some v)
+
                     failwith
-                        $"assembliesFor %A{framework} %A{application} is %A{actual}, expected %A{expectedAssemblies framework application}"
+                        $"%s{description} %A{framework} InMemory differs from the frameworks' assemblies.\nExpected only: %A{missing}\nGiven only: %A{extra}"
+
+    /// A directory with no `deps.json`: the host trusts its assemblies at no version, and a
+    /// framework's of the same name, stated at a version, replaces one.
+    [<Test>]
+    let ``assembliesFor of a directory without deps.json names its assemblies, unless a framework has the name``
+        ()
+        : unit
+        =
+        withTempDir (fun dir ->
+            let entry = "AssembliesFor.Entry"
+
+            File.WriteAllBytes (
+                Path.Combine (dir, entry + ".dll"),
+                Roslyn.compileAssembly
+                    entry
+                    Microsoft.CodeAnalysis.OutputKind.ConsoleApplication
+                    []
+                    [ "public static class Program { public static void Main() { } }" ]
+            )
+
+            // The host reads no assembly but the entry's metadata, so these need not be images.
+            File.WriteAllText (Path.Combine (dir, "AssembliesFor.Sibling.dll"), "")
+            File.WriteAllText (Path.Combine (dir, "System.Runtime.dll"), "")
+
+            let map =
+                FrameworkUnderTest.assembliesFor
+                    GuestFramework.Located
+                    (GuestApplication.DirectoryWithoutDepsJson (dir, entry + ".dll"))
+                |> TrustedPlatformAssemblies.toMap
+
+            Map.tryFind entry map |> shouldEqual (Some (Path.Combine (dir, entry + ".dll")))
+
+            Map.tryFind "AssembliesFor.Sibling" map
+            |> shouldEqual (Some (Path.Combine (dir, "AssembliesFor.Sibling.dll")))
+
+            Map.tryFind "System.Runtime" map
+            |> shouldEqual (Some (Path.Combine (FrameworkUnderTest.sharedFrameworkDirectory (), "System.Runtime.dll")))
+        )
+
+    /// With `CORE_SERVICING` unset, the host's servicing directory is `opt/coreservicing`, relative
+    /// to its working directory (`pal::get_default_servicing_directory`), which for the oracle of a
+    /// guest in a directory is that directory.
+    [<Test>]
+    let ``assembliesFor refuses a guest directory holding the host's fallback servicing directory`` () : unit =
+        withTempDir (fun dir ->
+            let entry = "AssembliesFor.Serviced"
+
+            File.WriteAllBytes (
+                Path.Combine (dir, entry + ".dll"),
+                Roslyn.compileAssembly
+                    entry
+                    Microsoft.CodeAnalysis.OutputKind.ConsoleApplication
+                    []
+                    [ "public static class Program { public static void Main() { } }" ]
+            )
+
+            Directory.CreateDirectory (Path.Combine (dir, "opt", "coreservicing"))
+            |> ignore<DirectoryInfo>
+
+            let e =
+                Assert.Throws<Exception> (fun () ->
+                    FrameworkUnderTest.assembliesFor
+                        GuestFramework.Located
+                        (GuestApplication.DirectoryWithoutDepsJson (dir, entry + ".dll"))
+                    |> ignore<TrustedPlatformAssemblies>
+                )
+
+            e.Message |> shouldContainText "ServicingDirectory"
+        )
+
+    /// The host resolves a framework runtimeconfig's relative probing path against its working
+    /// directory (`append_probe_fullpath`), which for the oracle is the guest's; such a path is
+    /// refused, and an empty one, which `realpath` refuses, is skipped as the host skips it.
+    [<Test>]
+    let ``relativeProbingPaths names each relative probing path`` () : unit =
+        FrameworkUnderTest.relativeProbingPaths [] |> shouldEqual []
+
+        FrameworkUnderTest.relativeProbingPaths [ "/abs" ; "" ; "packages" ; "|arch|/|tfm|" ; "/x/|arch|/|tfm|" ]
+        |> shouldEqual [ "packages" ; "|arch|/|tfm|" ]
 
     [<TestCase 9us>]
     [<TestCase 12us>]
@@ -654,4 +744,31 @@ module TestFrameworkUnderTest =
 
         Set.difference (Set.ofList assemblies) (Set.ofList listed)
         |> Set.toList
+        |> shouldEqual []
+
+    /// The oracle's host resolves a relative `CORE_SERVICING` or `DOTNET_SHARED_STORE` directory
+    /// against the guest's directory, where the harness would resolve it against the test
+    /// runner's; such a setting is refused.
+    [<Test>]
+    let ``relativeHostSettings names each relative servicing or store directory`` () : unit =
+        let environment (values : (string * string) list) (name : string) : string option =
+            values |> List.tryFind (fun (n, _) -> n = name) |> Option.map snd
+
+        FrameworkUnderTest.relativeHostSettings (environment []) |> shouldEqual []
+
+        FrameworkUnderTest.relativeHostSettings (
+            environment [ "CORE_SERVICING", "/abs" ; "DOTNET_SHARED_STORE", "/a:/b" ]
+        )
+        |> shouldEqual []
+
+        FrameworkUnderTest.relativeHostSettings (
+            environment [ "CORE_SERVICING", "servicing" ; "DOTNET_SHARED_STORE", "/a:store" ]
+        )
+        |> shouldEqual [ "CORE_SERVICING" ; "DOTNET_SHARED_STORE" ]
+
+        // The host skips an empty store component, as `realpath` refuses it, and reads an empty
+        // `CORE_SERVICING` as unset.
+        FrameworkUnderTest.relativeHostSettings (
+            environment [ "CORE_SERVICING", "" ; "DOTNET_SHARED_STORE", ":/a::/b:" ]
+        )
         |> shouldEqual []

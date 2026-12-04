@@ -111,8 +111,7 @@ public static class Caller
             |> transform
 
         let state : IlMachineState =
-            let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty assembly
+            let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty assembly
 
             let state = initialState.WithLoadedAssembly corelib
 

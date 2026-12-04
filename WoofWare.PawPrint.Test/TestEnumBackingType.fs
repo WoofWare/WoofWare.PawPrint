@@ -364,7 +364,7 @@ module TestEnumBackingType =
 
         TypeSystemState.concretizeType
             loggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             bct
             state
             image.DefinitionFullName
@@ -425,7 +425,7 @@ module TestEnumBackingType =
                         let next, handle = concretize state dumped index argument
 
                         let next, actual =
-                            EnumBackingType.tryResolve loggerFactory HostImage.runtimeDirs bct next handle
+                            EnumBackingType.tryResolve loggerFactory HostImage.assemblies bct next handle
 
                         state <- next
 
@@ -731,7 +731,7 @@ module TestEnumBackingType =
             let state, handle =
                 TypeSystemState.concretizeType
                     loggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     bct
                     (baseState.Force ())
                     corelib.DefinitionFullName
@@ -740,7 +740,7 @@ module TestEnumBackingType =
                     signature
                 |> BindingResult.bound
 
-            EnumBackingType.tryResolve loggerFactory HostImage.runtimeDirs bct state handle
+            EnumBackingType.tryResolve loggerFactory HostImage.assemblies bct state handle
             |> snd
             |> shouldEqual (Ok None)
 
@@ -761,7 +761,7 @@ module TestEnumBackingType =
         let state, first = concretize state dumped 0 PrimitiveType.Int32
 
         let state, result =
-            EnumBackingType.tryResolve loggerFactory HostImage.runtimeDirs bct state first
+            EnumBackingType.tryResolve loggerFactory HostImage.assemblies bct state first
 
         match result with
         | Error (TypeBindingFailure.Unmodelled _) -> ()
@@ -779,7 +779,7 @@ module TestEnumBackingType =
         |> shouldEqual true
 
         let failedState, result =
-            EnumBackingType.tryResolve loggerFactory HostImage.runtimeDirs bct fresh third
+            EnumBackingType.tryResolve loggerFactory HostImage.assemblies bct fresh third
 
         match result with
         | Error (TypeBindingFailure.Unmodelled _) -> failwith "A missing type must remain a binding failure"
@@ -793,7 +793,7 @@ module TestEnumBackingType =
         let state, second = concretize state dumped 1 PrimitiveType.Int32
 
         let state, result =
-            EnumBackingType.tryResolve loggerFactory HostImage.runtimeDirs bct state second
+            EnumBackingType.tryResolve loggerFactory HostImage.assemblies bct state second
 
         match result with
         | Error (TypeBindingFailure.Unmodelled _) -> failwith "A missing assembly must remain a binding failure"
@@ -833,7 +833,7 @@ module TestEnumBackingType =
             concretize (baseState.Force().WithLoadedAssembly dumped) dumped 0 PrimitiveType.Int32
 
         match
-            EnumBackingType.tryResolve loggerFactory HostImage.runtimeDirs bct state handle
+            EnumBackingType.tryResolve loggerFactory HostImage.assemblies bct state handle
             |> snd
         with
         | Error (TypeBindingFailure.Unmodelled failure) -> Assert.That (failure.Diagnostic, Does.Contain "64")
@@ -852,7 +852,7 @@ module TestEnumBackingType =
                 concretize (baseState.Force().WithLoadedAssembly dumped) dumped index PrimitiveType.Int32
 
             match
-                EnumBackingType.tryResolve loggerFactory HostImage.runtimeDirs bct state handle
+                EnumBackingType.tryResolve loggerFactory HostImage.assemblies bct state handle
                 |> snd
             with
             | Error (TypeBindingFailure.Unmodelled failure) -> Assert.That (failure.Diagnostic, Does.Contain "cycle")
@@ -887,7 +887,7 @@ module TestEnumBackingType =
         let state, handle = concretize state dumped 0 PrimitiveType.Int32
 
         let _, result =
-            EnumBackingType.tryResolve loggerFactory HostImage.runtimeDirs bct state handle
+            EnumBackingType.tryResolve loggerFactory HostImage.assemblies bct state handle
 
         match result with
         | Error (TypeBindingFailure.Unmodelled failure) -> Assert.That (failure.Diagnostic, Does.Contain "64")
@@ -895,7 +895,7 @@ module TestEnumBackingType =
 
         let state, handle = concretize state dumped 1 PrimitiveType.Int32
 
-        EnumBackingType.tryResolve loggerFactory HostImage.runtimeDirs bct state handle
+        EnumBackingType.tryResolve loggerFactory HostImage.assemblies bct state handle
         |> snd
         |> shouldEqual (Ok (Some PrimitiveType.Int32))
 
@@ -920,7 +920,7 @@ module TestEnumBackingType =
             concretize (baseState.Force().WithLoadedAssembly dumped) dumped 0 PrimitiveType.Int32
 
         let _, result =
-            EnumBackingType.tryResolve loggerFactory HostImage.runtimeDirs bct state handle
+            EnumBackingType.tryResolve loggerFactory HostImage.assemblies bct state handle
 
         match result with
         | Error (TypeBindingFailure.Unmodelled failure) -> Assert.That (failure.Diagnostic, Does.Contain "64")

@@ -85,7 +85,7 @@ module TestFieldReferenceResolution =
     [<TestCaseSource(nameof assemblyNames)>]
     let ``every field MemberRef resolves where the real runtime binds it`` (assemblyName : string) : unit =
         let frameworkDir = HostImage.frameworkDirectory
-        let runtimeDirs = HostImage.runtimeDirs
+        let runtimeDirs = HostImage.assemblies
         let _, loggerFactory = LoggerFactory.makeTest ()
         let reflected = System.Reflection.Assembly.Load (AssemblyName assemblyName)
 
@@ -448,7 +448,7 @@ module TestFieldReferenceResolution =
     [<Test>]
     let ``field MemberRefs in shapes no compiler emits resolve where the real runtime binds them`` () : unit =
         let frameworkDir = HostImage.frameworkDirectory
-        let runtimeDirs = HostImage.runtimeDirs
+        let runtimeDirs = HostImage.assemblies
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let corelib =
@@ -519,7 +519,7 @@ module TestFieldReferenceResolution =
         : unit
         =
         let frameworkDir = HostImage.frameworkDirectory
-        let runtimeDirs = HostImage.runtimeDirs
+        let runtimeDirs = HostImage.assemblies
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let compile (name : string) (references : byte[] list) (text : string) : byte[] =

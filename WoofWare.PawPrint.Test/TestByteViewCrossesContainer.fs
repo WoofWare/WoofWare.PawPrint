@@ -48,7 +48,7 @@ module TestByteViewCrossesContainer =
     let private state () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
         { initialState with
             TypeSystem =

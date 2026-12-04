@@ -6,7 +6,6 @@ open System.IO
 open System.Runtime.InteropServices
 open Microsoft.Extensions.Logging
 open Microsoft.Extensions.Logging.Console
-open WoofWare.DotnetRuntimeLocator
 open WoofWare.PawPrint.Logging
 open WoofWare.PosixKernel
 
@@ -72,6 +71,13 @@ module AppProgram =
                     AppMode.InvalidArgs "Supply a DLL path"
 
         go false None argv
+
+    /// The trusted platform assemblies the host would give CoreCLR to run `dllPath`, or a failure
+    /// naming why they cannot be computed as the host would.
+    let private assembliesFor (dllPath : string) : TrustedPlatformAssemblies =
+        match HostAssemblies.forDll dllPath with
+        | Ok assemblies -> assemblies
+        | Error error -> failwith $"Cannot run %s{dllPath}: %s{HostAssemblies.describe error}"
 
     let private dllPathFromMode (mode : AppMode) : string option =
         match mode with
@@ -162,10 +168,11 @@ module AppProgram =
             | Some seed -> eprintfn "PCT seed: 0x%016X" seed
             | None -> ()
 
-            let dotnetRuntimes =
-                DotnetRuntime.SelectForDll dllPath |> ImmutableArray.CreateRange
+            let application = HostAssemblies.applicationPath dllPath
+            let assemblies = assembliesFor application.Resolved
 
-            use fileStream = new FileStream (dllPath, FileMode.Open, FileAccess.Read)
+            use fileStream =
+                new FileStream (application.Resolved, FileMode.Open, FileAccess.Read)
 
             // Host-side sink for guest writes. `SystemNative_Write` appends each guest
             // write to `EmulatedKernel.OutputLog` *and* reports it as a
@@ -329,29 +336,29 @@ module AppProgram =
 
             Program.beginStartup
                 loggerFactory
-                (Some dllPath)
+                (Some application.Resolved)
                 fileStream
                 {
                     Guest =
-                        { GuestConfig.Default dotnetRuntimes with
+                        { GuestConfig.Default assemblies with
                             Kernel = kernelConfig
                             Argv = args
-                            AssemblyPath = Some dllPath
-                            AppContext = HostRuntimeConfig.forAssembly dllPath
+                            AssemblyPath = Some application.Given
+                            AppContext = HostRuntimeConfig.forAssembly application.Resolved
                         }
                     PctSeed = pctSeed
                 }
             |> pumpStartup
 
         let runDebugger (dllPath : string) (pctSeed : uint64 option) (args : string list) : int =
-            let dotnetRuntimes =
-                DotnetRuntime.SelectForDll dllPath |> ImmutableArray.CreateRange
+            let application = HostAssemblies.applicationPath dllPath
+            let assemblies = assembliesFor application.Resolved
 
             match pctSeed with
             | Some seed -> eprintfn "PCT seed: 0x%016X" seed
             | None -> ()
 
-            DebuggerServer.run loggerFactory dllPath dotnetRuntimes kernelConfig pctSeed args
+            DebuggerServer.run loggerFactory application assemblies kernelConfig pctSeed args
 
         match mode with
         | AppMode.RunGuest (dllPath, pctSeed, args) -> runNormal dllPath pctSeed args

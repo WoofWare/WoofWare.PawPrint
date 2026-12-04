@@ -260,7 +260,7 @@ class Program
             let dotnetRuntimeDirs =
                 FrameworkUnderTest.assembliesFor
                     (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
-                    (GuestApplication.DirectoryWithoutDepsJson tempDir)
+                    (GuestApplication.DirectoryWithoutDepsJson (tempDir, Path.GetFileName driverPath))
 
             let _, loggerFactory = LoggerFactory.makeTest ()
             use _loggerFactoryResource = loggerFactory

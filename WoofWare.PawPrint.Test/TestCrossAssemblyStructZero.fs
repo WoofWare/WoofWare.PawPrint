@@ -181,7 +181,7 @@ class Program
             Assembly.readFile loggerFactory (Path.Combine (tempDir, "ArrCopy.Lib.dll"))
 
         let runtimeDirs =
-            ImmutableArray.CreateRange [ tempDir ; Path.GetDirectoryName corelibPath ]
+            TpaFixtures.ofDirectories [ tempDir ; Path.GetDirectoryName corelibPath ]
 
         let state = IlMachineState.initial loggerFactory runtimeDirs corelib
 

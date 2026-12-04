@@ -36,7 +36,7 @@ module TestUnmanagedCallersOnlyEntry =
 
     let private assy = typeof<RunResult>.Assembly
 
-    let private dotnetRuntimes : ImmutableArray<string> =
+    let private dotnetRuntimes : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
 
     /// The guests, each named by the interpreter path it arrives through.

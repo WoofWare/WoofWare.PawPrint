@@ -11,7 +11,7 @@ open WoofWare.PawPrint
 open WoofWare.PosixKernel
 
 /// Scenarios from the libraries that consumers run under PawPrint (the mocking libraries of issue
-/// #2092), from the guest project `WoofWare.PawPrint.Test.ConsumerCases`, each run under PawPrint
+/// #2092, and Microsoft.Extensions.DependencyInjection for issue #2351's binding), from the guest project `WoofWare.PawPrint.Test.ConsumerCases`, each run under PawPrint
 /// and under real .NET, with the two runs compared.
 ///
 /// The guest is published framework-dependent once per test run (`GuestPublish`), and each
@@ -52,10 +52,17 @@ module TestConsumerCases =
             "fie-mhhfail"
             "fie-generic"
             "fie-wrap"
+            "di-version"
         ]
 
-    /// The libraries the scenarios exercise, each named as the prefix of its scenarios' names.
+    /// The libraries whose scenarios exercise code a library generates at run time, each named as
+    /// the prefix of its scenarios' names.
     let libraries : string list = [ "castle" ; "moq" ; "nsub" ; "fie" ]
+
+    /// The libraries whose scenarios exercise only which copy of an assembly the host binds (issue
+    /// #2351), each named as the prefix of its scenarios' names. They generate no code, so no
+    /// scenario of theirs can show a generated type.
+    let bindingLibraries : string list = [ "di" ]
 
     /// The library whose prefix `scenario`'s name begins with.
     let libraryOf (scenario : string) : string =
@@ -146,6 +153,8 @@ module TestConsumerCases =
             [
                 "Castle.Core.dll"
                 "FakeItEasy.dll"
+                "Microsoft.Extensions.DependencyInjection.Abstractions.dll"
+                "Microsoft.Extensions.DependencyInjection.dll"
                 "Moq.dll"
                 "NSubstitute.dll"
                 "System.Diagnostics.EventLog.dll"
@@ -162,6 +171,8 @@ module TestConsumerCases =
             [
                 "Castle.Core/5.1.1"
                 "FakeItEasy/8.0.0"
+                "Microsoft.Extensions.DependencyInjection/9.0.2"
+                "Microsoft.Extensions.DependencyInjection.Abstractions/9.0.2"
                 "Moq/4.20.72"
                 "NSubstitute/5.1.0"
                 "System.Diagnostics.EventLog/6.0.0"
@@ -173,6 +184,8 @@ module TestConsumerCases =
         [
             "Castle.Core.dll", Version (5, 1, 1, 0)
             "FakeItEasy.dll", Version (8, 0, 0, 0)
+            "Microsoft.Extensions.DependencyInjection.Abstractions.dll", Version (9, 0, 225, 6610)
+            "Microsoft.Extensions.DependencyInjection.dll", Version (9, 0, 225, 6610)
             "Moq.dll", Version (4, 20, 72, 0)
             "NSubstitute.dll", Version (5, 1, 0, 0)
             "System.Diagnostics.EventLog.dll", Version (6, 0, 21, 52210)
@@ -223,19 +236,10 @@ module TestConsumerCases =
                 failwith
                     $"The fixture gives the AppContext property %s{name} the value %s{value}, but the guest project declares %A{declaredValue} in %s{runtimeConfigPath}. Make the guest project's MSBuild agree with the fixture."
 
-    /// The guest's publish, checked by `checkPublish`, and against every framework directory PawPrint
-    /// or the oracle runs it on.
+    /// The guest's publish, checked by `checkPublish`.
     let private published : Lazy<PublishedGuest> =
         lazy
-            let shared = FrameworkUnderTest.sharedFrameworkDirectory ()
-
-            let packs =
-                FrameworkUnderTest.runtimeDirsFor kernel.UnixPlatform
-                |> Seq.except (FrameworkUnderTest.runtimeDirs ())
-                |> List.ofSeq
-
-            let guest =
-                GuestPublish.publish projectName $"%s{projectName}.csproj" projectName (shared :: packs)
+            let guest = GuestPublish.publish projectName $"%s{projectName}.csproj" projectName
 
             checkPublish guest
             guest

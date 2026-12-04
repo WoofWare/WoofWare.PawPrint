@@ -35,7 +35,7 @@ module TestRuntimeAsyncSuspension =
         let corelib = corelib.Value
         let bct = bct ()
         let _, loggerFactory = LoggerFactory.makeTest ()
-        let state = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        let state = IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
         { state with
             TypeSystem =

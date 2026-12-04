@@ -38,7 +38,7 @@ module TestWaitHandle =
 
     let private baseState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
     /// Frame-less thread stub; wait-handle transitions only read/write
     /// `Status`, so any code path that tried to dereference a frame

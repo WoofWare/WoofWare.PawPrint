@@ -200,7 +200,7 @@ module internal CallSiteBinding =
         let typeSystem, resolvedAgainst =
             ConstrainedType.resolve
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 constrained
@@ -232,7 +232,7 @@ module internal CallSiteBinding =
         let typeSystem, implementation =
             StaticVirtualDispatch.resolveConstrainedStaticInterfaceMethod
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 opName
                 resolvedAgainst
@@ -339,7 +339,7 @@ module internal CallSiteBinding =
             match
                 RuntimeAsyncMethod.asyncVariantOf
                     loggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     baseClassTypes.Corelib
                     declaringAssembly
                     declaringAssembly.Methods.[facts.Handle]

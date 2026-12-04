@@ -16,8 +16,8 @@ type ProgramLaunch =
         /// Where the host read `Image` from, used only to find a sidecar PDB: see
         /// `Program.prepare`.
         OriginalPath : string option
-        /// See `GuestConfig.DotnetRuntimeDirs`.
-        DotnetRuntimeDirs : ImmutableArray<string>
+        /// See `GuestConfig.Assemblies`.
+        Assemblies : TrustedPlatformAssemblies
         /// How the program's process starts on the machine.
         Process : ProcessConfig
         /// See `GuestConfig.Argv`.
@@ -102,13 +102,15 @@ module internal ProgramStartup =
     /// the setup that needs no guest code.
     ///
     /// Raises `UnsupportedRuntimeException`, before any guest code runs, if the CoreLib the guest
-    /// resolves along `launch.DotnetRuntimeDirs` has an `AssemblyVersion` major that is not in
+    /// binds from `launch.Assemblies` has an `AssemblyVersion` major that is not in
     /// `EmulatedRuntime.supported`. The run then serves the runtime `EmulatedRuntime.ofCoreLib`
     /// reads from that CoreLib.
     ///
     /// Fails loudly, before any guest code runs, if `launch.Argv` or `launch.AssemblyPath`
-    /// contains a NUL (`CommandLineArgsInit.validate`), or if `launch.AppContext` sets
-    /// `APP_PATHS` (`AppContextProperties.appPathsRefusal`).
+    /// contains a NUL (`CommandLineArgsInit.validate`), if `launch.AppContext` sets
+    /// `APP_PATHS` (`AppContextProperties.appPathsRefusal`), if the entry assembly has a culture,
+    /// or if `launch.Assemblies` names the entry assembly's simple name with a file that is not
+    /// the entry image, which CoreCLR would run instead.
     ///
     /// `launch.PctSeed = Some s` selects the PCT scheduling policy seeded with `s`; `None` keeps
     /// the default round-robin policy. Applied before any cctor frame is pushed so the very first
@@ -121,7 +123,7 @@ module internal ProgramStartup =
         : RunningProgram
         =
         let logger = loggerFactory.CreateLogger "Program"
-        let dotnetRuntimeDirs = launch.DotnetRuntimeDirs
+        let dotnetRuntimeDirs = launch.Assemblies
         let argv = launch.Argv
         let dumped = entry.Dumped
         let mainMethodFromMetadata = dumped.Methods.[entry.EntryPoint]
@@ -147,6 +149,76 @@ module internal ProgramStartup =
         | Some reason ->
             failwith
                 $"the launch's AppContext properties (GuestConfig.AppContext, or ProgramLaunch.AppContext under MultiProgram) cannot be seeded: %s{reason}"
+
+        // CoreCLR binds an entry assembly with a culture through the satellite directories under
+        // its resource roots, which PawPrint does not model.
+        if not (AssemblyBinding.isNeutralCulture (Some dumped.CultureName)) then
+            failwith
+                $"the entry assembly %s{dumped.DefinitionFullName} has the culture %s{dumped.CultureName}; CoreCLR binds such an entry assembly through the satellite directories under its resource roots, which PawPrint does not model"
+
+        // CoreCLR runs the file the trusted platform assemblies name for the entry assembly's
+        // simple name, when they name one, in place of the image it was given (measured on .NET 10
+        // and 11). So that file must be this image, or PawPrint would run something else.
+        match TrustedPlatformAssemblies.tryFindIgnoringCase dumped.Name.Name dotnetRuntimeDirs with
+        | None -> ()
+        | Some (name, path) ->
+            // As the file is now, not as a cached read of it left it: the digest of its bytes,
+            // as `DumpedAssembly.ContentHash` is of the image's.
+            let named =
+                try
+                    use file = File.OpenRead path
+                    Some (System.Security.Cryptography.SHA256.HashData file)
+                with
+                | :? FileNotFoundException
+                | :? DirectoryNotFoundException -> None
+                | :? IOException ->
+                    // .NET takes an advisory lock on every open, and a caller who opened the image
+                    // with `FileShare.None` holds the file exclusively, so a second open fails. When
+                    // the image is a stream on the file the TPA names, its own handle reads the
+                    // file; the remaining case is a file which replaced it at that path and which
+                    // another holder locks.
+                    match launch.Image with
+                    | :? FileStream as image when
+                        System.String.Equals (
+                            Path.GetFullPath image.Name,
+                            Path.GetFullPath path,
+                            System.StringComparison.Ordinal
+                        )
+                        ->
+                        // Positional reads, in bounded chunks: the stream's position stays where
+                        // the caller's read left it.
+                        let handle = image.SafeFileHandle
+                        let length = RandomAccess.GetLength handle
+
+                        use hash =
+                            System.Security.Cryptography.IncrementalHash.CreateHash
+                                System.Security.Cryptography.HashAlgorithmName.SHA256
+
+                        let buffer = Array.zeroCreate<byte> (int (min length 81920L))
+                        let mutable offset = 0L
+
+                        while offset < length do
+                            let wanted = int (min (int64 buffer.Length) (length - offset))
+
+                            match RandomAccess.Read (handle, System.Span (buffer, 0, wanted), offset) with
+                            | 0 ->
+                                failwith
+                                    $"the entry image %s{path} ended after %d{offset} of its %d{length} bytes while it was read"
+                            | n ->
+                                hash.AppendData (buffer, 0, n)
+                                offset <- offset + int64 n
+
+                        Some (hash.GetHashAndReset ())
+                    | _ -> None
+
+            match named with
+            | Some (named : byte[]) when
+                System.MemoryExtensions.SequenceEqual (System.ReadOnlySpan named, dumped.ContentHash.AsSpan ())
+                ->
+                ()
+            | _ ->
+                failwith
+                    $"the launch's trusted platform assemblies (GuestConfig.Assemblies, or ProgramLaunch.Assemblies under MultiProgram) name %s{path} for %s{name}, which is the entry assembly %s{dumped.DefinitionFullName}'s simple name, and that file is not the entry image (its content differs, or it cannot be read); CoreCLR would run that file instead of the entry image"
 
         let state =
             IlMachineState.initial loggerFactory dotnetRuntimeDirs dumped
@@ -227,7 +299,7 @@ module internal ProgramStartup =
         // unusable.
         let coreLibBaseTypes (corelib : DumpedAssembly) : BaseClassTypes<DumpedAssembly> =
             match EmulatedRuntime.classify corelib with
-            | Error unsupported -> raise (UnsupportedRuntimeException (unsupported, dotnetRuntimeDirs))
+            | Error unsupported -> raise (UnsupportedRuntimeException unsupported)
             | Ok _ -> BaseClassTypes.ofCorelib corelib
 
         let rec findCoreLibraryAssemblyFromGeneric

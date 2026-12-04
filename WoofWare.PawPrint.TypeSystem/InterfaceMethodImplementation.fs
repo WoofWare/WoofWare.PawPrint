@@ -57,7 +57,7 @@ module InterfaceMethodImplementation =
     /// it.
     let resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (receiver : ConcreteTypeHandle)
         (iface : ConcreteTypeHandle)

@@ -148,7 +148,7 @@ public struct ThingStruct { }
     let private overClient<'a>
         (corelib : DumpedAssembly)
         (client : byte[])
-        (body : DumpedAssembly -> string list -> LoadedAssemblies -> 'a)
+        (body : DumpedAssembly -> TrustedPlatformAssemblies -> LoadedAssemblies -> 'a)
         : 'a
         =
         let _, loggerFactory = LoggerFactory.makeTest ()
@@ -160,7 +160,7 @@ public struct ThingStruct { }
 
         try
             File.WriteAllBytes (Path.Combine (directory.FullName, "Provider.dll"), incompleteProvider.Value)
-            let dirs = Seq.append [ directory.FullName ] HostImage.runtimeDirs |> List.ofSeq
+            let dirs = TpaFixtures.withDirectory directory.FullName HostImage.assemblies
             body client dirs (LoadedAssemblies.ofAssemblies [ corelib ; client ])
         finally
             directory.Delete true

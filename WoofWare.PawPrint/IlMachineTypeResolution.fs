@@ -30,7 +30,7 @@ module IlMachineTypeResolution =
             match
                 TypeResolution.tryLoadAssembly
                     loggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     referencedInAssembly
                     r
                     state.TypeSystem._LoadedAssemblies
@@ -51,7 +51,7 @@ module IlMachineTypeResolution =
         assyName
 
     let internal loader (loggerFactory : ILoggerFactory) (state : IlMachineState) : IAssemblyLoad =
-        TypeResolution.directoryLoader loggerFactory state.DotnetRuntimeDirs
+        TypeResolution.directoryLoader loggerFactory state.Assemblies
 
     /// `TypeSystemState.concretizeType` against the machine's type system.
     let concretizeType
@@ -67,7 +67,7 @@ module IlMachineTypeResolution =
         let typeSystem, result =
             TypeSystemState.concretizeType
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 declaringAssemblyFullName
@@ -91,7 +91,7 @@ module IlMachineTypeResolution =
         let typeSystem, result =
             TypeSystemState.concretizeMethodSignature
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 declaringAssemblyFullName
@@ -115,7 +115,7 @@ module IlMachineTypeResolution =
         let typeSystem, result =
             TypeSystemState.concretizeReturnColumn
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 declaringAssemblyFullName
@@ -137,7 +137,7 @@ module IlMachineTypeResolution =
         let typeSystem, result =
             TypeSystemState.methodConstraintsMatch
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 impl
@@ -158,7 +158,7 @@ module IlMachineTypeResolution =
         let typeSystem, result =
             TypeSystemState.signaturesEquivalent
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 skipReturnType
@@ -180,7 +180,7 @@ module IlMachineTypeResolution =
         let typeSystem, result =
             TypeSystemState.signaturesEquivalentWithoutSubstitution
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 skipReturnType
@@ -201,7 +201,7 @@ module IlMachineTypeResolution =
         let typeSystem, result =
             TypeSystemState.substitutionsEquivalent
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 state.TypeSystem
                 left
@@ -222,7 +222,7 @@ module IlMachineTypeResolution =
             match
                 TypeResolution.resolveTopLevelTypeFromName
                     loggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     ns
                     name
                     genericArgs
@@ -260,7 +260,7 @@ module IlMachineTypeResolution =
         let assemblies, outcome =
             TypeResolution.tryWalkExportChain
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 fromAssembly
                 ty
                 genericArgs
@@ -291,7 +291,7 @@ module IlMachineTypeResolution =
         let assemblies, outcome =
             TypeResolution.tryPrimeExportArrival
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 definedIn
                 typeDef
                 state.TypeSystem._LoadedAssemblies
@@ -322,7 +322,7 @@ module IlMachineTypeResolution =
         let assemblies, outcome =
             TypeResolution.tryResolveTypeFromExport
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 fromAssembly
                 ty
                 genericArgs
@@ -348,7 +348,7 @@ module IlMachineTypeResolution =
             let assemblies, resolution =
                 TypeResolution.tryResolveTypeFromExport
                     loggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     fromAssembly
                     ty
                     genericArgs
@@ -379,7 +379,7 @@ module IlMachineTypeResolution =
         let typeSystem, result =
             TypeSystemState.resolveTypeFromRef
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 referencedInAssembly
                 target
                 typeGenericArgs
@@ -397,7 +397,7 @@ module IlMachineTypeResolution =
         : IlMachineState * Result<DumpedAssembly * WoofWare.PawPrint.TypeInfo<TypeDefn, TypeDefn>, TypeBindingFailure>
         =
         let typeSystem, result =
-            TypeSystemState.resolveType loggerFactory state.DotnetRuntimeDirs ty genericArgs assy state.TypeSystem
+            TypeSystemState.resolveType loggerFactory state.Assemblies ty genericArgs assy state.TypeSystem
 
         state.WithTypeSystem typeSystem, result
 
@@ -415,7 +415,7 @@ module IlMachineTypeResolution =
             match
                 TypeResolution.resolveTypeFromDefn
                     loggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     baseClassTypes
                     ty
                     typeGenericArgs
@@ -449,7 +449,7 @@ module IlMachineTypeResolution =
         let typeSystem, result =
             TypeSystemState.resolveTypeFromSpec
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 ty
                 assy

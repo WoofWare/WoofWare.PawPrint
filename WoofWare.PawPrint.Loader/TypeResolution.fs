@@ -20,7 +20,7 @@ type ExportedTypeResolution =
     /// The chain ended at a type definition, in the assembly that declares it.
     | Forwarded of DumpedAssembly * WoofWare.PawPrint.TypeInfo<TypeDefn, TypeDefn>
 
-    /// A reference in the chain names an assembly no runtime directory supplies.
+    /// A reference in the chain names an assembly the trusted platform assemblies do not supply.
     | AssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
 
     /// Every assembly in the chain bound, and none of them declares the type.
@@ -68,7 +68,7 @@ type TypeReferenceIdentity =
     /// The reference names this definition.
     | Resolved of ResolvedTypeIdentity
 
-    /// A reference on the way names an assembly no runtime directory supplies.
+    /// A reference on the way names an assembly the trusted platform assemblies do not supply.
     | AssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
 
     /// Every assembly on the way bound, and the last one does not declare the name.
@@ -100,7 +100,7 @@ type MethodImplDeclarationMiss =
 /// </remarks>
 [<RequireQualifiedAccess>]
 type TypeBindingFailure =
-    /// A reference on the way names an assembly no runtime directory supplies.
+    /// A reference on the way names an assembly the trusted platform assemblies do not supply.
     | AssemblyUnavailable of WoofWare.PawPrint.AssemblyReference
     /// Every assembly on the way bound, and the last one does not declare the name.
     | TypeAbsent of TypeResolutionMiss
@@ -156,14 +156,14 @@ module TypeBindingFailure =
 module TypeResolution =
 
     /// <summary>
-    /// Bind an AssemblyReference to an assembly, loading it from the runtime dirs if this is the
-    /// first time we have needed it. Returns the updated load context, the assembly, and the
+    /// Bind an AssemblyReference to an assembly, loading it from the trusted platform assemblies
+    /// if this is the first time we have needed it. Returns the updated load context, the assembly, and the
     /// assembly's own *definition* identity — which is in general NOT the reference's identity,
     /// so callers must not assume the returned name is what they asked for.
     /// </summary>
     /// <remarks>
-    /// Binding is by simple name: we look for <c>&lt;SimpleName&gt;.dll</c>, ignoring case, in each
-    /// runtime dir in turn (<see cref="AssemblyProbe.tryReadFromRuntimeDirs"/>). Version, culture
+    /// Binding is by simple name: the file the trusted platform assemblies name for it, ignoring
+    /// case (<see cref="AssemblyProbe.tryRead"/>). Version, culture
     /// and public key token in the reference are therefore not honoured, which is exactly why the
     /// reference's identity so often disagrees with the definition identity of what it binds to
     /// (the .NET Framework compatibility facades reference implementation assemblies as
@@ -171,7 +171,7 @@ module TypeResolution =
     /// </remarks>
     let internal tryLoadAssembly
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (referencedInAssembly : DumpedAssembly)
         (r : AssemblyReferenceHandle)
         (assemblies : LoadedAssemblies)
@@ -183,7 +183,7 @@ module TypeResolution =
         | Some v -> Some (assemblies, v, v.Name)
         | None ->
             let assy =
-                AssemblyProbe.tryReadFromRuntimeDirs loggerFactory dotnetRuntimeDirs assemblyRef.Name.Name
+                AssemblyProbe.tryRead loggerFactory dotnetRuntimeDirs assemblyRef.Name.Name
 
             match assy with
             | None -> None
@@ -194,15 +194,19 @@ module TypeResolution =
                 Some (assemblies, canonical, canonical.Name)
 
     /// <summary>
-    /// The interpreter's assembly loader: binds AssemblyReferences by simple name against
-    /// <paramref name="dotnetRuntimeDirs"/>, in order.
+    /// The interpreter's assembly loader: binds AssemblyReferences by simple name to the files
+    /// <paramref name="dotnetRuntimeDirs"/> names.
     /// </summary>
     /// <remarks>
     /// This is the one loader. Tests must use it too rather than hand-rolling an
     /// <c>IAssemblyLoad</c>: test fakes that key their dictionaries differently from production
     /// hide reference-binding bugs from the suite.
     /// </remarks>
-    let directoryLoader (loggerFactory : ILoggerFactory) (dotnetRuntimeDirs : AssemblySource) : IAssemblyLoad =
+    let directoryLoader
+        (loggerFactory : ILoggerFactory)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
+        : IAssemblyLoad
+        =
         { new IAssemblyLoad with
             member _.TryLoadAssembly loaded referencedIn ref =
                 match tryLoadAssembly loggerFactory dotnetRuntimeDirs loaded.[referencedIn] ref loaded with
@@ -233,7 +237,7 @@ module TypeResolution =
     /// </remarks>
     let internal tryPrimeBaseChain
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (assemblies : LoadedAssemblies)
         (definedIn : DumpedAssembly)
         (ty : WoofWare.PawPrint.TypeInfo<'generic, TypeDefn>)
@@ -247,7 +251,7 @@ module TypeResolution =
 
     let private primeBaseChain
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (assemblies : LoadedAssemblies)
         (definedIn : DumpedAssembly)
         (ty : WoofWare.PawPrint.TypeInfo<TypeDefn, TypeDefn>)
@@ -261,7 +265,7 @@ module TypeResolution =
     /// binds it.
     let private loadingFirst
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (what : string)
         (loadFirst : WoofWare.PawPrint.AssemblyReference)
         (assemblies : LoadedAssemblies)
@@ -307,7 +311,7 @@ module TypeResolution =
     /// The top-level type `ns`.`name` that `assy` declares or forwards, its base chain primed.
     let rec internal resolveTopLevelTypeFromName
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (ns : string option)
         (name : string)
         (genericArgs : ImmutableArray<TypeDefn>)
@@ -341,7 +345,7 @@ module TypeResolution =
     /// </remarks>
     let rec internal tryWalkExportChain
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (fromAssembly : DumpedAssembly)
         (ty : WoofWare.PawPrint.ExportedType)
         (genericArgs : ImmutableArray<TypeDefn>)
@@ -379,7 +383,7 @@ module TypeResolution =
     /// </remarks>
     let internal tryPrimeExportArrival
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (definedIn : DumpedAssembly)
         (typeDef : WoofWare.PawPrint.TypeInfo<TypeDefn, TypeDefn>)
         (assemblies : LoadedAssemblies)
@@ -413,7 +417,7 @@ module TypeResolution =
     /// </remarks>
     let internal tryResolveTypeFromExport
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (fromAssembly : DumpedAssembly)
         (ty : WoofWare.PawPrint.ExportedType)
         (genericArgs : ImmutableArray<TypeDefn>)
@@ -467,7 +471,7 @@ module TypeResolution =
     /// The type `target`, a reference of `referencedInAssembly`, names, its base chain primed.
     let rec internal resolveTypeFromRef
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (referencedInAssembly : DumpedAssembly)
         (target : TypeRef)
         (typeGenericArgs : ImmutableArray<TypeDefn>)
@@ -531,7 +535,7 @@ module TypeResolution =
     /// </remarks>
     let rec tryResolveTypeRefIdentity
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (referencedInAssembly : DumpedAssembly)
         (target : TypeRef)
         (assemblies : LoadedAssemblies)
@@ -556,7 +560,7 @@ module TypeResolution =
 
     let internal resolveType
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (ty : TypeReferenceHandle)
         (genericArgs : ImmutableArray<TypeDefn>)
         (assy : DumpedAssembly)
@@ -725,7 +729,7 @@ module TypeResolution =
     /// </remarks>
     let private instantiateHead
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (substitute : LoadedAssemblies -> TypeDefn -> LoadedAssemblies * Result<TypeDefn, TypeBindingFailure>)
         (head : TypeDefn)
@@ -948,7 +952,7 @@ module TypeResolution =
     /// <c>SubstitutionMemo</c>.
     let rec private substituteGenericsInTypeDefn
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (ty : TypeDefn)
         (typeGenericArgs : ImmutableArray<TypeDefn>)
@@ -991,7 +995,7 @@ module TypeResolution =
     /// Only <c>substituteGenericsInTypeDefn</c> may call this.
     and private substituteGenericsInTypeDefnUncached
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (ty : TypeDefn)
         (typeGenericArgs : ImmutableArray<TypeDefn>)
@@ -1180,7 +1184,7 @@ module TypeResolution =
     /// here.
     and private resolveTypeFromDefnTracked
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (ty : TypeDefn)
         (typeGenericArgs : ImmutableArray<TypeDefn>)
@@ -1229,7 +1233,7 @@ module TypeResolution =
     /// promises. Only <c>resolveTypeFromDefnTracked</c> may call this.
     and private resolveTypeFromDefnUnprimed
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (ty : TypeDefn)
         (typeGenericArgs : ImmutableArray<TypeDefn>)
@@ -1469,7 +1473,7 @@ module TypeResolution =
     /// </remarks>
     let resolveTypeFromDefn
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (ty : TypeDefn)
         (typeGenericArgs : ImmutableArray<TypeDefn>)
@@ -1496,7 +1500,7 @@ module TypeResolution =
     /// such a definition is not.
     let resolveTypeFromSpec
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (ty : TypeSpecificationHandle)
         (assy : DumpedAssembly)

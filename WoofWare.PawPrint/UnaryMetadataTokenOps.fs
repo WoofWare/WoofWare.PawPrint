@@ -545,7 +545,7 @@ module internal UnaryMetadataTokenOps =
 
                 let closedDeclaringHandle, concretizationCtx =
                     TypeConcretization.concretizeTypeDefinition
-                        (TypeResolution.directoryLoader loggerFactory state.DotnetRuntimeDirs)
+                        (TypeResolution.directoryLoader loggerFactory state.Assemblies)
                         concretizationCtx
                         field.DeclaringType.Identity
 

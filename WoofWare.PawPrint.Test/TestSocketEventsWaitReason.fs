@@ -30,7 +30,7 @@ module TestSocketEventsWaitReason =
 
     let private baseState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
     /// Frame-less stub: these tests only read `Status`, so a sentinel `ActiveMethodState` that is
     /// absent from the empty `MethodStates` map is right — anything reaching for a frame crashes

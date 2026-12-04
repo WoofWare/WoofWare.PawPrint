@@ -23,7 +23,7 @@ module TestSignalDispatcherThread =
 
     let private baseState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
     /// Frameless `ThreadState` used to populate the scheduler-test states
     /// below with `Runnable` threads we don't actually want to step. Mirrors

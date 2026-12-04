@@ -167,7 +167,7 @@ public class Generic2<T, U>
 
     /// No runtime directories: an assembly a test wants resolvable is loaded up front, and any
     /// attempt to load one that is not fails outright.
-    let private noRuntimeDirs : string seq = Seq.empty
+    let private noRuntimeDirs : TrustedPlatformAssemblies = TpaFixtures.empty
 
     /// A comparison's answer, failing the test where it could not bind a type either side names.
     let private answered (compared : Result<bool, TypeBindingFailure>) : bool =

@@ -86,7 +86,9 @@ public static class Methods
         let loaded = LoadedAssemblies.ofAssemblies [ corelib ; asm ]
 
         let _, loggerFactory = LoggerFactory.makeTest ()
-        let loadAssembly = TypeResolution.directoryLoader loggerFactory [ runtimeDir ]
+
+        let loadAssembly =
+            TypeResolution.directoryLoader loggerFactory (TpaFixtures.ofDirectories [ runtimeDir ])
 
         let ctx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
             {

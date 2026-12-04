@@ -42,7 +42,7 @@ module TestClockJitterFindsBugs =
 
     let private assy = typeof<RunResult>.Assembly
 
-    let private dotnetRuntimes () : ImmutableArray<string> =
+    let private dotnetRuntimes () : TrustedPlatformAssemblies =
         FrameworkUnderTest.assembliesFor
             (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
             GuestApplication.InMemory

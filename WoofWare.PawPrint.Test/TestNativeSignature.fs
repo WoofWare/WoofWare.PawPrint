@@ -136,8 +136,7 @@ public sealed class MethodSignatureHost
         let field = hostType.Fields |> List.find (fun field -> field.Name = "Payload")
 
         let state : IlMachineState =
-            let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty assembly
+            let initialState = IlMachineState.initial loggerFactory TpaFixtures.empty assembly
 
             initialState.WithLoadedAssembly corelib
 

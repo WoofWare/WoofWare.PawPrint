@@ -231,7 +231,8 @@ module AssemblyBinding =
     /// default load context, once a CoreLib-named request (<see cref="isCoreLibName"/>) has been
     /// answered with the system assembly and the request has been admitted: an assembly already
     /// loaded under that simple name answers if its version satisfies the request (and misses
-    /// otherwise), and failing that the runtime directories are probed.
+    /// otherwise), and failing that the file the trusted platform assemblies name for it
+    /// (<see cref="AssemblyProbe.tryRead"/>).
     /// </summary>
     /// <remarks>
     /// The caller must admit an ASCII simple name, a neutral culture, and flags accepted by
@@ -239,14 +240,14 @@ module AssemblyBinding =
     ///
     /// CoreCLR remembers both the requests that bound and those that failed, and consults both
     /// before binding again. Neither is modelled, because neither is observable for the requests
-    /// this accepts: the runtime directories do not change during a run and a loaded assembly is
-    /// never unloaded, so binding afresh gives the answer the cache would, except after a miss
+    /// this accepts: the trusted platform assemblies do not change during a run and a loaded
+    /// assembly is never unloaded, so binding afresh gives the answer the cache would, except after a miss
     /// whose cause the failure cache's key leaves out -- a processor architecture or, on .NET 10, a
     /// content type, which <see cref="unsupportedFlags"/> refuses.
     /// </remarks>
     let tryBind
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (request : AssemblyLoadRequest)
         (assemblies : LoadedAssemblies)
         : AssemblyBindResult
@@ -256,8 +257,8 @@ module AssemblyBinding =
 
         // A simple name is a name, not a path: a separator in it, or a rooted one, is a miss
         // (measured on .NET 10: `/tmp/target`, `../target` and `a/b` are each reported not
-        // found), and the probe below must never see one, since `Path.Combine` would follow it
-        // out of the runtime directories.
+        // found). No name in the trusted platform assemblies has one, so the probe below would
+        // miss it too.
         let isPathLike (segment : string) : bool =
             segment.IndexOfAny [| '/' ; '\\' |] >= 0 || Path.IsPathRooted segment
 
@@ -278,7 +279,8 @@ module AssemblyBinding =
 
         // A manifest name outside ASCII may fold to the request under CoreCLR's rules, where the
         // comparisons below cannot tell. Whether CoreCLR would load a probed image at all, the probe
-        // has asked (`ImageAdmission.require`).
+        // has asked (`ImageAdmission.require`). The trusted platform assemblies' own names are
+        // ASCII (`TrustedPlatformAssemblies.tryCreate`), so the probe's lookup folds as CoreCLR's.
         let requireUnfoldedName (candidate : DumpedAssembly) : unit =
             if mayFoldToSameName candidate.Name.Name request.SimpleName then
                 failwith
@@ -327,31 +329,8 @@ module AssemblyBinding =
                 AssemblyBindResult.NotFound
         | None ->
 
-        // CoreCLR's map of trusted platform assemblies compares simple names ignoring case by
-        // its own folding, where `AssemblyProbe` compares file names ordinally ignoring case, so
-        // a non-ASCII file name may answer the request on CoreCLR and not here. Check each
-        // directory before probing it: an unopenable match, such as a dangling symlink, leaves
-        // later directories able to decide the bind.
         let probed =
-            dotnetRuntimeDirs
-            |> Seq.map AssemblyProbe.runtimeDirPath
-            |> Seq.tryPick (fun dir ->
-                let stems =
-                    try
-                        Directory.EnumerateFiles dir
-                        |> Seq.map Path.GetFileName
-                        |> Seq.filter (fun name -> name.EndsWith (".dll", StringComparison.OrdinalIgnoreCase))
-                        |> Seq.map (fun name -> name.Substring (0, name.Length - ".dll".Length))
-                        |> List.ofSeq
-                    with :? DirectoryNotFoundException ->
-                        []
-
-                match stems |> List.tryFind (fun stem -> mayFoldToSameName stem request.SimpleName) with
-                | Some stem ->
-                    failwith
-                        $"TODO: %s{describe} with %s{dir} holding %s{stem}.dll, whose name is not ASCII and which CoreCLR's case folding may equate with the request; that folding is not modelled"
-                | None -> AssemblyProbe.tryReadFromRuntimeDirs loggerFactory [ dir ] request.SimpleName
-            )
+            AssemblyProbe.tryRead loggerFactory dotnetRuntimeDirs request.SimpleName
 
         match probed with
         | None -> AssemblyBindResult.NotFound

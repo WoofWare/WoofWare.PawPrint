@@ -77,7 +77,7 @@ namespace PawPrint.MethodAtSlot
     let private hostAssembly : Assembly = Assembly.Load corpusBytes
 
     let private baseState : IlMachineState =
-        let dirs = ImmutableArray.CreateRange [ runtimeDir ]
+        let dirs = TpaFixtures.ofDirectories [ runtimeDir ]
         let state = IlMachineState.initial loggerFactory dirs corelib
 
         let state =

@@ -1,7 +1,6 @@
 namespace WoofWare.PawPrint.Test
 
 open System
-open System.Collections.Generic
 open System.Diagnostics
 open System.IO
 
@@ -39,47 +38,20 @@ module GuestPublish =
 
             walk AppContext.BaseDirectory
 
-    /// The files in `publishDir` whose names are also those of files in `frameworkDir`, compared
-    /// ignoring case as `AssemblyProbe` binds. PawPrint searches `publishDir` ahead of the
-    /// framework, so each such file is one it would bind in place of the framework's own.
-    let frameworkFilesIn (publishDir : string) (frameworkDir : string) : string list =
-        let frameworkFiles =
-            HashSet<string> (
-                Directory.EnumerateFiles frameworkDir |> Seq.map Path.GetFileName,
-                StringComparer.OrdinalIgnoreCase
-            )
-
-        // Guards against the comparison passing vacuously on a listing that found nothing.
-        if not (frameworkFiles.Contains "System.Private.CoreLib.dll") then
-            failwith $"logic error: the framework directory %s{frameworkDir} holds no System.Private.CoreLib.dll"
-
-        Directory.EnumerateFiles publishDir
-        |> Seq.map Path.GetFileName
-        |> Seq.filter frameworkFiles.Contains
-        |> Seq.sort
-        |> List.ofSeq
-
     /// Publishes the project `<projectName>/<projectFileName>` below the repository's root into
     /// `<projectName>/bin/Release/pawprint-test-publish`, which it empties first, and fails unless
-    /// the publish holds `<assemblyName>.dll` and no file named as one in any of `frameworkDirs`.
+    /// the publish holds `<assemblyName>.dll`.
     ///
     /// Framework-dependent, so that both PawPrint and the real-runtime oracle run the guest on the
     /// framework under test: a self-contained publish would carry a framework of its own, which is
-    /// the host SDK's runtime pack whatever framework is under test, and PawPrint would bind it
-    /// ahead of the framework's own. No apphost, since the oracle runs the DLL through the muxer of
+    /// the host SDK's runtime pack whatever framework is under test. No apphost, since the oracle runs the DLL through the muxer of
     /// the framework under test, and an apphost would find a framework by its own lookup. The
     /// restore is left on, so the publish fetches whatever packages are not already restored.
     ///
     /// The paths are names joined below the repository's root, which is what
     /// `RealRuntime.captureAssemblyInPlace` asks of an assembly path: no `..`, and not in or above
     /// the temp directory.
-    let publish
-        (projectName : string)
-        (projectFileName : string)
-        (assemblyName : string)
-        (frameworkDirs : string list)
-        : PublishedGuest
-        =
+    let publish (projectName : string) (projectFileName : string) (assemblyName : string) : PublishedGuest =
         let projectDir = Path.Combine (repoRoot.Force (), projectName)
         let projectFile = Path.Combine (projectDir, projectFileName)
         // A path we control, so that the fixture is not coupled to the project's TargetFramework.
@@ -129,15 +101,6 @@ module GuestPublish =
         if not (File.Exists dllPath) then
             failwith
                 $"dotnet publish completed but %s{dllPath} does not exist.\nSTDOUT:\n%s{stdout}\nSTDERR:\n%s{stderr}"
-
-        for frameworkDir in frameworkDirs do
-            match frameworkFilesIn publishDir frameworkDir with
-            | [] -> ()
-            | files ->
-                let files = String.concat ", " files
-
-                failwith
-                    $"The publish of %s{projectName} in %s{publishDir} holds files named as in the framework directory %s{frameworkDir}, which PawPrint would bind ahead of that framework's own: %s{files}. Publish framework-dependent."
 
         {
             Directory = publishDir

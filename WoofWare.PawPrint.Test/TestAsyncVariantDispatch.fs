@@ -86,7 +86,7 @@ public struct StaticStruct : IStatic
     type private Fixture =
         {
             LoggerFactory : Microsoft.Extensions.Logging.ILoggerFactory
-            RuntimeDirs : ImmutableArray<string>
+            RuntimeDirs : TrustedPlatformAssemblies
             Corelib : DumpedAssembly
             Client : DumpedAssembly
             BaseClassTypes : BaseClassTypes<DumpedAssembly>

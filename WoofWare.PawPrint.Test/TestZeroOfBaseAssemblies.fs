@@ -36,7 +36,7 @@ module TestZeroOfBaseAssemblies =
     /// The production loader, pointed at a set of directories on disk. Not a hand-rolled
     /// fake: a fake that keys its dictionary differently from production hides ref-vs-def
     /// keying bugs.
-    let private onDemandAssemblyLoad (searchDirs : string seq) : IAssemblyLoad =
+    let private onDemandAssemblyLoad (searchDirs : TrustedPlatformAssemblies) : IAssemblyLoad =
         let _, loggerFactory = LoggerFactory.makeTest ()
         TypeResolution.directoryLoader loggerFactory searchDirs
 
@@ -68,7 +68,7 @@ module TestZeroOfBaseAssemblies =
         |> shouldEqual false
 
         assertNetstandardAvailable ()
-        let loadAssembly = onDemandAssemblyLoad [ runtimeDir ]
+        let loadAssembly = onDemandAssemblyLoad (TpaFixtures.ofDirectories [ runtimeDir ])
 
         // Concretize FSharpValueOption<int>, which loads its base chain, netstandard included.
         let valueOptionTypeDef = getValueOptionTypeDef fsharpCore
@@ -121,7 +121,7 @@ module TestZeroOfBaseAssemblies =
             LoadedAssemblies.ofAssemblies [ corelib ; fsharpCore ]
 
         assertNetstandardAvailable ()
-        let loadAssembly = onDemandAssemblyLoad [ runtimeDir ]
+        let loadAssembly = onDemandAssemblyLoad (TpaFixtures.ofDirectories [ runtimeDir ])
 
         let concretizeCtx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
             {
@@ -218,7 +218,7 @@ public struct Outer
             use stream = new MemoryStream (outerAssemblyBytes)
             AssemblyApi.read loggerFactory None stream
 
-        let loadAssembly = onDemandAssemblyLoad [ runtimeDir ]
+        let loadAssembly = onDemandAssemblyLoad (TpaFixtures.ofDirectories [ runtimeDir ])
 
         // Prime with corelib + FSharp.Core + the wrapper, leaving netstandard
         // out; the wrapper's own base chain doesn't need it.
@@ -330,7 +330,7 @@ public struct S<T>
 
         let loaded : LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ; asm ]
 
-        let loadAssembly = onDemandAssemblyLoad [ runtimeDir ]
+        let loadAssembly = onDemandAssemblyLoad (TpaFixtures.ofDirectories [ runtimeDir ])
 
         let concretizeCtx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
             {
@@ -394,7 +394,7 @@ public struct S<T>
 
         let loaded : LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ; asm ]
 
-        let loadAssembly = onDemandAssemblyLoad [ runtimeDir ]
+        let loadAssembly = onDemandAssemblyLoad (TpaFixtures.ofDirectories [ runtimeDir ])
 
         let concretizeCtx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
             {
@@ -468,7 +468,7 @@ public static class C
         let loaded : LoadedAssemblies =
             LoadedAssemblies.ofAssemblies [ corelib ; fsharpCore ; asm ]
 
-        let loadAssembly = onDemandAssemblyLoad [ runtimeDir ]
+        let loadAssembly = onDemandAssemblyLoad (TpaFixtures.ofDirectories [ runtimeDir ])
 
         // Concretize FSharpValueOption<int> into the concreteTypes dictionary, so we can pass its
         // handle as the method's generic argument. Concretization loads its base chain.

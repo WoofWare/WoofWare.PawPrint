@@ -45,7 +45,7 @@ module TestInterfaceVerification =
 
     /// CoreLib alone, concretised once. Each corpus is added to it.
     let private coreState : IlMachineState =
-        let initial = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        let initial = IlMachineState.initial loggerFactory TpaFixtures.empty corelib
 
         { initial with
             TypeSystem =

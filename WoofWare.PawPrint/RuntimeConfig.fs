@@ -457,7 +457,7 @@ module RuntimeConfig =
     /// neither we nor a real host ever read. `NameEquals` compares against the raw UTF-8 in
     /// the document, and still decodes JSON escapes, so an escaped spelling of the section
     /// name matches exactly as it does for rapidjson.
-    let private tryFindFirstMember (name : string) (obj : JsonElement) : JsonElement option =
+    let internal tryFindFirstMember (name : string) (obj : JsonElement) : JsonElement option =
         obj.EnumerateObject ()
         |> Seq.tryPick (fun property ->
             if property.NameEquals name then
@@ -497,7 +497,7 @@ module RuntimeConfig =
     /// Trailing content is ignored rather than rejected because the host parses with
     /// `kParseStopWhenDoneFlag`, which suppresses rapidjson's "document root not singular"
     /// error. Being stricter than the host would mean refusing to run a program that runs.
-    let private parseRootValue (contents : byte[]) : Result<JsonDocument, RuntimeConfigError> =
+    let internal parseRootValue (contents : byte[]) : Result<JsonDocument, RuntimeConfigError> =
         let body =
             if
                 contents.Length >= utf8Bom.Length

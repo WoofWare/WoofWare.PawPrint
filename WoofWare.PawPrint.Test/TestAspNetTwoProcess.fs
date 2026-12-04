@@ -207,7 +207,7 @@ module TestAspNetTwoProcess =
         use _loggerFactoryResource = loggerFactory
         let logger = loggerFactory.CreateLogger "TestAspNetTwoProcess"
 
-        let runtimeDirs = runtimeDirsPreferringLinux linuxFramework
+        let runtimeDirs = runtimeDirsPreferringLinuxWithAspNetCore linuxFramework
 
         let machineConfig, processConfig =
             KernelConfig.split
@@ -226,7 +226,7 @@ module TestAspNetTwoProcess =
             {
                 Image = new MemoryStream (image)
                 OriginalPath = Some (name + ".dll")
-                DotnetRuntimeDirs = runtimeDirs
+                Assemblies = runtimeDirs
                 Process = processConfig
                 Argv = [ handoff ]
                 AssemblyPath = None

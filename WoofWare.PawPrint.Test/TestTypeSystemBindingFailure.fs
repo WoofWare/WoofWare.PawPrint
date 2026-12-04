@@ -22,7 +22,7 @@ module TestTypeSystemBindingFailure =
         }
 
     let private loader (f : UnmodelledImage.Fixture) : IAssemblyLoad =
-        TypeResolution.directoryLoader f.LoggerFactory HostImage.runtimeDirs
+        TypeResolution.directoryLoader f.LoggerFactory HostImage.assemblies
 
     let private spelled (f : UnmodelledImage.Fixture) (handle : TypeReferenceHandle) : TypeDefn =
         TypeDefn.FromReference (f.Analysed.TypeRefs.[handle], SignatureTypeKind.Class)
@@ -92,7 +92,7 @@ module TestTypeSystemBindingFailure =
         match
             TypeResolution.resolveTypeFromDefn
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.BaseClassTypes
                 (spelled f f.Shapes.List)
                 ImmutableArray.Empty
@@ -150,7 +150,7 @@ module TestTypeSystemBindingFailure =
             match
                 TypeResolution.resolveTypeFromRef
                     f.LoggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     f.Analysed
                     f.Analysed.TypeRefs.[f.Shapes.List]
                     ImmutableArray.Empty
@@ -257,7 +257,7 @@ module TestTypeSystemBindingFailure =
         match
             MethodReferenceResolution.resolve
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 (context f)
                 f.Analysed
                 f.Shapes.DerivedRunReference
@@ -297,7 +297,7 @@ module TestTypeSystemBindingFailure =
 
         TypeSystemState.resolveType
             f.LoggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             f.Shapes.Absent
             ImmutableArray.Empty
             f.Analysed
@@ -307,7 +307,7 @@ module TestTypeSystemBindingFailure =
 
         TypeSystemState.resolveTypeMetadataToken
             f.LoggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             f.BaseClassTypes
             (typeSystem f)
             f.Analysed
@@ -322,7 +322,7 @@ module TestTypeSystemBindingFailure =
         match
             MethodReferenceResolution.resolve
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 (context f)
                 f.Analysed
                 f.Shapes.ModuleMethod
@@ -335,7 +335,7 @@ module TestTypeSystemBindingFailure =
     let private bindMember (f : UnmodelledImage.Fixture) (handle : MemberReferenceHandle) =
         MemberReferenceInstantiation.resolveMemberWithGenerics
             f.LoggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             f.BaseClassTypes
             f.Analysed
             ImmutableArray.Empty
@@ -381,7 +381,7 @@ module TestTypeSystemBindingFailure =
 
         TypeResolution.resolveTypeFromSpec
             f.LoggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             f.BaseClassTypes
             f.Shapes.ListOfBareList
             f.Analysed
@@ -393,7 +393,7 @@ module TestTypeSystemBindingFailure =
 
         TypeSystemState.resolveTypeFromSpec
             f.LoggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             f.BaseClassTypes
             f.Shapes.ListOfBareList
             f.Analysed
@@ -407,7 +407,7 @@ module TestTypeSystemBindingFailure =
         // it holds.
         TypeSystemState.resolveTypeFromSpec
             f.LoggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             f.BaseClassTypes
             f.Shapes.ListOfBareList
             f.Analysed
@@ -431,7 +431,7 @@ module TestTypeSystemBindingFailure =
 
         TypeResolution.resolveTypeFromSpec
             f.LoggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             f.BaseClassTypes
             f.Shapes.BareList
             f.Analysed
@@ -444,7 +444,7 @@ module TestTypeSystemBindingFailure =
         // An environment does not instantiate it.
         TypeSystemState.resolveTypeFromSpec
             f.LoggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             f.BaseClassTypes
             f.Shapes.BareList
             f.Analysed
@@ -463,7 +463,7 @@ module TestTypeSystemBindingFailure =
         match
             TypeResolution.resolveTypeFromDefn
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.BaseClassTypes
                 f.Analysed.TypeSpecs.[f.Shapes.BareList].Signature
                 ImmutableArray.Empty
@@ -481,7 +481,7 @@ module TestTypeSystemBindingFailure =
         let fromSpec (handle : TypeSpecificationHandle) (environment : TypeDefn list) =
             TypeResolution.resolveTypeFromSpec
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.BaseClassTypes
                 handle
                 f.Analysed
@@ -509,7 +509,7 @@ module TestTypeSystemBindingFailure =
 
         TypeSystemState.resolveTypeFromSpec
             f.LoggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             f.BaseClassTypes
             f.Shapes.ListOfTypeParameter
             f.Analysed
@@ -536,7 +536,7 @@ module TestTypeSystemBindingFailure =
         let fromSpec (handle : TypeSpecificationHandle) (environment : TypeDefn list) =
             TypeResolution.resolveTypeFromSpec
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.BaseClassTypes
                 handle
                 f.Analysed
@@ -559,7 +559,7 @@ module TestTypeSystemBindingFailure =
         let resolve (ty : TypeDefn) =
             TypeResolution.resolveTypeFromDefn
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.BaseClassTypes
                 ty
                 ImmutableArray.Empty
@@ -643,7 +643,7 @@ module TestTypeSystemBindingFailure =
         =
         TypeResolution.resolveTypeFromDefn
             f.LoggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             f.BaseClassTypes
             ty
             (ImmutableArray.CreateRange environment)
@@ -938,7 +938,7 @@ module TestTypeSystemBindingFailure =
         let property (cover : InRange -> unit) (spelling : ParameterSpelling, typeArgs : int, methodArgs : int) : bool =
             TypeResolution.resolveTypeFromDefn
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.BaseClassTypes
                 (spellParameter f spelling)
                 (ImmutableArray.CreateRange (List.replicate typeArgs int32))
@@ -1515,7 +1515,7 @@ module TestTypeSystemBindingFailure =
         let concretizeIn (state : TypeSystemState) (ty : TypeDefn) =
             TypeSystemState.concretizeType
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 bct
                 state
                 f.Analysed.DefinitionFullName
@@ -1634,7 +1634,7 @@ module TestTypeSystemBindingFailure =
                     match
                         TypeSystemState.concretizeType
                             f.LoggerFactory
-                            HostImage.runtimeDirs
+                            HostImage.assemblies
                             bct
                             state
                             f.Analysed.DefinitionFullName
@@ -1706,7 +1706,7 @@ module TestTypeSystemBindingFailure =
         let state, pointer =
             TypeSystemState.concretizeType
                 f.LoggerFactory
-                HostImage.runtimeDirs
+                HostImage.assemblies
                 f.BaseClassTypes
                 (typeSystem f)
                 f.Analysed.DefinitionFullName
@@ -1741,7 +1741,7 @@ module TestTypeSystemBindingFailure =
                 let state, handle =
                     TypeSystemState.concretizeType
                         f.LoggerFactory
-                        HostImage.runtimeDirs
+                        HostImage.assemblies
                         f.BaseClassTypes
                         state
                         f.Analysed.DefinitionFullName
@@ -1822,7 +1822,7 @@ module TestTypeSystemBindingFailure =
             Assert.Throws<System.Exception> (fun () ->
                 MethodConcretisation.concretizeMethodWithTypeGenerics
                     f.LoggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     f.BaseClassTypes
                     ImmutableArray.Empty
                     f.Analysed.Methods.[f.Shapes.Pair]
@@ -1853,7 +1853,7 @@ module TestTypeSystemBindingFailure =
             match
                 TypeResolution.resolveTypeFromDefn
                     f.LoggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     f.BaseClassTypes
                     ty
                     (ImmutableArray.CreateRange environment)
@@ -1889,7 +1889,7 @@ module TestTypeSystemBindingFailure =
 
         TypeResolution.resolveTypeFromDefn
             f.LoggerFactory
-            HostImage.runtimeDirs
+            HostImage.assemblies
             f.BaseClassTypes
             (TypeDefn.GenericInstantiation (list, ImmutableArray.Create (int32, int32)))
             ImmutableArray.Empty
@@ -1939,7 +1939,7 @@ module TestTypeSystemBindingFailure =
             let loaded =
                 TypeResolution.resolveTypeFromDefn
                     f.LoggerFactory
-                    HostImage.runtimeDirs
+                    HostImage.assemblies
                     f.BaseClassTypes
                     ty
                     ImmutableArray.Empty

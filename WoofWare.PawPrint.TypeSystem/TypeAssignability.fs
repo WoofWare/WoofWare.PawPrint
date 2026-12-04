@@ -15,7 +15,7 @@ module TypeAssignability =
     let rec isConcreteTypeAssignableToVisiting
         (visited : Set<ConcreteTypeHandle * ConcreteTypeHandle>)
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (objType : ConcreteTypeHandle)
@@ -446,7 +446,7 @@ module TypeAssignability =
     /// before it.
     let isConcreteTypeAssignableTo
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (objType : ConcreteTypeHandle)

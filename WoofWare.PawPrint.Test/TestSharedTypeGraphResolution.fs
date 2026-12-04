@@ -48,6 +48,7 @@ module TestSharedTypeGraphResolution =
             Corelib : DumpedAssembly
             BaseTypes : BaseClassTypes<DumpedAssembly>
             Loaded : LoadedAssemblies
+            Assemblies : TrustedPlatformAssemblies
         }
 
     let private setUp () : Fixture =
@@ -59,6 +60,7 @@ module TestSharedTypeGraphResolution =
             Corelib = corelib
             BaseTypes = BaseClassTypes.ofCorelib corelib
             Loaded = LoadedAssemblies.ofAssemblies [ corelib ]
+            Assemblies = TpaFixtures.ofDirectories [ runtimeDir ]
         }
 
     let private topLevel (fixture : Fixture) (ns : string) (name : string) : TypeDefn =
@@ -81,7 +83,7 @@ module TestSharedTypeGraphResolution =
         match
             TypeResolution.resolveTypeFromDefn
                 fixture.LoggerFactory
-                [ runtimeDir ]
+                fixture.Assemblies
                 fixture.BaseTypes
                 ty
                 (ImmutableArray.CreateRange typeGenericArgs)
