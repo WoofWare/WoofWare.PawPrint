@@ -683,3 +683,48 @@ public static class Program
             | other -> failwith $"expected SetAppPaths to be refused, got %A{other}"
         finally
             deleteTree root
+
+    /// hostfxr reads a runtimeconfig's `configProperties` before its `additionalProbingPaths`,
+    /// so a dev runtimeconfig whose probing paths it rejects still sets the switches it read first
+    /// (Codex measured `APP_PATHS` set so on .NET 10).
+    [<Test>]
+    let ``forDll keeps the switches of a dev runtimeconfig whose probing paths the host rejects`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dll = Path.Combine (root, guestName + ".dll")
+            File.WriteAllBytes (dll, guestImage.Force ())
+            File.WriteAllText (Path.Combine (root, guestName + ".runtimeconfig.json"), configWith "")
+
+            File.WriteAllText (
+                Path.Combine (root, guestName + ".runtimeconfig.dev.json"),
+                """{"runtimeOptions":{"configProperties":{"Microsoft.NETCore.DotNetHostPolicy.SetAppPaths":true},"additionalProbingPaths":42}}"""
+            )
+
+            match HostAssemblies.forDll dll with
+            | Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible HostPolicyUnreproducible.SetsAppPaths)) ->
+                ()
+            | other -> failwith $"expected SetAppPaths to be refused, got %A{other}"
+        finally
+            deleteTree root
+
+    /// The host's strings end at NUL, so `true` followed by NUL and more is `true` to it.
+    [<Test>]
+    let ``forDll reads a switch's value up to NUL, as the host does`` () : unit =
+        let root = freshDirectory ()
+
+        try
+            let dll = Path.Combine (root, guestName + ".dll")
+            File.WriteAllBytes (dll, guestImage.Force ())
+
+            File.WriteAllText (
+                Path.Combine (root, guestName + ".runtimeconfig.json"),
+                configWith ""","configProperties":{"System.Runtime.Loader.UseRidGraph":"true\u0000suffix"}"""
+            )
+
+            match HostAssemblies.forDll dll with
+            | Error (HostAssembliesError.Refused (HostPolicyRefusal.NotReproducible HostPolicyUnreproducible.UsesRidGraph)) ->
+                ()
+            | other -> failwith $"expected UseRidGraph to be refused, got %A{other}"
+        finally
+            deleteTree root
