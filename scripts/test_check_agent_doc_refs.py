@@ -83,7 +83,13 @@ def path_span():
         whole.map(lambda p: p.rsplit("/", 1)[0]),
         whole.map(lambda p: p.rsplit("/", 1)[0] + "/"),
         whole.map(lambda p: p.rsplit("/", 1)[0] + "/*" + p.rsplit(".", 1)[1]),
-    )
+    ).filter(path_shaped)
+
+
+def path_shaped(p: str) -> bool:
+    """What the script takes for a path rather than a name: a slash, or an extension.
+    (A bare directory name such as `Alpha` is checked as a name, by `Names`.)"""
+    return "/" in p or p.rsplit(".", 1)[-1] in {f.rsplit(".", 1)[1] for f in FILES}
 
 
 def oracle_name_ok(n: str, words: set) -> bool:
