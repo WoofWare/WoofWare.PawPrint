@@ -21,7 +21,7 @@ module InterfaceDispatch =
         let typeSystem, result =
             ConcreteInterfaceDispatch.resolveImplementedInterface
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 ownerTy
                 impl
@@ -43,7 +43,7 @@ module InterfaceDispatch =
         let typeSystem, result =
             ConcreteInterfaceDispatch.interfaceMapOf
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -63,7 +63,7 @@ module InterfaceDispatch =
         let typeSystem, result =
             ConcreteInterfaceDispatch.ownDispatchMapOf
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -86,7 +86,7 @@ module InterfaceDispatch =
         let typeSystem, result =
             ConcreteInterfaceDispatch.tryFindImplementationSlot
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem

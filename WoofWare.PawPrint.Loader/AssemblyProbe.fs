@@ -19,7 +19,7 @@ module AssemblyProbe =
     /// </summary>
     let tryRead
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (simpleName : string)
         : DumpedAssembly option
         =

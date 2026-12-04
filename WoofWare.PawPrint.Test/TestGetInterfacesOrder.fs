@@ -1878,7 +1878,7 @@ public struct S2<T> : IC<T[]> { }
             let _, pawPrintAnswer =
                 ConcreteInterfaceDispatch.interfaceMapOf
                     loggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     bct
                     "test"
                     state.TypeSystem
@@ -2476,7 +2476,7 @@ public struct S2<T> : IC<T[]> { }
             let typeSystem, pawPrintAnswer =
                 ConcreteInterfaceDispatch.interfaceMapOf
                     loggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     bct
                     "test"
                     state.TypeSystem
@@ -2785,7 +2785,7 @@ public struct S2<T> : IC<T[]> { }
         let _, result =
             ConcreteInterfaceDispatch.interfaceMapOfDefinition
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 bct
                 "test"
                 state.TypeSystem
@@ -2960,7 +2960,7 @@ public struct S2<T> : IC<T[]> { }
         let _, result =
             ConcreteInterfaceDispatch.interfaceMapOfDefinition
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 bct
                 "test"
                 state.TypeSystem
@@ -3002,7 +3002,7 @@ public struct S2<T> : IC<T[]> { }
         let _, result =
             ConcreteInterfaceDispatch.interfaceMapOfDefinition
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 bct
                 "test"
                 state.TypeSystem

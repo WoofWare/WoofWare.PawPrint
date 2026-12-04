@@ -66,7 +66,7 @@ module StaticVirtualDispatch =
     /// decides (`InterfaceMethodCaller`).
     let private defaultBody
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (caller : InterfaceMethodCaller)
         (allowVariance : bool)
@@ -107,7 +107,7 @@ module StaticVirtualDispatch =
     /// must be a type with a TypeDef row. A type the search reaches that does not bind is the failure.
     let internal search
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (caller : InterfaceMethodCaller)
         (constrained : ConcreteTypeHandle)
@@ -292,7 +292,7 @@ module StaticVirtualDispatch =
     /// it.
     let rec resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (constrained : ConcreteTypeHandle)
         (method : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
@@ -417,7 +417,7 @@ module StaticVirtualDispatch =
     /// before it.
     let resolveConstrainedStaticInterfaceMethod
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (opName : string)
         (constrainedTypeHandle : ConcreteTypeHandle)

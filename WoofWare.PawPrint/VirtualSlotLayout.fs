@@ -62,7 +62,7 @@ module VirtualSlotLayout =
         let typeSystem, result =
             ConcreteMethodTable.nominalIdentityOfSpelling
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -84,7 +84,7 @@ module VirtualSlotLayout =
         let typeSystem, result =
             ConcreteMethodTable.baseOfDefinition
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -105,7 +105,7 @@ module VirtualSlotLayout =
         let typeSystem, result =
             ConcreteMethodTable.vtableOfDefinition
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -125,7 +125,7 @@ module VirtualSlotLayout =
         let typeSystem, result =
             ConcreteMethodTable.contentVtableOfDefinition
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -145,7 +145,7 @@ module VirtualSlotLayout =
         let typeSystem, result =
             ConcreteMethodTable.placedSlotsOfDefinition
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -165,7 +165,7 @@ module VirtualSlotLayout =
         let typeSystem, result =
             ConcreteMethodTable.slotTableOfDefinition
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -185,7 +185,7 @@ module VirtualSlotLayout =
         let typeSystem, result =
             ConcreteMethodTable.numVirtualsOfDefinition
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -205,7 +205,7 @@ module VirtualSlotLayout =
         let typeSystem, result =
             ConcreteMethodTable.dispatchTableOfClosed
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -225,7 +225,7 @@ module VirtualSlotLayout =
         let typeSystem, result =
             ConcreteMethodTable.vtableOfClosed
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -245,7 +245,7 @@ module VirtualSlotLayout =
         let typeSystem, result =
             ConcreteMethodTable.slotTableOfClosed
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem
@@ -265,7 +265,7 @@ module VirtualSlotLayout =
         let typeSystem, result =
             ConcreteMethodTable.numVirtualsOfClosed
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem

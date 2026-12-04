@@ -34,7 +34,7 @@ type IlMachineState =
         Logger : ILogger
         /// The factory `Logger` came from, kept so that the layers which need an `IAssemblyLoad`
         /// but are not handed one can build the production loader:
-        /// `TypeResolution.directoryLoader LoggerFactory DotnetRuntimeDirs`. The state already
+        /// `TypeResolution.directoryLoader LoggerFactory Assemblies`. The state already
         /// carries the trusted platform assemblies for exactly that purpose; this is the other half. It is a
         /// logging sink only — nothing about a run's behaviour may depend on it, on pain of
         /// making replays depend on how the host configured logging.
@@ -121,7 +121,7 @@ type IlMachineState =
         Statics : StaticStorage
         /// The trusted platform assemblies the run binds assembly references from: see
         /// `GuestConfig.Assemblies`.
-        DotnetRuntimeDirs : AssemblySource
+        Assemblies : TrustedPlatformAssemblies
         TypeHandles : TypeHandleRegistry
         GcHandles : GcHandleRegistry
         /// Every live `EVP_MD_CTX` the OpenSSL digest natives have handed out to the guest.

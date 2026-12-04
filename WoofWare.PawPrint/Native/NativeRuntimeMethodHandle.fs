@@ -2342,7 +2342,7 @@ module NativeRuntimeMethodHandle =
                     match
                         RuntimeAsyncMethod.isAsyncCall
                             ctx.LoggerFactory
-                            state.DotnetRuntimeDirs
+                            state.Assemblies
                             ctx.BaseClassTypes.Corelib
                             declaringAssembly
                             (MethodInfo.requireMetadata operation method)

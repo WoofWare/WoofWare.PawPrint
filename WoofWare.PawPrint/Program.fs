@@ -224,7 +224,7 @@ module Program =
             {
                 Image = fileStream
                 OriginalPath = originalPath
-                DotnetRuntimeDirs = hostConfig.Guest.Assemblies
+                Assemblies = hostConfig.Guest.Assemblies
                 Process = processConfig
                 Argv = hostConfig.Guest.Argv
                 AssemblyPath = hostConfig.Guest.AssemblyPath

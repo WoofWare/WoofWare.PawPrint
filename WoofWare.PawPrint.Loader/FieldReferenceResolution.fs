@@ -66,7 +66,7 @@ module FieldReferenceResolution =
     /// </remarks>
     let resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (assemblies : LoadedAssemblies)
         (referencingAssembly : DumpedAssembly)

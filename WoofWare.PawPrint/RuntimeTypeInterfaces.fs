@@ -76,7 +76,7 @@ module RuntimeTypeInterfaces =
         let typeSystem, map =
             ConcreteInterfaceDispatch.interfaceMapOfDefinition
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 operation
                 state.TypeSystem

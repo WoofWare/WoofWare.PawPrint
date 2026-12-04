@@ -74,7 +74,7 @@ static class Out
         {
             Image = new MemoryStream (image)
             OriginalPath = Some name
-            DotnetRuntimeDirs = runtimeDirs
+            Assemblies = runtimeDirs
             Process = processConfig
             Argv = []
             AssemblyPath = None

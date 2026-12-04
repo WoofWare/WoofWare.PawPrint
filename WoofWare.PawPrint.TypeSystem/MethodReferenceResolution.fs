@@ -158,7 +158,7 @@ module MethodReferenceResolution =
     /// </remarks>
     let resolve
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (ctx : TypeConcretization.ConcretizationContext<DumpedAssembly>)
         (referencingAssembly : DumpedAssembly)
         (reference : MemberReferenceHandle)

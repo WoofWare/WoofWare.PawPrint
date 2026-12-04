@@ -126,7 +126,7 @@ module ExecutionConcretization =
         let typeSystem, methodResult =
             MethodConcretisation.concretizeMethodWithAllGenerics
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 typeGenerics
                 methodToCall
@@ -146,12 +146,7 @@ module ExecutionConcretization =
         : IlMachineState * ImmutableArray<ConcreteTypeHandle>
         =
         let typeSystem, locals =
-            MethodConcretisation.concretizeLocals
-                loggerFactory
-                state.DotnetRuntimeDirs
-                baseClassTypes
-                method
-                state.TypeSystem
+            MethodConcretisation.concretizeLocals loggerFactory state.Assemblies baseClassTypes method state.TypeSystem
 
         state.WithTypeSystem typeSystem, BindingStop.bound locals
 
@@ -175,7 +170,7 @@ module ExecutionConcretization =
         let typeSystem, methodResult =
             MethodConcretisation.concretizeMethodWithTypeGenerics
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 typeGenerics
                 methodToCall
@@ -344,7 +339,7 @@ module ExecutionConcretization =
             let typeSystem, verdict =
                 ConstraintSatisfaction.classConstraints
                     loggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     baseClassTypes
                     state.TypeSystem
                     declaringType

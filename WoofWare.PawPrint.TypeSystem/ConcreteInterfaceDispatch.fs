@@ -25,7 +25,7 @@ module ConcreteInterfaceDispatch =
     /// already there. An interface that does not bind is the failure.
     let internal resolveImplementedInterface
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (ownerTy : ConcreteType<ConcreteTypeHandle>)
         (impl : WoofWare.PawPrint.InterfaceImplementation)
@@ -301,7 +301,7 @@ module ConcreteInterfaceDispatch =
     /// walk adds to; a row whose head is one of them need not walk it again (see `walkHeadOnce`).
     let rec private walkDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (inProgress : Set<ResolvedTypeIdentity>)
@@ -729,7 +729,7 @@ module ConcreteInterfaceDispatch =
     /// a value type, is read as if it were well formed (#2336).
     let internal interfaceMapOfDefinition
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -794,7 +794,7 @@ module ConcreteInterfaceDispatch =
     /// is loaded as written, in the order read, and the first that does not load is the failure.
     let internal interfaceMapOf
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -967,7 +967,7 @@ module ConcreteInterfaceDispatch =
     /// interface's method by MethodDef, which is not modelled.
     let internal interfaceMethodImplDeclaration
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (statics : bool)
@@ -1187,7 +1187,7 @@ module ConcreteInterfaceDispatch =
     /// only a computed map is memoised.
     let rec ownDispatchMapOf
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -1584,7 +1584,7 @@ module ConcreteInterfaceDispatch =
     /// parent's.
     and private isMappedOnChain
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)
@@ -1640,7 +1640,7 @@ module ConcreteInterfaceDispatch =
     /// A type the search reaches that does not bind is the failure, returned with what loaded before it.
     let tryFindImplementationSlot
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
         (state : TypeSystemState)

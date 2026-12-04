@@ -867,7 +867,7 @@ module NativeRuntimeAssembly =
                 match
                     TypeResolution.tryPrimeBaseChain
                         ctx.LoggerFactory
-                        state.DotnetRuntimeDirs
+                        state.Assemblies
                         state.TypeSystem._LoadedAssemblies
                         definingAssembly
                         typeInfo
@@ -1920,7 +1920,7 @@ module NativeRuntimeAssembly =
             // *every* assembly is that shape: the guest has no filesystem, so
             // there is no path it could open. Synthesising a plausible-looking
             // path would be a fiction the guest cannot act on, and for a
-            // framework assembly bound from `DotnetRuntimeDirs` it would also
+            // framework assembly bound from `Assemblies` it would also
             // leak the host machine's layout into the run's replay contract.
             //
             // `internCanonicalEmptyString` rather than a fresh allocation because
@@ -2828,11 +2828,7 @@ module NativeRuntimeAssembly =
                         $"TODO: %s{operation} of '%s{simpleName}' %s{situation}, and the guest subscribed to AssemblyLoadContext.%s{eventName}, which CoreCLR raises from the binder at this point; this handler does not call back into managed code"
 
             match
-                AssemblyBinding.tryBind
-                    ctx.LoggerFactory
-                    state.DotnetRuntimeDirs
-                    request
-                    state.TypeSystem._LoadedAssemblies
+                AssemblyBinding.tryBind ctx.LoggerFactory state.Assemblies request state.TypeSystem._LoadedAssemblies
             with
             | AssemblyBindResult.Bound (_, bound) ->
                 if not (state.TypeSystem._LoadedAssemblies.ContainsDefinition bound.Name) then

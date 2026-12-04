@@ -47,7 +47,7 @@ public static class Program
             {
                 Image = new MemoryStream (image)
                 OriginalPath = Some "MultiProgramRefusal.cs"
-                DotnetRuntimeDirs = FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                Assemblies = FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
                 Process = config
                 Argv = []
                 AssemblyPath = None

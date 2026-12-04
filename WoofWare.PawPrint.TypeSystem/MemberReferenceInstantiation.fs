@@ -39,7 +39,7 @@ module MemberReferenceInstantiation =
     /// `TypeDesc::ConstructName` over the element's `TypeHandle::GetName`.
     let rec private arrayParentName
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (spellingAssembly : DumpedAssembly)
         (spelling : TypeDefn)
@@ -126,7 +126,7 @@ module MemberReferenceInstantiation =
     /// </remarks>
     let resolveMemberWithGenerics
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (assy : DumpedAssembly)
         (typeGenerics : ImmutableArray<TypeDefn>)
@@ -517,7 +517,7 @@ module MemberReferenceInstantiation =
     /// context.
     let resolveMember
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : AssemblySource)
+        (dotnetRuntimeDirs : TrustedPlatformAssemblies)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (assy : DumpedAssembly)
         (declaringTypeGenerics : ImmutableArray<ConcreteTypeHandle>)

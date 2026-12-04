@@ -220,7 +220,7 @@ module IlMachineMemberResolution =
         let typeSystem, binding =
             MemberReferenceInstantiation.resolveMemberWithGenerics
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 assy
                 typeGenerics
@@ -253,7 +253,7 @@ module IlMachineMemberResolution =
         let typeSystem, binding =
             MemberReferenceInstantiation.resolveMember
                 loggerFactory
-                state.DotnetRuntimeDirs
+                state.Assemblies
                 baseClassTypes
                 assy
                 executing.DeclaringTypeGenerics

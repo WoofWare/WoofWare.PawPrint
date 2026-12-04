@@ -17,7 +17,7 @@ type ProgramLaunch =
         /// `Program.prepare`.
         OriginalPath : string option
         /// See `GuestConfig.Assemblies`.
-        DotnetRuntimeDirs : AssemblySource
+        Assemblies : TrustedPlatformAssemblies
         /// How the program's process starts on the machine.
         Process : ProcessConfig
         /// See `GuestConfig.Argv`.
@@ -102,14 +102,14 @@ module internal ProgramStartup =
     /// the setup that needs no guest code.
     ///
     /// Raises `UnsupportedRuntimeException`, before any guest code runs, if the CoreLib the guest
-    /// binds from `launch.DotnetRuntimeDirs` has an `AssemblyVersion` major that is not in
+    /// binds from `launch.Assemblies` has an `AssemblyVersion` major that is not in
     /// `EmulatedRuntime.supported`. The run then serves the runtime `EmulatedRuntime.ofCoreLib`
     /// reads from that CoreLib.
     ///
     /// Fails loudly, before any guest code runs, if `launch.Argv` or `launch.AssemblyPath`
     /// contains a NUL (`CommandLineArgsInit.validate`), if `launch.AppContext` sets
     /// `APP_PATHS` (`AppContextProperties.appPathsRefusal`), if the entry assembly has a culture,
-    /// or if `launch.DotnetRuntimeDirs` names the entry assembly's simple name with a file that is not
+    /// or if `launch.Assemblies` names the entry assembly's simple name with a file that is not
     /// the entry image, which CoreCLR would run instead.
     ///
     /// `launch.PctSeed = Some s` selects the PCT scheduling policy seeded with `s`; `None` keeps
@@ -123,7 +123,7 @@ module internal ProgramStartup =
         : RunningProgram
         =
         let logger = loggerFactory.CreateLogger "Program"
-        let dotnetRuntimeDirs = launch.DotnetRuntimeDirs
+        let dotnetRuntimeDirs = launch.Assemblies
         let argv = launch.Argv
         let dumped = entry.Dumped
         let mainMethodFromMetadata = dumped.Methods.[entry.EntryPoint]
@@ -218,7 +218,7 @@ module internal ProgramStartup =
                 ()
             | _ ->
                 failwith
-                    $"the launch's trusted platform assemblies (GuestConfig.Assemblies, or ProgramLaunch.DotnetRuntimeDirs under MultiProgram) name %s{path} for %s{name}, which is the entry assembly %s{dumped.DefinitionFullName}'s simple name, and that file is not the entry image (its content differs, or it cannot be read); CoreCLR would run that file instead of the entry image"
+                    $"the launch's trusted platform assemblies (GuestConfig.Assemblies, or ProgramLaunch.Assemblies under MultiProgram) name %s{path} for %s{name}, which is the entry assembly %s{dumped.DefinitionFullName}'s simple name, and that file is not the entry image (its content differs, or it cannot be read); CoreCLR would run that file instead of the entry image"
 
         let state =
             IlMachineState.initial loggerFactory dotnetRuntimeDirs dumped

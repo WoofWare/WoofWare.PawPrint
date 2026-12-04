@@ -163,7 +163,7 @@ public class GenericHolder<T>
 
                 let handle, ctx =
                     TypeConcretization.concretizeTypeDefinition
-                        (TypeResolution.directoryLoader fixture.LoggerFactory state.DotnetRuntimeDirs)
+                        (TypeResolution.directoryLoader fixture.LoggerFactory state.Assemblies)
                         ctx
                         field.DeclaringType.Identity
 

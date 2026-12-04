@@ -226,7 +226,7 @@ module TestAspNetTwoProcess =
             {
                 Image = new MemoryStream (image)
                 OriginalPath = Some (name + ".dll")
-                DotnetRuntimeDirs = runtimeDirs
+                Assemblies = runtimeDirs
                 Process = processConfig
                 Argv = [ handoff ]
                 AssemblyPath = None

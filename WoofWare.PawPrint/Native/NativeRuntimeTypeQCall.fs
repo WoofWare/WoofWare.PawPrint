@@ -2437,7 +2437,7 @@ module NativeRuntimeTypeQCall =
             let typeSystem, result =
                 InterfaceMethodImplementation.resolve
                     ctx.LoggerFactory
-                    state.DotnetRuntimeDirs
+                    state.Assemblies
                     ctx.BaseClassTypes
                     receiverHandle
                     interfaceHandle
