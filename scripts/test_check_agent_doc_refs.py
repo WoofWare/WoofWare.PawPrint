@@ -222,9 +222,8 @@ def reference_path_ok(p: str, tracked: frozenset) -> bool:
         # A `*` matches within one component, as a shell's does; with a trailing slash,
         # the pattern names directories.
         want = p.split("/")
-        paths = tracked
-        if trailing_slash:
-            paths = {"/".join(f.split("/")[:j]) for f in tracked for j in range(1, f.count("/") + 1)}
+        dirs_ = {"/".join(f.split("/")[:j]) for f in tracked for j in range(1, f.count("/") + 1)}
+        paths = dirs_ if trailing_slash else set(tracked) | dirs_
         return any(
             len(parts[i:]) == len(want) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(parts[i:], want))
             for parts in (f.split("/") for f in paths)
@@ -354,6 +353,10 @@ class Spans(unittest.TestCase):
     def test_dot_slash_alone_is_the_root(self):
         self.assertEqual(m.check({"AGENTS.md": "Run it from `./`.\n"}, frozenset(["a/b.fs"]), frozenset()), [])
 
+    def test_a_glob_without_a_slash_names_files_or_directories(self):
+        tracked = frozenset([".claude/skills/a/SKILL.md"])
+        self.assertEqual(m.check({"AGENTS.md": "`.claude/skills/*`\n"}, tracked, frozenset()), [])
+
     def test_a_trailing_slash_names_a_directory(self):
         tracked = frozenset(["scripts/footprint.py"])
         text = "`scripts/footprint.py/` and `scripts/`\n"
@@ -463,6 +466,18 @@ class CommandLine(unittest.TestCase):
         os.rename(os.path.join(d, "src", "Old.fs"), os.path.join(d, "src", "New.fs"))
         r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
         self.assertEqual(r.stdout.splitlines(), ["AGENTS.md:1: 'Old.fs': no tracked file or directory"])
+
+    def test_a_unicode_identifier_is_found_in_source(self):
+        d, r = self.run_in({"src/A.fs": "let parseRésumé x = x\n", "AGENTS.md": "`parseRésumé`\n"})
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_a_sparse_checkout_is_refused(self):
+        d, r = self.run_in({"src/A.fs": "let a = 1\n", "AGENTS.md": "`missingName`\n"})
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], check=True, env=env)
+        subprocess.run(["git", "-C", d, "sparse-checkout", "set", "--no-cone", "/src/"], check=True, env=env)
+        r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, r)
 
     def test_codex_skills_are_guidance(self):
         d, r = self.run_in({"src/A.fs": "let a = 1\n", ".agents/skills/s/SKILL.md": "`missingName`\n"})
