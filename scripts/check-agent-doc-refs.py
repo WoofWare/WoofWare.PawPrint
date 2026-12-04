@@ -70,9 +70,11 @@ EXTENSIONS = frozenset(
     "c cs csproj fs fsi fsproj fsx h json md nix props py river sh slnx targets toml tsv txt yaml yml".split()
 )
 # One identifier grammar for the names in spans and the words of the corpus: a letter or
-# underscore, then letters, digits or underscores, in Unicode's sense.
-IDENT = r"[^\W\d]\w*"
-WORD = re.compile(IDENT)
+# underscore, then letters, digits, underscores or F#'s apostrophes (`push'` is a name of its
+# own), in Unicode's sense. A corpus word starts at a word boundary, so that `123UL` and
+# `0xFF` are not evidence for `UL` or `xFF`.
+IDENT = r"[^\W\d][\w']*"
+WORD = re.compile(r"(?<![\w'])" + IDENT)
 DOTTED = re.compile(IDENT + r"(?:(?:\.|::)" + IDENT + r")+")
 SINGLE = re.compile(IDENT)
 PATH = re.compile(r"[\w.*/-]+")
@@ -204,7 +206,7 @@ def classify(content: str, extensions: frozenset):
     if not t or t[0] in "$~/" or "://" in t:
         return None, t
     if t.endswith("()"):
-        t = t[:-2]
+        t = t[:-2].rstrip()  # F# spells a unit call `f ()`
     has_extension = "." in t and t.rsplit(".", 1)[1] in extensions
     if has_extension and t.rsplit(".", 1)[0] == "":
         return None, t  # `.fsproj` names a kind of file, not a file
@@ -212,7 +214,7 @@ def classify(content: str, extensions: frozenset):
         return "path", t
     if DOTTED.fullmatch(t):
         return "dotted", t
-    if SINGLE.fullmatch(t) and (re.search(r"[A-Z]", t[1:]) or "_" in t):
+    if SINGLE.fullmatch(t) and (any(c.isupper() for c in t[1:]) or "_" in t):
         return "single", t
     return None, t
 
