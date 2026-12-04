@@ -14,7 +14,7 @@ there. This script reports, as `path:line: message`:
          tracked file or tail, a `*` matching within one component as a shell's
          does. A path with a `/` and no file extension is checked only when its
          first component is the name of a tracked directory, since `origin/main`,
-         `dotnet/runtime` or `bin/` name no file here;
+         `dotnet/runtime` or `bin/` name no file here. A leading `./` is dropped;
        * a dotted name (`A.b`, `A.B.c`, `T::m`) any of whose parts never occurs as a
          word in a tracked file other than Markdown, `docs/`, and this check's own
          two files;
@@ -52,6 +52,7 @@ when DIR is not a git work tree.
 
 import argparse
 import fnmatch
+import os
 import re
 import subprocess
 import sys
@@ -69,7 +70,8 @@ LINE_CITATION = re.compile(
     r"\blines? ~?\d+|\.(?:" + "|".join(sorted(EXTENSIONS)) + r")(?::\d+|#L\d+)\b|#L\d+\b",
     re.IGNORECASE,
 )
-FENCE_OPEN = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+# A fence may open a list item, after its marker.
+FENCE_OPEN = re.compile(r"^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*(`{3,}|~{3,})(.*)$")
 FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 
 
@@ -139,10 +141,17 @@ def spans(block: str):
     """Yield (offset, content) for each inline code span in a block.
 
     A span opens with a run of backticks and closes at the next run of the same
-    length, as CommonMark has it; an unmatched opening run is literal text."""
+    length, as CommonMark has it; an unmatched opening run is literal text, and so is
+    a backtick escaped by a backslash outside a span."""
     i = 0
     while i < len(block):
         if block[i] != "`":
+            i += 1
+            continue
+        backslashes = 0
+        while backslashes < i and block[i - 1 - backslashes] == "\\":
+            backslashes += 1
+        if backslashes % 2 == 1:
             i += 1
             continue
         j = i
@@ -169,14 +178,15 @@ def spans(block: str):
         i = close + len(run)
 
 
-def classify(content: str):
-    """('path' | 'dotted' | 'single' | None, normalised text) for one span."""
+def classify(content: str, extensions: frozenset):
+    """('path' | 'dotted' | 'single' | None, normalised text) for one span, where
+    `extensions` are those that mark a file name."""
     t = content.strip()
     if not t or t[0] in "$~/" or "://" in t:
         return None, t
     if t.endswith("()"):
         t = t[:-2]
-    has_extension = "." in t and t.rsplit(".", 1)[1] in EXTENSIONS
+    has_extension = "." in t and t.rsplit(".", 1)[1] in extensions
     if has_extension and t.rsplit(".", 1)[0] == "":
         return None, t  # `.fsproj` names a kind of file, not a file
     if PATH.fullmatch(t) and ("/" in t or has_extension):
@@ -217,6 +227,8 @@ def check(guidance: dict, tracked: frozenset, words: frozenset) -> list:
     every word in the corpus files."""
     directories = frozenset(f.rsplit("/", i)[0] for f in tracked for i in range(1, f.count("/") + 1))
     directory_names = frozenset(part for f in tracked for part in f.split("/")[:-1])
+    basenames = (f.rsplit("/", 1)[-1] for f in tracked)
+    extensions = EXTENSIONS | frozenset(b.rsplit(".", 1)[1] for b in basenames if b.rsplit(".", 1)[0] not in ("", b))
     findings = []
     for path, text in guidance.items():
         for m in LINE_CITATION.finditer(text):
@@ -224,17 +236,25 @@ def check(guidance: dict, tracked: frozenset, words: frozenset) -> list:
             findings.append(Finding(path, line, f"line-number citation {m.group(0)!r}; name the definition instead"))
         unfenced = blank_fences(text)
         for first, block in blocks(unfenced):
+            found_spans = list(spans(block))
+            # An exemption shown inside code, as documentation of the syntax, exempts nothing.
+            outside_code = list(block)
+            for offset, content in found_spans:
+                run = len(block[offset:]) - len(block[offset:].lstrip("`"))
+                outside_code[offset : offset + 2 * run + len(content)] = " " * (2 * run + len(content))
             exempt = {}
-            for m in EXEMPTION.finditer(block):
+            for m in EXEMPTION.finditer("".join(outside_code)):
                 for name in m.group(1).split():
                     exempt.setdefault(name, first + block.count("\n", 0, m.start()))
             used = set()
-            for offset, content in spans(block):
-                kind, t = classify(content)
+            for offset, content in found_spans:
+                kind, t = classify(content, extensions)
+                while kind == "path" and t.startswith("./"):
+                    t = t[2:]
                 if kind is None or (
                     kind == "path"
                     and "/" in t
-                    and t.rsplit(".", 1)[-1] not in EXTENSIONS
+                    and t.rsplit(".", 1)[-1] not in extensions
                     and t.split("/", 1)[0] not in directory_names
                 ):
                     continue
@@ -260,6 +280,11 @@ def git_tracked(root: str) -> list:
 
 
 def read_text(root: str, path: str):
+    """A tracked file's text, or None for a binary file, a submodule, a file deleted from the
+    work tree, or a symlink: git tracks a link's target name, and what it points at may be
+    untracked here and absent in a clean checkout."""
+    if os.path.islink(f"{root}/{path}"):
+        return None
     try:
         with open(f"{root}/{path}", "rb") as fh:
             data = fh.read()
