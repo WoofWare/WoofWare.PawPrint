@@ -85,6 +85,9 @@ def path_span(whole):
         whole.map(lambda p: p.rsplit("/", 1)[0]),
         whole.map(lambda p: p.rsplit("/", 1)[0] + "/"),
         whole.map(lambda p: p.rsplit("/", 1)[0] + "/*" + p.rsplit(".", 1)[1]),
+        # A glob naming directories, and one wrongly naming files as directories.
+        whole.map(lambda p: p.rsplit("/", 1)[0].rsplit("/", 1)[0] + "/*/" if p.count("/") >= 2 else p),
+        whole.map(lambda p: p.rsplit("/", 1)[0] + "/*" + p.rsplit(".", 1)[1] + "/"),
         # A glob one directory above the file, which a `*` must not reach down into.
         whole.map(lambda p: p.split("/", 1)[0] + "/*." + p.rsplit(".", 1)[1]),
         # A path whose first directory does not exist.
@@ -216,11 +219,15 @@ def reference_path_ok(p: str, tracked: frozenset) -> bool:
     trailing_slash = p.endswith("/")
     p = p.rstrip("/")
     if "*" in p:
-        # A `*` matches within one component, as a shell's does.
+        # A `*` matches within one component, as a shell's does; with a trailing slash,
+        # the pattern names directories.
         want = p.split("/")
+        paths = tracked
+        if trailing_slash:
+            paths = {"/".join(f.split("/")[:j]) for f in tracked for j in range(1, f.count("/") + 1)}
         return any(
             len(parts[i:]) == len(want) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(parts[i:], want))
-            for parts in (f.split("/") for f in tracked)
+            for parts in (f.split("/") for f in paths)
             for i in range(len(parts))
         )
     files, dirs = set(), set()
@@ -251,7 +258,7 @@ class Paths(unittest.TestCase):
         self.assertEqual(actual(findings), expected, (text, sorted(tracked)))
 
 
-CITATIONS = ["line 524", "lines ~40", "Line 3", "Foo.fs:12", "bar.py#L9", "#L39", "Foo.fs#L42C3-L42C10", "#L7C1"]
+CITATIONS = ["line 524", "lines ~40", "Line 3", "Foo.fs:12", "bar.py#L9", "#L39", "Foo.fs#L42C3-L42C10", "#L7C1", "Code.fs(524,7)"]
 
 
 class Citations(unittest.TestCase):
@@ -271,6 +278,10 @@ class Citations(unittest.TestCase):
         text = "Each `.fsproj` lists its files; `.missing.fsproj` is a file name.\n"
         findings = m.check({"AGENTS.md": text}, frozenset(["A/B.fsproj"]), frozenset())
         self.assertEqual([f.message.split("'")[1] for f in findings], [".missing.fsproj"])
+
+    def test_a_citation_wrapped_across_lines_is_reported(self):
+        findings = m.check({"AGENTS.md": "As at line\n524 of it.\n"}, frozenset(), frozenset())
+        self.assertEqual([(f.line, kind_of(f)) for f in findings], [(1, "citation")])
 
     def test_a_citation_of_any_tracked_extension_is_reported(self):
         findings = m.check({"AGENTS.md": "See flake.lock:12.\n"}, frozenset(["flake.lock"]), frozenset())
@@ -339,6 +350,9 @@ class Spans(unittest.TestCase):
         text = "`Test/sources*/` and `scripts/*.py/`\n"
         findings = m.check({"AGENTS.md": text}, tracked, frozenset())
         self.assertEqual([f.message.split("'")[1] for f in findings], ["scripts/*.py/"])
+
+    def test_dot_slash_alone_is_the_root(self):
+        self.assertEqual(m.check({"AGENTS.md": "Run it from `./`.\n"}, frozenset(["a/b.fs"]), frozenset()), [])
 
     def test_a_trailing_slash_names_a_directory(self):
         tracked = frozenset(["scripts/footprint.py"])
@@ -433,6 +447,22 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r)
         self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)
         self.assertIn("symlink", r.stdout)
+
+    def test_guidance_that_is_not_utf8_text_is_reported(self):
+        d, r = self.run_in({"src/A.fs": "let a = 1\n", "AGENTS.md": ""})
+        with open(os.path.join(d, "AGENTS.md"), "wb") as fh:
+            fh.write("Use `missingName`.\n".encode("utf-16"))
+        subprocess.run(["git", "-C", d, "add", "AGENTS.md"], check=True)
+        r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r)
+        self.assertIn("AGENTS.md:1:", r.stdout)
+
+    def test_a_file_deleted_from_the_work_tree_does_not_exist(self):
+        d, r = self.run_in({"src/Old.fs": "let a = 1\n", "AGENTS.md": "`Old.fs`\n"})
+        self.assertEqual(r.returncode, 0, r)
+        os.rename(os.path.join(d, "src", "Old.fs"), os.path.join(d, "src", "New.fs"))
+        r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
+        self.assertEqual(r.stdout.splitlines(), ["AGENTS.md:1: 'Old.fs': no tracked file or directory"])
 
     def test_codex_skills_are_guidance(self):
         d, r = self.run_in({"src/A.fs": "let a = 1\n", ".agents/skills/s/SKILL.md": "`missingName`\n"})
