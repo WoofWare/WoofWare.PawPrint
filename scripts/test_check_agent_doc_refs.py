@@ -295,6 +295,34 @@ class Spans(unittest.TestCase):
         findings = m.check({"AGENTS.md": text}, frozenset(), frozenset())
         self.assertEqual([(f.line, f.message.split("'")[1]) for f in findings], [(5, "alsoMissing")])
 
+    def test_a_fence_may_open_a_list_item(self):
+        for marker in ["- ", "* ", "1. ", "2) "]:
+            text = f"{marker}```bash\n   `missingInFence`\n   ```\n\nThen `alsoMissing`.\n"
+            findings = m.check({"AGENTS.md": text}, frozenset(), frozenset())
+            self.assertEqual([(f.line, f.message.split("'")[1]) for f in findings], [(5, "alsoMissing")], marker)
+
+    def test_an_escaped_backtick_opens_nothing(self):
+        self.assertEqual([c for _, c in m.spans("a \\` b `c` d")], ["c"])
+        # An escaped backslash does not escape the backtick after it.
+        self.assertEqual([c for _, c in m.spans("a \\\\`c` d")], ["c"])
+
+    def test_an_exemption_shown_in_code_exempts_nothing(self):
+        text = "Write `<!-- external: missingName -->` beside `missingName`.\n"
+        findings = m.check({"AGENTS.md": text}, frozenset(), frozenset())
+        self.assertEqual([(kind_of(f), f.message.split("'")[1]) for f in findings], [("missing", "missingName")])
+
+    def test_a_leading_dot_slash_is_the_same_path(self):
+        tracked = frozenset(["scripts/f.py"])
+        text = "`./scripts/f.py` and `./scripts/gone/` and `././f.py`\n"
+        findings = m.check({"AGENTS.md": text}, tracked, frozenset())
+        self.assertEqual([f.message.split("'")[1] for f in findings], ["./scripts/gone/"])
+
+    def test_every_tracked_extension_marks_a_path(self):
+        tracked = frozenset(["flake.lock", "logos/a.png"])
+        text = "`typo/flake.lock`, `flake.lock`, `flake.png`\n"
+        findings = m.check({"AGENTS.md": text}, tracked, frozenset(["flake"]))
+        self.assertEqual(sorted(f.message.split("'")[1] for f in findings), ["flake.png", "typo/flake.lock"])
+
     def test_an_unmatched_run_is_text(self):
         self.assertEqual([c for _, c in m.spans("a `` b `c` d")], ["c"])
 
@@ -358,6 +386,16 @@ class CommandLine(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 1, r)
         self.assertEqual(len(r.stdout.splitlines()), 2, r.stdout)
+
+    def test_a_tracked_symlink_is_not_evidence(self):
+        # A link to an untracked file would count locally and dangle in a clean checkout.
+        d, r = self.run_in({"AGENTS.md": "`fooBar`\n", "src/A.fs": "let a = 1\n"})
+        with open(os.path.join(d, "generated.fs"), "w") as fh:
+            fh.write("let fooBar = 1\n")
+        os.symlink("../generated.fs", os.path.join(d, "src", "Link.fs"))
+        subprocess.run(["git", "-C", d, "add", "src/Link.fs"], check=True)
+        r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
+        self.assertEqual(r.stdout.splitlines(), ["AGENTS.md:1: 'fooBar': no such name in the repository"])
 
     def test_codex_skills_are_guidance(self):
         d, r = self.run_in({"src/A.fs": "let a = 1\n", ".agents/skills/s/SKILL.md": "`missingName`\n"})
