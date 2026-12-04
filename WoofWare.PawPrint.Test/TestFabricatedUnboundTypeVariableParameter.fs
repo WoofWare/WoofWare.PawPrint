@@ -218,6 +218,8 @@ module TestFabricatedUnboundTypeVariableParameter =
             il.Emit (OpCodes.Ldsfld, TypeBuilder.GetField (gOfT, marker))
             il.Emit OpCodes.Ret
 
+        let lenConstrainedSpec = lenConstrained.MakeGenericMethod [| typeof<string> |]
+
         let returnsTNonGeneric = defineDefaultReturner g t "ReturnsTNonGeneric" false
 
         let receiver (il : ILGenerator) : unit =
@@ -494,6 +496,16 @@ module TestFabricatedUnboundTypeVariableParameter =
                 il.Emit (OpCodes.Callvirt, lenVirtualSpec)
             )
 
+        defineCaller
+            elsewhere
+            "ColdConstrainedString"
+            staticAttributes
+            (fun il ->
+                il.Emit OpCodes.Ldnull
+                str il
+                il.Emit (OpCodes.Callvirt, lenConstrainedSpec)
+            )
+
         elsewhere.CreateType () |> ignore<Type>
 
         let onInterface =
@@ -680,6 +692,14 @@ module TestFabricatedUnboundTypeVariableParameter =
                 LoadsG = false
                 Net10 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual is declared on")
                 Net11 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of .G::LenVirtual is declared on")
+            }
+            // So does a constraint the JIT would check next.
+            {
+                Method = "ColdConstrainedString"
+                Call = "Elsewhere.ColdConstrainedString()"
+                LoadsG = false
+                Net10 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of .G::LenConstrained is declared on")
+                Net11 = both typeLoad (OnPawPrint.Refuses "TODO: callvirt of .G::LenConstrained is declared on")
             }
             // A generic interface's method: its typical instantiation fails to load
             // (`TypeLoadException`) before any argument is checked, on both runtimes (measured,
