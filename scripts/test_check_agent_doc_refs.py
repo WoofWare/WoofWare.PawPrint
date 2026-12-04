@@ -72,10 +72,9 @@ def rel_path():
     ).map(lambda t: "/".join([t[0], *t[1], t[2]]))
 
 
-def path_span():
-    """A path as guidance might name one: whole, as a tail, as a bare file name, as a
-    directory with or without its slash, or as a glob."""
-    whole = rel_path()
+def path_span(whole):
+    """A path as guidance might name one, made from a file's path `whole`: whole, as a
+    tail, as a bare file name, as a directory with or without its slash, or as a glob."""
     return st.one_of(
         whole,
         whole.map(lambda p: p.split("/", 1)[1] if "/" in p else p),
@@ -233,11 +232,12 @@ def reference_path_ok(p: str, tracked: frozenset) -> bool:
 
 
 class Paths(unittest.TestCase):
-    @given(
-        st.lists(block(path_span()), min_size=1, max_size=4),
-        st.sets(rel_path(), max_size=6),
-    )
-    def test_reports_exactly_what_the_oracle_does(self, blocks_, tracked):
+    @given(st.sets(rel_path(), max_size=6), st.data())
+    def test_reports_exactly_what_the_oracle_does(self, tracked, data):
+        # Spans made from tracked files as well as from arbitrary ones, so that a span
+        # often names something near what exists: a glob above a tracked file, say.
+        whole = st.one_of(rel_path(), st.sampled_from(sorted(tracked))) if tracked else rel_path()
+        blocks_ = data.draw(st.lists(block(path_span(whole)), min_size=1, max_size=4))
         tracked = frozenset(tracked)
         text, placed = render(blocks_, [False] * len(blocks_))
         findings = m.check({"CLAUDE.md": text}, tracked, frozenset())
