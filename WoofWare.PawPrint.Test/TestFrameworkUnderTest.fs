@@ -413,6 +413,37 @@ module TestFrameworkUnderTest =
             |> shouldEqual (Some (Path.Combine (FrameworkUnderTest.sharedFrameworkDirectory (), "System.Runtime.dll")))
         )
 
+    /// With `CORE_SERVICING` unset, the host's servicing directory is `opt/coreservicing`, relative
+    /// to its working directory (`pal::get_default_servicing_directory`), which for the oracle of a
+    /// guest in a directory is that directory.
+    [<Test>]
+    let ``assembliesFor refuses a guest directory holding the host's fallback servicing directory`` () : unit =
+        withTempDir (fun dir ->
+            let entry = "AssembliesFor.Serviced"
+
+            File.WriteAllBytes (
+                Path.Combine (dir, entry + ".dll"),
+                Roslyn.compileAssembly
+                    entry
+                    Microsoft.CodeAnalysis.OutputKind.ConsoleApplication
+                    []
+                    [ "public static class Program { public static void Main() { } }" ]
+            )
+
+            Directory.CreateDirectory (Path.Combine (dir, "opt", "coreservicing"))
+            |> ignore<DirectoryInfo>
+
+            let e =
+                Assert.Throws<Exception> (fun () ->
+                    FrameworkUnderTest.assembliesFor
+                        GuestFramework.Located
+                        (GuestApplication.DirectoryWithoutDepsJson (dir, entry + ".dll"))
+                    |> ignore<TrustedPlatformAssemblies>
+                )
+
+            e.Message |> shouldContainText "ServicingDirectory"
+        )
+
     [<TestCase 9us>]
     [<TestCase 12us>]
     let ``A CoreLib of another major does not serve the framework under test`` (major : uint16) : unit =

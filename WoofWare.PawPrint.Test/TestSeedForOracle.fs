@@ -367,6 +367,33 @@ module TestSeedForOracle =
                     name "d", SeedEntry.directory (Map.ofList [ name "Nested.dll", SeedEntry.file (bytes "x") ])
                 ])
 
+    /// The host's servicing directory, with `CORE_SERVICING` unset, is `opt/coreservicing` relative
+    /// to its working directory, which for a guest held in memory is the scratch directory the seed
+    /// is materialised in. Whatever kind of entry `coreservicing` is, the host's existence check
+    /// accepts it, and a link at `opt` may lead to one; a case-insensitive filesystem matches any
+    /// case.
+    [<Test>]
+    let ``the oracle refuses a seed which gives the host a servicing directory`` () : unit =
+        for refused in
+            [
+                name "opt", SeedEntry.directory (Map.ofList [ name "coreservicing", SeedEntry.directory Map.empty ])
+                name "opt", SeedEntry.directory (Map.ofList [ name "coreservicing", SeedEntry.file (bytes "") ])
+                name "opt",
+                SeedEntry.directory (Map.ofList [ name "coreservicing", SeedEntry.Symlink (target "nx", None) ])
+                name "OPT", SeedEntry.directory (Map.ofList [ name "CoreServicing", SeedEntry.directory Map.empty ])
+                name "opt", SeedEntry.Symlink (target "elsewhere", None)
+            ] do
+            Assert.Throws (fun () -> RealRuntime.refuseSeedTheHostWouldBind "Guest" (Map.ofList [ refused ]))
+            |> ignore<exn>
+
+        RealRuntime.refuseSeedTheHostWouldBind
+            "Guest"
+            (Map.ofList
+                [
+                    name "opt", SeedEntry.directory (Map.ofList [ name "other", SeedEntry.directory Map.empty ])
+                    name "d", SeedEntry.directory (Map.ofList [ name "coreservicing", SeedEntry.directory Map.empty ])
+                ])
+
     /// The oracle's environment overlay may not set what changes the host's binding, since
     /// PawPrint's trusted platform assemblies come from the test host's.
     [<TestCase "DOTNET_ADDITIONAL_DEPS">]

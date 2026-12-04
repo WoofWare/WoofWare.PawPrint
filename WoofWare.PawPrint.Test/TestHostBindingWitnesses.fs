@@ -439,6 +439,62 @@ public static class Program
         finally
             Directory.Delete (directory, true)
 
+    /// A library caller may pass the entry image as `File.Open (path, FileMode.Open,
+    /// FileAccess.Read)`, which holds the file with `FileShare.None`; when the trusted platform
+    /// assemblies name that same file for the entry, as they do for a publish, startup still checks
+    /// it is the image, through the caller's stream. A file the TPA names which another holder
+    /// locks, while the image comes from elsewhere, cannot be read, and is refused.
+    [<Test>]
+    let ``Startup accepts an entry image the caller holds open exclusively`` () : unit =
+        let entry = "BindingWitness.Exclusive"
+
+        let image =
+            Roslyn.compileOptimizedAssembly
+                entry
+                Microsoft.CodeAnalysis.OutputKind.ConsoleApplication
+                [ "public static class Program { public static int Main() { return 7; } }" ]
+
+        let directory = Path.Combine (Path.GetTempPath (), Path.GetRandomFileName ())
+        Directory.CreateDirectory directory |> ignore<DirectoryInfo>
+
+        try
+            let path = Path.Combine (directory, entry + ".dll")
+            File.WriteAllBytes (path, image)
+            let copy = Path.Combine (directory, "copy", entry + ".dll")
+            Directory.CreateDirectory (Path.GetDirectoryName copy) |> ignore<DirectoryInfo>
+            File.WriteAllBytes (copy, image)
+
+            let assemblies =
+                FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                |> TpaFixtures.withEntry entry path
+
+            let _, loggerFactory = LoggerFactory.makeTest ()
+            use _loggerFactoryResource = loggerFactory
+
+            let start (image : Stream) : unit =
+                Program.beginStartup loggerFactory (Some path) image (HostConfig.Default assemblies)
+                |> ignore<Program.Startup>
+
+            do
+                use held = File.Open (path, FileMode.Open, FileAccess.Read)
+                start held
+
+            do
+                use locked = File.Open (path, FileMode.Open, FileAccess.Read)
+
+                for image in
+                    [
+                        new MemoryStream (image) :> Stream
+                        File.Open (copy, FileMode.Open, FileAccess.Read) :> Stream
+                    ] do
+                    use image = image
+                    let e = Assert.Throws<Exception> (fun () -> start image)
+
+                    e.Message
+                    |> shouldContainText "CoreCLR would run that file instead of the entry image"
+        finally
+            Directory.Delete (directory, true)
+
     /// A publish whose runtimeconfig names a framework other than `Microsoft.NETCore.App` is
     /// refused: the real-runtime oracle runs it on `Microsoft.NETCore.App` alone.
     [<Test>]
