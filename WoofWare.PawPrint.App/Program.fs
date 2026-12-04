@@ -168,11 +168,11 @@ module AppProgram =
             | Some seed -> eprintfn "PCT seed: 0x%016X" seed
             | None -> ()
 
-            let assemblies = assembliesFor dllPath
-            // The file the image, its runtimeconfig and its sidecar PDB are read from or beside.
-            let resolvedPath = HostAssemblies.applicationPath dllPath
+            let application = HostAssemblies.applicationPath dllPath
+            let assemblies = assembliesFor application.Resolved
 
-            use fileStream = new FileStream (resolvedPath, FileMode.Open, FileAccess.Read)
+            use fileStream =
+                new FileStream (application.Resolved, FileMode.Open, FileAccess.Read)
 
             // Host-side sink for guest writes. `SystemNative_Write` appends each guest
             // write to `EmulatedKernel.OutputLog` *and* reports it as a
@@ -336,28 +336,29 @@ module AppProgram =
 
             Program.beginStartup
                 loggerFactory
-                (Some resolvedPath)
+                (Some application.Resolved)
                 fileStream
                 {
                     Guest =
                         { GuestConfig.Default assemblies with
                             Kernel = kernelConfig
                             Argv = args
-                            AssemblyPath = Some dllPath
-                            AppContext = HostRuntimeConfig.forAssembly resolvedPath
+                            AssemblyPath = Some application.Given
+                            AppContext = HostRuntimeConfig.forAssembly application.Resolved
                         }
                     PctSeed = pctSeed
                 }
             |> pumpStartup
 
         let runDebugger (dllPath : string) (pctSeed : uint64 option) (args : string list) : int =
-            let assemblies = assembliesFor dllPath
+            let application = HostAssemblies.applicationPath dllPath
+            let assemblies = assembliesFor application.Resolved
 
             match pctSeed with
             | Some seed -> eprintfn "PCT seed: 0x%016X" seed
             | None -> ()
 
-            DebuggerServer.run loggerFactory dllPath assemblies kernelConfig pctSeed args
+            DebuggerServer.run loggerFactory application assemblies kernelConfig pctSeed args
 
         match mode with
         | AppMode.RunGuest (dllPath, pctSeed, args) -> runNormal dllPath pctSeed args

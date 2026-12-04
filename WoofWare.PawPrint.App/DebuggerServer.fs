@@ -661,29 +661,28 @@ module DebuggerServer =
 
     let private prepareSession
         (loggerFactory : ILoggerFactory)
-        (dllPath : string)
+        (application : HostAssemblies.ApplicationPath)
         (assemblies : TrustedPlatformAssemblies)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
         (argv : string list)
         : SessionState
         =
-        // The file the image, its runtimeconfig and its sidecar PDB are read from or beside.
-        let resolvedPath = HostAssemblies.applicationPath dllPath
-        use fileStream = new FileStream (resolvedPath, FileMode.Open, FileAccess.Read)
+        use fileStream =
+            new FileStream (application.Resolved, FileMode.Open, FileAccess.Read)
 
         match
             Program.prepare
                 loggerFactory
-                (Some resolvedPath)
+                (Some application.Resolved)
                 fileStream
                 {
                     Guest =
                         { GuestConfig.Default assemblies with
                             Kernel = kernelConfig
                             Argv = argv
-                            AssemblyPath = Some dllPath
-                            AppContext = HostRuntimeConfig.forAssembly resolvedPath
+                            AssemblyPath = Some application.Given
+                            AppContext = HostRuntimeConfig.forAssembly application.Resolved
                         }
                     PctSeed = pctSeed
                 }
@@ -2600,7 +2599,7 @@ module DebuggerServer =
 
     let internal createApp
         (loggerFactory : ILoggerFactory)
-        (dllPath : string)
+        (application : HostAssemblies.ApplicationPath)
         (assemblies : TrustedPlatformAssemblies)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
@@ -2612,7 +2611,7 @@ module DebuggerServer =
         let logger = loggerFactory.CreateLogger "WoofWare.PawPrint.App.DebuggerServer"
 
         let mutable session =
-            prepareSession loggerFactory dllPath assemblies kernelConfig pctSeed argv
+            prepareSession loggerFactory application assemblies kernelConfig pctSeed argv
 
         let sessionLock = obj ()
         let stopStateLock = obj ()
@@ -2962,7 +2961,13 @@ module DebuggerServer =
                                         | _ -> responseOnly (textResponse 400 $"Invalid heap address: %s{rawAddress}")
                                     | "POST", [ "reset" ] ->
                                         session <-
-                                            prepareSession loggerFactory dllPath assemblies kernelConfig pctSeed argv
+                                            prepareSession
+                                                loggerFactory
+                                                application
+                                                assemblies
+                                                kernelConfig
+                                                pctSeed
+                                                argv
 
                                         jsonResponse
                                             200
@@ -3002,7 +3007,7 @@ module DebuggerServer =
 
     let run
         (loggerFactory : ILoggerFactory)
-        (dllPath : string)
+        (application : HostAssemblies.ApplicationPath)
         (assemblies : TrustedPlatformAssemblies)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
@@ -3012,7 +3017,15 @@ module DebuggerServer =
         let token = generateBearerToken ()
 
         let app, stopCts =
-            createApp loggerFactory dllPath assemblies kernelConfig pctSeed argv token configureLoopbackEphemeralPort
+            createApp
+                loggerFactory
+                application
+                assemblies
+                kernelConfig
+                pctSeed
+                argv
+                token
+                configureLoopbackEphemeralPort
 
         use _stopCts = stopCts
 
