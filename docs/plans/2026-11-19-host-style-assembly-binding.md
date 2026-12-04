@@ -1,6 +1,7 @@
 # Bind assemblies as the host does: a TPA from the `deps.json` files (issue #2351)
 
-Status: in progress. Stages 1, 2, 3 and 4a have merged (#2357, #2358, #2359, #2360). The questions in "Questions
+Status: in progress. Stages 1, 2, 3, 4a and 4b have merged (#2357, #2358, #2359, #2360, #2361); stage 5 is built
+(see "As built (stage 5)"). The questions in "Questions
 for the decider" are decided; see "Decisions". Three of the decisions change the public API of published packages:
 1 (`GuestConfig`, in `WoofWare.PawPrint`), 2 (new types in `WoofWare.PawPrint.Loader`) and 3 (signatures in Loader,
 TypeSystem, Analysis and `WoofWare.PawPrint`). Decision 4 proposes a change to `WoofWare.DotnetRuntimeLocator`. The
@@ -2006,3 +2007,359 @@ those #2360 reports.
 
 One round, with no findings. Codex checked that each of the 146 edits names an abbreviation of the same type, that
 no parameter's name or function body changed, and that Loader compiles the abbreviation before its first use.
+
+## As built (stage 5)
+
+Branch `host-binding-5-switch`, cut from `origin/main` at `27f405a2e`, on top of the locator bump (`bump-locator-0-6-1`,
+its own PR). The witnesses came first, in a commit of their own, red; so did the tests of each review finding fixed.
+
+### Commits
+
+1. The witnesses, red (below).
+2. `GuestPublish`'s refusal deleted. `di-version` then failed on .NET 11 for the binding: PawPrint printed
+   `Microsoft.Extensions.DependencyInjection.Abstractions 9.0.0.0`, real .NET 11 `11.0.0.0`.
+3. The switch.
+4. Docs.
+5. Eleven review rounds, each a red test commit then a fix commit (the eighth, which changed no behaviour, a fix
+   commit alone; the eleventh, all declined, none), and one probe case added for a surviving mutant.
+6. This section.
+7. The token rename of decision 3, last.
+
+### The witnesses
+
+* `di-version`, a scenario of `WoofWare.PawPrint.Test.ConsumerCases`, with a `PackageReference` to
+  `Microsoft.Extensions.DependencyInjection` 9.0.2 (decision 11). It prints the version of the assemblies of
+  `IServiceCollection` and of `ServiceProvider` (`ServiceCollection` is forwarded to the abstractions). Its library,
+  `di`, is a *binding* library (`TestConsumerCases.bindingLibraries`), so `TestGuestParking` asks it for no generated
+  type (Codex, stage 1 round 2). Red on .NET 11 at `GuestPublish`'s refusal (all 17 consumer tests); green on .NET 10
+  throughout, since neither the pack nor the shared framework of .NET 10 has the package's assemblies.
+* `TestHostBindingWitnesses`, in the default suite, each run on real .NET and under PawPrint:
+  * a Roslyn-built directory with no `deps.json` holding a `System.Web.HttpUtility` of its own at 0.0.0.0: the host
+    binds the framework's, by metadata reference and by `Assembly.Load` (PawPrint returned 10, real .NET 13);
+  * a `deps.json` listing `System.Web.HttpUtility` at 99.0.0.0, whose file is missing: real .NET throws
+    `FileNotFoundException` (PawPrint exited 1, bound; real .NET 2);
+  * a directory holding an assembly its `deps.json` does not list (the `APP_PATHS` mutant's witness): real .NET does
+    not bind it (PawPrint 1, real .NET 2);
+  * a self-contained application run through `WoofWare.PawPrint.App` as a process: **green before the switch**, on
+    both runtimes, as the plan expected (today's App put the application's directory first);
+  * startup refuses an in-memory guest named as a framework assembly (added with the switch).
+
+### Decisions taken here
+
+Each with the alternatives weighed.
+
+* **The entry assembly in the function's input.** Stage 3's input required an entry name. The harness's 177 in-memory
+  call sites do not know it, and an analysis has none. Options: (a) every call site passes its entry's name; (b) a
+  sentinel name for "none"; (c) `Entry : HostPolicyEntry option`, with both entry rules skipped for `None`, and the
+  check made again where image and TPA meet. Chose (c), with the startup check below: an analysis's TPA has no entry,
+  and (b) lies to the function. `None` is the harness's in-memory case and Performance's; the App and the directory
+  and publish cases pass the entry from its metadata.
+* **Where image and TPA meet.** `ProgramStartup.start` refuses an entry assembly with a culture, and looks the entry's
+  simple name up in the TPA (CoreCLR's fold); if the TPA names it, the file, opened afresh and hashed as a stream,
+  must have the entry image's SHA-256 (`DumpedAssembly.ContentHash`), else startup refuses ("CoreCLR would run that
+  file"). Options:
+  compare paths with `OriginalPath` (not part of the replay contract; the harness passes `.cs` names), compare MVIDs,
+  compare content. Chose content (review round 2: a rebuilt method body keeps the MVID). A publish's TPA names the
+  entry's own file; an in-memory guest's names nothing of its name.
+* **An entry image the caller holds exclusively.** .NET takes an advisory lock on every open, so when a library caller
+  opens the image with `FileShare.None` (`File.Open (path, FileMode.Open, FileAccess.Read)`) and the TPA names that
+  file, the check's second open fails. Options: (a) trust `OriginalPath` when it spells the TPA's path (a label the
+  caller chooses, not an identity); (b) trust a `FileStream` whose `Name` spells it (the path may by now name a file
+  which replaced it); (c) when the second open fails and the image is a `FileStream` whose full path is the TPA's,
+  hash the whole file through the stream's own handle; (d) compare device and inode (exact, but no managed API exposes
+  them, so the library would gain a native call). Chose (c). It is reached only when the open fails, so a replacement
+  at that path is still read afresh unless another holder locks it too, the one case it cannot tell apart; and it
+  hashes the handle's whole file, so an image stream which starts part-way into a file still meets that file's
+  content. It reads in bounded chunks at explicit offsets, so the caller's stream keeps its position. Any other image
+  whose file cannot be opened is refused.
+* **The binder's index.** The binder looks a name up with `TrustedPlatformAssemblies.tryFindIgnoringCase`, a linear
+  scan with CoreCLR's fold, once per first bind of a reference. Options: that scan; a folded index stored in the TPA
+  record. The record has structural equality as part of the replay contract, and a derived field would be a second
+  thing to keep equal; the scan runs a few dozen times a run over a few hundred names. Chose the scan.
+* **A missing or unopenable TPA file.** A miss (fact 17, `APP_PATHS` unset): `FileNotFoundException` and
+  `DirectoryNotFoundException` from the read. Any other read failure escapes, and an image CoreCLR would not load is
+  refused, as before.
+* **Directories in the binder.** None. `AssemblyBinding`'s scan of each directory for non-ASCII stems goes: TPA file
+  names are ASCII (`tryCreate`), so its lookup folds as CoreCLR's does. `AssemblyProbe.runtimeDirPath` goes.
+* **Where the App's gatherer lives.** Options: in the App; in a new shared project; in the library (no: host reads).
+  Chose the App's own module, `HostAssemblies`, which the harness (which references the App) and Performance (which now
+  does) call for the settings, the framework reads and the CoreCLR check. The library lends the App its
+  host-compatible JSON reader (`RuntimeConfig.parseRootValue`, `tryFindFirstMember`, internal, with
+  `InternalsVisibleTo` the App), so no public API is added for it.
+* **How the App reports the locator's exceptions.** Options: let them escape; catch everything; catch the documented
+  ones. Chose the documented ones (`ArgumentException`, `FileNotFoundException`, `DirectoryNotFoundException`,
+  `InvalidDataException`, `NotSupportedException`), as `HostAssembliesError.FrameworksUnresolved` with the exception's
+  name and message; anything else escapes. The App fails with `HostAssemblies.describe` of every error, as its
+  runtimeconfig read already failed.
+* **Self-contained, and no runtimeconfig.** A runtimeconfig the locator resolves no framework for is self-contained
+  (decision 7); its hostpolicy's runtime is `includedFrameworks`' `Microsoft.NETCore.App` version. A DLL with no
+  runtimeconfig is refused (`NoRuntimeConfig`): the host would launch it as self-contained, with no runtime named.
+* **The muxer.** The App models `dotnet app.dll` through the `dotnet` the locator chooses
+  (`ResolveFrameworksForDll (dll, null)`: `WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE`, else the first on `PATH`), and has
+  no PATH search of its own; `forDllThrough` takes a muxer explicitly. The shared store sits beside the running
+  muxer (`shared_store::get_paths`, `hostpolicy/shared_store.cpp`), and the locator does not say which muxer it chose
+  (WoofWare/WoofWare.DotnetRuntimeLocator#229, filed for this), so the muxer's root is taken from where the same
+  choice found the frameworks: hostfxr on Unix lists only its own root's, as `<root>/shared/<name>/<version>`.
+  `HostAssemblies.muxerRootOf` takes the root only when every directory has that shape under one root, and otherwise
+  refuses, naming them (`FrameworkRootsDisagree`).
+  * *Framework-dependent:* the directories `ResolveFrameworksForDll` resolved.
+  * *Self-contained:* `dotnet app.dll` runs in muxer mode whatever the application: `detect_operating_mode`
+    (`fxr/fx_muxer.cpp`) chooses `apphost` only for a single-file bundle, CoreCLR in the dotnet root, or an
+    existing `<root>/dotnet.dll`, and never reads the application's runtimeconfig. Measured on .NET 10 with
+    `COREHOST_TRACE`: a self-contained layout run as `<root>/dotnet exec Probe.dll` traced `Executing in muxer
+    mode`, `Executing as a self-contained app`, then `Shared store (dotnet): '<root>/store/arm64/net10.0'`, the
+    store a framework-dependent application traces. So the store beside the muxer counts here too, and its root is
+    taken from `DotnetEnvironmentInfo.Get ()`'s frameworks (`GetSpecific` of a muxer the caller chose), which follow
+    `WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE` as `ResolveFrameworksForDll` does (tested). Options: (S1) keep the App's own
+    PATH search for this case; (S2) this; (S3) model a self-contained application as launched through its apphost,
+    which probes no muxer store. S1 is silently wrong under a shim (the store beside the script), keeps the
+    variable's regression and keeps a second selection policy; S3 changes the modelled launch. S2 refuses one launch
+    the host makes, a muxer whose root holds no shared framework running a self-contained application whose
+    runtimeconfig names a TFM (`NoInstalledFrameworks`); that goes with #229. With no TFM, `get_paths` asks for no
+    store, so the root is not looked for, for either kind of launch, and such an application runs (round 10).
+  * *A shim.* A version manager's `dotnet` script first on `PATH` hides the installation from the locator as from
+    anything that reads files, and no framework is found. Options: (1) this, with the locator choosing and a remedy
+    in the refusal; (2) a locator change exposing the chosen muxer; (3) a locator change running the candidate
+    (`dotnet --list-runtimes`) to see through a shim; (4) the App running the `dotnet` on `PATH` itself. Chose (1):
+    (2) still leaves a shim unseen and waits on a release (it is #229, as a follow-up); (3) puts process execution
+    and CLI-output parsing in a library that otherwise only calls hostfxr; (4) would have the App read the locator's
+    variable itself to keep it, a second copy of the locator's policy. `FrameworksUnresolved` and
+    `NoInstalledFrameworks` name one possible cause and its remedy: a `dotnet` on `PATH` which forwards to another
+    installation, and `WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE`, worded as one cause, since a missing framework gives the
+    same refusal. Nothing sniffs the file.
+* **One application path per launch.** The App resolves the application's path once
+  (`HostAssemblies.applicationPath`, an `ApplicationPath` of the path as given and as resolved), and computes the
+  TPA from, opens the image at, and reads the runtimeconfig and sidecar PDB beside the resolved path, in its run
+  and in the debugger, whose sessions and resets reuse it; `resolveFor` gives the locator the same resolved file it
+  read the entry, runtimeconfig and manifest from. The guest's `AssemblyPath` is the path as given. A link switched
+  between two resolutions would otherwise mix two releases in one launch.
+* **The host switches.** A switch (`SetAppPaths` in any case, `UseRidGraph`) counts as on if any `configProperties`
+  member of any runtimeconfig the host reads (the application's, its dev file, each framework's and their dev files)
+  sets it, duplicates included, cut at NUL. .NET 10's hostfxr lets the main file win and .NET 11's the dev file, so
+  this refuses whenever either might bind outside the TPA. `APP_PATHS` anywhere is refused too.
+* **The CoreCLR check** of `HostPolicyResolution.CoreClr` is made by the App and by `assembliesFor GuestFramework.Located`
+  (`HostAssemblies.checkCoreClr`, with `realpath`). A pinned pack holds no CoreCLR library (the flake copies only
+  managed files), so for it the check by spelling, inside the function, is all; PawPrint binds the TPA's CoreLib
+  whatever library a host would load.
+* **Relative host settings in the harness.** The oracle's host resolves a relative `CORE_SERVICING` or
+  `DOTNET_SHARED_STORE` directory against the guest's directory, the harness against the test runner's. Options:
+  gather the settings in each oracle's working directory; refuse relative values. Chose to refuse: no host the suite
+  runs on sets them, and the harness's in-memory TPA is shared across guests.
+* **The fallback servicing directory.** With `CORE_SERVICING` unset, both pinned hosts' (.NET 10's and .NET 11's)
+  `pal::get_default_servicing_directory` append `opt` and then `coreservicing` to an empty string, and `append_path`
+  assigns the first: the directory is `opt/coreservicing` relative to the host's working directory, not
+  `/opt/coreservicing`. `HostAssemblies.gatherSettings` takes a `ServicingFallback`, either the launch's working
+  directory or `KnownAbsent`, rather than reading the process's. The App passes its own working directory, in which it
+  models `dotnet app.dll`. For the harness, options: (a) look under each oracle's working directory; (b) refuse
+  wherever one exists; (c) (a) where the harness knows that directory, and where it does not, make the oracle refuse.
+  Chose (c). A guest in a directory runs from it, so its TPA is gathered under it, and a fallback there is refused by
+  `HostPolicy.resolveTpa` as an unmodelled setting. A guest in memory runs from a scratch directory made per run,
+  which the cached per-framework TPA cannot name; it holds only the image, its runtimeconfig and the guest's seed, so
+  the harness passes `KnownAbsent` and `RealRuntime.refuseSeedTheHostWouldBind` refuses a seed whose root `opt`, in any
+  case, holds `coreservicing` or is a link. The real-host comparison looks under its child's working directory.
+* **The harness's frameworks.** `assembliesFor` gives a guest in memory or in a directory `Microsoft.NETCore.App` alone,
+  as its oracle's runtimeconfig has; `assembliesWithAspNetCoreFor` adds the shared ASP.NET Core for a guest whose oracle
+  runs on it (the ASP.NET Core two-process guest); a publish has the frameworks its runtimeconfig names, so
+  `di-version` on .NET 10 does not meet ASP.NET Core's `Microsoft.Extensions.DependencyInjection.Abstractions` 10.0.0.0
+  (Codex, stage 1 round 1). The pack is passed with its RID's list and platform (decision 5); `Located` with the
+  host's. The in-memory TPA is cached per framework.
+* **The directory case** names its entry file, and the escape analysis's provider-directory tests write the analysed
+  assembly beside the provider as the entry.
+* **Decision 6's gap** (a filesystem seed beside the oracle's guest): refused. `RealRuntime.refuseSeedTheHostWouldBind`
+  refuses a root entry ending `.dll` or `.exe` in any case, and `<guest>.deps.json` and `<guest>.runtimeconfig.dev.json`.
+  No existing seed names one.
+* **Hand-built TPAs.** Tests whose binding is not a host's (a state binding nothing, a temporary directory of
+  fixtures, the patched CoreLib) build their TPA with `TpaFixtures` (`empty`, `ofMap`, `withEntry`, `withDirectory`,
+  `ofDirectories`). `HostImage.assemblies` is the host framework's own TPA, from `HostPolicy.resolveTpa`.
+* **Token rename.** Parameters keep their names: `assemblies` names a `LoadedAssemblies` throughout Loader and TypeSystem.
+
+### For later
+
+* **The App's gatherer is a long tail.** Codex found host-reading edge cases in each round (the dev runtimeconfig's
+  rules, duplicate members, property precedence that differs between the two hostfxrs, which muxer). The rule taken:
+  a host switch is on if any entry of any runtimeconfig the host reads sets it, so an uncertain case refuses rather
+  than binds differently. A hostfxr-version-exact transcription of the property merge is a candidate follow-up.
+* `RuntimeConfig.pathForAssembly` takes the DLL's file name with .NET's rules, where hostfxr reads `\` as a separator;
+  a DLL named with a backslash is not handled (declined below; it predates this PR).
+* The listing of a directory with no `deps.json` admits a FIFO, socket or device named `*.dll`, which `pal::readdir`
+  omits (no managed API reports a file's type); declined below.
+
+### Binding changes
+
+No guest's outcome changed: every case of every category passes on both runtimes, as on `main`. What changed in the
+lists guests bind from:
+
+* .NET 10, `Located`: the test host's `bin` directory (FSharp.Core, NUnit, Roslyn, PawPrint's own) is no longer
+  reachable; no guest bound from it.
+* Guests in memory and in directories without `deps.json` lose ASP.NET Core unless their oracle runs on it, as the
+  oracle's runtimeconfig has it (only the ASP.NET Core two-process guest does).
+* `TestFSharpPureCases` binds FSharp.Core through the publish's `deps.json`, where it took the publish's directory first;
+  the same file.
+* `di-version` on .NET 11 binds the framework's `Microsoft.Extensions.DependencyInjection.Abstractions` 11.0.0.0, as
+  real .NET 11 does (the correction this work is for).
+
+### Mutants
+
+Each was applied alone, built, run against the named tests (`TestHostBindingWitnesses`, `TestAssemblyProbe`,
+`TestAssemblyBinding`, `TestHostPolicy`, `TestHostAssemblies`, `TestSeedForOracle`, `TestFrameworkUnderTest`,
+`TestTrustedPlatformAssemblies` unless the row says otherwise), and reverted, on .NET 10 unless marked.
+
+| Source | Mutant | Killed by |
+| --- | --- | --- |
+| plan | bind by first hit along the TPA's directories, the application's first | the no-`deps.json`, missing-file and unlisted witnesses; two probe unit cases; `di-version` on .NET 11 |
+| plan | a missing TPA file falls back to another file of its name | the missing-file witness; a probe unit case |
+| plan | a name outside the TPA binds from the TPA's directories (`APP_PATHS` stand-in) | the unlisted witness; a probe unit case |
+| plan | the entry-name refusal removed from the function | its two unit cases; the transcription |
+| plan | the entry-name refusal removed from startup | the startup witness |
+| stage 5 | a publish always has ASP.NET Core | `di-version` on .NET 10 (the default tests survive) |
+| stage 5 | the App treats a self-contained application as framework-dependent | `forDll` against the real host, self-contained; the App's self-contained witness |
+| stage 5 | `SetAppPaths`'s key compared case-sensitively | `gatherSettings` unit case |
+| stage 5 | the switch values of two runtimeconfigs combined, first wins, before the check | `combineProperties` and `readFramework` unit cases |
+| stage 5 | the oracle's seed refusal removed | its unit case |
+| stage 5 | shared stores reported whether or not they exist | `gatherSettings` unit cases, and every test computing a TPA |
+| stage 5 | no `|arch|/|tfm|` expansion | two `gatherSettings` unit cases |
+| stage 5 | the CoreCLR check takes the found library by its spelling | **equivalent** but for `:`: the check's second `realpath`, of the fixed-name library, reaches the same directory, and only the `:` test on the appended path reads the first |
+| stage 5 | `DirectoryNotFoundException` from a TPA file's read is an error | **equivalent**: `Assembly.readFile` reads `FileInfo.Length` first, which raises `FileNotFoundException` for a missing directory and for a file used as one (the probe case for the latter was added for this mutant) |
+| review | startup accepts any file the TPA names for the entry | the two startup witnesses |
+| review | startup's culture refusal removed | its witness |
+| review | property values not cut at NUL | its `forDll` case |
+| review | a dev runtimeconfig the host fails to parse drops what it read first | its `forDll` case |
+| review | the debugger looks for the sidecar PDB beside the path it was given, not the file it read | its `TestDebuggerServer` case (the round's red run) |
+| review | the App's ordinary run does the same | **survives**: no test drives `runNormal` in process |
+| review | an empty `CORE_SERVICING` or `DOTNET_SHARED_STORE` component counts as relative | its `relativeHostSettings` case (the round's red run) |
+| review | the App's fallback servicing directory at `/opt/coreservicing` | its `gatherSettings` case |
+| review | startup reads any `FileStream` image's file through its handle when the TPA's file cannot be opened | the exclusive-image witness's case of an image copied elsewhere |
+| review | the handle fallback moves the caller's stream | the exclusive-image witness's position check (expected 1780, was 1) |
+| review | `muxerRootOf` takes the first framework's root | its unit case of two roots |
+| review | the harness ignores `relativeProbingPaths` | **survives**: no framework the suite runs on names a probing path; the function's own case covers its answer |
+| review | the muxer's root looked for whatever the TFM | the App's self-contained no-TFM case (the round's red run) |
+| review | the locator given the path as given, or the App resolving the path again to open the image | **equivalent**: the locator resolves the DLL's links itself, and the two differ only when a link is switched between the reads |
+
+### Suites
+
+Each its own invocation, with the rename last, on the macOS arm64 host, all `Test Run Successful`. The default suites
+ran at the branch's tip after the tenth review's fixes, which differs from this branch's only in this section; the
+`Guest` suites at the tip after the ninth's, since the tenth changes only the App and the debugger's tests, which no
+guest run goes through.
+
+| Selection | Runtime | Total | Passed | Skipped | `main` |
+| --- | --- | --- | --- | --- | --- |
+| default | .NET 10 | 6223 | 6185 | 38 | 6158 |
+| `Guest` | .NET 10 | 251 | 251 | 0 | 250 |
+| `GuestSolo` | .NET 10 | 2 | 2 | 0 | 2 |
+| `GuestPure` | .NET 10 | 1210 | 1210 | 0 | 1210 |
+| `GuestImpure` | .NET 10 | 306 | 306 | 0 | 306 |
+| default | .NET 11 | 6223 | 6196 | 27 | |
+| `Guest` | .NET 11 | 251 | 251 | 0 | |
+| `GuestSolo` | .NET 11 | 2 | 2 | 0 | |
+| `GuestPure` | .NET 11 | 1210 | 1210 | 0 | 1210 |
+| `GuestImpure` | .NET 11 | 306 | 306 | 0 | 306 |
+
+`Guest` gains `di-version`. The default suite gains the witnesses, `TestHostAssemblies`, and the review rounds' cases,
+and loses the directory-order tests of `AssemblyProbe` and `AssemblyBinding`, whose behaviour is gone. `fantomas` is
+clean, `scripts/footprint.py generate` changes nothing, `scripts/check-docstring-attachment-branch.sh` passes,
+`scripts/check-package-dependencies.py` passes on a fresh pack, and the whole solution builds, at the commit before the
+rename too.
+
+### Codex review
+
+Eleven rounds, each against `origin/main`; each round's fixes came as a red test commit and a fix commit, but the
+eighth's, which changed no behaviour, as a fix commit alone.
+
+* **Round 1** (17 findings). Fixed: a TPA path with `..`, which .NET's file APIs collapse before following links
+  (`TpaRefusal.ParentDirectoryComponent`); runtimeconfigs read with hostfxr's JSON rules (a byte order mark; the first
+  of two members); a dev runtimeconfig the host cannot parse ignored, the frameworks' included; `APP_PATHS` refused in
+  the merged properties; the App's property refusals as errors; `DOTNET_ADDITIONAL_DEPS` for framework-dependent
+  launches only, the muxer's store for self-contained ones too; an unreadable servicing directory still counts; one
+  placeholder expanded, with the empty TFM; the App's AppContext read beside the resolved DLL; guests in memory get
+  ASP.NET Core only when their oracle does; a seeded dev runtimeconfig refused; a detached docstring. Declined: below.
+* **Round 2** (14). Fixed: the entry compared by content, not MVID; a switch set in either runtimeconfig counts (the
+  two hostfxrs order them differently); a dev runtimeconfig's rejected probing paths ignored, an undecodable string an
+  error; the dev TFM; an unopenable application directory lists nothing; nothing of the anchor DLL's directory read for
+  an in-memory image; the App opens the resolved DLL; a seeded CoreCLR library, binding environment entries and a
+  publish naming another framework refused by the oracle and the harness.
+* **Round 3** (9). Fixed: every member of each `configProperties` for the switches, duplicates included; one muxer for
+  the locator and the store; the entry's culture refused at startup; the entry file read uncached; case variants of a
+  seeded CoreCLR; the oracle's runtimeconfig may not turn the switches on.
+* **Round 4** (10). Fixed: a dev runtimeconfig keeps the properties read before its probing paths fail; names and values
+  cut at NUL; empty `PATH` components; the real-host comparison through the oracle's muxer; startup hashes the file
+  without parsing it again; the harness checks every framework property.
+
+* **Round 5** (5). Fixed: an entry culture spelled `neutral` read as neutral; the store paths built with the host's
+  `append_path`, which keeps the directory under a TFM beginning with `/`; the harness refuses a relative
+  `CORE_SERVICING` or `DOTNET_SHARED_STORE` directory, which the oracle's host resolves against the guest's directory;
+  the App's self-contained witness runs the App on the test host's muxer; three test docstrings no longer attribute
+  their measurements.
+* **Round 6** (4). Fixed: the App and its debugger look for the sidecar PDB beside the file they read the image from,
+  the application's path with links followed, which is also where they read the runtimeconfig (the guest's
+  `AssemblyPath` stays the path given); the harness ignores an empty `CORE_SERVICING` and empty `DOTNET_SHARED_STORE`
+  components, as the host does, and refuses only a setting both non-empty and relative. Declined: two, below.
+* **Round 7** (3). Fixed: the fallback servicing directory is `opt/coreservicing` under the launch's working
+  directory (above); startup accepts an entry image the caller holds open with `FileShare.None` when the TPA names
+  the same file (above); the `TestHostAssemblies` fixtures which name the framework under test resolve it through the
+  oracle's muxer rather than the first `dotnet` on `PATH` (red only with another muxer first on `PATH`, since the
+  devshell's holds both runtimes).
+* **Round 8** (3). Fixed: startup hashes the TPA's entry file as a stream rather than through a second array the size
+  of the image, and the handle fallback in bounded chunks, leaving the caller's stream position (now tested); tests
+  which built the same TPA once per item (the runtime-async corpus fold and property, the forward sweep's loop, the
+  shared type graph's resolutions) build it once, and the four fixtures went from 31.8 s to 8.2 s on .NET 11. Declined:
+  one, below.
+* **Round 9** (3). Fixed: the App's muxer is the locator's choice, so `WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE` counts
+  again (a regression from `main`), the store's root is derived and checked as above for both launches, and a
+  `dotnet` shim first on `PATH` is refused naming the remedy (tested through the App as a process, with a forwarding
+  script and a second root holding a store); the harness refuses a relative probing path in a framework's
+  runtimeconfig, which the host resolves against its working directory (`append_probe_fullpath`, `fxr/fx_muxer.cpp`,
+  both pins). Declined: one, below.
+* **Round 10** (3). Fixed: one resolved application path per launch (above), for the locator, the image, its
+  sidecars and the TPA; the muxer's root looked for only when the runtimeconfig names a TFM, so a self-contained
+  application with no TFM runs through a `dotnet` whose root holds no shared framework, as on real .NET. Declined:
+  one, below.
+* **Round 11** (3). All declined, below, into WoofWare/WoofWare.PawPrint#2364: a DLL linked to a file not named
+  `.dll`, the Windows `realpath`, and `DOTNET_RUNTIME_ID` meeting `UnsupportedHost` first. No code changed.
+
+Declined, each with its reason:
+
+* *A FIFO, socket or device named `*.dll` in a directory without `deps.json` enters the TPA* (rounds 1 to 4). The host's
+  `pal::readdir` omits them; no managed API reports a file's type, and such an entry in an application directory is a
+  hostile layout.
+* *A framework runtimeconfig setting a host-owned property* (rounds 2, 3). The host refuses that launch; no installed
+  framework does it.
+* *A DLL whose file name holds a backslash* (rounds 3, 4): hostfxr reads `\` as a separator in the stem.
+  `RuntimeConfig.pathForAssembly` predates this PR and is shared with the library; a candidate issue.
+* *Debugger reset reuses the TPA computed at start* (round 4). A reset restarts the session the server was started
+  for; a guest rebuilt under a running server is outside that.
+* *An arm64 PawPrint choosing an x64 `dotnet` under Rosetta* (round 4). The RID list is the process's; a mixed
+  installation is a hostile host.
+* *A `PATH` set but empty, with a `dotnet` in the working directory* (round 5). A hostile environment; since round 9
+  the locator, not the App, searches `PATH`.
+* *A self-contained publish without `libhostpolicy`* (round 6). The App does not refuse it, where the host fails to
+  launch it; such a publish is corrupt, a hostile layout.
+* *A pinned pack whose installed framework's runtimeconfig enables `SetAppPaths` or adds a probing path* (round 6). The
+  harness reads the settings of the pack's runtimeconfig, not of the installed framework's, which the oracle's host
+  reads. No installed framework the suite runs on sets these, and the harness's refusal of relative host settings rests
+  on the same reasoning.
+* *The shared store beside the oracle's actual muxer* (round 8). The harness looks for `store/<arch>/<tfm>` three
+  directories above the located framework, where `RealRuntime.muxerPath` may instead take a muxer through its
+  `DOTNET_ROOT` fallback, or one which is a link, in another root holding a store. That is the oracle's environment
+  differing from the one the harness models, which the oracle's other environment refusals already treat as outside
+  the suite's envelope.
+* *An entry image opened exclusively through a link* (round 9). When the TPA's file cannot be opened a second time,
+  startup reads it through the caller's `FileStream` only if the stream's path, as spelled, is the TPA's, which the
+  App gives with links resolved; so an image opened with `FileShare.None` through a link is refused. That is a loud
+  refusal, not a wrong answer, and opening with `FileShare.Read` avoids it; no managed API gives a file's identity,
+  and resolving each path component in the library costs more than the case is worth. `GuestConfig.Assemblies`'s
+  docstring says so.
+* *A muxer path, or a `WOOFWARE_DOTNET_LOCATOR_DOTNET_EXE` value, with a link followed by `..`* (round 10).
+  `FileInfo`, and the locator for the variable, collapse the `..` before following the link, so the root, and the
+  store beside it, can be another directory's than the host's. That is a hostile path spelling, and the root comes
+  from the locator's own handling, which WoofWare/WoofWare.DotnetRuntimeLocator#229, a reported root, will
+  replace; it belongs there.
+* *A DLL path which is a link to a file not named `.dll`* (round 11, WoofWare/WoofWare.PawPrint#2364). For
+  `Launch.dll` linked to `CSharpExample.image`, with `CSharpExample.runtimeconfig.json` beside the target, the host
+  runs the application, but the App gives the locator the resolved target, which it refuses for its extension
+  (`FrameworksUnresolved`, `ArgumentException`). The host names the runtimeconfig after the resolved target, so the
+  name as given would be wrong; the fix is the locator's. A rare layout, refused loudly.
+* *`applicationPath` on Windows* (round 11, #2364). libc's `realpath` throws before the `UnsupportedHost` check; only
+  the error on an unsupported platform changes.
+* *`DOTNET_RUNTIME_ID` set* (round 11, #2364). `RuntimeIdentifier` already reflects it, so the user sees
+  `UnsupportedHost` rather than `RuntimeIdSet`; only which refusal they see changes.
