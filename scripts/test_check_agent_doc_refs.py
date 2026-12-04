@@ -85,23 +85,31 @@ def path_span():
         whole.map(lambda p: p.rsplit("/", 1)[0]),
         whole.map(lambda p: p.rsplit("/", 1)[0] + "/"),
         whole.map(lambda p: p.rsplit("/", 1)[0] + "/*" + p.rsplit(".", 1)[1]),
+        # A glob one directory above the file, which a `*` must not reach down into.
+        whole.map(lambda p: p.split("/", 1)[0] + "/*." + p.rsplit(".", 1)[1]),
+        # A path whose first directory does not exist.
+        whole.map(lambda p: "Misspelt/" + p.split("/", 1)[1] if "/" in p else p),
     ).filter(path_shaped)
 
 
 def path_shaped(p: str) -> bool:
     """What the script takes for a path rather than a name: a slash, or an extension.
     (A bare directory name such as `Alpha` is checked as a name, by `Names`.)"""
-    return "/" in p or p.rsplit(".", 1)[-1] in {f.rsplit(".", 1)[1] for f in FILES}
+    return "/" in p or p.rsplit(".", 1)[-1] in EXTS
 
 
 def oracle_name_ok(n: str, words: set) -> bool:
     return all(part in words for part in n.replace("::", ".").split("."))
 
 
+EXTS = {f.rsplit(".", 1)[1] for f in FILES}
+
+
 def oracle_path_checked(p: str, tracked: frozenset) -> bool:
-    """A bare file name is always checked; a path with a slash only when it starts at
-    a directory this repository has, since `origin/main` or `lib/` name no file."""
-    if "/" not in p:
+    """A bare file name, or a path ending in a file extension, is always checked; any
+    other path with a slash only when it starts at a directory this repository has,
+    since `origin/main` or `lib/` name no file."""
+    if "/" not in p or p.rsplit(".", 1)[-1] in EXTS:
         return True
     dir_names = {part for f in tracked for part in f.split("/")[:-1]}
     return p.split("/", 1)[0] in dir_names
@@ -206,6 +214,14 @@ def reference_path_ok(p: str, tracked: frozenset) -> bool:
     """Naively: list every file and directory, and every tail of each starting at a
     component boundary, then look the span up."""
     p = p.rstrip("/")
+    if "*" in p:
+        # A `*` matches within one component, as a shell's does.
+        want = p.split("/")
+        return any(
+            len(parts[i:]) == len(want) and all(fnmatch.fnmatchcase(a, b) for a, b in zip(parts[i:], want))
+            for parts in (f.split("/") for f in tracked)
+            for i in range(len(parts))
+        )
     files, dirs = set(), set()
     for f in tracked:
         parts = f.split("/")
@@ -213,8 +229,6 @@ def reference_path_ok(p: str, tracked: frozenset) -> bool:
             files.add("/".join(parts[i:]))
             for j in range(i + 1, len(parts)):
                 dirs.add("/".join(parts[i:j]))
-    if "*" in p:
-        return any(fnmatch.fnmatchcase(f, p) for f in files)
     return p in files or p in dirs
 
 
@@ -270,6 +284,16 @@ class Spans(unittest.TestCase):
         longest = max((len(r) for r in content.replace("a", " ").replace("b", " ").split(" ") if r), default=0)
         run = "`" * (longest + extra)
         self.assertEqual([c.strip() for _, c in m.spans(f"x {run} {content} {run} y")], [content])
+
+    def test_a_longer_fence_holds_a_shorter_one(self):
+        text = "````markdown\n```\n`missingName`\n```\n````\nThen `alsoMissing`.\n"
+        findings = m.check({"AGENTS.md": text}, frozenset(), frozenset())
+        self.assertEqual([(f.line, f.message.split("'")[1]) for f in findings], [(6, "alsoMissing")])
+
+    def test_a_fence_closes_only_without_an_info_string(self):
+        text = "```text\n```python\n`missingName`\n```\nThen `alsoMissing`.\n"
+        findings = m.check({"AGENTS.md": text}, frozenset(), frozenset())
+        self.assertEqual([(f.line, f.message.split("'")[1]) for f in findings], [(5, "alsoMissing")])
 
     def test_an_unmatched_run_is_text(self):
         self.assertEqual([c for _, c in m.spans("a `` b `c` d")], ["c"])
@@ -334,6 +358,21 @@ class CommandLine(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 1, r)
         self.assertEqual(len(r.stdout.splitlines()), 2, r.stdout)
+
+    def test_codex_skills_are_guidance(self):
+        d, r = self.run_in({"src/A.fs": "let a = 1\n", ".agents/skills/s/SKILL.md": "`missingName`\n"})
+        self.assertEqual(r.stdout.splitlines(), [".agents/skills/s/SKILL.md:1: 'missingName': no such name in the repository"])
+
+    def test_a_root_inside_the_work_tree_checks_the_whole_tree(self):
+        d, r = self.run_in({"src/A.fs": "let a = 1\n", "AGENTS.md": "`missingName`\n"})
+        r = subprocess.run([sys.executable, SCRIPT, "--root", os.path.join(d, "src")], capture_output=True, text=True)
+        self.assertEqual(r.stdout.splitlines(), ["AGENTS.md:1: 'missingName': no such name in the repository"])
+
+    def test_a_bare_repository_exits_two(self):
+        d = tempfile.mkdtemp()
+        subprocess.run(["git", "init", "-q", "--bare", d], check=True)
+        r = subprocess.run([sys.executable, SCRIPT, "--root", d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, r)
 
     def test_clean_guidance_exits_zero(self):
         d, r = self.run_in({"src/Code.fs": "let concretizeType x = x\n", "AGENTS.md": "`concretizeType`\n"})
