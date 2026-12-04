@@ -765,10 +765,11 @@ module internal CallSiteBinding =
         : IlMachineState * CallSiteBinding
         =
         // A token that leaves a parameter's type variable unbound is one PawPrint does not bind,
-        // but the JIT imports the call's arguments whatever it binds to, and on .NET 11 none of them
-        // converts to such a parameter. On .NET 10 the answer depends on the argument's type, which
-        // binding does not see, so such a token stays refused, as does one whose call something
-        // else may decide first (`UnboundParameterCheck.Undecided`). An `ldftn` passes no arguments.
+        // but the JIT imports the call's arguments whatever it binds to. On .NET 11 only a value of
+        // an unbound variable passes, and `Decides` says none reaches this call. On .NET 10 the
+        // answer depends on the argument's IL type, which binding does not see, so such a token stays
+        // refused, as does one whose call something else may decide first
+        // (`UnboundParameterCheck.Undecided`). An `ldftn` passes no arguments.
         let check =
             if isLdftn then
                 UnboundParameterCheck.DoesNotApply
@@ -785,7 +786,7 @@ module internal CallSiteBinding =
         | state, Error refusal ->
             state, CallSiteBinding.CompilationFails (CompilationFailure.ViolatesConstraints refusal)
         | state, Ok (UnboundParameterCheck.Decides _) when
-            UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib) = UnboundTypeVariableArgument.NoArgument
+            UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib) = UnboundTypeVariableArgument.UnboundVariableValue
             ->
             state, CallSiteBinding.CompilationFails CompilationFailure.ArgumentForUnboundTypeVariable
         | state, Ok _ ->

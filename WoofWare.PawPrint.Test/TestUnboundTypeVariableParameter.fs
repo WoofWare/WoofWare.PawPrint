@@ -147,7 +147,7 @@ module TestUnboundTypeVariableParameter =
     [<Test>]
     let ``each runtime accepts what its JIT imports an unbound variable as`` () : unit =
         UnboundTypeVariableParameter.acceptedArgument EmulatedRuntime.Net10
-        |> shouldEqual UnboundTypeVariableArgument.ObjectReferenceOnly
+        |> shouldEqual UnboundTypeVariableArgument.ObjectReference
 
         UnboundTypeVariableParameter.acceptedArgument EmulatedRuntime.Net11
-        |> shouldEqual UnboundTypeVariableArgument.NoArgument
+        |> shouldEqual UnboundTypeVariableArgument.UnboundVariableValue

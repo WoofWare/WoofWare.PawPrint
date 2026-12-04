@@ -1136,8 +1136,9 @@ module internal UnaryMetadataCallOps =
                 match
                     UnboundTypeVariableParameter.acceptedArgument (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib)
                 with
-                | UnboundTypeVariableArgument.NoArgument -> true
-                | UnboundTypeVariableArgument.ObjectReferenceOnly ->
+                // `Decides` says no argument is a value of an unbound variable.
+                | UnboundTypeVariableArgument.UnboundVariableValue -> true
+                | UnboundTypeVariableArgument.ObjectReference ->
                     // The evaluation stack holds what storage held, not the IL type the JIT reads:
                     // a runtime handle as the reference it wraps, an `ldind.ref` of a byref local
                     // as a pointer. So no value on it decides this either way.

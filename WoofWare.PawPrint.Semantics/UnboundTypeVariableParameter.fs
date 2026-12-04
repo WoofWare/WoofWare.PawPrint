@@ -20,16 +20,21 @@ type TypeVariableBinding =
 /// The JIT checks each argument it imports against its parameter's type
 /// (`impCheckImplicitArgumentCoercion`, importer.cpp), which `getArgType` reports. For an unbound
 /// variable that is the variable's own `TypeVarTypeDesc`, whose element type `asCorInfoType`
-/// (vm/jitinterface.cpp) maps as the runtime says. A failed check is `BADCODE`: the method holding
-/// the call does not compile, and its caller gets `InvalidProgramException`.
+/// (vm/jitinterface.cpp) maps as the runtime says, and the check accepts an argument whose JIT type
+/// equals it, or converts to it. A failed check is `BADCODE`: the method holding the call does not
+/// compile, and its caller gets `InvalidProgramException`. A value whose own type is a type variable
+/// its producer's token leaves unbound (the result of such a call, or such a field) is imported the
+/// same way, so it has the parameter's JIT type.
 [<RequireQualifiedAccess>]
 type UnboundTypeVariableArgument =
     /// .NET 10 maps the variable to `CORINFO_TYPE_VAR`, which the JIT imports as `TYP_REF`: an
-    /// object reference, `null` included, passes, and any other value fails.
-    | ObjectReferenceOnly
-    /// .NET 11 maps the variable to `CORINFO_TYPE_UNDEF`, to which no value converts: every call
-    /// with such a parameter fails, whatever it passes.
-    | NoArgument
+    /// argument of IL type object reference passes, `null` and a value of an unbound variable
+    /// included, and any other fails.
+    | ObjectReference
+    /// .NET 11 maps the variable to `CORINFO_TYPE_UNDEF`, to which no other type converts: only an
+    /// argument that is itself a value of an unbound variable passes (measured), and any other
+    /// fails.
+    | UnboundVariableValue
 
 /// What CoreCLR's JIT's check of a call's arguments against the parameters whose type is a type
 /// variable the call's token leaves unbound means for a `call` or `callvirt` of a MethodDef, or of a
@@ -42,8 +47,9 @@ type UnboundParameterCheck =
     /// that does not dispatch `BadImageFormatException`, and a `constrained.` call has not been
     /// measured.
     | DoesNotApply
-    /// Nothing the JIT reads before the arguments can fail, so the arguments of these parameters,
-    /// by index from 0 after `this`, decide the call: `callee`, the token's method, with
+    /// Nothing the JIT reads before the arguments can fail, and no value in the calling method can
+    /// be of an unbound type variable, so the arguments of these parameters, by index from 0 after
+    /// `this`, decide the call, none of them such a value: `callee`, the token's method, with
     /// `parameterCount` parameters.
     | Decides of
         callee : MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> *
@@ -72,8 +78,8 @@ module UnboundTypeVariableParameter =
     /// What `runtime`'s JIT accepts for a parameter whose type is an unbound type variable.
     let acceptedArgument (runtime : EmulatedRuntime) : UnboundTypeVariableArgument =
         match runtime with
-        | EmulatedRuntime.Net10 -> UnboundTypeVariableArgument.ObjectReferenceOnly
-        | EmulatedRuntime.Net11 -> UnboundTypeVariableArgument.NoArgument
+        | EmulatedRuntime.Net10 -> UnboundTypeVariableArgument.ObjectReference
+        | EmulatedRuntime.Net11 -> UnboundTypeVariableArgument.UnboundVariableValue
 
     /// The method `token` of `assembly` names, with whether the token binds the declaring type's
     /// type variables and the method's: for a MethodDef, which binds neither of a generic type's
