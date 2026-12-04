@@ -162,17 +162,20 @@ module internal ProgramStartup =
         match TrustedPlatformAssemblies.tryFindIgnoringCase dumped.Name.Name dotnetRuntimeDirs with
         | None -> ()
         | Some (name, path) ->
-            // As the file is now, not as a cached read of it left it.
+            // As the file is now, not as a cached read of it left it: the digest of its bytes,
+            // as `DumpedAssembly.ContentHash` is of the image's.
             let named =
                 try
-                    use stream = new MemoryStream (File.ReadAllBytes path, false)
-                    Some (Assembly.read loggerFactory (Some path) stream)
+                    Some (System.Security.Cryptography.SHA256.HashData (File.ReadAllBytes path))
                 with
                 | :? FileNotFoundException
                 | :? DirectoryNotFoundException -> None
 
             match named with
-            | Some named when named.HasSameContentAs dumped -> ()
+            | Some (named : byte[]) when
+                System.MemoryExtensions.SequenceEqual (System.ReadOnlySpan named, dumped.ContentHash.AsSpan ())
+                ->
+                ()
             | _ ->
                 failwith
                     $"the launch's trusted platform assemblies (GuestConfig.Assemblies, or ProgramLaunch.DotnetRuntimeDirs under MultiProgram) name %s{path} for %s{name}, which is the entry assembly %s{dumped.DefinitionFullName}'s simple name, and that file is not the entry image (its content differs, or it cannot be read); CoreCLR would run that file instead of the entry image"

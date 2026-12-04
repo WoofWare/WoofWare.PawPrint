@@ -647,7 +647,9 @@ module FrameworkUnderTest =
                 true
                 (Some ("net" + version.Substring (0, version.IndexOf '.') + ".0"))
                 (read |> List.collect (fun (_, probing, _) -> probing))
-                (HostAssemblies.combineProperties (read |> List.collect (fun (_, _, properties) -> properties)))
+                (read |> List.collect (fun (_, _, properties) -> properties))
+
+        orFail (HostAssemblies.checkProperties (read |> List.collect (fun (_, _, properties) -> properties)))
 
         match Environment.GetEnvironmentVariable "DOTNET_RUNTIME_ID" with
         | null

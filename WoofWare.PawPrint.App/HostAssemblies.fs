@@ -136,8 +136,11 @@ module HostAssemblies =
             /// The version of `Microsoft.NETCore.App` in `includedFrameworks`, if it names one.
             IncludedRuntimeVersion : string option
             /// Every member of `configProperties`, duplicates included, in document order: a
-            /// string's value, or any other value's JSON text, as the host renders it.
+            /// string's value, or any other value's JSON text, as the host renders it, each name
+            /// and value ending at NUL as the host's strings do.
             Properties : (string * string) list
+            /// Why the host fails to parse the file, having read `Properties` first, if it does.
+            HostParseFailure : string option
         }
 
     let private noOptions : ConfigOptions =
@@ -146,6 +149,7 @@ module HostAssemblies =
             Tfm = None
             IncludedRuntimeVersion = None
             Properties = []
+            HostParseFailure = None
         }
 
     /// The `runtimeOptions` of the runtimeconfig `bytes`, read as hostfxr reads them: one UTF-8
@@ -235,9 +239,9 @@ module HostAssemblies =
                 | Some properties when properties.ValueKind = JsonValueKind.Object ->
                     properties.EnumerateObject ()
                     |> Seq.map (fun property ->
-                        property.Name,
+                        AppContextProperties.truncateAtNul property.Name,
                         (if property.Value.ValueKind = JsonValueKind.String then
-                             property.Value.GetString ()
+                             AppContextProperties.truncateAtNul (property.Value.GetString ())
                          else
                              property.Value.GetRawText ())
                     )
@@ -245,18 +249,29 @@ module HostAssemblies =
                     |> Ok
                 | Some _ -> Error (HostAssembliesError.Unreadable (path, "configProperties is not an object"))
 
+            // `parse_opts` reads `configProperties`, then `additionalProbingPaths`, and stops
+            // there if it rejects them.
             properties
             |> Result.bind (fun properties ->
                 probing
-                |> Result.map (
-                    Result.map (fun probing ->
-                        {
-                            ProbingPaths = probing
-                            Tfm = RuntimeConfig.tryFindFirstMember "tfm" options |> Option.bind stringOf
-                            IncludedRuntimeVersion = included
-                            Properties = properties
-                        }
-                    )
+                |> Result.map (fun probing ->
+                    match probing with
+                    | Ok probing ->
+                        Ok
+                            {
+                                ProbingPaths = probing
+                                Tfm = RuntimeConfig.tryFindFirstMember "tfm" options |> Option.bind stringOf
+                                IncludedRuntimeVersion = included
+                                Properties = properties
+                                HostParseFailure = None
+                            }
+                    | Error (RuntimeConfigError.HostWouldReject reason) ->
+                        Ok
+                            { noOptions with
+                                Properties = properties
+                                HostParseFailure = Some reason
+                            }
+                    | Error e -> Error e
                 )
             )
         with :? InvalidOperationException ->
@@ -440,7 +455,12 @@ module HostAssemblies =
         | Ok (Some bytes) ->
             match optionsIn path bytes with
             | Error e -> Error e
-            | Ok (Ok options) -> Ok options
+            | Ok (Ok options) ->
+                match options.HostParseFailure with
+                | None -> Ok options
+                // A dev runtimeconfig the host fails to parse leaves what it read before failing.
+                | Some _ when isDev -> Ok options
+                | Some reason -> Error (HostAssembliesError.Unreadable (path, reason))
             | Ok (Error (RuntimeConfigError.HostWouldReject _)) when isDev -> Ok noOptions
             | Ok (Error e) -> Error (HostAssembliesError.Unreadable (path, e.Message))
 
@@ -532,6 +552,7 @@ module HostAssemblies =
         | InMemory of entry : HostPolicyEntry option
 
     let private resolveFor
+        (chosenMuxer : string option)
         (dllPath : string)
         (subject : Subject)
         : Result<TrustedPlatformAssemblies, HostAssembliesError>
@@ -619,9 +640,10 @@ module HostAssemblies =
 
             // The launch is `dotnet app.dll`, through the first `dotnet` on `PATH`, whose
             // directory, with its links resolved, may hold a shared store.
-            let muxer =
+            // An empty component of `PATH` is the working directory.
+            let onPath () =
                 environment "PATH"
-                |> Option.map (fun path -> path.Split (':', StringSplitOptions.RemoveEmptyEntries))
+                |> Option.map (fun path -> path.Split ':' |> Array.map (fun dir -> if dir = "" then "." else dir))
                 |> Option.defaultValue [||]
                 |> Array.tryPick (fun dir ->
                     let candidate = Path.Combine (dir, "dotnet")
@@ -631,6 +653,11 @@ module HostAssemblies =
                     else
                         None
                 )
+
+            let muxer =
+                match chosenMuxer with
+                | Some muxer -> realPath muxer
+                | None -> onPath ()
 
             let! muxer =
                 match muxer with
@@ -748,7 +775,11 @@ module HostAssemblies =
     /// `HostPolicy.resolveTpa` from the files the host would read, and checked as
     /// `HostPolicyResolution.CoreClr` asks.
     let forDll (dllPath : string) : Result<TrustedPlatformAssemblies, HostAssembliesError> =
-        resolveFor dllPath Subject.Dll
+        resolveFor None dllPath Subject.Dll
+
+    /// `forDll`, launched through the `dotnet` muxer at `muxer` rather than the first on `PATH`.
+    let forDllThrough (muxer : string) (dllPath : string) : Result<TrustedPlatformAssemblies, HostAssembliesError> =
+        resolveFor (Some muxer) dllPath Subject.Dll
 
     /// The trusted platform assemblies for an image held in memory, run on the frameworks which
     /// hostfxr resolves for the application at `dllPath`, with that application's runtimeconfig
@@ -759,7 +790,7 @@ module HostAssemblies =
         (entry : HostPolicyEntry option)
         : Result<TrustedPlatformAssemblies, HostAssembliesError>
         =
-        resolveFor dllPath (Subject.InMemory entry)
+        resolveFor None dllPath (Subject.InMemory entry)
 
     /// A human-readable account of `error`.
     let describe (error : HostAssembliesError) : string =

@@ -418,7 +418,7 @@ public static class Program
         File.Delete output
 
         let computed =
-            match HostAssemblies.forDll dll with
+            match HostAssemblies.forDllThrough RealRuntime.muxerPath dll with
             | Ok tpa ->
                 TrustedPlatformAssemblies.toMap tpa
                 |> Map.map (fun _ path -> FrameworkUnderTest.resolveLinks path)
