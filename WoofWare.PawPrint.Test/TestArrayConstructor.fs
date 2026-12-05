@@ -375,6 +375,17 @@ module TestArrayConstructor =
         |> shouldFail
 
     [<Test>]
+    let ``an array of more than MAX_RANK dimensions is refused rather than given methods`` () : unit =
+        // CoreCLR refuses to load such a type (`ClassLoader::CreateTypeHandleForTypeKey`), so it
+        // has no methods to report; one rank fewer is an ordinary array.
+        ArrayAccessor.introducedOn (ConcreteTypeHandle.Array (byteHandle, 32))
+        |> List.length
+        |> shouldEqual 5
+
+        (fun () -> ArrayAccessor.introducedOn (ConcreteTypeHandle.Array (byteHandle, 33)) |> ignore)
+        |> shouldFail
+
+    [<Test>]
     let ``constructing an array agrees with the host's newobj`` () : unit =
         let property (shape : ArrayTypeShape, arguments : int[]) : bool =
             hostNewobj (hostType shape) arguments = pawPrintNewobj (handle shape) arguments

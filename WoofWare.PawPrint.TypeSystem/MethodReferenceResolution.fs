@@ -32,15 +32,17 @@ module ArrayAccessor =
     /// `Address`, then the constructors. A szarray has one constructor per level of szarray
     /// nesting, the first taking only its own length; any other array, rank 1 included, has one
     /// taking a length per dimension and one taking a lower bound and a length per dimension.
-    /// Empty if `arrayType` is not an array. Fails for a multi-dimensional array of rank below 1,
-    /// which no CoreCLR type is.
+    /// Empty if `arrayType` is not an array. Fails for a multi-dimensional array whose rank is
+    /// outside 1 to `ArrayRank.Max`, which no CoreCLR type is.
     let introducedOn (arrayType : ConcreteTypeHandle) : ArrayAccessor list =
         let constructorArities =
             match arrayType with
             | ConcreteTypeHandle.OneDimArrayZero element -> [ 1 .. szArrayNesting element + 1 ]
-            | ConcreteTypeHandle.Array (_, rank) when rank < 1 ->
+            | ConcreteTypeHandle.Array (_, rank) when rank < 1 || rank > ArrayRank.Max ->
+                // CoreCLR refuses to load a type of more than `MAX_RANK` dimensions, and
                 // `ArrayClass::GenerateArrayAccessorCallSig` asserts `dwRank >= 1`. Malformed
-                // metadata can spell such a type, but its two constructor arities would coincide.
+                // metadata can spell either; a rank-zero one's two constructor arities would
+                // coincide.
                 failwith $"%O{arrayType} is an array of rank %d{rank}, which no CoreCLR type is"
             | ConcreteTypeHandle.Array (_, rank) -> [ rank ; 2 * rank ]
             | ConcreteTypeHandle.Concrete _

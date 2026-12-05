@@ -613,6 +613,28 @@ module NativeRuntimeMethodHandle =
             // TypeVarTypeDesc.
             StubDeclaringType.TypeDesc
 
+    /// The metadata identity `handle` names, refusing a handle with no MethodDef row to read as
+    /// `resolveMetadataIdentityFromArg` (below) does.
+    let requireMetadataIdentity
+        (operation : string)
+        (state : IlMachineState)
+        (handle : MethodHandle)
+        : MetadataMethodIdentity
+        =
+        match handle with
+        | MethodHandle.FromMetadata identity -> identity
+        | MethodHandle.FromDynamic dynamicHandle ->
+            let name =
+                MethodHandleRegistry.resolveDynamicMethod dynamicHandle state.MethodHandles
+                |> Option.map (fun definition -> definition.GetName ())
+                |> Option.defaultValue "<unregistered>"
+
+            failwith
+                $"TODO: %s{operation} was given %O{dynamicHandle} (%s{name}), a Reflection.Emit method with no MethodDef token to read; PawPrint mints these in ModuleHandle_GetDynamicMethod but cannot yet answer metadata queries about them"
+        | MethodHandle.FromArray arrayMethod ->
+            failwith
+                $"TODO: %s{operation} was given %O{arrayMethod}, which has no MethodDef row to read; PawPrint answers only some reflection queries about an array type's synthesised methods, and not this one"
+
     /// Resolve a `RuntimeMethodHandleInternal` argument to the metadata identity it denotes.
     /// Every native that reads a MethodDef token, a declaring assembly, or a method instantiation
     /// needs one of these, and none of them has an answer for a no-metadata (`DynamicMethod`)
@@ -629,19 +651,8 @@ module NativeRuntimeMethodHandle =
         (arg : CliType)
         : MetadataMethodIdentity
         =
-        match MethodHandleResolution.resolveMethodHandleFromArg operation state arg with
-        | MethodHandle.FromMetadata identity -> identity
-        | MethodHandle.FromDynamic dynamicHandle ->
-            let name =
-                MethodHandleRegistry.resolveDynamicMethod dynamicHandle state.MethodHandles
-                |> Option.map (fun definition -> definition.GetName ())
-                |> Option.defaultValue "<unregistered>"
-
-            failwith
-                $"TODO: %s{operation} was given %O{dynamicHandle} (%s{name}), a Reflection.Emit method with no MethodDef token to read; PawPrint mints these in ModuleHandle_GetDynamicMethod but cannot yet answer metadata queries about them"
-        | MethodHandle.FromArray arrayMethod ->
-            failwith
-                $"TODO: %s{operation} was given %O{arrayMethod}, which has no MethodDef row to read; PawPrint answers only some reflection queries about an array type's synthesised methods, and not this one"
+        MethodHandleResolution.resolveMethodHandleFromArg operation state arg
+        |> requireMetadataIdentity operation state
 
     let private resolveMethodInfoFromHandleArg
         (operation : string)
@@ -1292,10 +1303,8 @@ module NativeRuntimeMethodHandle =
                 match MethodHandleResolution.resolveMethodHandleFromArg operation state instruction.Arguments.[0] with
                 // An array type's synthesised methods are never generic.
                 | MethodHandle.FromArray _ -> []
-                | MethodHandle.FromMetadata _
-                | MethodHandle.FromDynamic _ ->
-                    let identity =
-                        resolveMetadataIdentityFromArg operation state instruction.Arguments.[0]
+                | (MethodHandle.FromMetadata _ | MethodHandle.FromDynamic _) as handle ->
+                    let identity = requireMetadataIdentity operation state handle
 
                     let methodInfo =
                         MethodHandleResolution.methodInfoOfMetadataIdentity operation state identity
@@ -1888,9 +1897,14 @@ module NativeRuntimeMethodHandle =
             let name =
                 match MethodHandleResolution.resolveMethodHandleFromArg operation state instruction.Arguments.[0] with
                 | MethodHandle.FromArray arrayMethod -> ArrayAccessor.name (arrayMethod.GetAccessor ())
-                | MethodHandle.FromMetadata _
-                | MethodHandle.FromDynamic _ ->
-                    (resolveMethodInfoFromHandleArg operation state instruction.Arguments.[0]).Name
+                | MethodHandle.FromMetadata identity ->
+                    (MethodHandleResolution.methodInfoOfMetadataIdentity operation state identity).Name
+                | MethodHandle.FromDynamic _ as handle ->
+                    (MethodHandleResolution.methodInfoOfMetadataIdentity
+                        operation
+                        state
+                        (requireMetadataIdentity operation state handle))
+                        .Name
 
             let namePtr, state =
                 NativeCall.allocateNullTerminatedUtf8 ctx.BaseClassTypes name state
@@ -1918,10 +1932,12 @@ module NativeRuntimeMethodHandle =
             let attributes =
                 match MethodHandleResolution.resolveMethodHandleFromArg operation state instruction.Arguments.[0] with
                 | MethodHandle.FromArray arrayMethod -> ArrayAccessor.attributes (arrayMethod.GetAccessor ())
-                | MethodHandle.FromMetadata _
-                | MethodHandle.FromDynamic _ ->
+                | (MethodHandle.FromMetadata _ | MethodHandle.FromDynamic _) as handle ->
                     let methodInfo =
-                        resolveMethodInfoFromHandleArg operation state instruction.Arguments.[0]
+                        MethodHandleResolution.methodInfoOfMetadataIdentity
+                            operation
+                            state
+                            (requireMetadataIdentity operation state handle)
 
                     // An array type's synthesised methods are answered above. No other method
                     // without a MethodDef row can be reached through a `RuntimeMethodHandle`,
@@ -2228,10 +2244,8 @@ module NativeRuntimeMethodHandle =
                 match MethodHandleResolution.resolveMethodHandleFromArg operation state instruction.Arguments.[0] with
                 // An array type's synthesised methods are never generic.
                 | MethodHandle.FromArray _ -> false
-                | MethodHandle.FromMetadata _
-                | MethodHandle.FromDynamic _ ->
-                    let identity =
-                        resolveMetadataIdentityFromArg operation state instruction.Arguments.[0]
+                | (MethodHandle.FromMetadata _ | MethodHandle.FromDynamic _) as handle ->
+                    let identity = requireMetadataIdentity operation state handle
 
                     let methodInfo =
                         MethodHandleResolution.methodInfoOfMetadataIdentity operation state identity
@@ -2534,10 +2548,12 @@ module NativeRuntimeMethodHandle =
                 match MethodHandleResolution.resolveMethodHandleFromArg operation state instruction.Arguments.[0] with
                 // An array type's synthesised methods are never generic.
                 | MethodHandle.FromArray _ -> false
-                | MethodHandle.FromMetadata _
-                | MethodHandle.FromDynamic _ ->
+                | (MethodHandle.FromMetadata _ | MethodHandle.FromDynamic _) as handle ->
                     let methodInfo =
-                        resolveMethodInfoFromHandleArg operation state instruction.Arguments.[0]
+                        MethodHandleResolution.methodInfoOfMetadataIdentity
+                            operation
+                            state
+                            (requireMetadataIdentity operation state handle)
 
                     hasMethodInstantiation methodInfo.Generics.Length
 
@@ -2563,10 +2579,12 @@ module NativeRuntimeMethodHandle =
                 | MethodHandle.FromArray arrayMethod ->
                     let accessor = arrayMethod.GetAccessor ()
                     isConstructorOrClassConstructor (ArrayAccessor.attributes accessor) (ArrayAccessor.name accessor)
-                | MethodHandle.FromMetadata _
-                | MethodHandle.FromDynamic _ ->
+                | (MethodHandle.FromMetadata _ | MethodHandle.FromDynamic _) as handle ->
                     let methodInfo =
-                        resolveMethodInfoFromHandleArg operation state instruction.Arguments.[0]
+                        MethodHandleResolution.methodInfoOfMetadataIdentity
+                            operation
+                            state
+                            (requireMetadataIdentity operation state handle)
 
                     let facts = MethodInfo.requireMetadata operation methodInfo
                     isConstructorOrClassConstructor facts.MethodAttributes methodInfo.Name
@@ -2599,9 +2617,12 @@ module NativeRuntimeMethodHandle =
             let methodGenericParamCount =
                 match MethodHandleResolution.resolveMethodHandleFromArg operation state instruction.Arguments.[0] with
                 | MethodHandle.FromArray _ -> 0
-                | MethodHandle.FromMetadata _
-                | MethodHandle.FromDynamic _ ->
-                    (resolveMethodInfoFromHandleArg operation state instruction.Arguments.[0]).Generics.Length
+                | (MethodHandle.FromMetadata _ | MethodHandle.FromDynamic _) as handle ->
+                    (MethodHandleResolution.methodInfoOfMetadataIdentity
+                        operation
+                        state
+                        (requireMetadataIdentity operation state handle))
+                        .Generics.Length
 
             let methodHandleId =
                 MethodHandleResolution.methodHandleIdOfRuntimeMethodHandleInternal operation instruction.Arguments.[0]
@@ -2671,10 +2692,12 @@ module NativeRuntimeMethodHandle =
             // An array MethodTable's loader allocator is its element type's, and no element type is
             // collectible here either.
             | MethodHandle.FromArray _ -> ()
-            | MethodHandle.FromMetadata _
-            | MethodHandle.FromDynamic _ ->
+            | (MethodHandle.FromMetadata _ | MethodHandle.FromDynamic _) as handle ->
                 let _ : MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> =
-                    resolveMethodInfoFromHandleArg operation state instruction.Arguments.[0]
+                    MethodHandleResolution.methodInfoOfMetadataIdentity
+                        operation
+                        state
+                        (requireMetadataIdentity operation state handle)
 
                 ()
 
