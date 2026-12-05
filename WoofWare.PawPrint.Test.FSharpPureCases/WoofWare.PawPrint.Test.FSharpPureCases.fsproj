@@ -19,6 +19,7 @@
     <Compile Include="SprintfPercentA.fs" />
     <Compile Include="SprintfPercentO.fs" />
     <Compile Include="JsonRecordRoundTrip.fs" />
+    <Compile Include="JsonRecordCollections.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
 

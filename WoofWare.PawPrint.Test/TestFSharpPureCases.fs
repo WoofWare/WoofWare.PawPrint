@@ -47,6 +47,7 @@ module TestFSharpPureCases =
             "SprintfPercentA"
             "SprintfPercentO"
             "JsonRecordRoundTrip"
+            "JsonRecordCollections"
         ]
 
     /// F# cases parked on every runtime, each with why it is parked, what would un-park it, and how
