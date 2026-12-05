@@ -593,9 +593,8 @@ type CliType =
     /// Reconstruct a primitive `CliType` from its byte encoding, using
     /// `template` only for its shape (which primitive flavour to produce).
     /// Inverse of `CliType.ToBytes` for the primitive cases it handles.
-    /// Little-endian throughout, matching `CliType.ToBytes`; every platform
-    /// the CLR runs on (x64/arm64/x86) is little-endian, so this assumes a
-    /// little-endian host. Value types delegate to `CliValueType.OfBytesLike`;
+    /// `bytes` is little-endian, the guest's order and `CliType.ToBytes`'s,
+    /// whatever the host's. Value types delegate to `CliValueType.OfBytesLike`;
     /// object refs, runtime pointers etc. are out of scope for this helper and
     /// fall through to a specific `failwith`.
     static member OfBytesLike (template : CliType) (bytes : byte[]) : CliType =
