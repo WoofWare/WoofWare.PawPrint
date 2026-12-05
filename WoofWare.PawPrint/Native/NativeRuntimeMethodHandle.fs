@@ -2667,8 +2667,16 @@ module NativeRuntimeMethodHandle =
             let operation = "RuntimeMethodHandle.GetLoaderAllocatorInternal"
 
             // CoreCLR asserts non-null on the FCall entry; surface the same precondition.
-            let _ : MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> =
-                resolveMethodInfoFromHandleArg operation state instruction.Arguments.[0]
+            match MethodHandleResolution.resolveMethodHandleFromArg operation state instruction.Arguments.[0] with
+            // An array MethodTable's loader allocator is its element type's, and no element type is
+            // collectible here either.
+            | MethodHandle.FromArray _ -> ()
+            | MethodHandle.FromMetadata _
+            | MethodHandle.FromDynamic _ ->
+                let _ : MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> =
+                    resolveMethodInfoFromHandleArg operation state instruction.Arguments.[0]
+
+                ()
 
             let state = IlMachineState.pushToEvalStack (CliType.ObjectRef None) ctx.Thread state
 

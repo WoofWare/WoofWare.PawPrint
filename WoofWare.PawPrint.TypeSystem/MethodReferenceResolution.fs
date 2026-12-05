@@ -70,9 +70,13 @@ module ArrayAccessor =
             ||| System.Reflection.MethodAttributes.RTSpecialName
 
     /// The signature `ArrayClass::GenerateArrayAccessorCallSig` (vm/array.cpp:69) writes for
-    /// `accessor` on the closed array type `arrayType`: an instance method with the default calling
-    /// convention, each index and constructor argument an `int32` (whose handle is `int32`), and
-    /// the element type where the runtime's signature has its formal `!0`.
+    /// `accessor` on the closed array type `arrayType`, as reflection reads it: an instance method
+    /// with the default calling convention, each index and constructor argument an `int32` (whose
+    /// handle is `int32`), and the element type where the runtime's signature has its formal `!0`.
+    ///
+    /// For `Address`, CoreCLR's header also carries `CORINFO_CALLCONV_PARAMTYPE` (0x80), which asks
+    /// the JIT for a hidden type argument and which no ECMA-335 signature header can hold; reflection
+    /// discards it, and so does this.
     ///
     /// Fails if `accessor` is not one `introducedOn` lists for `arrayType`.
     let signatureOn

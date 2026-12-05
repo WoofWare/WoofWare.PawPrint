@@ -139,6 +139,8 @@ class Program
         if (!ReferenceEquals(first, again)) return 150;
         if (first.MethodHandle != again.MethodHandle) return 151;
         if (first.MethodHandle.Value == IntPtr.Zero) return 152;
+        // A handle survives a round trip through its value.
+        if (RuntimeMethodHandle.FromIntPtr(first.MethodHandle.Value) != first.MethodHandle) return 154;
         // Different arrays' methods are different methods.
         if (typeof(int[]).GetMethod("Get").MethodHandle == typeof(long[]).GetMethod("Get").MethodHandle) return 153;
 
