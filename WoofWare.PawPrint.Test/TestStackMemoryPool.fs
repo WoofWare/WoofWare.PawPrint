@@ -201,13 +201,16 @@ module TestStackMemoryPool =
         Check.One (config, property)
 
     [<Test>]
-    let ``Uninitialized local memory cannot be read before write`` () : unit =
+    let ``Uninitialized local memory reads as 0xCD before any write`` () : unit =
         let property (PositiveInt blockLength) : unit =
             let blockLength = (blockLength % 128) + 1
             let block, pool = allocateUninitialized blockLength StackMemoryPool.empty
 
-            Assert.Throws<System.Exception> (fun () -> StackMemoryPool.readBytes block 0 blockLength pool |> ignore)
-            |> ignore
+            StackMemoryPool.readBytes block 0 blockLength pool
+            |> shouldEqual (Array.create blockLength 0xCDuy)
+
+            StackMemoryPool.tryReadBytes block 0 blockLength pool
+            |> shouldEqual (ValueSome (Array.create blockLength 0xCDuy))
 
         Check.One (config, property)
 
@@ -219,7 +222,7 @@ module TestStackMemoryPool =
         | WholeBlock
 
     [<Test>]
-    let ``Uninitialized local memory reads only succeed after covering writes`` () : unit =
+    let ``Uninitialized local memory reads back what was written and 0xCD elsewhere`` () : unit =
         let property (cover : UninitializedWriteShape -> unit) (case : WriteCase) : unit =
             let block, pool = allocateUninitialized case.BlockLength StackMemoryPool.empty
             let pool = StackMemoryPool.writeBytes block case.Offset case.Bytes pool
@@ -228,25 +231,19 @@ module TestStackMemoryPool =
             StackMemoryPool.readBytes block case.Offset case.Bytes.Length pool
             |> shouldEqual case.Bytes
 
+            let expected = Array.create case.BlockLength 0xCDuy
+            Array.blit case.Bytes 0 expected case.Offset case.Bytes.Length
+
+            StackMemoryPool.readBytes block 0 case.BlockLength pool |> shouldEqual expected
+
             if case.Offset = 0 && writtenEnd = case.BlockLength then
                 cover UninitializedWriteShape.WholeBlock
-
-                StackMemoryPool.readBytes block 0 case.BlockLength pool
-                |> shouldEqual case.Bytes
 
             if case.Offset > 0 then
                 cover UninitializedWriteShape.PrefixGap
 
-                Assert.Throws<System.Exception> (fun () ->
-                    StackMemoryPool.readBytes block (case.Offset - 1) 1 pool |> ignore
-                )
-                |> ignore
-
             if writtenEnd < case.BlockLength then
                 cover UninitializedWriteShape.SuffixGap
-
-                Assert.Throws<System.Exception> (fun () -> StackMemoryPool.readBytes block writtenEnd 1 pool |> ignore)
-                |> ignore
 
         let coverage =
             CoverageSample.check config (Arb.fromGen genUninitializedWriteCase) property
@@ -572,18 +569,15 @@ module TestStackMemoryPool =
 
     [<Test>]
     let ``The bytes kept from an overlapped cell are the cell's, not the block's default`` () : unit =
-        // In an uninitialised block the only bytes that can be read are ones that were written,
-        // so a read of the kept tail succeeding at all shows the cell's bytes survived, while
-        // the byte after them is still unreadable.
+        // An unwritten byte of an uninitialised block reads as 0xCD, which no byte of either
+        // cell is, so the kept tail reading as the first cell's bytes shows they survived, while
+        // the byte after them still reads as the block's fill.
         let block, pool = allocateUninitialized 16 StackMemoryPool.empty
         let pool = StackMemoryPool.writeCell block 4 (int64Cell 0x1122334455667788L) pool
         let pool = StackMemoryPool.writeCell block 0 (int64Cell 0x0102030405060708L) pool
 
-        StackMemoryPool.readBytes block 8 4 pool
-        |> shouldEqual [| 0x44uy ; 0x33uy ; 0x22uy ; 0x11uy |]
-
-        Assert.Throws<System.Exception> (fun () -> StackMemoryPool.readBytes block 12 1 pool |> ignore)
-        |> ignore
+        StackMemoryPool.readBytes block 8 5 pool
+        |> shouldEqual [| 0x44uy ; 0x33uy ; 0x22uy ; 0x11uy ; 0xCDuy |]
 
     [<Test>]
     let ``writeCell refuses to overlap part of a tagged pointer cell`` () : unit =
@@ -610,7 +604,7 @@ module TestStackMemoryPool =
     let ``writeCell keeps the zero bytes of a null reference cell it overlaps`` () : unit =
         // A null reference has a byte image, all zero, so the bytes of it the new cell does
         // not cover are kept as zeros, and that holds whatever the block's default is: in an
-        // uninitialised block the kept zeros are readable while the byte after them is not.
+        // uninitialised block the kept zeros read as zero while the byte after them reads as 0xCD.
         for allocate in [ allocateZeroInitialized ; allocateUninitialized ] do
             let block, pool = allocate 16 StackMemoryPool.empty
             let pool = StackMemoryPool.writeCell block 4 (CliType.ObjectRef None) pool
@@ -640,8 +634,7 @@ module TestStackMemoryPool =
         let pool = StackMemoryPool.writeCell block 4 (CliType.ObjectRef None) pool
         let pool = StackMemoryPool.writeCell block 0 (int64Cell 0x0102030405060708L) pool
 
-        Assert.Throws<System.Exception> (fun () -> StackMemoryPool.readBytes block 12 1 pool |> ignore)
-        |> ignore
+        StackMemoryPool.readBytes block 12 1 pool |> shouldEqual [| 0xCDuy |]
 
         // The head of a null reference is kept the same way.
         let block, pool = allocateUninitialized 16 StackMemoryPool.empty

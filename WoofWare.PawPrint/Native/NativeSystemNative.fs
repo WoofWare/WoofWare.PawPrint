@@ -5120,8 +5120,8 @@ module NativeSystemNative =
           [ ConcreteUIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePointer _) ->
             // C malloc returns an uninitialised block; mirror that here so guest
-            // code that reads before writing is caught by the use-of-uninit
-            // detector rather than silently observing zeros. Sizes the
+            // code that reads before writing sees the uninitialised fill rather
+            // than luckily observing zeros. Sizes the
             // interpreter cannot satisfy round-trip as a null return so
             // CoreLib's `NativeMemory.Alloc` (and `Marshal.AllocHGlobal`)
             // can raise a catchable `OutOfMemoryException`.
@@ -7587,8 +7587,8 @@ module NativeSystemNative =
             else
 
             // Uninitialised, as `malloc` hands it over: a guest that reads an element
-            // before `WaitForSocketEvents` has filled it is caught by the
-            // use-of-uninitialised detector rather than silently reading zeros.
+            // before `WaitForSocketEvents` has filled it sees the uninitialised fill
+            // rather than luckily reading zeros.
             //
             // `count == 0` allocates a zero-byte block, which is a distinct non-null
             // pointer that cannot be dereferenced. C permits `malloc(0)` to answer

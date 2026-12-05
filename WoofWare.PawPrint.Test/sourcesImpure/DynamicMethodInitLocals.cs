@@ -13,10 +13,10 @@ public class Program
     // `if (!m_Code)`. So the flag is read after minting and fixed at first execution, and PawPrint
     // must do both: reading at mint is too early, re-reading per invocation is too late.
     //
-    // On how much of this real .NET actually witnesses: PawPrint models uninitialised stack memory
-    // as unreadable-until-written, so a wrongly-captured flag makes the reads below *refuse* rather
-    // than return a wrong number. Real .NET instead returns unspecified bytes, and those bytes are
-    // only usually non-zero -- measured on the host at the time of writing, a dynamic method with
+    // On how much of this real .NET actually witnesses: in PawPrint an unwritten byte of
+    // uninitialised stack memory reads as 0xCD, so a wrongly-captured flag makes the reads below
+    // return 0xCDCDCDCD rather than 0. Real .NET instead returns unspecified bytes, and those bytes
+    // are only usually non-zero -- measured on the host at the time of writing, a dynamic method with
     // `InitLocals = false` reading four unwritten bytes gave 0x00000000 on its first call and
     // 0x6D1F8F90 on every call after that. So real .NET agreeing that this program returns 0
     // establishes that the expectations here are *legal*, not that they are forced; it is PawPrint
@@ -61,7 +61,7 @@ public class Program
         // Read late. `CreateDelegate` is where the method is minted, so assigning after it and
         // before the first invocation is precisely the window that separates the two readings:
         // an implementation that captured the flag at mint records `false` here, and the read
-        // below then hits memory it is not allowed to read.
+        // below then sees uninitialised memory rather than zeros.
         DynamicMethod a = ReadUnwritten("A");
         a.InitLocals = false;
         Func<int> fa = (Func<int>) a.CreateDelegate(typeof(Func<int>));

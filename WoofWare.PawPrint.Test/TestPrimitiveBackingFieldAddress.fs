@@ -192,8 +192,8 @@ module TestPrimitiveBackingFieldAddress =
 
     [<Test>]
     let ``through untyped bytes the backing field is the bytes' own address`` () : unit =
-        // A `ref int` over `stackalloc` or native memory addresses bytes with no typed cell, and
-        // uninitialised ones cannot be read at all, so taking the field's address must not read.
+        // A `ref int` over `stackalloc` or native memory addresses bytes with no typed cell, so
+        // taking the field's address must not read them.
         for name, ti, _ in barePrimitiveCases do
             let src, state =
                 IlMachineState.allocateNativeMemory

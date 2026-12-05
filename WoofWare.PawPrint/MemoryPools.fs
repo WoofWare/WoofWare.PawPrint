@@ -1,10 +1,23 @@
 namespace WoofWare.PawPrint
 
-/// Whether a new `localloc` block should expose zeroed bytes immediately.
+/// What a byte of a new memory block reads as until something writes it.
 [<RequireQualifiedAccess>]
 type MemoryBlockInitialization =
+    /// Reads as zero, as a `localloc` in a `localsinit` method or a `calloc` does.
     | ZeroInitialized
+    /// Reads as `0xCD`. On CoreCLR such memory holds whatever was there before, and a guest may
+    /// legally read it, so PawPrint picks one fixed value rather than refuse the read. It is not
+    /// zero, so a guest that relies on luckily zeroed memory is not rescued; it has the high bit
+    /// set, so a multi-byte integer read from it is negative; and it is recognisable in a trace.
     | Uninitialized
+
+[<RequireQualifiedAccess>]
+module MemoryBlockInitialization =
+    /// What a never-written byte of a block so initialised reads as.
+    let unwrittenByte (initialization : MemoryBlockInitialization) : byte =
+        match initialization with
+        | MemoryBlockInitialization.ZeroInitialized -> 0uy
+        | MemoryBlockInitialization.Uninitialized -> 0xCDuy
 
 /// Frame-owned typed-cell storage for `localloc`. A block stores typed CliType
 /// "cells" at known offsets together with a sparse byte overlay for raw byte
@@ -63,11 +76,9 @@ type MemoryByteSource =
     | Cell of cellOffset : int * cell : CliType
     /// Byte was written through the raw byte overlay.
     | Overlay of byte
-    /// Byte was never written but the block was zero-initialised.
-    | DefaultZero
-    /// Byte was never written and the block is uninitialised. Reads must
-    /// fail visibly.
-    | Uninitialized
+    /// Byte was never written, so it reads as its block's `MemoryBlockInitialization`
+    /// says (see `MemoryBlockInitialization.unwrittenByte`).
+    | Unwritten of byte
 
 /// Block-level primitives shared by `StackMemoryPool` and `NativeMemoryPool`.
 /// Both pools wrap an identical `MemoryBlock` shape; the only difference is
@@ -183,10 +194,7 @@ module MemoryBlock =
         | None ->
             match Map.tryFind offset block.Bytes with
             | Some b -> MemoryByteSource.Overlay b
-            | None ->
-                match block.Initialization with
-                | MemoryBlockInitialization.ZeroInitialized -> MemoryByteSource.DefaultZero
-                | MemoryBlockInitialization.Uninitialized -> MemoryByteSource.Uninitialized
+            | None -> MemoryByteSource.Unwritten (MemoryBlockInitialization.unwrittenByte block.Initialization)
 
     /// Remove the cells and overlay bytes intersecting `[offset, offset + count)`.
     ///
@@ -319,8 +327,8 @@ module MemoryBlock =
                 Bytes = block.Bytes |> Map.add offset value
             }
 
-    /// Read `count` bytes starting at `offset`, returning `ValueNone` when any
-    /// byte in the range is uninitialised or lies inside a cell whose typed
+    /// Read `count` bytes starting at `offset`, returning `ValueNone` when the
+    /// range is out of bounds or any byte in it lies inside a cell whose typed
     /// view is not byte-addressable. Used by writers that want to short-circuit
     /// a write when the bytes already match.
     let tryReadBytes (containerDesc : string) (offset : int) (count : int) (block : MemoryBlock) : byte[] voption =
@@ -349,16 +357,15 @@ module MemoryBlock =
                 | MemoryByteSource.Overlay b ->
                     result.[i] <- b
                     i <- i + 1
-                | MemoryByteSource.DefaultZero ->
-                    result.[i] <- 0uy
+                | MemoryByteSource.Unwritten b ->
+                    result.[i] <- b
                     i <- i + 1
-                | MemoryByteSource.Uninitialized -> readable <- false
 
             if readable then ValueSome result else ValueNone
 
     /// Read `count` bytes starting at `offset`. Throws if the range is out of
-    /// bounds, contains uninitialised bytes, or crosses a cell whose typed
-    /// view is not byte-addressable (a tagged-pointer cell, for instance).
+    /// bounds or crosses a cell whose typed view is not byte-addressable (a
+    /// tagged-pointer cell, for instance).
     /// The bytes of `[offset, offset + count)`, where a byte covered by a cell PawPrint models as
     /// an identity rather than as an address is named rather than materialised. See
     /// <see cref="UInt8Source" />.
@@ -388,11 +395,9 @@ module MemoryBlock =
             | MemoryByteSource.Overlay b ->
                 result.[i] <- UInt8Source.Verbatim b
                 i <- i + 1
-            | MemoryByteSource.DefaultZero ->
-                result.[i] <- UInt8Source.Verbatim 0uy
+            | MemoryByteSource.Unwritten b ->
+                result.[i] <- UInt8Source.Verbatim b
                 i <- i + 1
-            | MemoryByteSource.Uninitialized ->
-                failwith $"MemoryBlock.readBytes: byte at offset %d{pos} in %s{containerDesc} is uninitialised"
 
         result
 
