@@ -1427,7 +1427,8 @@ module TypeResolution =
             // What the class loader asks of each nominal or parameter node, recorded as the node is
             // resolved, so that an array over it is classified without resolving it again: resolving
             // a parameter whose argument is an array walks that array, so doing it twice per level
-            // would double the work at each.
+            // would double the work at each. A modifier or `pinned` node's facts are recorded as an
+            // array over it is first classified, so that a shared chain of them is read once.
             let resolvedFacts =
                 System.Collections.Generic.Dictionary<TypeDefn, ArrayElementFacts> HashIdentity.Reference
 
@@ -1516,9 +1517,18 @@ module TypeResolution =
                         IsVoid = false
                     }
 
+                // Read past, once per node: see `resolvedFacts`.
+                let readPast (inner : TypeDefn) : ArrayElementFacts =
+                    match resolvedFacts.TryGetValue element with
+                    | true, facts -> facts
+                    | false, _ ->
+                        let facts = arrayElementFacts inner
+                        resolvedFacts.[element] <- facts
+                        facts
+
                 match element with
-                | TypeDefn.Modified modified -> arrayElementFacts modified.Unmodified
-                | TypeDefn.Pinned inner -> arrayElementFacts inner
+                | TypeDefn.Modified modified -> readPast modified.Unmodified
+                | TypeDefn.Pinned inner -> readPast inner
                 | TypeDefn.Byref _ ->
                     { neither with
                         IsByRef = true
