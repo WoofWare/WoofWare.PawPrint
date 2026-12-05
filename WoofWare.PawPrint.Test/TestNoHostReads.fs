@@ -77,6 +77,26 @@ module TestNoHostReads =
             yield wholeType "System.IO.FileStream"
             yield wholeType "System.IO.DriveInfo"
             yield! members "System.IO.Path" [ "GetFullPath" ; "GetTempPath" ; "GetTempFileName" ]
+            // The host's byte order, and conversions between values and bytes in it.
+            yield!
+                members
+                    "System.BitConverter"
+                    [
+                        "IsLittleEndian"
+                        "GetBytes"
+                        "ToChar"
+                        "ToInt16"
+                        "ToUInt16"
+                        "ToInt32"
+                        "ToUInt32"
+                        "ToInt64"
+                        "ToUInt64"
+                        "ToInt128"
+                        "ToUInt128"
+                        "ToHalf"
+                        "ToSingle"
+                        "ToDouble"
+                    ]
         ]
 
     let private isDenied (typeName : string) (memberName : string) : bool =
@@ -96,14 +116,12 @@ module TestNoHostReads =
             /// The library assembly's simple name.
             Assembly : string
             /// The outermost type whose code makes the call: an F# module, or a class. The optimiser
-            /// moves calls between a function and the closures it builds, so a Debug and a Release
-            /// build agree on the type that calls, not on the method.
+            /// moves calls between a function and the closures it builds, and copies a call into
+            /// every site it inlines a function at, so a Debug and a Release build agree on which
+            /// types make a call, not on which methods or how often.
             Module : string
             /// The denied member, as `Type::Member`.
             Callee : string
-            /// Exactly how many times `Module`'s code refers to `Callee`, so that a further use there
-            /// is not waved through by the first one's reason.
-            Count : int
             Reason : string
         }
 
@@ -120,50 +138,100 @@ module TestNoHostReads =
         let print =
             "writes to the console rather than reading the host: Assembly.print, a debugging dump that nothing in this repository calls"
 
-        let allow
-            (assembly : string)
-            (moduleName : string)
-            (reason : string)
-            (callee : string, count : int)
-            : Allowance
-            =
-            {
-                Assembly = assembly
-                Module = moduleName
-                Callee = callee
-                Count = count
-                Reason = reason
-            }
+        let hostByteOrder =
+            "converts between a value and bytes in the host's byte order, which is the guest's only on a little-endian host; BinaryPrimitives, which names the order, would not depend on the host"
+
+        let allow (assembly : string) (moduleName : string) (reason : string) (callees : string list) : Allowance list =
+            callees
+            |> List.map (fun callee ->
+                {
+                    Assembly = assembly
+                    Module = moduleName
+                    Callee = callee
+                    Reason = reason
+                }
+            )
 
         [
             yield!
-                [
-                    "System.IO.File::ReadAllBytes", 1
-                    "System.IO.FileInfo::.ctor", 2
-                    "System.IO.FileInfo::get_Length", 2
-                    "System.IO.FileSystemInfo::get_FullName", 2
-                    "System.IO.FileSystemInfo::get_LastWriteTimeUtc", 2
-                    "System.IO.FileSystemInfo::get_Exists", 1
-                ]
-                |> List.map (allow "WoofWare.PawPrint.Domain" "WoofWare.PawPrint.Assembly" assemblyFile)
-            allow "WoofWare.PawPrint.Domain" "WoofWare.PawPrint.Assembly" print ("System.Console::WriteLine", 18)
+                allow
+                    "WoofWare.PawPrint.Domain"
+                    "WoofWare.PawPrint.Assembly"
+                    assemblyFile
+                    [
+                        "System.IO.File::ReadAllBytes"
+                        "System.IO.FileInfo::.ctor"
+                        "System.IO.FileInfo::get_Length"
+                        "System.IO.FileSystemInfo::get_FullName"
+                        "System.IO.FileSystemInfo::get_LastWriteTimeUtc"
+                        "System.IO.FileSystemInfo::get_Exists"
+                    ]
+            yield! allow "WoofWare.PawPrint.Domain" "WoofWare.PawPrint.Assembly" print [ "System.Console::WriteLine" ]
             yield!
-                [
-                    "System.IO.Path::GetFullPath", 1
-                    "System.IO.File::Exists", 1
-                    "System.IO.File::OpenRead", 1
-                ]
-                |> List.map (allow "WoofWare.PawPrint.Domain" "WoofWare.PawPrint.PortablePdb" pdbFile)
-            allow
-                "WoofWare.PawPrint.Loader"
-                "WoofWare.PawPrint.AssemblyBinding"
-                directoryListing
-                ("System.IO.Directory::EnumerateFiles", 1)
-            allow
-                "WoofWare.PawPrint.Loader"
-                "WoofWare.PawPrint.AssemblyProbe"
-                directoryListing
-                ("System.IO.Directory::EnumerateFiles", 1)
+                allow
+                    "WoofWare.PawPrint.Domain"
+                    "WoofWare.PawPrint.PortablePdb"
+                    pdbFile
+                    [
+                        "System.IO.Path::GetFullPath"
+                        "System.IO.File::Exists"
+                        "System.IO.File::OpenRead"
+                    ]
+            yield!
+                allow
+                    "WoofWare.PawPrint.Loader"
+                    "WoofWare.PawPrint.AssemblyBinding"
+                    directoryListing
+                    [ "System.IO.Directory::EnumerateFiles" ]
+            yield!
+                allow
+                    "WoofWare.PawPrint.Loader"
+                    "WoofWare.PawPrint.AssemblyProbe"
+                    directoryListing
+                    [ "System.IO.Directory::EnumerateFiles" ]
+            yield!
+                allow
+                    "WoofWare.PawPrint"
+                    "WoofWare.PawPrint.CliNumericType"
+                    hostByteOrder
+                    [ "System.BitConverter::GetBytes" ]
+            yield!
+                allow
+                    "WoofWare.PawPrint"
+                    "WoofWare.PawPrint.CliType"
+                    hostByteOrder
+                    [
+                        "System.BitConverter::ToDouble"
+                        "System.BitConverter::ToInt16"
+                        "System.BitConverter::ToInt32"
+                        "System.BitConverter::ToInt64"
+                        "System.BitConverter::ToSingle"
+                        "System.BitConverter::ToUInt16"
+                    ]
+            yield!
+                allow
+                    "WoofWare.PawPrint"
+                    "WoofWare.PawPrint.NativeRuntimeTypeBuilder"
+                    hostByteOrder
+                    [ "System.BitConverter::ToInt32" ]
+            yield!
+                allow
+                    "WoofWare.PawPrint"
+                    "WoofWare.PawPrint.NativeSystemNative"
+                    hostByteOrder
+                    [ "System.BitConverter::GetBytes" ]
+            yield!
+                allow
+                    "WoofWare.PawPrint"
+                    "WoofWare.PawPrint.NativeSystemNative"
+                    "refuses on a big-endian host, where the host-order bytes of the guest's struct kevent would be wrong"
+                    [ "System.BitConverter::IsLittleEndian" ]
+            yield!
+                allow
+                    "WoofWare.PawPrint.Semantics"
+                    "WoofWare.PawPrint.UnmanagedTargetModule"
+                    hostByteOrder
+                    [ "System.BitConverter::ToInt32" ]
         ]
 
     /// Each IL opcode's operand type, keyed by its encoding (a two-byte opcode as `0xFE00 ||| b`),
@@ -333,6 +401,28 @@ module TestNoHostReads =
         let mutable found = Map.empty
         let mutable decoded = 0
 
+        // F# puts a module's top-level values' initialisation in a startup class `$M` in a namespace
+        // of its own (`<StartupCode$...>`, `<TopLevelFunctions$...>`); its code is module M's.
+        let topLevelByName =
+            metadata.TypeDefinitions
+            |> Seq.map (fun h -> typeDefinitionName metadata h)
+            |> Seq.filter (fun name -> not (name.Contains '/'))
+            |> Seq.groupBy (fun name -> name.Substring (name.LastIndexOf '.' + 1))
+            |> Seq.choose (fun (simple, fullNames) ->
+                match List.ofSeq fullNames with
+                | [ fullName ] -> Some (simple, fullName)
+                | _ -> None
+            )
+            |> Map.ofSeq
+
+        let moduleOf (outermost : string) : string =
+            let simple = outermost.Substring (outermost.LastIndexOf '.' + 1)
+
+            if outermost.StartsWith '<' && simple.StartsWith '$' then
+                topLevelByName.TryFind (simple.Substring 1) |> Option.defaultValue outermost
+            else
+                outermost
+
         for typeHandle in metadata.TypeDefinitions do
             let typeName = typeDefinitionName metadata typeHandle
 
@@ -340,7 +430,7 @@ module TestNoHostReads =
                 let methodDef = metadata.GetMethodDefinition methodHandle
 
                 if methodDef.RelativeVirtualAddress <> 0 then
-                    let outermost = typeName.Split('/').[0]
+                    let outermost = moduleOf (typeName.Split('/').[0])
 
                     for token in memberOperands (pe.GetMethodBody methodDef.RelativeVirtualAddress) do
                         match externalMember metadata token with
@@ -384,9 +474,14 @@ module TestNoHostReads =
 
         found, decoded
 
+    /// `scan ()`, once, for the two tests over it.
+    let private libraryScan : Lazy<Map<string * string * string, int> * Map<string, int>> =
+        lazy (scan ())
+
     /// A fixture whose every host read is known, in each shape the compiler emits one: a direct call,
     /// a generic method's instantiation, a call inside a lambda's closure, a call after a `switch`
-    /// (whose variable-length operand the walk must step over), and an expression tree's `ldtoken`.
+    /// (whose variable-length operand the walk must step over), an expression tree's `ldtoken`, and a
+    /// static field's `ldsfld`.
     let private fixture : string =
         """
 using System;
@@ -401,6 +496,8 @@ public static class Probe
     public static Func<long> InLambda() => () => DateTime.UtcNow.Ticks;
 
     public static Expression<Func<Guid>> InExpressionTree() => () => Guid.NewGuid();
+
+    public static bool AField() => BitConverter.IsLittleEndian;
 
     public static Guid AfterSwitch(int k)
     {
@@ -441,6 +538,7 @@ public static class Probe
                     "System.Random::GetItems", 1
                     "System.DateTime::get_UtcNow", 1
                     "System.Guid::NewGuid", 2
+                    "System.BitConverter::IsLittleEndian", 1
                 ]
 
         if byCallee <> expected then
@@ -448,35 +546,35 @@ public static class Probe
 
     [<Test>]
     let ``the library assemblies read nothing from the host`` () : unit =
-        let found, _ = scan ()
+        let found, _ = libraryScan.Force ()
+        let found = found.Keys |> Set.ofSeq
 
         let allowed =
-            allowances
-            |> List.map (fun a -> (a.Assembly, a.Module, a.Callee), a.Count)
-            |> Map.ofList
+            allowances |> List.map (fun a -> a.Assembly, a.Module, a.Callee) |> Set.ofList
 
-        let keys = Set.union (found.Keys |> Set.ofSeq) (allowed.Keys |> Set.ofSeq)
+        let unallowed =
+            Set.difference found allowed
+            |> Seq.map (fun (assembly, moduleName, callee) ->
+                $"%s{assembly}: %s{moduleName}'s code refers to %s{callee}, which no allowance covers"
+            )
 
-        let violations =
-            [
-                for (assembly, moduleName, callee) as key in keys do
-                    let n = found.TryFind key |> Option.defaultValue 0
-                    let expected = allowed.TryFind key |> Option.defaultValue 0
+        let unused =
+            Set.difference allowed found
+            |> Seq.map (fun (assembly, moduleName, callee) ->
+                $"%s{assembly}: an allowance lets %s{moduleName} refer to %s{callee}, which its code no longer does; delete the allowance"
+            )
 
-                    if n <> expected then
-                        yield
-                            $"%s{assembly}: %s{moduleName}'s code refers to %s{callee} %d{n} time(s), where %d{expected} are allowed"
-            ]
+        let problems = Seq.append unallowed unused |> List.ofSeq
 
-        if not violations.IsEmpty then
+        if not problems.IsEmpty then
             failwith (
                 "The library must not read the host (see the root AGENTS.md, \"Determinism and the emulated kernel\"). Take the value from the emulated kernel or HostConfig instead, or give a deliberate use an allowance in TestNoHostReads saying why:\n"
-                + String.concat "\n" violations
+                + String.concat "\n" problems
             )
 
     [<Test>]
     let ``the scan decodes references in every library assembly`` () : unit =
-        let _, decoded = scan ()
+        let _, decoded = libraryScan.Force ()
 
         let expected =
             [
