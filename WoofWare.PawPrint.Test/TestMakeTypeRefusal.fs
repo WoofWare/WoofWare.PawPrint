@@ -404,13 +404,13 @@ public unsafe class FnPtrHolder<T>
         with :? TypeLoadException as e ->
             let refusal =
                 if e.Message.EndsWith "because the element type is ByRef." then
-                    ArrayTypeRefusal.ByRef
+                    (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.ByRef)
                 elif e.Message.EndsWith "because the element type is ByRef-like." then
-                    ArrayTypeRefusal.ByRefLike
+                    (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.ByRefLike)
                 elif e.Message.EndsWith "because the element type is System.Void." then
-                    ArrayTypeRefusal.Void
+                    (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.Void)
                 elif e.Message.EndsWith "has too many dimensions." then
-                    ArrayTypeRefusal.RankTooLarge
+                    (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.RankTooLarge)
                 elif e.Message.EndsWith "cannot be created because base value type is too large." then
                     ArrayTypeRefusal.ValueClassTooLarge
                 else
@@ -468,10 +468,10 @@ public unsafe class FnPtrHolder<T>
             Set.ofList
                 [
                     None
-                    Some ArrayTypeRefusal.ByRef
-                    Some ArrayTypeRefusal.ByRefLike
-                    Some ArrayTypeRefusal.Void
-                    Some ArrayTypeRefusal.RankTooLarge
+                    Some (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.ByRef)
+                    Some (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.ByRefLike)
+                    Some (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.Void)
+                    Some (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.RankTooLarge)
                     Some ArrayTypeRefusal.ValueClassTooLarge
                 ]
 
@@ -544,7 +544,7 @@ public unsafe class FnPtrHolder<T>
                 let _, refusal =
                     NativeRuntimeTypeHelpers.arrayTypeRefusal "test" bct initialState kind openStruct
 
-                Assert.That (refusal, Is.EqualTo (Some ArrayTypeRefusal.RankTooLarge))
+                Assert.That (refusal, Is.EqualTo (Some (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.RankTooLarge)))
             else
                 let exn =
                     Assert.Throws (fun () ->

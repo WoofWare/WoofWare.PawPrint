@@ -453,6 +453,47 @@ module AllConcreteTypes =
                 | Some _ -> None
         )
 
+    /// What CoreCLR's class loader asks of `element` before it builds an array over it.
+    /// `element`, if nominal, must already be interned.
+    let arrayElementFacts
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (loaded : LoadedAssemblies)
+        (this : AllConcreteTypes)
+        (element : ConcreteTypeHandle)
+        : ArrayElementFacts
+        =
+        let neither : ArrayElementFacts =
+            {
+                IsByRef = false
+                IsByRefLike = false
+                IsVoid = false
+            }
+
+        match element with
+        | ConcreteTypeHandle.Byref _ ->
+            { neither with
+                IsByRef = true
+            }
+        // A structural type is never byref-like, whatever it is over.
+        | ConcreteTypeHandle.Pointer _
+        | ConcreteTypeHandle.FunctionPointer _
+        | ConcreteTypeHandle.OneDimArrayZero _
+        | ConcreteTypeHandle.Array _
+        | ConcreteTypeHandle.Continuation _ -> neither
+        | ConcreteTypeHandle.Concrete id ->
+            match this.Mapping |> Map.tryFind id with
+            | None -> failwith $"BUG: the element %O{element} of an array type is not interned"
+            | Some concrete ->
+                let typeInfo =
+                    loaded
+                        .ByDefinitionName(concrete.Identity.AssemblyFullName)
+                        .TypeDefs.[concrete.Identity.TypeDefinition.Get]
+
+                { neither with
+                    IsByRefLike = LoadedTypeInfo.isByRefLike baseClassTypes loaded typeInfo
+                    IsVoid = concrete.Identity = baseClassTypes.Void.Identity
+                }
+
     /// Intern `ct`, which must not already be interned, as a type CoreCLR's class loader admits.
     ///
     /// This and `addNonGeneric` are the only ways to mint a `Concrete` handle, so every handle in the
@@ -1060,20 +1101,21 @@ module TypeConcretization =
         | Some handle -> handle, ctx
         | None -> createAndAddNonGenericType ctx identity typeInfo.Namespace typeInfo.Name
 
+    /// The array type of `kind` over `elementHandle`, or the refusal CoreCLR's class loader makes
+    /// of it.
     let private concretizeArray
-        (ctx : ConcretizationContext<'corelib>)
+        (ctx : ConcretizationContext<DumpedAssembly>)
         (elementHandle : ConcreteTypeHandle)
-        (rank : int)
-        : ConcreteTypeHandle * ConcretizationContext<'corelib>
+        (kind : ArrayTypeKind)
+        : Result<ConcreteTypeHandle, TypeBindingFailure>
         =
-        ConcreteTypeHandle.Array (elementHandle, rank), ctx
+        let facts =
+            AllConcreteTypes.arrayElementFacts ctx.BaseTypes ctx.LoadedAssemblies ctx.ConcreteTypes elementHandle
 
-    let private concretizeOneDimArray
-        (ctx : ConcretizationContext<'corelib>)
-        (elementHandle : ConcreteTypeHandle)
-        : ConcreteTypeHandle * ConcretizationContext<'corelib>
-        =
-        ConcreteTypeHandle.OneDimArrayZero elementHandle, ctx
+        match ArrayTypeKeyRefusal.ofArray facts kind, kind with
+        | Some refusal, _ -> refused (TypeLoadRefusal.InvalidArray refusal)
+        | None, ArrayTypeKind.SzArray -> Ok (ConcreteTypeHandle.OneDimArrayZero elementHandle)
+        | None, ArrayTypeKind.MultiDim rank -> Ok (ConcreteTypeHandle.Array (elementHandle, rank))
 
     /// The concrete type of the non-generic definition `identity`. Its base-type chain is loaded
     /// first, and a type on it that does not bind is the failure.
@@ -1222,17 +1264,11 @@ module TypeConcretization =
 
         | TypeDefn.Array (elementType, rank) ->
             concretizeElement ctx elementType
-            |> andThen (fun ctx elementHandle ->
-                let handle, ctx = concretizeArray ctx elementHandle rank
-                Ok handle, ctx
-            )
+            |> andThen (fun ctx elementHandle -> concretizeArray ctx elementHandle (ArrayTypeKind.MultiDim rank), ctx)
 
         | TypeDefn.OneDimensionalArrayLowerBoundZero elementType ->
             concretizeElement ctx elementType
-            |> andThen (fun ctx elementHandle ->
-                let handle, ctx = concretizeOneDimArray ctx elementHandle
-                Ok handle, ctx
-            )
+            |> andThen (fun ctx elementHandle -> concretizeArray ctx elementHandle ArrayTypeKind.SzArray, ctx)
 
         | TypeDefn.GenericTypeParameter index ->
             if 0 <= index && index < typeGenerics.Length then

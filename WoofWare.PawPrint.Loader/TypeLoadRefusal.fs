@@ -40,6 +40,60 @@ type ArrayTypeKeyRefusal =
     /// (`IDS_CLASSLOAD_RANK_TOOLARGE`).
     | RankTooLarge
 
+/// Which array type to build over an element: CoreCLR's two array type keys,
+/// `ELEMENT_TYPE_SZARRAY` (`T[]`) and `ELEMENT_TYPE_ARRAY` with a rank (`T[*]`, `T[,]`, ...).
+/// A rank-1 `MultiDim` is a different type from `SzArray`.
+[<RequireQualifiedAccess>]
+type ArrayTypeKind =
+    | SzArray
+    | MultiDim of rank : int
+
+    override this.ToString () : string =
+        match this with
+        | ArrayTypeKind.SzArray -> "szarray"
+        | ArrayTypeKind.MultiDim rank -> $"array of rank %d{rank}"
+
+[<RequireQualifiedAccess>]
+module ArrayTypeKind =
+    /// The number of dimensions; an szarray has one.
+    let rank (kind : ArrayTypeKind) : int =
+        match kind with
+        | ArrayTypeKind.SzArray -> 1
+        | ArrayTypeKind.MultiDim rank -> rank
+
+/// What CoreCLR's class loader asks of an array type's element before it builds the array.
+type ArrayElementFacts =
+    {
+        /// The element is a byref.
+        IsByRef : bool
+        /// The element is a byref-like value type. A byref is not one.
+        IsByRefLike : bool
+        /// The element is `System.Void` itself, not a shape over it.
+        IsVoid : bool
+    }
+
+/// Functions on <see cref="ArrayTypeKeyRefusal" />.
+[<RequireQualifiedAccess>]
+module ArrayTypeKeyRefusal =
+    /// Why CoreCLR refuses to build an array of `kind` over an element of which `element` holds, if
+    /// it does, decided in its order. Whoever builds an array type asks this, so that every route to
+    /// one refuses alike.
+    let ofArray (element : ArrayElementFacts) (kind : ArrayTypeKind) : ArrayTypeKeyRefusal option =
+        let rank = ArrayTypeKind.rank kind
+
+        if rank < 1 then
+            Some ArrayTypeKeyRefusal.RankBelowOne
+        elif element.IsByRef then
+            Some ArrayTypeKeyRefusal.ByRef
+        elif element.IsByRefLike then
+            Some ArrayTypeKeyRefusal.ByRefLike
+        elif element.IsVoid then
+            Some ArrayTypeKeyRefusal.Void
+        elif rank > ArrayRank.Max then
+            Some ArrayTypeKeyRefusal.RankTooLarge
+        else
+            None
+
 /// <summary>
 /// A type that CoreCLR's class loader refuses to load, whatever kind of type it is, or a generic
 /// method's instantiation it refuses to create, and why.

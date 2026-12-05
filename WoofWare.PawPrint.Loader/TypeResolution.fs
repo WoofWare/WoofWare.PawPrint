@@ -931,6 +931,77 @@ module TypeResolution =
     /// </remarks>
     type private SubstitutionMemo = System.Collections.Generic.Dictionary<SubstitutionKey, TypeDefn>
 
+    /// What CoreCLR's class loader asks of an array's element, `element`, which has been substituted
+    /// (`substituteGenericsInTypeDefn`): it names no generic parameter, and each nominal part of it
+    /// names its definition. A type handle carries no custom modifiers, and `pinned` is not part of
+    /// a type, so both are read past.
+    let rec private arrayElementFactsOfSubstituted
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (assemblies : LoadedAssemblies)
+        (element : TypeDefn)
+        : ArrayElementFacts
+        =
+        let neither : ArrayElementFacts =
+            {
+                IsByRef = false
+                IsByRefLike = false
+                IsVoid = false
+            }
+
+        let ofDefinition (identity : ResolvedTypeIdentity) : ArrayElementFacts =
+            let definition =
+                assemblies.ByDefinitionName(identity.AssemblyFullName).TypeDefs.[identity.TypeDefinition.Get]
+
+            { neither with
+                IsByRefLike = LoadedTypeInfo.isByRefLike baseClassTypes assemblies definition
+                IsVoid = identity = baseClassTypes.Void.Identity
+            }
+
+        match element with
+        | TypeDefn.Modified modified -> arrayElementFactsOfSubstituted baseClassTypes assemblies modified.Unmodified
+        | TypeDefn.Pinned inner -> arrayElementFactsOfSubstituted baseClassTypes assemblies inner
+        | TypeDefn.Byref _ ->
+            { neither with
+                IsByRef = true
+            }
+        | TypeDefn.Void ->
+            { neither with
+                IsVoid = true
+            }
+        | TypeDefn.PrimitiveType PrimitiveType.TypedReference -> ofDefinition baseClassTypes.TypedReference.Identity
+        | TypeDefn.PrimitiveType _ -> neither
+        | TypeDefn.FromDefinition (identity, _) -> ofDefinition identity
+        | TypeDefn.GenericInstantiation (TypeDefn.FromDefinition (identity, _), _) -> ofDefinition identity
+        // A structural type is never byref-like, whatever it is over.
+        | TypeDefn.OneDimensionalArrayLowerBoundZero _
+        | TypeDefn.Array _
+        | TypeDefn.Pointer _
+        | TypeDefn.FunctionPointer _ -> neither
+        | TypeDefn.GenericInstantiation _
+        | TypeDefn.FromReference _
+        | TypeDefn.GenericTypeParameter _
+        | TypeDefn.GenericMethodParameter _ ->
+            failwith
+                $"BUG: the array element %O{element} has been substituted, so it names no generic parameter and each nominal part names its definition"
+
+    /// `array`, an array type whose element has been substituted, or CoreCLR's refusal of it
+    /// (`ArrayTypeKeyRefusal.ofArray`).
+    let private refuseInvalidArray
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (assemblies : LoadedAssemblies)
+        (array : TypeDefn)
+        : Result<TypeDefn, TypeBindingFailure>
+        =
+        let element, kind =
+            match array with
+            | TypeDefn.OneDimensionalArrayLowerBoundZero element -> element, ArrayTypeKind.SzArray
+            | TypeDefn.Array (element, rank) -> element, ArrayTypeKind.MultiDim rank
+            | other -> failwith $"BUG: refuseInvalidArray was given %O{other}, which is not an array"
+
+        match ArrayTypeKeyRefusal.ofArray (arrayElementFactsOfSubstituted baseClassTypes assemblies element) kind with
+        | Some refusal -> Error (TypeBindingFailure.Refused (TypeLoadRefusal.InvalidArray refusal))
+        | None -> Ok array
+
     /// Substitute generic parameters in a TypeDefn while preserving the structure of
     /// constructed types (arrays, pointers, byrefs, function pointers, custom modifiers and
     /// `pinned`): e.g. OneDimensionalArrayLowerBoundZero is preserved rather than being collapsed
@@ -1097,9 +1168,15 @@ module TypeResolution =
         match ty with
         | TypeDefn.GenericTypeParameter idx -> expand (ExpandingParam.Type idx)
         | TypeDefn.GenericMethodParameter idx -> expand (ExpandingParam.Method idx)
+        // An array is refused as CoreCLR's class loader refuses it, once its element has loaded.
         | TypeDefn.OneDimensionalArrayLowerBoundZero elementType ->
-            wrapped TypeDefn.OneDimensionalArrayLowerBoundZero elementType
-        | TypeDefn.Array (elementType, rank) -> wrapped (fun resolved -> TypeDefn.Array (resolved, rank)) elementType
+            match wrapped TypeDefn.OneDimensionalArrayLowerBoundZero elementType with
+            | assemblies, Error failure -> assemblies, Error failure
+            | assemblies, Ok array -> assemblies, refuseInvalidArray baseClassTypes assemblies array
+        | TypeDefn.Array (elementType, rank) ->
+            match wrapped (fun resolved -> TypeDefn.Array (resolved, rank)) elementType with
+            | assemblies, Error failure -> assemblies, Error failure
+            | assemblies, Ok array -> assemblies, refuseInvalidArray baseClassTypes assemblies array
         | TypeDefn.Pointer elementType -> wrapped TypeDefn.Pointer elementType
         | TypeDefn.Byref elementType -> wrapped TypeDefn.Byref elementType
         | TypeDefn.Pinned elementType -> wrapped TypeDefn.Pinned elementType
@@ -1332,11 +1409,13 @@ module TypeResolution =
             assemblies, Ok (baseClassTypes.Corelib, ty)
         | TypeDefn.GenericTypeParameter param -> resolveParameter (ExpandingParam.Type param)
         | TypeDefn.GenericMethodParameter param -> resolveParameter (ExpandingParam.Method param)
-        | TypeDefn.OneDimensionalArrayLowerBoundZero element
-        | TypeDefn.Array (element, _) ->
+        | TypeDefn.OneDimensionalArrayLowerBoundZero _
+        | TypeDefn.Array _ ->
             // CoreCLR's `SigPointer::GetTypeHandleThrowing` loads an array's element type before
             // the array, through every array, pointer, byref, pinned and function-pointer layer
-            // around it, so an element that does not bind is the array's failure.
+            // around it, so an element that does not bind is the array's failure. Each array layer
+            // is then refused as CoreCLR's class loader refuses that array type
+            // (`ArrayTypeKeyRefusal.ofArray`), innermost first.
             //
             // A node already found to bind is not walked again, so that the walk costs the
             // element's size as a DAG: a function pointer may share one subterm between its return
@@ -1358,8 +1437,8 @@ module TypeResolution =
 
             and elementBindsUncached (assemblies : LoadedAssemblies) (element : TypeDefn) =
                 match element with
-                | TypeDefn.OneDimensionalArrayLowerBoundZero inner
-                | TypeDefn.Array (inner, _)
+                | TypeDefn.OneDimensionalArrayLowerBoundZero inner -> arrayBinds assemblies inner ArrayTypeKind.SzArray
+                | TypeDefn.Array (inner, rank) -> arrayBinds assemblies inner (ArrayTypeKind.MultiDim rank)
                 | TypeDefn.Pointer inner
                 | TypeDefn.Byref inner
                 | TypeDefn.Pinned inner -> elementBinds assemblies inner
@@ -1401,7 +1480,38 @@ module TypeResolution =
                     | assemblies, Ok (resolvedIn, resolved) ->
                         assemblies, refuseBareDefinition element resolvedIn resolved
 
-            match elementBinds assemblies element with
+            // An array of `kind` over `element`, which binds first. Its element is substituted to
+            // read what CoreCLR's class loader asks of it.
+            and arrayBinds (assemblies : LoadedAssemblies) (element : TypeDefn) (kind : ArrayTypeKind) =
+                match elementBinds assemblies element with
+                | assemblies, Error failure -> assemblies, Error failure
+                | assemblies, Ok () ->
+
+                match
+                    substituteGenericsInTypeDefn
+                        loggerFactory
+                        dotnetRuntimeDirs
+                        baseClassTypes
+                        element
+                        typeGenericArgs
+                        methodGenericArgs
+                        expanding
+                        memo
+                        assy
+                        assemblies
+                with
+                | assemblies, Error failure -> assemblies, Error failure
+                | assemblies, Ok substituted ->
+                    let array =
+                        match kind with
+                        | ArrayTypeKind.SzArray -> TypeDefn.OneDimensionalArrayLowerBoundZero substituted
+                        | ArrayTypeKind.MultiDim rank -> TypeDefn.Array (substituted, rank)
+
+                    match refuseInvalidArray baseClassTypes assemblies array with
+                    | Error failure -> assemblies, Error failure
+                    | Ok _ -> assemblies, Ok ()
+
+            match elementBinds assemblies ty with
             | assemblies, Error failure -> assemblies, Error failure
             | assemblies, Ok () ->
                 // This is lossy: we return System.Array's TypeInfo, discarding the element type.

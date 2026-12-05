@@ -1303,7 +1303,7 @@ module TestTypeLoadValidity =
             | _ -> None
         )
         |> Set.count
-        |> shouldEqual 6
+        |> shouldEqual 10
 
         reached (
             function
@@ -1311,7 +1311,7 @@ module TestTypeLoadValidity =
             | _ -> None
         )
         |> Set.count
-        |> shouldEqual 6
+        |> shouldEqual 10
 
         reached (
             function

@@ -87,6 +87,12 @@ type CompositeShape =
 
 [<RequireQualifiedAccess>]
 module CompositeShape =
+    /// The shape of an array of `kind`.
+    let ofArrayTypeKind (kind : ArrayTypeKind) : CompositeShape =
+        match kind with
+        | ArrayTypeKind.SzArray -> CompositeShape.OneDimArrayZero
+        | ArrayTypeKind.MultiDim rank -> CompositeShape.Array rank
+
     /// The closed type of this shape over <paramref name="element"/>.
     let applyConcrete (shape : CompositeShape) (element : ConcreteTypeHandle) : ConcreteTypeHandle =
         match shape with
