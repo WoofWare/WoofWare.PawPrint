@@ -327,6 +327,54 @@ module TestArrayConstructor =
         Check.One (config, Prop.forAll (Arb.fromGen arrayTypeShape) property)
 
     [<Test>]
+    let ``an array type introduces the methods the host's does, in its order, each once`` () : unit =
+        let property (shape : ArrayTypeShape) : bool =
+            let all =
+                System.Reflection.BindingFlags.DeclaredOnly
+                ||| System.Reflection.BindingFlags.Public
+                ||| System.Reflection.BindingFlags.NonPublic
+                ||| System.Reflection.BindingFlags.Instance
+                ||| System.Reflection.BindingFlags.Static
+
+            let host = hostType shape
+
+            let describe (name : string) (attributes : System.Reflection.MethodAttributes) (parameters : int) =
+                name, attributes, parameters
+
+            let hostMethods =
+                [
+                    for method in host.GetMethods all do
+                        describe method.Name method.Attributes (method.GetParameters ()).Length
+                    for ctor in host.GetConstructors all do
+                        describe ctor.Name ctor.Attributes (ctor.GetParameters ()).Length
+                ]
+
+            let int32Handle = ConcreteTypeHandle.Concrete -1
+
+            let introduced = ArrayAccessor.introducedOn (handle shape)
+
+            let ours =
+                introduced
+                |> List.map (fun accessor ->
+                    describe
+                        (ArrayAccessor.name accessor)
+                        (ArrayAccessor.attributes accessor)
+                        (ArrayAccessor.signatureOn int32Handle (handle shape) accessor).ParameterTypes.Length
+                )
+
+            ours = hostMethods && List.distinct introduced = introduced
+
+        Check.One (config, Prop.forAll (Arb.fromGen arrayTypeShape) property)
+
+    [<Test>]
+    let ``an array of rank zero is refused rather than given methods`` () : unit =
+        // No such type loads on CoreCLR (`ArrayClass::GenerateArrayAccessorCallSig` asserts
+        // `dwRank >= 1`), but malformed metadata can spell one, and its two constructor arities
+        // would coincide.
+        (fun () -> ArrayAccessor.introducedOn (ConcreteTypeHandle.Array (byteHandle, 0)) |> ignore)
+        |> shouldFail
+
+    [<Test>]
     let ``constructing an array agrees with the host's newobj`` () : unit =
         let property (shape : ArrayTypeShape, arguments : int[]) : bool =
             hostNewobj (hostType shape) arguments = pawPrintNewobj (handle shape) arguments

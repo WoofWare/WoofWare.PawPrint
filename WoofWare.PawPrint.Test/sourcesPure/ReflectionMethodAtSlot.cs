@@ -138,7 +138,7 @@ public static class Program
         if (typeof(Concrete).GetMethod("A").GetBaseDefinition().DeclaringType != typeof(AbstractBase)) return 18;
         // Through a closed array: an accessor System.Array declares, whose slot is read on the
         // reflected `int[]` itself.
-        if (typeof(int[]).GetProperty("SyncRoot").GetGetMethod().DeclaringType != typeof(Array)) return 19;
+        if (typeof(int[]).GetProperty("SyncRoot").GetGetMethod().MethodHandle != typeof(Array).GetProperty("SyncRoot").GetGetMethod().MethodHandle) return 19;
         // A non-virtual method is its own base definition without any slot being read.
         MethodInfo main = typeof(Program).GetMethod("Main");
         if (!ReferenceEquals(main.GetBaseDefinition(), main)) return 21;

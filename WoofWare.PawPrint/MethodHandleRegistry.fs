@@ -329,8 +329,18 @@ module MethodHandleRegistry =
         : unit
         =
         match declaringType with
-        | RuntimeTypeHandleTarget.Closed _
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _)
         | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ -> ()
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.OneDimArrayZero _ | ConcreteTypeHandle.Array _ as arrayType) ->
+            // An array type's own methods are synthesised, and are `MethodHandle.FromArray`; a
+            // MethodDef row it inherits, such as `System.Array.GetLength`, is declared by the
+            // nominal type that has the row.
+            failwith
+                $"%s{operation}: the array type %O{arrayType} declares no MethodDef row; its synthesised methods are MethodHandle.FromArray"
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Byref _ | ConcreteTypeHandle.Pointer _ | ConcreteTypeHandle.FunctionPointer _ | ConcreteTypeHandle.Continuation _ as structural) ->
+            // A byref, pointer or function pointer is a TypeDesc with no methods, and a
+            // continuation type is made by the runtime with none of its own.
+            failwith $"%s{operation}: %O{structural} declares no MethodDef row"
         | RuntimeTypeHandleTarget.OpenConstructed _ ->
             // The registry dedups on the declaring type, so a non-canonical spelling -- the typical
             // instantiation, which is the definition, or an all-closed one, which is a `Closed`
