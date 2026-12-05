@@ -1,10 +1,20 @@
 namespace WoofWare.PawPrint
 
-/// Whether a new `localloc` block should expose zeroed bytes immediately.
+/// What a byte of a new memory block reads as until something writes it.
 [<RequireQualifiedAccess>]
 type MemoryBlockInitialization =
+    /// Reads as zero, as a `localloc` in a `localsinit` method or a `calloc` does.
     | ZeroInitialized
+    /// Reads as `0xCD`. On CoreCLR such memory holds whatever was there before, and a guest may
+    /// legally read it, so PawPrint picks one fixed value rather than refuse the read. It is not
+    /// zero, so a guest that relies on luckily zeroed memory is not rescued; it has the high bit
+    /// set, so a multi-byte integer read from it is negative; and it is recognisable in a trace.
     | Uninitialized
+
+[<RequireQualifiedAccess>]
+module MemoryBlockInitialization =
+    /// What a never-written byte of a block so initialised reads as.
+    val unwrittenByte : initialization : MemoryBlockInitialization -> byte
 
 /// Frame-owned typed-cell storage for `localloc`: one block per `localloc`, keyed by
 /// `StackMemoryBlockId`, living in the owning method frame.
@@ -81,14 +91,15 @@ module StackMemoryPool =
     val writeCell :
         blockId : StackMemoryBlockId -> offset : int -> value : CliType -> pool : StackMemoryPool -> StackMemoryPool
 
-    /// The `count` bytes at `offset`, or `ValueNone` if any of them was never written in a
-    /// block that was not zero-initialised. Reading an uninitialised byte is a guest bug, so
-    /// callers that cannot handle it should use `readBytes` and fail.
+    /// The `count` bytes at `offset`, or `ValueNone` if the range is out of bounds or any of
+    /// them lies in a cell with no byte image. A byte never written reads as the block's
+    /// `MemoryBlockInitialization.unwrittenByte`.
     val tryReadBytes :
         blockId : StackMemoryBlockId -> offset : int -> count : int -> pool : StackMemoryPool -> byte[] voption
 
-    /// The `count` bytes at `offset`, failing if any was never written in a block that was
-    /// not zero-initialised.
+    /// The `count` bytes at `offset`, failing if the range is out of bounds or any of them lies
+    /// in a cell with no byte image. A byte never written reads as the block's
+    /// `MemoryBlockInitialization.unwrittenByte`.
     val readBytes : blockId : StackMemoryBlockId -> offset : int -> count : int -> pool : StackMemoryPool -> byte[]
 
     /// `readBytes`, for a caller that can carry a byte naming a native int PawPrint models as an
@@ -185,13 +196,15 @@ module NativeMemoryPool =
     val writeCell :
         blockId : NativeMemoryBlockId -> offset : int -> value : CliType -> pool : NativeMemoryPool -> NativeMemoryPool
 
-    /// The `count` bytes at `offset`, or `ValueNone` if any of them was never written in a
-    /// block that was not zero-initialised.
+    /// The `count` bytes at `offset`, or `ValueNone` if the range is out of bounds or any of
+    /// them lies in a cell with no byte image. A byte never written reads as the block's
+    /// `MemoryBlockInitialization.unwrittenByte`.
     val tryReadBytes :
         blockId : NativeMemoryBlockId -> offset : int -> count : int -> pool : NativeMemoryPool -> byte[] voption
 
-    /// The `count` bytes at `offset`, failing if any was never written in a block that was
-    /// not zero-initialised.
+    /// The `count` bytes at `offset`, failing if the range is out of bounds or any of them lies
+    /// in a cell with no byte image. A byte never written reads as the block's
+    /// `MemoryBlockInitialization.unwrittenByte`.
     val readBytes : blockId : NativeMemoryBlockId -> offset : int -> count : int -> pool : NativeMemoryPool -> byte[]
 
     /// `readBytes`, for a caller that can carry a byte naming a native int PawPrint models as an

@@ -24,7 +24,7 @@ module TestMemoryPoolFill =
     [<RequireQualifiedAccess>]
     type private Slot =
         | Known of byte
-        /// Neither written nor defaulted: the block is uninitialised there.
+        /// Never written, in a block that is uninitialised: reads as that block's fill.
         | Unset
         /// Inside the cell starting at this offset, which has no byte image.
         | Opaque of cellOffset : int
@@ -261,7 +261,7 @@ module TestMemoryPoolFill =
                         | Slot.Known b -> actual |> shouldEqual (ValueSome [| b |])
                         | Slot.Unset ->
                             cover FillShape.LeavesUnsetBytes
-                            actual |> shouldEqual ValueNone
+                            actual |> shouldEqual (ValueSome [| 0xCDuy |])
                         | Slot.Opaque cellOffset ->
                             let original = cells |> List.find (fun (at, _) -> at = cellOffset) |> snd
                             tryReadCell cellOffset filled |> shouldEqual (Some original)

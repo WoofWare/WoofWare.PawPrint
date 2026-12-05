@@ -169,11 +169,11 @@ module TestNativeMemoryPool =
         (block1 = block2) |> shouldEqual false
 
     [<Test>]
-    let ``Uninitialised memory cannot be read before write`` () : unit =
+    let ``Uninitialised memory reads as 0xCD before any write`` () : unit =
         let block, pool = allocateUninitialized 4 NativeMemoryPool.empty
 
-        Assert.Throws<System.Exception> (fun () -> NativeMemoryPool.readBytes block 0 4 pool |> ignore)
-        |> ignore
+        NativeMemoryPool.readBytes block 0 4 pool
+        |> shouldEqual [| 0xCDuy ; 0xCDuy ; 0xCDuy ; 0xCDuy |]
 
     [<Test>]
     let ``Negative size allocation is rejected`` () : unit =

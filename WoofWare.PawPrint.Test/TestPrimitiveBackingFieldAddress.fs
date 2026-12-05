@@ -192,14 +192,15 @@ module TestPrimitiveBackingFieldAddress =
 
     [<Test>]
     let ``through untyped bytes the backing field is the bytes' own address`` () : unit =
-        // A `ref int` over `stackalloc` or native memory addresses bytes with no typed cell, and
-        // uninitialised ones cannot be read at all, so taking the field's address must not read.
+        // A `ref int` over `stackalloc` or native memory addresses bytes with no typed cell, so
+        // taking the field's address must not read them. The block is empty, so that any read of
+        // it fails and the test sees one.
         for name, ti, _ in barePrimitiveCases do
             let src, state =
                 IlMachineState.allocateNativeMemory
                     MemoryBlockInitialization.Uninitialized
                     NativeBlockAlignment.malloc
-                    8
+                    0
                     (state ())
 
             let pointer, _ = fieldAddress ti src state

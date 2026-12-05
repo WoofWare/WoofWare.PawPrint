@@ -1487,6 +1487,55 @@ byte[] a = GC.AllocateUninitializedArray<byte>(2048);
 and documents the flag handling; `sourcesPure/GcAllocateArray.cs` covers the API while
 deliberately never reading an uninitialized element before writing it.
 
+## An unwritten byte of `localloc` or `malloc` memory reads as `0xCD`
+
+**CoreCLR**: `localloc` in a method without the `localsinit` flag (all of CoreLib, which is
+compiled `[module: SkipLocalsInit]`, and any C# method marked `[SkipLocalsInit]`) hands back stack
+memory that still holds whatever an earlier frame left there. `malloc` (`SystemNative_Malloc`,
+`NativeMemory.Alloc`, `Marshal.AllocHGlobal`) does the same with heap memory. Reading such a byte
+before writing it is legal unverifiable code, and yields arbitrary bytes that vary between runs.
+
+**PawPrint**: Every unwritten byte of such a block reads as `0xCD`
+(`MemoryBlockInitialization.unwrittenByte`). Memory that is zeroed on CoreCLR (a `localloc` under
+`localsinit`, `calloc`) still reads as zero.
+
+**Spec status**: Compliant. ECMA-335 leaves the contents of memory from `localloc` unspecified
+unless the method's `localsinit` flag is set, and `0xCD` is one possible content.
+
+**Why we chose this**: CoreLib reads such memory in code that is correct whatever it holds, and
+refusing the read stops a correct program. The `LibraryImport` stub behind
+`RuntimeAssembly.GetTypeCore` loads each slot of its `stackalloc` pointer buffer before
+overwriting it, so every nested type-name lookup (`Type.GetType("Outer+Inner")`, a `System.Type`
+attribute argument naming a nested type, formatting a stack trace through a state machine on .NET
+10) reads it. `MethodBaseInvoker`'s five-argument constructor path branches on an unwritten
+`stackalloc bool[]` and is correct on either branch. A fixed value rather than real garbage keeps the
+run deterministic. It is not zero, so a guest that works only because memory happened to be zero is
+not rescued, and the `localsinit` flag stays observable. Its high bit is set, so a length or index
+read from it is negative and fails fast. As a pointer it lies outside the range of addresses
+PawPrint gives native blocks (`NativeAddressSpace`), so it addresses nothing and a dereference still
+stops. And it is easy to recognise in a trace.
+
+Because a fixed value is always the same, a garbage `bool` is always `true`, and code that branches
+on unwritten memory only ever takes one of its branches.
+
+**Observable example**:
+
+```csharp
+[SkipLocalsInit]
+static unsafe int ReadUnwritten()
+{
+    int* p = stackalloc int[1];
+    return *p;
+}
+// CoreCLR:  arbitrary, often 0.
+// PawPrint: unchecked((int)0xCDCDCDCD).
+```
+
+**Where this lives in code**: `MemoryBlockInitialization.unwrittenByte` in `MemoryPools.fs`;
+`NullaryIlOp.fs`'s `Localloc` arm chooses the initialisation from the method's `localsinit` flag.
+`TestStackMemoryPool.fs` and `TestMemoryPoolFill.fs` pin the law, and
+`sourcesImpure/DynamicMethodInitLocals.cs` relies on the two initialisations differing.
+
 ## A negative-length `newarr` always reports the `AllocateSzArray` message
 
 **CoreCLR**: `newarr` with a negative length raises `OverflowException` either way, but with one

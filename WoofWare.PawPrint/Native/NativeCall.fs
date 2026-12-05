@@ -613,9 +613,8 @@ module NativeCall =
         : ManagedPointerSource * IlMachineState
         =
         // ZeroInitialized rather than Uninitialized: every byte is overwritten
-        // immediately below, so there is nothing for the use-of-uninit detector to
-        // catch, and a zeroed block gives a saner picture if a future caller
-        // under-fills its allocation.
+        // immediately below, so the choice is unobservable, and a zeroed block
+        // gives a saner picture if a future caller under-fills its allocation.
         let ptr, state =
             IlMachineState.allocateNativeMemory
                 MemoryBlockInitialization.ZeroInitialized

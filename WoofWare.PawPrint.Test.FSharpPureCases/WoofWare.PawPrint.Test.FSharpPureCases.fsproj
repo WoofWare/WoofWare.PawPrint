@@ -18,6 +18,7 @@
     <Compile Include="PrintfCacheHit.fs" />
     <Compile Include="SprintfPercentA.fs" />
     <Compile Include="SprintfPercentO.fs" />
+    <Compile Include="JsonRecordRoundTrip.fs" />
     <Compile Include="Main.fs" />
   </ItemGroup>
 
