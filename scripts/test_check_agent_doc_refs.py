@@ -292,7 +292,7 @@ class Citations(unittest.TestCase):
         self.assertEqual([kind_of(f) for f in findings], ["citation"])
 
     def test_calls_and_ports_are_not_citations(self):
-        text = "```csharp\nThread.Sleep(100);\nMath.Max(1,2);\nvar s = $\"{item.Value:0000}\";\n```\n\nSee https://example.org:8443/status.\n"
+        text = "```csharp\nThread.Sleep(100);\nMath.Max(1,2);\nvar s = $\"{item.Value:0000}\";\nvar t = $\"{item.Value:0.00} and {x.Y:00,0}\";\n```\n\nSee https://example.org:8443/status.\n"
         self.assertEqual(m.check({"AGENTS.md": text}, frozenset(), frozenset()), [])
 
     def test_a_line_fragment_in_a_url_is_a_citation(self):
@@ -396,12 +396,16 @@ class Spans(unittest.TestCase):
         self.assertFalse({"push", "UL", "xFF"} & words, words)
 
     def test_a_quoted_key_is_a_corpus_word(self):
-        words = m.corpus_words("os.environ['BUILD_TARGET'] and 'Other_key'")
-        self.assertTrue({"BUILD_TARGET", "Other_key"} <= words, words)
+        words = m.corpus_words("os.environ['BUILD_TARGET'] and 'Other_key' and config['Pkg.FeatureSwitch']")
+        self.assertTrue({"BUILD_TARGET", "Other_key", "Pkg", "FeatureSwitch"} <= words, words)
 
     def test_a_non_ascii_capital_marks_a_single_name(self):
         findings = m.check({"AGENTS.md": "`parseÉtat`\n"}, frozenset(), frozenset())
         self.assertEqual([kind_of(f) for f in findings], ["missing"])
+
+    def test_a_path_may_hold_a_plus(self):
+        findings = m.check({"AGENTS.md": "`./src/Type+Parser.fs` and `Real+Name.fs`\n"}, frozenset(["src/Real+Name.fs"]), frozenset())
+        self.assertEqual([f.message.split("'")[1] for f in findings], ["./src/Type+Parser.fs"])
 
     def test_an_explicit_relative_path_is_always_checked(self):
         findings = m.check({"AGENTS.md": "Run `./old-tools/`.\n"}, frozenset(["tools/a.fs"]), frozenset())
