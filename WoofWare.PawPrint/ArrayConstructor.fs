@@ -45,31 +45,21 @@ type ArrayConstructorError =
 
 [<RequireQualifiedAccess>]
 module ArrayConstructor =
-    /// How many consecutive levels of szarray `ty` is: 0 for `int`, 2 for `int[][]`, and 1 for
-    /// `int[,][]`, whose element is not a szarray.
-    let rec private szArrayNesting (ty : ConcreteTypeHandle) : int =
-        match ty with
-        | ConcreteTypeHandle.OneDimArrayZero element -> 1 + szArrayNesting element
-        | _ -> 0
-
     /// Every constructor CoreCLR declares on `arrayType`, in declaration order; empty if it is not
     /// an array. `ArrayClass` declares one per level of szarray nesting on a szarray, and exactly
-    /// two on any other array, rank 1 included.
+    /// two on any other array, rank 1 included (see `ArrayAccessor.introducedOn`).
     let declaredOn (arrayType : ConcreteTypeHandle) : ArrayConstructor list =
-        match arrayType with
-        | ConcreteTypeHandle.OneDimArrayZero element ->
-            [ 1 .. szArrayNesting element + 1 ]
-            |> List.map (fun depth -> ArrayConstructor.SzArray (element, depth))
-        | ConcreteTypeHandle.Array (element, rank) ->
-            [
-                ArrayConstructor.MultiDim (element, rank, false)
-                ArrayConstructor.MultiDim (element, rank, true)
-            ]
-        | ConcreteTypeHandle.Continuation _
-        | ConcreteTypeHandle.Concrete _
-        | ConcreteTypeHandle.Byref _
-        | ConcreteTypeHandle.Pointer _
-        | ConcreteTypeHandle.FunctionPointer _ -> []
+        ArrayAccessor.introducedOn arrayType
+        |> List.choose (fun accessor ->
+            match accessor, arrayType with
+            | (ArrayAccessor.Get | ArrayAccessor.Set | ArrayAccessor.Address), _ -> None
+            | ArrayAccessor.Constructor depth, ConcreteTypeHandle.OneDimArrayZero element ->
+                Some (ArrayConstructor.SzArray (element, depth))
+            | ArrayAccessor.Constructor arity, ConcreteTypeHandle.Array (element, rank) ->
+                Some (ArrayConstructor.MultiDim (element, rank, arity = 2 * rank))
+            | ArrayAccessor.Constructor _, other ->
+                failwith $"BUG: ArrayAccessor.introducedOn gave %O{other}, which is not an array, a constructor"
+        )
 
     /// The array type the constructor is declared on.
     let arrayType (ctor : ArrayConstructor) : ConcreteTypeHandle =
