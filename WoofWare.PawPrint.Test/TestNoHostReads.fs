@@ -544,14 +544,13 @@ public static class Probe
         if byCallee <> expected then
             failwith $"The scan found %A{byCallee} in the fixture, where it holds exactly %A{expected}"
 
-    [<Test>]
-    let ``the library assemblies read nothing from the host`` () : unit =
-        let found, _ = libraryScan.Force ()
-        let found = found.Keys |> Set.ofSeq
-
-        let allowed =
-            allowances |> List.map (fun a -> a.Assembly, a.Module, a.Callee) |> Set.ofList
-
+    /// Every reference `found` that no allowance covers, and every allowance its module no longer
+    /// uses; each is (assembly, module, callee).
+    let private problems
+        (found : Set<string * string * string>)
+        (allowed : Set<string * string * string>)
+        : string list
+        =
         let unallowed =
             Set.difference found allowed
             |> Seq.map (fun (assembly, moduleName, callee) ->
@@ -564,12 +563,40 @@ public static class Probe
                 $"%s{assembly}: an allowance lets %s{moduleName} refer to %s{callee}, which its code no longer does; delete the allowance"
             )
 
-        let problems = Seq.append unallowed unused |> List.ofSeq
+        Seq.append unallowed unused |> List.ofSeq
 
-        if not problems.IsEmpty then
+    [<Test>]
+    let ``a read no allowance covers, and an allowance nothing uses, are both problems`` () : unit =
+        let found = Set.ofList [ "A", "M", "X::read" ; "A", "M", "X::allowed" ]
+        let allowed = Set.ofList [ "A", "M", "X::allowed" ; "A", "N", "X::stale" ]
+        let reported = problems found allowed
+
+        if
+            reported.Length <> 2
+            || not (
+                reported
+                |> List.exists (fun p -> p.Contains "X::read" && p.Contains "no allowance")
+            )
+            || not (
+                reported
+                |> List.exists (fun p -> p.Contains "X::stale" && p.Contains "no longer")
+            )
+        then
+            failwith $"Expected exactly the uncovered X::read and the stale X::stale, but got %A{reported}"
+
+    [<Test>]
+    let ``the library assemblies read nothing from the host`` () : unit =
+        let found, _ = libraryScan.Force ()
+
+        let allowed =
+            allowances |> List.map (fun a -> a.Assembly, a.Module, a.Callee) |> Set.ofList
+
+        match problems (found.Keys |> Set.ofSeq) allowed with
+        | [] -> ()
+        | reported ->
             failwith (
                 "The library must not read the host (see the root AGENTS.md, \"Determinism and the emulated kernel\"). Take the value from the emulated kernel or HostConfig instead, or give a deliberate use an allowance in TestNoHostReads saying why:\n"
-                + String.concat "\n" problems
+                + String.concat "\n" reported
             )
 
     [<Test>]
