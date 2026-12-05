@@ -486,7 +486,7 @@ module GuestLocation =
         // On its own line, and after the original message rather than before it: the first line
         // of an exception message is what most log lines and test runners show, and "what went
         // wrong" outranks "where the guest was" for that slot.
-        $"%s{message}%s{System.Environment.NewLine}  Guest was: %s{renderThreads locations}"
+        $"%s{message}\n  Guest was: %s{renderThreads locations}"
 
 /// <summary>
 /// A host-side failure raised while interpreting guest code, annotated with where the guest was
