@@ -73,10 +73,17 @@ EXTENSIONS = frozenset(
 )
 # One identifier grammar for the names in spans and the words of the corpus: a letter or
 # underscore, then letters, digits, underscores or F#'s apostrophes (`push'` is a name of its
-# own), in Unicode's sense. A corpus word starts at a word boundary, so that `123UL` and
-# `0xFF` are not evidence for `UL` or `xFF`.
+# own), in Unicode's sense.
 IDENT = r"[^\W\d][\w']*"
-WORD = re.compile(r"(?<![\w'])" + IDENT)
+# A corpus word starts at a word boundary, so that `123UL` and `0xFF` are not evidence for `UL`
+# or `xFF`. One opened by a quote (`'BUILD_TARGET'`) is closed by its trailing apostrophe rather
+# than primed by it.
+WORD = re.compile(r"(?<!\w)('?)(" + IDENT + r")")
+
+
+def corpus_words(text: str) -> set:
+    """Every word in a corpus file's text that counts as evidence that a name exists."""
+    return {m.group(2).rstrip("'") if m.group(1) else m.group(2) for m in WORD.finditer(text)}
 DOTTED = re.compile(IDENT + r"(?:(?:\.|::)" + IDENT + r")+")
 SINGLE = re.compile(IDENT)
 PATH = re.compile(r"[\w.*/-]+")
@@ -96,6 +103,8 @@ def line_citations(text: str, extensions: frozenset):
         re.IGNORECASE,
     )
     for m in pattern.finditer(text):
+        if m.group("file") and text[m.end() : m.end() + 1] == "}":
+            continue  # an interpolation's format specifier, such as {item.Value:0000}
         if m.group("file") and ":" in m.group("file"):
             token_start = max(text.rfind(c, 0, m.start()) for c in " \t\n") + 1
             before = text[token_start : m.start()]
@@ -349,7 +358,7 @@ def main(argv) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--root", default=None, help="the work tree to check (default: this script's repository)")
     args = parser.parse_args(argv)
-    start = args.root if args.root is not None else (sys.path[0] or ".")
+    start = args.root if args.root is not None else os.path.dirname(os.path.abspath(__file__))
     # The top of the work tree holding `start`: `git ls-files` lists only what is below its
     # current directory, and lists nothing at all in a bare repository.
     try:
@@ -391,7 +400,7 @@ def main(argv) -> int:
         elif is_corpus(path):
             text = read_text(root, path)
             if text is not None:
-                words.update(WORD.findall(text))
+                words.update(corpus_words(text))
     findings = check(guidance, frozenset(tracked), frozenset(words))
     findings += unreadable
     findings += [
