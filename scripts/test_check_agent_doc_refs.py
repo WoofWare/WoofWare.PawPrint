@@ -42,6 +42,11 @@ settings.register_profile(
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "deterministic"))
 
 SCRIPT = sys.argv.pop(1) if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "check-agent-doc-refs.py")
+def script_text() -> str:
+    with open(SCRIPT) as fh:
+        return fh.read()
+
+
 spec = importlib.util.spec_from_file_location("check_agent_doc_refs", SCRIPT)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -471,7 +476,7 @@ class CommandLine(unittest.TestCase):
 
     def test_the_checks_own_files_are_not_evidence(self):
         # Their docstrings and fixtures name things that exist nowhere else.
-        script = open(SCRIPT).read()
+        script = script_text()
         d, r = self.run_in(
             {
                 "scripts/check-agent-doc-refs.py": script,
@@ -549,8 +554,11 @@ class CommandLine(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
     def test_isolated_python_finds_the_scripts_repository(self):
-        r = subprocess.run([sys.executable, "-I", SCRIPT], capture_output=True, text=True)
-        self.assertNotEqual(r.returncode, 2, r.stderr)
+        # With no --root, the script checks the repository it lives in, which python3 -I does not
+        # put on sys.path.
+        d, r = self.run_in({"src/A.fs": "let a = 1\n", "AGENTS.md": "`missingName`\n", "scripts/check.py": script_text()})
+        r = subprocess.run([sys.executable, "-I", os.path.join(d, "scripts", "check.py")], capture_output=True, text=True, cwd=self.tempdir())
+        self.assertEqual(r.stdout.splitlines(), ["AGENTS.md:1: 'missingName': no such name in the repository"], r.stderr)
 
     def test_not_a_work_tree_exits_two(self):
         d = self.tempdir()
