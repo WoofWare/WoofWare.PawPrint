@@ -176,11 +176,13 @@ jobs:
         for project in $projects; do
           nix develop "$GITHUB_WORKSPACE" --command dotnet build "$project" --configuration Release
         done
-        # TestConsumerCases, in the Guest category, publishes this project, whose packages come
-        # from nuget.org. Restoring it here makes the fixture's own publish find its packages
-        # already restored, so that a nuget.org outage fails this step rather than the tests.
+        # TestConsumerCases and TestFSharpConsumerCases, in the Guest category, publish these
+        # projects, whose packages come from nuget.org. Restoring them here makes the fixtures' own
+        # publishes find their packages already restored, so that a nuget.org outage fails this step
+        # rather than the tests.
         if [ "${{ matrix.category }}" = Guest ]; then
           nix develop "$GITHUB_WORKSPACE" --command dotnet restore WoofWare.PawPrint.Test.ConsumerCases/WoofWare.PawPrint.Test.ConsumerCases.csproj
+          nix develop "$GITHUB_WORKSPACE" --command dotnet restore WoofWare.PawPrint.Test.FSharpConsumerCases/WoofWare.PawPrint.Test.FSharpConsumerCases.fsproj
         fi
     - name: Test (guest-running fixtures)
       if: ${{ steps.affected.outputs.tests == 'true' }}

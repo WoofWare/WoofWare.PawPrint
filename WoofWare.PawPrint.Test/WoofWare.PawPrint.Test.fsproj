@@ -661,6 +661,8 @@
     <FootprintInput Include="..\WoofWare.PawPrint.Test.FSharpPureCases" />
     <!-- TestConsumerCases builds this project. -->
     <FootprintInput Include="..\WoofWare.PawPrint.Test.ConsumerCases" />
+    <!-- TestFSharpConsumerCases builds this project. -->
+    <FootprintInput Include="..\WoofWare.PawPrint.Test.FSharpConsumerCases" />
   </ItemGroup>
 
   <ItemGroup>

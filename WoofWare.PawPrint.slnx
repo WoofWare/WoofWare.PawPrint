@@ -14,4 +14,5 @@
   <Project Path="WoofWare.PawPrint/WoofWare.PawPrint.fsproj" />
   <Project Path="WoofWare.PawPrint.Test.FSharpPureCases/WoofWare.PawPrint.Test.FSharpPureCases.fsproj" />
   <Project Path="WoofWare.PawPrint.Test.ConsumerCases/WoofWare.PawPrint.Test.ConsumerCases.csproj" />
+  <Project Path="WoofWare.PawPrint.Test.FSharpConsumerCases/WoofWare.PawPrint.Test.FSharpConsumerCases.fsproj" />
 </Solution>

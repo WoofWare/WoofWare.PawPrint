@@ -263,7 +263,8 @@ module TestGuestParking =
         |> shouldEqual []
 
     /// Every consumer guest, each with its own fixture.
-    let private consumerGuests : ConsumerGuest list = [ TestConsumerCases.guest ]
+    let private consumerGuests : ConsumerGuest list =
+        [ TestConsumerCases.guest ; TestFSharpConsumerCases.guest ]
 
     [<Test>]
     let ``Consumer scenarios parked or ending specially everywhere are so on every runtime`` () : unit =

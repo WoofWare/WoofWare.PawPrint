@@ -468,3 +468,90 @@ module TestConsumerCases =
     [<TestCaseSource(nameof unimplemented)>]
     let ``Parked consumer scenarios have correct real-runtime behaviour`` (scenario : string) : unit =
         ConsumerGuest.checkParkedOnRealRuntime guest (published.Force ()) scenario
+
+/// Scenarios from FSharp.SystemTextJson, which serialises the F# values stock System.Text.Json
+/// cannot (unions, tuples, maps with non-string keys), from the F# guest project
+/// `WoofWare.PawPrint.Test.FSharpConsumerCases`, run by the `ConsumerGuest` harness.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+// Runs guests under the interpreter; `Explicit` keeps it out of a bare `dotnet test`, and CI
+// selects it by category. See AGENTS.md.
+[<Category("Guest")>]
+[<Explicit>]
+module TestFSharpConsumerCases =
+
+    let private projectName = "WoofWare.PawPrint.Test.FSharpConsumerCases"
+
+    let guest : ConsumerGuest =
+        {
+            ProjectName = projectName
+            ProjectFile = $"%s{projectName}.fsproj"
+            Scenarios =
+                [
+                    "fsjson-union"
+                    "fsjson-single-case"
+                    "fsjson-result"
+                    "fsjson-option"
+                    "fsjson-tuple"
+                    "fsjson-map-int-key"
+                    "fsjson-collections"
+                    "fsjson-unknown-case"
+                ]
+            Libraries = [ "fsjson" ]
+            // FSharp.SystemTextJson builds its converters from F# reflection and defines no type.
+            GeneratedTypes = GeneratedTypeWitnessing.NotApplicable
+            ExpectedPublishEntries =
+                Set.ofList
+                    [
+                        "FSharp.Core.dll"
+                        "FSharp.SystemTextJson.dll"
+                        $"%s{projectName}.deps.json"
+                        $"%s{projectName}.dll"
+                        $"%s{projectName}.runtimeconfig.json"
+                    ]
+            // FSharp.Core's version is the one `Directory.Build.targets` gives every F# project, so
+            // bumping it there means bumping it here too.
+            ExpectedPackages = Set.ofList [ "FSharp.Core/10.1.203" ; "FSharp.SystemTextJson/1.3.13" ]
+            ExpectedFileVersions =
+                [
+                    "FSharp.Core.dll", Version (10, 102, 326, 22005)
+                    "FSharp.SystemTextJson.dll", Version (1, 3, 13, 11246)
+                ]
+                |> Map.ofList
+            ParkedEverywhere = Map.empty
+            EndingsEverywhere = Map.empty
+            ParkedOnNet11 = Map.empty
+        }
+
+    let private published : Lazy<PublishedGuest> = lazy (ConsumerGuest.publish guest)
+
+    let running () : string list = ConsumerGuest.running guest
+    let unimplemented () : string list = ConsumerGuest.unimplemented guest
+
+    [<TestCaseSource(nameof running)>]
+    let ``Consumer scenario`` (scenario : string) : unit =
+        ConsumerGuest.runScenario guest (published.Force ()) scenario
+
+    /// Each parked scenario, run as an unparked one is. Method-level `Explicit`, so a category
+    /// filter skips it and a filter naming the scenario runs it, to see whether it now passes.
+    [<TestCaseSource(nameof unimplemented)>]
+    [<Explicit>]
+    let ``Consumer scenario, parked`` (scenario : string) : unit =
+        ConsumerGuest.runScenario guest (published.Force ()) scenario
+
+    /// The checks of the publish, which every other test here makes first, by themselves.
+    [<Test>]
+    let ``The publish holds exactly the pinned packages, configured as the fixture states`` () : unit =
+        published.Force () |> ignore<PublishedGuest>
+
+    [<Test>]
+    let ``The guest lists exactly the fixture's scenarios`` () : unit =
+        ConsumerGuest.checkListsScenarios guest (published.Force ())
+
+    [<Test>]
+    let ``The guest refuses a scenario it does not know`` () : unit =
+        ConsumerGuest.checkRefusesUnknownScenario (published.Force ())
+
+    [<TestCaseSource(nameof unimplemented)>]
+    let ``Parked consumer scenarios have correct real-runtime behaviour`` (scenario : string) : unit =
+        ConsumerGuest.checkParkedOnRealRuntime guest (published.Force ()) scenario
