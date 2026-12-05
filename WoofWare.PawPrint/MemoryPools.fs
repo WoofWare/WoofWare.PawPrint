@@ -76,9 +76,9 @@ type MemoryByteSource =
     | Cell of cellOffset : int * cell : CliType
     /// Byte was written through the raw byte overlay.
     | Overlay of byte
-    /// Byte was never written, so it reads as its block's `MemoryBlockInitialization`
-    /// says (see `MemoryBlockInitialization.unwrittenByte`).
-    | Unwritten of byte
+    /// Byte was never written, so it reads as its block's
+    /// `MemoryBlockInitialization.unwrittenByte`.
+    | Unwritten
 
 /// Block-level primitives shared by `StackMemoryPool` and `NativeMemoryPool`.
 /// Both pools wrap an identical `MemoryBlock` shape; the only difference is
@@ -194,7 +194,7 @@ module MemoryBlock =
         | None ->
             match Map.tryFind offset block.Bytes with
             | Some b -> MemoryByteSource.Overlay b
-            | None -> MemoryByteSource.Unwritten (MemoryBlockInitialization.unwrittenByte block.Initialization)
+            | None -> MemoryByteSource.Unwritten
 
     /// Remove the cells and overlay bytes intersecting `[offset, offset + count)`.
     ///
@@ -338,6 +338,7 @@ module MemoryBlock =
             ValueNone
         else
             let result = Array.zeroCreate<byte> count
+            let unwritten = MemoryBlockInitialization.unwrittenByte block.Initialization
             let mutable readable = true
             let mutable i = 0
 
@@ -357,8 +358,8 @@ module MemoryBlock =
                 | MemoryByteSource.Overlay b ->
                     result.[i] <- b
                     i <- i + 1
-                | MemoryByteSource.Unwritten b ->
-                    result.[i] <- b
+                | MemoryByteSource.Unwritten ->
+                    result.[i] <- unwritten
                     i <- i + 1
 
             if readable then ValueSome result else ValueNone
@@ -373,6 +374,10 @@ module MemoryBlock =
         checkRange "MemoryBlock.readBytes" containerDesc block.Size offset count
 
         let result = Array.create<UInt8Source> count (UInt8Source.Verbatim 0uy)
+        // One value shared by every unwritten byte of the range, rather than one per byte.
+        let unwritten =
+            UInt8Source.Verbatim (MemoryBlockInitialization.unwrittenByte block.Initialization)
+
         let mutable i = 0
 
         while i < count do
@@ -395,8 +400,8 @@ module MemoryBlock =
             | MemoryByteSource.Overlay b ->
                 result.[i] <- UInt8Source.Verbatim b
                 i <- i + 1
-            | MemoryByteSource.Unwritten b ->
-                result.[i] <- UInt8Source.Verbatim b
+            | MemoryByteSource.Unwritten ->
+                result.[i] <- unwritten
                 i <- i + 1
 
         result
