@@ -218,7 +218,7 @@ module UnhandledExceptionReport =
             |> Option.map (fun (ty, handle) -> exceptionFields ty handle)
 
         describeObject state exceptionFields 0 exn.ExceptionObject (Some exn.Trace.Frames)
-        |> String.concat Environment.NewLine
+        |> String.concat "\n"
 
     /// <summary>
     /// Describe the object at <paramref name="addr" />, an exception that guest code caught and
@@ -233,5 +233,4 @@ module UnhandledExceptionReport =
             tryExceptionType state
             |> Option.map (fun (ty, handle) -> exceptionFields ty handle)
 
-        describeObject state exceptionFields 0 addr None
-        |> String.concat Environment.NewLine
+        describeObject state exceptionFields 0 addr None |> String.concat "\n"

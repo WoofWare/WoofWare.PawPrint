@@ -22,7 +22,7 @@ module TestUnhandledExceptionReport =
         match outcome with
         | RunOutcome.GuestUnhandledException (state, _, exn, _) ->
             UnhandledExceptionReport.describe state exn
-            |> fun s -> s.Split Environment.NewLine
+            |> fun s -> s.Split "\n"
             |> List.ofArray
         | RunOutcome.NormalExit (state, _, _)
         | RunOutcome.ProcessExit (state, _, _) ->
@@ -54,7 +54,9 @@ module TestUnhandledExceptionReport =
     let private indexOfLineContaining (needle : string) (lines : string list) : int =
         match lines |> List.tryFindIndex (fun line -> line.Contains needle) with
         | Some i -> i
-        | None -> failwith $"no line contains %s{needle}; report was:\n%s{String.concat Environment.NewLine lines}"
+        | None ->
+            let report = String.concat "\n" lines
+            failwith $"no line contains %s{needle}; report was:\n%s{report}"
 
     [<Test>]
     let ``the report names each exception in the inner chain with its message and frames`` () : unit =
@@ -105,7 +107,7 @@ class Program
                 fun l -> l.StartsWith "   at " && l.Contains "Program.Main at IL offset "
             ]
 
-        let report = String.concat Environment.NewLine lines
+        let report = String.concat "\n" lines
 
         if lines.Length <> expected.Length then
             failwith $"expected %d{expected.Length} lines, got:\n%s{report}"
@@ -186,7 +188,7 @@ class Program
                 (=) "--- End of stack trace from previous location ---"
             ]
 
-        let report = String.concat Environment.NewLine lines
+        let report = String.concat "\n" lines
 
         // The frames after the boundary are the rethrow's, which pass through CoreLib's
         // `ExceptionDispatchInfo.Throw` on their way out to `Main`, so only their last is pinned.
@@ -399,7 +401,7 @@ class Program
         let stored =
             HeapObserver.liveAddresses state.ManagedHeap
             |> Seq.map (fun addr -> UnhandledExceptionReport.describeStored state addr)
-            |> Seq.map (fun s -> s.Split Environment.NewLine |> List.ofArray)
+            |> Seq.map (fun s -> s.Split "\n" |> List.ofArray)
             |> Seq.filter (fun lines -> List.head lines = "System.InvalidOperationException: stored message")
             |> Seq.toList
 
