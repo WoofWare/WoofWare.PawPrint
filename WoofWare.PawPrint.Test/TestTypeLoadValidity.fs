@@ -1130,6 +1130,23 @@ module TestTypeLoadValidity =
         | Signature.FunctionReturning inner
         | Signature.FunctionTaking inner -> mentionsParameter inner
 
+    /// Whether an array of rank below 1 appears anywhere in `signature`, which CoreCLR refuses as a
+    /// bad image as it loads that part, before anything that contains it.
+    let rec private spellsRankBelowOne (signature : Signature) : bool =
+        match signature with
+        | Signature.Array (_, rank) when rank < 1 -> true
+        | Signature.TypeParameter _
+        | Signature.MethodParameter _
+        | Signature.Primitive _
+        | Signature.Nominal _ -> false
+        | Signature.Generic (_, _, args) -> args |> List.exists spellsRankBelowOne
+        | Signature.Pointer inner
+        | Signature.Byref inner
+        | Signature.Vector inner
+        | Signature.Array (inner, _)
+        | Signature.FunctionReturning inner
+        | Signature.FunctionTaking inner -> spellsRankBelowOne inner
+
     /// What the host made of one generated method instantiation.
     [<RequireQualifiedAccess>]
     type private MethodInstantiationLabel =
@@ -1206,10 +1223,12 @@ module TestTypeLoadValidity =
                     )
                 )
 
-                // With no type variable to be out of scope, the instantiation itself is refused.
+                // With no type variable to be out of scope and no array of rank below 1, either of
+                // which is refused as its argument loads, the instantiation itself is refused.
                 if
                     outcome.Host = Outcome.BadImageFormat
                     && not (instantiation.Arguments |> List.exists mentionsParameter)
+                    && not (instantiation.Arguments |> List.exists spellsRankBelowOne)
                 then
                     if instantiation.Arguments.Length = declaredArity instantiation.Callee then
                         cover MethodInstantiationLabel.RefusedForAnArgument
