@@ -60,6 +60,11 @@
     "hash": "sha256-uOy6XGuHE6rSjI88K5imM67v+od644nqQpuZZQIC/NU="
   },
   {
+    "pname": "FSharp.SystemTextJson",
+    "version": "1.3.13",
+    "hash": "sha256-bKRxiNxC3SE39maP82hGzArB/NpxvQFP+LCBsqACkoI="
+  },
+  {
     "pname": "FsUnit",
     "version": "7.1.1",
     "hash": "sha256-UMCEGKxQ4ytjmPuVpiNaAPbi3RQH9gqa61JJIUS/6hg="

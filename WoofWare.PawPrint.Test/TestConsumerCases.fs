@@ -10,9 +10,55 @@ open NUnit.Framework
 open WoofWare.PawPrint
 open WoofWare.PosixKernel
 
-/// Scenarios from the libraries that consumers run under PawPrint (the mocking libraries of issue
-/// #2092), from the guest project `WoofWare.PawPrint.Test.ConsumerCases`, each run under PawPrint
-/// and under real .NET, with the two runs compared.
+/// Whether a consumer guest's libraries must show, in a running scenario, that they generated a
+/// type at run time.
+[<RequireQualifiedAccess>]
+type GeneratedTypeWitnessing =
+    /// Its libraries generate types: on every runtime, each library with a scenario running there
+    /// has a scenario running there that must print the line given for it here, which it prints
+    /// only when the library handed it an object of a type the library generated at run time. So
+    /// agreement with the real runtime cannot come from a path that never emits code.
+    | Required of witnesses : Map<string, string>
+    /// Its libraries generate no type, so there is nothing to witness.
+    | NotApplicable
+
+/// A guest project of scenarios from the libraries that consumers run under PawPrint, which the
+/// harness `ConsumerGuest` publishes, checks and runs under PawPrint and under real .NET.
+///
+/// Its packages are test dependencies, and the owner's rule is that test dependencies must never
+/// become dependencies of a published package, so no project may reference a consumer guest.
+type ConsumerGuest =
+    {
+        /// The project's directory, assembly name and project-file stem.
+        ProjectName : string
+        /// The project file's name within its directory.
+        ProjectFile : string
+        /// Every scenario the guest knows, in the order its `list` argument prints them.
+        Scenarios : string list
+        /// The libraries the scenarios exercise, each named as the prefix of its scenarios' names.
+        Libraries : string list
+        GeneratedTypes : GeneratedTypeWitnessing
+        /// Every entry of the publish directory, files and directories alike.
+        ExpectedPublishEntries : Set<string>
+        /// The packages the restore resolved, as the publish's `deps.json` names them.
+        ExpectedPackages : Set<string>
+        /// Each package assembly's file version, which, unlike its assembly version, names the
+        /// package's release.
+        ExpectedFileVersions : Map<string, Version>
+        /// Scenarios parked on every runtime, each with why it is parked, what would un-park it,
+        /// and how it was verified to behave on real .NET. `onRuntime` folds these into every
+        /// runtime's parks.
+        ParkedEverywhere : Map<string, string>
+        /// How each scenario ends, on every runtime, when that is not a normal exit with code 0.
+        /// `onRuntime` folds these into every runtime's endings.
+        EndingsEverywhere : Map<string, GuestEnding>
+        /// Scenarios parked on .NET 11 alone, each with why it is parked there and what would
+        /// un-park it.
+        ParkedOnNet11 : Map<string, string>
+    }
+
+/// The harness every consumer guest's fixture runs: each scenario under PawPrint and under real
+/// .NET, with the two runs compared.
 ///
 /// The guest is published framework-dependent once per test run (`GuestPublish`), and each
 /// scenario runs under `BoundedRun` on the pack of the default kernel's flavour, with the publish
@@ -28,34 +74,12 @@ open WoofWare.PosixKernel
 /// decides: CoreLib reads `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT` in preference to the
 /// `System.Globalization.Invariant` property. Every variable `environment` does not name reaches
 /// the real runtime from the test host (issue #2334).
-[<TestFixture>]
-[<Parallelizable(ParallelScope.All)>]
-// Runs guests under the interpreter; `Explicit` keeps it out of a bare `dotnet test`, and CI
-// selects it by category. See AGENTS.md.
-[<Category("Guest")>]
-[<Explicit>]
-module TestConsumerCases =
-
-    /// Every scenario the guest knows, in the order its `list` argument prints them.
-    let scenarios : string list =
-        [
-            "castle-generic"
-            "castle-class"
-            "castle-target"
-            "moq-basic"
-            "moq-verifyfail"
-            "moq-strict"
-            "nsub-basic"
-            "nsub-fail"
-            "nsub-class"
-            "fie-callto"
-            "fie-mhhfail"
-            "fie-generic"
-            "fie-wrap"
-        ]
-
-    /// The libraries the scenarios exercise, each named as the prefix of its scenarios' names.
-    let libraries : string list = [ "castle" ; "moq" ; "nsub" ; "fie" ]
+///
+/// A guest's exit codes: 0 when the scenario ran as expected; 1 when a value it computed was
+/// wrong; 2 for an argument that names no scenario; 3 when a scenario threw. The argument `list`
+/// prints every scenario's name, one per line, in the order the fixture states them.
+[<RequireQualifiedAccess>]
+module ConsumerGuest =
 
     /// The library whose prefix `scenario`'s name begins with.
     let libraryOf (scenario : string) : string =
@@ -63,20 +87,7 @@ module TestConsumerCases =
         | -1 -> failwith $"consumer scenario %s{scenario} names no library prefix"
         | i -> scenario.Substring (0, i)
 
-    /// For at least one scenario of each library, a line that the scenario prints only when the
-    /// library handed it an object of a type the library generated at run time. A scenario's run
-    /// under PawPrint must print its line, so that agreement with the real runtime cannot come
-    /// from a path that never emits code.
-    let generatedTypeWitnesses : Map<string, string> =
-        [
-            "castle-class", "generated type Castle.Proxies.ConcreteProxy in a dynamic assembly: True"
-            "moq-basic", "generated type Castle.Proxies.IThingProxy in a dynamic assembly: True"
-            "nsub-basic", "generated type Castle.Proxies.ObjectProxy in a dynamic assembly: True"
-            "fie-generic", "generated type Castle.Proxies.ObjectProxy in a dynamic assembly: True"
-        ]
-        |> Map.ofList
-
-    /// The AppContext properties of both sides. The guest project declares the same values, and
+    /// The AppContext properties of both sides. Each guest project declares the same values, and
     /// the publish's `runtimeconfig.json` is checked against these.
     let appContext : AppContextProperties =
         [
@@ -107,88 +118,50 @@ module TestConsumerCases =
             Environment = environment
         }
 
-    /// Scenarios parked on every runtime, each with why it is parked, what would un-park it, and
-    /// how it was verified to behave on real .NET. `onRuntime` folds these into every runtime's
-    /// parks.
-    let parkedEverywhere : Map<string, string> = Map.empty
-
-    /// How each scenario ends, on every runtime, when that is not a normal exit with code 0.
-    /// `onRuntime` folds these into every runtime's endings.
-    let endingsEverywhere : Map<string, GuestEnding> = Map.empty
-
-    /// Scenarios parked on .NET 11 alone, each with why it is parked there and what would un-park
-    /// it.
-    let parkedOnNet11 : Map<string, string> = Map.empty
-
-    /// Which scenarios are parked on `runtime`, and how each is expected to end there.
-    let onRuntime (runtime : EmulatedRuntime) : GuestCasesOnRuntime<string> =
+    /// Which of `guest`'s scenarios are parked on `runtime`, and how each is expected to end there.
+    let onRuntime (guest : ConsumerGuest) (runtime : EmulatedRuntime) : GuestCasesOnRuntime<string> =
         match runtime with
         | EmulatedRuntime.Net10 ->
             {
-                Parked = parkedEverywhere
-                Endings = endingsEverywhere
+                Parked = guest.ParkedEverywhere
+                Endings = guest.EndingsEverywhere
             }
         | EmulatedRuntime.Net11 ->
             {
-                Parked = GuestTable.fold "Net11 parks" parkedEverywhere parkedOnNet11
-                Endings = endingsEverywhere
+                Parked = GuestTable.fold "Net11 parks" guest.ParkedEverywhere guest.ParkedOnNet11
+                Endings = guest.EndingsEverywhere
             }
 
-    /// The scenarios parked on the runtime under test.
-    let unimplemented () : string list =
-        (onRuntime (FrameworkUnderTest.runtime ())).Parked |> Map.keys |> List.ofSeq
+    /// `guest`'s scenarios parked on the runtime under test.
+    let unimplemented (guest : ConsumerGuest) : string list =
+        (onRuntime guest (FrameworkUnderTest.runtime ())).Parked
+        |> Map.keys
+        |> List.ofSeq
 
-    let private projectName = "WoofWare.PawPrint.Test.ConsumerCases"
+    /// `guest`'s scenarios not parked on the runtime under test.
+    let running (guest : ConsumerGuest) : string list =
+        let parked = (onRuntime guest (FrameworkUnderTest.runtime ())).Parked
 
-    /// Every entry of the publish directory, files and directories alike.
-    let private expectedPublishEntries : Set<string> =
-        Set.ofList
-            [
-                "Castle.Core.dll"
-                "FakeItEasy.dll"
-                "Moq.dll"
-                "NSubstitute.dll"
-                "System.Diagnostics.EventLog.dll"
-                $"%s{projectName}.deps.json"
-                $"%s{projectName}.dll"
-                $"%s{projectName}.runtimeconfig.json"
-                // System.Diagnostics.EventLog's Windows assemblies, which no Unix host loads.
-                "runtimes"
-            ]
+        guest.Scenarios
+        |> List.filter (fun scenario -> not (parked.ContainsKey scenario))
 
-    /// The packages the restore resolved, as the publish's `deps.json` names them.
-    let private expectedPackages : Set<string> =
-        Set.ofList
-            [
-                "Castle.Core/5.1.1"
-                "FakeItEasy/8.0.0"
-                "Moq/4.20.72"
-                "NSubstitute/5.1.0"
-                "System.Diagnostics.EventLog/6.0.0"
-            ]
+    /// The line by which `scenario` shows that its library generated a type at run time, if it has
+    /// one.
+    let witness (guest : ConsumerGuest) (scenario : string) : string option =
+        match guest.GeneratedTypes with
+        | GeneratedTypeWitnessing.Required witnesses -> Map.tryFind scenario witnesses
+        | GeneratedTypeWitnessing.NotApplicable -> None
 
-    /// Each package assembly's file version, which, unlike its assembly version, names the
-    /// package's release.
-    let private expectedFileVersions : Map<string, Version> =
-        [
-            "Castle.Core.dll", Version (5, 1, 1, 0)
-            "FakeItEasy.dll", Version (8, 0, 0, 0)
-            "Moq.dll", Version (4, 20, 72, 0)
-            "NSubstitute.dll", Version (5, 1, 0, 0)
-            "System.Diagnostics.EventLog.dll", Version (6, 0, 21, 52210)
-        ]
-        |> Map.ofList
-
-    /// Fails unless the publish holds exactly the pinned packages, and its `runtimeconfig.json`
-    /// gives each property of `appContext` the same value.
-    let private checkPublish (guest : PublishedGuest) : unit =
-        Directory.EnumerateFileSystemEntries guest.Directory
+    /// Fails unless `guest`'s publish holds exactly the pinned packages, and its
+    /// `runtimeconfig.json` gives each property of `appContext` the same value.
+    let private checkPublish (guest : ConsumerGuest) (published : PublishedGuest) : unit =
+        Directory.EnumerateFileSystemEntries published.Directory
         |> Seq.map Path.GetFileName
         |> Set.ofSeq
-        |> shouldEqual expectedPublishEntries
+        |> shouldEqual guest.ExpectedPublishEntries
 
         use depsJson =
-            Path.Combine (guest.Directory, $"%s{projectName}.deps.json")
+            Path.Combine (published.Directory, $"%s{guest.ProjectName}.deps.json")
             |> File.ReadAllText
             |> JsonDocument.Parse
 
@@ -196,11 +169,11 @@ module TestConsumerCases =
         |> Seq.filter (fun library -> library.Value.GetProperty("type").GetString () = "package")
         |> Seq.map (fun library -> library.Name)
         |> Set.ofSeq
-        |> shouldEqual expectedPackages
+        |> shouldEqual guest.ExpectedPackages
 
-        for KeyValue (file, version) in expectedFileVersions do
+        for KeyValue (file, version) in guest.ExpectedFileVersions do
             // By its parts: the version string is the attribute's text, which need not have four.
-            let info = FileVersionInfo.GetVersionInfo (Path.Combine (guest.Directory, file))
+            let info = FileVersionInfo.GetVersionInfo (Path.Combine (published.Directory, file))
 
             let actual =
                 Version (info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart)
@@ -209,7 +182,7 @@ module TestConsumerCases =
                 failwith $"%s{file} in the publish has file version %O{actual}, but %O{version} is pinned"
 
         let runtimeConfigPath =
-            Path.Combine (guest.Directory, $"%s{projectName}.runtimeconfig.json")
+            Path.Combine (published.Directory, $"%s{guest.ProjectName}.runtimeconfig.json")
 
         let declared =
             match RuntimeConfig.parse (File.ReadAllBytes runtimeConfigPath) with
@@ -223,22 +196,21 @@ module TestConsumerCases =
                 failwith
                     $"The fixture gives the AppContext property %s{name} the value %s{value}, but the guest project declares %A{declaredValue} in %s{runtimeConfigPath}. Make the guest project's MSBuild agree with the fixture."
 
-    /// The guest's publish, checked by `checkPublish`, and against every framework directory PawPrint
-    /// or the oracle runs it on.
-    let private published : Lazy<PublishedGuest> =
-        lazy
-            let shared = FrameworkUnderTest.sharedFrameworkDirectory ()
+    /// `guest`'s publish, checked by `checkPublish`, and against every framework directory PawPrint
+    /// or the oracle runs it on. Each fixture calls this once, under a `lazy`.
+    let publish (guest : ConsumerGuest) : PublishedGuest =
+        let shared = FrameworkUnderTest.sharedFrameworkDirectory ()
 
-            let packs =
-                FrameworkUnderTest.runtimeDirsFor kernel.UnixPlatform
-                |> Seq.except (FrameworkUnderTest.runtimeDirs ())
-                |> List.ofSeq
+        let packs =
+            FrameworkUnderTest.runtimeDirsFor kernel.UnixPlatform
+            |> Seq.except (FrameworkUnderTest.runtimeDirs ())
+            |> List.ofSeq
 
-            let guest =
-                GuestPublish.publish projectName $"%s{projectName}.csproj" projectName (shared :: packs)
+        let published =
+            GuestPublish.publish guest.ProjectName guest.ProjectFile guest.ProjectName (shared :: packs)
 
-            checkPublish guest
-            guest
+        checkPublish guest published
+        published
 
     /// `text` as the oracle captures standard output: lines, each ended by `Environment.NewLine`,
     /// a last unterminated line included, with any of `\r`, `\n` and `\r\n` ending a line.
@@ -267,18 +239,19 @@ module TestConsumerCases =
         |> strict.GetString
         |> asLines
 
-    let private runScenario (scenario : string) : unit =
-        let guest = published.Force ()
-        let image = File.ReadAllBytes guest.Dll
+    /// Run `scenario` of `guest`, whose publish is `published`, under PawPrint and under real .NET,
+    /// and fail unless the two runs agree as the harness's docstring says.
+    let runScenario (guest : ConsumerGuest) (published : PublishedGuest) (scenario : string) : unit =
+        let image = File.ReadAllBytes published.Dll
         let messages, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
 
-        let expected = (onRuntime (FrameworkUnderTest.runtime ())).Ending scenario
+        let expected = (onRuntime guest (FrameworkUnderTest.runtime ())).Ending scenario
 
         let dotnetRuntimes =
             FrameworkUnderTest.assembliesFor
                 (GuestFramework.PinnedPackOf kernel.UnixPlatform)
-                (GuestApplication.Publish guest)
+                (GuestApplication.Publish published)
 
         let hostConfig =
             { HostConfig.Default dotnetRuntimes with
@@ -295,12 +268,12 @@ module TestConsumerCases =
         try
             let real, pawPrint =
                 DifferentialOracle.alongsideInterpreted
-                    (fun () -> RealRuntime.captureAssemblyInPlace appContext environment [| scenario |] guest.Dll)
+                    (fun () -> RealRuntime.captureAssemblyInPlace appContext environment [| scenario |] published.Dll)
                     (fun () ->
                         BoundedRun.run
                             loggerFactory
                             $"consumer scenario %s{scenario}"
-                            (Some guest.Dll)
+                            (Some published.Dll)
                             peImage
                             hostConfig
                     )
@@ -341,7 +314,7 @@ module TestConsumerCases =
             if expected = GuestEnding.ExitCode 0 && (pawPrintStderr <> "" || real.Stderr <> "") then
                 failwith $"%s{scenario} exited 0, but wrote to standard error.\n%s{report}"
 
-            match Map.tryFind scenario generatedTypeWitnesses with
+            match witness guest scenario with
             | None -> ()
             | Some witness ->
                 if not (pawPrintStdout.Split Environment.NewLine |> Array.contains witness) then
@@ -353,53 +326,232 @@ module TestConsumerCases =
 
             reraise ()
 
-    /// The scenarios not parked on the runtime under test.
-    let running () : string list =
-        let parked = (onRuntime (FrameworkUnderTest.runtime ())).Parked
-        scenarios |> List.filter (fun scenario -> not (parked.ContainsKey scenario))
+    /// Fails unless the guest, run on real .NET with `list`, prints exactly `guest.Scenarios`: a
+    /// scenario added to the guest and not to the fixture would never run.
+    let checkListsScenarios (guest : ConsumerGuest) (published : PublishedGuest) : unit =
+        let run =
+            RealRuntime.captureAssemblyInPlace appContext environment [| "list" |] published.Dll
+
+        GuestEnding.assertReal "list" (GuestEnding.ExitCode 0) run.Result
+
+        run.Stdout
+        |> shouldEqual (
+            guest.Scenarios
+            |> List.map (fun s -> s + Environment.NewLine)
+            |> String.concat ""
+        )
+
+    /// Fails unless the guest refuses a scenario it does not know with its distinct exit code. Both
+    /// sides would refuse a misspelt scenario alike, so agreement alone would pass one; that exit
+    /// code is what makes each scenario's expected ending catch it.
+    let checkRefusesUnknownScenario (published : PublishedGuest) : unit =
+        let run =
+            RealRuntime.captureAssemblyInPlace appContext environment [| "no-such-scenario" |] published.Dll
+
+        GuestEnding.assertReal "no-such-scenario" (GuestEnding.ExitCode 2) run.Result
+
+    /// Fails unless the parked `scenario` of `guest` ends on real .NET as its table says.
+    let checkParkedOnRealRuntime (guest : ConsumerGuest) (published : PublishedGuest) (scenario : string) : unit =
+        let expected = (onRuntime guest (FrameworkUnderTest.runtime ())).Ending scenario
+
+        (RealRuntime.captureAssemblyInPlace appContext environment [| scenario |] published.Dll).Result
+        |> GuestEnding.assertReal scenario expected
+
+/// Scenarios from the mocking libraries of issue #2092, from the C# guest project
+/// `WoofWare.PawPrint.Test.ConsumerCases`, run by the `ConsumerGuest` harness.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+// Runs guests under the interpreter; `Explicit` keeps it out of a bare `dotnet test`, and CI
+// selects it by category. See AGENTS.md.
+[<Category("Guest")>]
+[<Explicit>]
+module TestConsumerCases =
+
+    let private projectName = "WoofWare.PawPrint.Test.ConsumerCases"
+
+    let guest : ConsumerGuest =
+        {
+            ProjectName = projectName
+            ProjectFile = $"%s{projectName}.csproj"
+            Scenarios =
+                [
+                    "castle-generic"
+                    "castle-class"
+                    "castle-target"
+                    "moq-basic"
+                    "moq-verifyfail"
+                    "moq-strict"
+                    "nsub-basic"
+                    "nsub-fail"
+                    "nsub-class"
+                    "fie-callto"
+                    "fie-mhhfail"
+                    "fie-generic"
+                    "fie-wrap"
+                ]
+            Libraries = [ "castle" ; "moq" ; "nsub" ; "fie" ]
+            GeneratedTypes =
+                [
+                    "castle-class", "generated type Castle.Proxies.ConcreteProxy in a dynamic assembly: True"
+                    "moq-basic", "generated type Castle.Proxies.IThingProxy in a dynamic assembly: True"
+                    "nsub-basic", "generated type Castle.Proxies.ObjectProxy in a dynamic assembly: True"
+                    "fie-generic", "generated type Castle.Proxies.ObjectProxy in a dynamic assembly: True"
+                ]
+                |> Map.ofList
+                |> GeneratedTypeWitnessing.Required
+            ExpectedPublishEntries =
+                Set.ofList
+                    [
+                        "Castle.Core.dll"
+                        "FakeItEasy.dll"
+                        "Moq.dll"
+                        "NSubstitute.dll"
+                        "System.Diagnostics.EventLog.dll"
+                        $"%s{projectName}.deps.json"
+                        $"%s{projectName}.dll"
+                        $"%s{projectName}.runtimeconfig.json"
+                        // System.Diagnostics.EventLog's Windows assemblies, which no Unix host loads.
+                        "runtimes"
+                    ]
+            ExpectedPackages =
+                Set.ofList
+                    [
+                        "Castle.Core/5.1.1"
+                        "FakeItEasy/8.0.0"
+                        "Moq/4.20.72"
+                        "NSubstitute/5.1.0"
+                        "System.Diagnostics.EventLog/6.0.0"
+                    ]
+            ExpectedFileVersions =
+                [
+                    "Castle.Core.dll", Version (5, 1, 1, 0)
+                    "FakeItEasy.dll", Version (8, 0, 0, 0)
+                    "Moq.dll", Version (4, 20, 72, 0)
+                    "NSubstitute.dll", Version (5, 1, 0, 0)
+                    "System.Diagnostics.EventLog.dll", Version (6, 0, 21, 52210)
+                ]
+                |> Map.ofList
+            ParkedEverywhere = Map.empty
+            EndingsEverywhere = Map.empty
+            ParkedOnNet11 = Map.empty
+        }
+
+    let private published : Lazy<PublishedGuest> = lazy (ConsumerGuest.publish guest)
+
+    let running () : string list = ConsumerGuest.running guest
+    let unimplemented () : string list = ConsumerGuest.unimplemented guest
 
     [<TestCaseSource(nameof running)>]
-    let ``Consumer scenario`` (scenario : string) : unit = runScenario scenario
+    let ``Consumer scenario`` (scenario : string) : unit =
+        ConsumerGuest.runScenario guest (published.Force ()) scenario
 
     /// Each parked scenario, run as an unparked one is. Method-level `Explicit`, so a category
     /// filter skips it and a filter naming the scenario runs it, to see whether it now passes.
     [<TestCaseSource(nameof unimplemented)>]
     [<Explicit>]
-    let ``Consumer scenario, parked`` (scenario : string) : unit = runScenario scenario
+    let ``Consumer scenario, parked`` (scenario : string) : unit =
+        ConsumerGuest.runScenario guest (published.Force ()) scenario
 
     /// The checks of the publish, which every other test here makes first, by themselves.
     [<Test>]
     let ``The publish holds exactly the pinned packages, configured as the fixture states`` () : unit =
         published.Force () |> ignore<PublishedGuest>
 
-    /// A scenario added to the guest and not to `scenarios` would never run.
     [<Test>]
     let ``The guest lists exactly the fixture's scenarios`` () : unit =
-        let guest = published.Force ()
+        ConsumerGuest.checkListsScenarios guest (published.Force ())
 
-        let run =
-            RealRuntime.captureAssemblyInPlace appContext environment [| "list" |] guest.Dll
-
-        GuestEnding.assertReal "list" (GuestEnding.ExitCode 0) run.Result
-
-        run.Stdout
-        |> shouldEqual (scenarios |> List.map (fun s -> s + Environment.NewLine) |> String.concat "")
-
-    /// Both sides would refuse a misspelt scenario alike, so agreement alone would pass one; the
-    /// guest's distinct exit code for it is what makes each scenario's expected ending catch it.
     [<Test>]
     let ``The guest refuses a scenario it does not know`` () : unit =
-        let guest = published.Force ()
-
-        let run =
-            RealRuntime.captureAssemblyInPlace appContext environment [| "no-such-scenario" |] guest.Dll
-
-        GuestEnding.assertReal "no-such-scenario" (GuestEnding.ExitCode 2) run.Result
+        ConsumerGuest.checkRefusesUnknownScenario (published.Force ())
 
     [<TestCaseSource(nameof unimplemented)>]
     let ``Parked consumer scenarios have correct real-runtime behaviour`` (scenario : string) : unit =
-        let guest = published.Force ()
-        let expected = (onRuntime (FrameworkUnderTest.runtime ())).Ending scenario
+        ConsumerGuest.checkParkedOnRealRuntime guest (published.Force ()) scenario
 
-        (RealRuntime.captureAssemblyInPlace appContext environment [| scenario |] guest.Dll).Result
-        |> GuestEnding.assertReal scenario expected
+/// Scenarios from FSharp.SystemTextJson, which serialises the F# values stock System.Text.Json
+/// cannot (unions, tuples, maps with non-string keys), from the F# guest project
+/// `WoofWare.PawPrint.Test.FSharpConsumerCases`, run by the `ConsumerGuest` harness.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+// Runs guests under the interpreter; `Explicit` keeps it out of a bare `dotnet test`, and CI
+// selects it by category. See AGENTS.md.
+[<Category("Guest")>]
+[<Explicit>]
+module TestFSharpConsumerCases =
+
+    let private projectName = "WoofWare.PawPrint.Test.FSharpConsumerCases"
+
+    let guest : ConsumerGuest =
+        {
+            ProjectName = projectName
+            ProjectFile = $"%s{projectName}.fsproj"
+            Scenarios =
+                [
+                    "fsjson-union"
+                    "fsjson-single-case"
+                    "fsjson-result"
+                    "fsjson-option"
+                    "fsjson-tuple"
+                    "fsjson-map-int-key"
+                    "fsjson-collections"
+                    "fsjson-unknown-case"
+                ]
+            Libraries = [ "fsjson" ]
+            // FSharp.SystemTextJson builds its converters from F# reflection and defines no type.
+            GeneratedTypes = GeneratedTypeWitnessing.NotApplicable
+            ExpectedPublishEntries =
+                Set.ofList
+                    [
+                        "FSharp.Core.dll"
+                        "FSharp.SystemTextJson.dll"
+                        $"%s{projectName}.deps.json"
+                        $"%s{projectName}.dll"
+                        $"%s{projectName}.runtimeconfig.json"
+                    ]
+            // FSharp.Core's version is the one `Directory.Build.targets` gives every F# project, so
+            // bumping it there means bumping it here too.
+            ExpectedPackages = Set.ofList [ "FSharp.Core/10.1.203" ; "FSharp.SystemTextJson/1.3.13" ]
+            ExpectedFileVersions =
+                [
+                    "FSharp.Core.dll", Version (10, 102, 326, 22005)
+                    "FSharp.SystemTextJson.dll", Version (1, 3, 13, 11246)
+                ]
+                |> Map.ofList
+            ParkedEverywhere = Map.empty
+            EndingsEverywhere = Map.empty
+            ParkedOnNet11 = Map.empty
+        }
+
+    let private published : Lazy<PublishedGuest> = lazy (ConsumerGuest.publish guest)
+
+    let running () : string list = ConsumerGuest.running guest
+    let unimplemented () : string list = ConsumerGuest.unimplemented guest
+
+    [<TestCaseSource(nameof running)>]
+    let ``Consumer scenario`` (scenario : string) : unit =
+        ConsumerGuest.runScenario guest (published.Force ()) scenario
+
+    /// Each parked scenario, run as an unparked one is. Method-level `Explicit`, so a category
+    /// filter skips it and a filter naming the scenario runs it, to see whether it now passes.
+    [<TestCaseSource(nameof unimplemented)>]
+    [<Explicit>]
+    let ``Consumer scenario, parked`` (scenario : string) : unit =
+        ConsumerGuest.runScenario guest (published.Force ()) scenario
+
+    /// The checks of the publish, which every other test here makes first, by themselves.
+    [<Test>]
+    let ``The publish holds exactly the pinned packages, configured as the fixture states`` () : unit =
+        published.Force () |> ignore<PublishedGuest>
+
+    [<Test>]
+    let ``The guest lists exactly the fixture's scenarios`` () : unit =
+        ConsumerGuest.checkListsScenarios guest (published.Force ())
+
+    [<Test>]
+    let ``The guest refuses a scenario it does not know`` () : unit =
+        ConsumerGuest.checkRefusesUnknownScenario (published.Force ())
+
+    [<TestCaseSource(nameof unimplemented)>]
+    let ``Parked consumer scenarios have correct real-runtime behaviour`` (scenario : string) : unit =
+        ConsumerGuest.checkParkedOnRealRuntime guest (published.Force ()) scenario
