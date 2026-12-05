@@ -21,10 +21,11 @@ module CoreLibNewLine =
         | None -> Error $"%s{corelib.Name.FullName} defines no System.Environment"
         | Some environment ->
 
-        // `string get_NewLine()`, static and not generic: an overload cannot decide the answer.
+        // `string get_NewLine()`, static, not generic and not vararg: an overload cannot decide the answer.
         let isTheGetter (m : MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>) : bool =
             m.Name = "get_NewLine"
             && m.IsStatic
+            && m.Signature.Header.Get.CallingConvention = System.Reflection.Metadata.SignatureCallingConvention.Default
             && m.Signature.ParameterTypes.IsEmpty
             && m.Signature.GenericParameterCount = 0
             && (
