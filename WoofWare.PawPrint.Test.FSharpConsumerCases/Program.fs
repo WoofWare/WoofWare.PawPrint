@@ -48,15 +48,17 @@ type Holder =
 /// A value a scenario computed was not the one it expected.
 exception CheckFailed of string
 
-let private options () : JsonSerializerOptions =
+/// Serializer options with FSharp.SystemTextJson's converter, configured by `fsharp`.
+let private options (fsharp : JsonFSharpOptions) : JsonSerializerOptions =
     let options = JsonSerializerOptions ()
-    options.Converters.Add (JsonFSharpConverter ())
+    options.Converters.Add (JsonFSharpConverter fsharp)
     options
 
-/// Serialise `value`, print the JSON, check it is `expected`, and check it deserialises back to
-/// `value`.
-let private roundTrip<'a when 'a : equality> (value : 'a) (expected : string) : int =
-    let options = options ()
+/// Serialise `value` under the converter configured by `fsharp`, print the JSON, check it is
+/// `expected`, and check it deserialises back to `value`. Each scenario's `expected` is one stock
+/// System.Text.Json would not write, so a scenario fails if the converter is not used.
+let private roundTripWith<'a when 'a : equality> (fsharp : JsonFSharpOptions) (value : 'a) (expected : string) : int =
+    let options = options fsharp
     let json = JsonSerializer.Serialize (value, options)
     Console.WriteLine json
 
@@ -71,6 +73,9 @@ let private roundTrip<'a when 'a : equality> (value : 'a) (expected : string) : 
     Console.WriteLine "round-trip equal"
     0
 
+let private roundTrip<'a when 'a : equality> (value : 'a) (expected : string) : int =
+    roundTripWith (JsonFSharpOptions.Default ()) value expected
+
 let private union () : int =
     roundTrip
         [ Circle 1.0 ; Rect (2.0, 3.0) ; Empty ]
@@ -81,8 +86,10 @@ let private singleCase () : int = roundTrip (Wrapper "w") "\"w\""
 let private result () : int =
     roundTrip [ Ok 5 ; Error "no" ] """[{"Case":"Ok","Fields":[5]},{"Case":"Error","Fields":["no"]}]"""
 
+/// Options unwrapped, and a `None` field left out, where stock System.Text.Json writes `null`.
 let private option () : int =
-    roundTrip
+    roundTripWith
+        (JsonFSharpOptions.Default().WithSkippableOptionFields true)
         [
             {
                 Name = "a"
@@ -95,7 +102,7 @@ let private option () : int =
                 Score = ValueNone
             }
         ]
-        """[{"Name":"a","Nick":"b","Score":3},{"Name":"c","Nick":null,"Score":null}]"""
+        """[{"Name":"a","Nick":"b","Score":3},{"Name":"c"}]"""
 
 let private tuple () : int =
     roundTrip (1, "one", true) """[1,"one",true]"""
@@ -103,8 +110,11 @@ let private tuple () : int =
 let private mapIntKey () : int =
     roundTrip (Map.ofList [ 2, "b" ; 1, "a" ]) """[[1,"a"],[2,"b"]]"""
 
+/// F# collections, with the string-keyed map as an array of pairs, where stock System.Text.Json
+/// writes an object.
 let private collections () : int =
-    roundTrip
+    roundTripWith
+        (JsonFSharpOptions.Default().WithMapFormat MapFormat.ArrayOfPairs)
         {
             Items = [ 1 ; 2 ; 3 ]
             Names = Set.ofList [ "z" ; "y" ]
@@ -118,15 +128,19 @@ let private collections () : int =
                     }
                 |]
         }
-        """{"Items":[1,2,3],"Names":["y","z"],"Counts":{"j":2,"k":1},"Weights":[1.5,-0.25],"Inners":[{"X":2,"Tags":["p"]}]}"""
+        """{"Items":[1,2,3],"Names":["y","z"],"Counts":[["j",2],["k",1]],"Weights":[1.5,-0.25],"Inners":[{"X":2,"Tags":["p"]}]}"""
 
-/// A union case the type does not have is refused as malformed JSON.
+/// A union case the type does not have is refused as malformed JSON, naming the case.
 let private unknownCase () : int =
     try
-        JsonSerializer.Deserialize<Shape> ("""{"Case":"Triangle"}""", options ())
+        JsonSerializer.Deserialize<Shape> ("""{"Case":"Triangle"}""", options (JsonFSharpOptions.Default ()))
         |> fun shape -> raise (CheckFailed $"deserialised an unknown case as %A{shape}")
     with :? JsonException as e ->
-        Console.WriteLine $"refused: %s{e.GetType().FullName}"
+        Console.WriteLine $"refused: %s{e.GetType().FullName}: %s{e.Message}"
+
+        if not (e.Message.Contains "Triangle") then
+            raise (CheckFailed "the refusal does not name the unknown case Triangle")
+
         0
 
 let private scenarios : (string * (unit -> int)) list =
