@@ -294,6 +294,10 @@ class Citations(unittest.TestCase):
         text = "See https://github.com/o/r/blob/main/src/Foo.fs#L42 for it.\n"
         findings = m.check({"AGENTS.md": text}, frozenset(), frozenset())
         self.assertEqual([kind_of(f) for f in findings], ["citation"])
+        # A colon after a file in a URL's path is a citation too; only the authority has ports.
+        text = "See https://example.org/src/Foo.fs:42 for it.\n"
+        findings = m.check({"AGENTS.md": text}, frozenset(), frozenset())
+        self.assertEqual([kind_of(f) for f in findings], ["citation"])
 
     def test_numbers_that_are_not_citations_pass(self):
         text = "Version `10.0.7`, 3 lines of output, an online 5-step guide, `net8.0`, `head --lines 20 log`, at 10.30:15.\n"
