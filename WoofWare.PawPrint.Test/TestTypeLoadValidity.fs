@@ -18,7 +18,8 @@ open WoofWare.PawPrint
 /// The class loader's rules for every type, checked against CoreCLR over raw TypeSpec signatures:
 /// no byref, TypedReference, void, pointer or function-pointer argument in an instantiation; a
 /// CLASS/VALUETYPE spelling that matches its definition; the right number of type arguments; no
-/// generic definition named bare; and no type variable out of the context's scope. The first rule
+/// generic definition named bare; no type variable out of the context's scope; and no array over a
+/// byref, a byref-like type or `void`, nor of rank outside 1 to 32. The first rule
 /// holds for a generic method's instantiation too, which CoreCLR refuses with
 /// `BadImageFormatException` rather than `TypeLoadException`.
 ///
@@ -81,6 +82,8 @@ module TestTypeLoadValidity =
         | Pointer of Signature
         | Byref of Signature
         | Vector of Signature
+        /// A multi-dimensional array, of this rank, with no sizes and every lower bound zero.
+        | Array of Signature * rank : int
         | FunctionReturning of Signature
         | FunctionTaking of Signature
         | TypeParameter of int
@@ -350,6 +353,17 @@ module TestTypeLoadValidity =
             | Signature.Vector inner ->
                 builder.WriteByte 0x1duy
                 encode builder inner
+            | Signature.Array (inner, rank) ->
+                // The canonical ArrayShape (ECMA-335 II.23.2.13): no sizes, and an explicit zero
+                // lower bound for each dimension.
+                builder.WriteByte 0x14uy
+                encode builder inner
+                builder.WriteCompressedInteger rank
+                builder.WriteCompressedInteger 0
+                builder.WriteCompressedInteger rank
+
+                for _ in 1..rank do
+                    builder.WriteCompressedSignedInteger 0
             | Signature.FunctionReturning inner ->
                 builder.WriteBytes [| 0x1buy ; 0uy ; 0uy |]
                 encode builder inner
@@ -444,6 +458,12 @@ module TestTypeLoadValidity =
         /// `IDS_CLASSLOAD_GENERAL`, which CoreCLR raises both for a generic definition named bare and
         /// for a type not declared where the metadata says; the type it names tells them apart.
         | General
+        /// The four refusals of an array type over its element. How CoreCLR renders the array's name
+        /// is `TestMakeTypeRefusal`'s concern, so these outcomes carry none.
+        | ByRefArray
+        | ByRefLikeArray
+        | VoidArray
+        | RankTooLarge
 
     [<RequireQualifiedAccess>]
     type private Outcome =
@@ -471,15 +491,19 @@ module TestTypeLoadValidity =
             Outcome.Loads
         with
         | :? TypeLoadException as e ->
-            let rule =
+            let rule, named =
                 match resourceId.GetValue e :?> int with
-                | 0x1a59 -> Rule.InvalidInstantiation // IDS_CLASSLOAD_INVALIDINSTANTIATION
-                | 0x203f -> Rule.KindMismatch // BFA_CLASSLOAD_VALUETYPEMISMATCH
-                | 0x1a4b -> Rule.WrongArity // IDS_CLASSLOAD_TYPEWRONGNUMGENERICARGS
-                | 0x80131522 -> Rule.General // IDS_CLASSLOAD_GENERAL
+                | 0x1a59 -> Rule.InvalidInstantiation, true // IDS_CLASSLOAD_INVALIDINSTANTIATION
+                | 0x203f -> Rule.KindMismatch, true // BFA_CLASSLOAD_VALUETYPEMISMATCH
+                | 0x1a4b -> Rule.WrongArity, true // IDS_CLASSLOAD_TYPEWRONGNUMGENERICARGS
+                | 0x80131522 -> Rule.General, true // IDS_CLASSLOAD_GENERAL
+                | 0x1775 -> Rule.ByRefArray, false // IDS_CLASSLOAD_BYREFARRAY
+                | 0x1776 -> Rule.ByRefLikeArray, false // IDS_CLASSLOAD_BYREFLIKEARRAY
+                | 0x1777 -> Rule.VoidArray, false // IDS_CLASSLOAD_VOIDARRAY
+                | 0x1785 -> Rule.RankTooLarge, false // IDS_CLASSLOAD_RANK_TOOLARGE
                 | other -> failwith $"host raised a TypeLoadException with unexpected resource 0x%x{other}: %O{e}"
 
-            Outcome.TypeLoad (rule, e.TypeName)
+            Outcome.TypeLoad (rule, (if named then e.TypeName else ""))
         | :? ArgumentException as e when (e.InnerException :? BadImageFormatException) -> Outcome.BadImageFormat
 
     let private typeName (assemblies : LoadedAssemblies) (identity : ResolvedTypeIdentity) : string =
@@ -505,6 +529,13 @@ module TestTypeLoadValidity =
                 Outcome.TypeLoad (Rule.WrongArity, typeName assemblies definition)
             | TypeLoadRefusal.UninstantiatedDefinition definition ->
                 Outcome.TypeLoad (Rule.General, typeName assemblies definition)
+            | TypeLoadRefusal.InvalidArray refusal ->
+                match refusal with
+                | ArrayTypeKeyRefusal.RankBelowOne -> Outcome.BadImageFormat
+                | ArrayTypeKeyRefusal.ByRef -> Outcome.TypeLoad (Rule.ByRefArray, "")
+                | ArrayTypeKeyRefusal.ByRefLike -> Outcome.TypeLoad (Rule.ByRefLikeArray, "")
+                | ArrayTypeKeyRefusal.Void -> Outcome.TypeLoad (Rule.VoidArray, "")
+                | ArrayTypeKeyRefusal.RankTooLarge -> Outcome.TypeLoad (Rule.RankTooLarge, "")
             | TypeLoadRefusal.InvalidMethodInstantiation _
             | TypeLoadRefusal.TypeParameterOutOfScope _
             | TypeLoadRefusal.MethodParameterOutOfScope _ -> Outcome.BadImageFormat
@@ -530,6 +561,7 @@ module TestTypeLoadValidity =
         | Signature.Nominal _
         | Signature.Generic _
         | Signature.Vector _
+        | Signature.Array _
         | Signature.TypeParameter _
         | Signature.MethodParameter _ -> true
 
@@ -805,6 +837,28 @@ module TestTypeLoadValidity =
             generic Head.Pair [ Signature.TypeParameter 0 ; Signature.Pointer int32 ], invalid "Pair`2"
             Signature.FunctionTaking (Signature.Byref int32), Outcome.Loads
             Signature.Byref int32, Outcome.Loads
+            // An array is refused over a byref, a byref-like type or `void`, and outside ranks 1 to
+            // 32, wherever it is: directly, inside another array, or as a type argument.
+            Signature.Vector (Signature.Byref int32), Outcome.TypeLoad (Rule.ByRefArray, "")
+            Signature.Vector (core true "TypedReference"), Outcome.TypeLoad (Rule.ByRefLikeArray, "")
+            Signature.Vector (Signature.Primitive 0x16uy), Outcome.TypeLoad (Rule.ByRefLikeArray, "")
+            Signature.Vector (Signature.Primitive 0x01uy), Outcome.TypeLoad (Rule.VoidArray, "")
+            Signature.Vector (core true "Void"), Outcome.TypeLoad (Rule.VoidArray, "")
+            Signature.Vector (Signature.Pointer (Signature.Primitive 0x01uy)), Outcome.Loads
+            Signature.Vector (Signature.Pointer (core true "TypedReference")), Outcome.Loads
+            Signature.Array (int32, 1), Outcome.Loads
+            Signature.Array (int32, 32), Outcome.Loads
+            Signature.Array (int32, 33), Outcome.TypeLoad (Rule.RankTooLarge, "")
+            Signature.Array (int32, 0), Outcome.BadImageFormat
+            Signature.Array (Signature.Byref int32, 33), Outcome.TypeLoad (Rule.ByRefArray, "")
+            Signature.Array (Signature.Byref int32, 0), Outcome.BadImageFormat
+            Signature.Vector (Signature.Array (int32, 33)), Outcome.TypeLoad (Rule.RankTooLarge, "")
+            Signature.Vector (Signature.Vector (Signature.Byref int32)), Outcome.TypeLoad (Rule.ByRefArray, "")
+            Signature.Array (Signature.Array (int32, 0), 2), Outcome.BadImageFormat
+            klass (Signature.Vector (Signature.Byref int32)), Outcome.TypeLoad (Rule.ByRefArray, "")
+            klass (Signature.Array (int32, 33)), Outcome.TypeLoad (Rule.RankTooLarge, "")
+            Signature.Vector (Signature.TypeParameter 0), Outcome.Loads
+            Signature.Vector (Signature.Array (Signature.Primitive 0x01uy, 2)), Outcome.TypeLoad (Rule.VoidArray, "")
         ]
 
     [<Test>]
@@ -989,8 +1043,25 @@ module TestTypeLoadValidity =
                 }
             ]
 
-    /// A signature of a type: never a byref, `TypedReference` or `void`, so that it is admissible as an
-    /// array element and a pointer target, and the only rules it can break are the ones under test.
+    /// An array's element: mostly a type, and sometimes one CoreCLR refuses to build an array over.
+    let private arrayElement (typeSignature : int -> Gen<Signature>) (size : int) : Gen<Signature> =
+        Gen.frequency
+            [
+                8, typeSignature size
+                1, typeSignature size |> Gen.map Signature.Byref
+                1,
+                Gen.elements
+                    [
+                        Signature.Primitive 0x16uy
+                        Signature.Primitive 0x01uy
+                        Signature.Nominal (true, Target.Named (Named.Core "TypedReference"))
+                        Signature.Nominal (true, Target.Named (Named.Core "Void"))
+                    ]
+            ]
+
+    /// A signature of a type: never a byref, `TypedReference` or `void`, so that it is admissible as a
+    /// pointer target, and the only rules it can break are the ones under test. An array within it
+    /// may be over one of those, or of a rank CoreCLR refuses.
     let rec private typeSignature (heads : Head list) (size : int) : Gen<Signature> =
         let leaf = leaf heads
         let typeSignature = typeSignature heads
@@ -1031,7 +1102,13 @@ module TestTypeLoadValidity =
                     1,
                     Gen.frequency [ 5, typeSignature smaller ; 1, Gen.constant (Signature.Primitive 0x01uy) ]
                     |> Gen.map Signature.Pointer
-                    1, typeSignature smaller |> Gen.map Signature.Vector
+                    1, arrayElement typeSignature smaller |> Gen.map Signature.Vector
+                    1,
+                    gen {
+                        let! element = arrayElement typeSignature smaller
+                        let! rank = Gen.frequency [ 6, Gen.choose (1, 3) ; 1, Gen.elements [ 0 ; 32 ; 33 ] ]
+                        return Signature.Array (element, rank)
+                    }
                     1, functionPart |> Gen.map Signature.FunctionTaking
                     1, functionPart |> Gen.map Signature.FunctionReturning
                 ]
@@ -1049,8 +1126,26 @@ module TestTypeLoadValidity =
         | Signature.Pointer inner
         | Signature.Byref inner
         | Signature.Vector inner
+        | Signature.Array (inner, _)
         | Signature.FunctionReturning inner
         | Signature.FunctionTaking inner -> mentionsParameter inner
+
+    /// Whether an array of rank below 1 appears anywhere in `signature`, which CoreCLR refuses as a
+    /// bad image as it loads that part, before anything that contains it.
+    let rec private spellsRankBelowOne (signature : Signature) : bool =
+        match signature with
+        | Signature.Array (_, rank) when rank < 1 -> true
+        | Signature.TypeParameter _
+        | Signature.MethodParameter _
+        | Signature.Primitive _
+        | Signature.Nominal _ -> false
+        | Signature.Generic (_, _, args) -> args |> List.exists spellsRankBelowOne
+        | Signature.Pointer inner
+        | Signature.Byref inner
+        | Signature.Vector inner
+        | Signature.Array (inner, _)
+        | Signature.FunctionReturning inner
+        | Signature.FunctionTaking inner -> spellsRankBelowOne inner
 
     /// What the host made of one generated method instantiation.
     [<RequireQualifiedAccess>]
@@ -1128,10 +1223,12 @@ module TestTypeLoadValidity =
                     )
                 )
 
-                // With no type variable to be out of scope, the instantiation itself is refused.
+                // With no type variable to be out of scope and no array of rank below 1, either of
+                // which is refused as its argument loads, the instantiation itself is refused.
                 if
                     outcome.Host = Outcome.BadImageFormat
                     && not (instantiation.Arguments |> List.exists mentionsParameter)
+                    && not (instantiation.Arguments |> List.exists spellsRankBelowOne)
                 then
                     if instantiation.Arguments.Length = declaredArity instantiation.Callee then
                         cover MethodInstantiationLabel.RefusedForAnArgument
@@ -1225,7 +1322,7 @@ module TestTypeLoadValidity =
             | _ -> None
         )
         |> Set.count
-        |> shouldEqual 6
+        |> shouldEqual 10
 
         reached (
             function
@@ -1233,7 +1330,7 @@ module TestTypeLoadValidity =
             | _ -> None
         )
         |> Set.count
-        |> shouldEqual 6
+        |> shouldEqual 10
 
         reached (
             function

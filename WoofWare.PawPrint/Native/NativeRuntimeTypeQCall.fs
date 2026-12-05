@@ -40,17 +40,20 @@ module NativeRuntimeTypeQCall =
             // come from (mscorrc/resource.h:108-123; the format strings are mscorrc.rc:326-349).
             let message, resourceId =
                 match refusal with
-                | ArrayTypeRefusal.ByRef ->
+                | ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.ByRef ->
                     $"Could not create array type '%s{typeName}' from assembly '%s{assemblyName}' because the element type is ByRef.",
                     0x1775
-                | ArrayTypeRefusal.ByRefLike ->
+                | ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.ByRefLike ->
                     $"Could not create array type '%s{typeName}' from assembly '%s{assemblyName}' because the element type is ByRef-like.",
                     0x1776
-                | ArrayTypeRefusal.Void ->
+                | ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.Void ->
                     $"Could not create array type '%s{typeName}' from assembly '%s{assemblyName}' because the element type is System.Void.",
                     0x1777
-                | ArrayTypeRefusal.RankTooLarge ->
+                | ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.RankTooLarge ->
                     $"'%s{typeName}' from assembly '%s{assemblyName}' has too many dimensions.", 0x1785
+                | ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.RankBelowOne ->
+                    failwith
+                        $"BUG: %s{operation}: an array of %O{kind} was refused for its rank below 1, which no managed caller passes to the type loader"
                 | ArrayTypeRefusal.ValueClassTooLarge ->
                     $"Array of type '%s{typeName}' from assembly '%s{assemblyName}' cannot be created because base value type is too large.",
                     0x177b
@@ -73,7 +76,7 @@ module NativeRuntimeTypeQCall =
                 IlMachineState.getOrAllocateType
                     ctx.LoggerFactory
                     ctx.BaseClassTypes
-                    (RuntimeTypeHandleTarget.composite (ArrayTypeKind.toCompositeShape kind) element)
+                    (RuntimeTypeHandleTarget.composite (CompositeShape.ofArrayTypeKind kind) element)
                     state
 
             let state =
@@ -453,7 +456,7 @@ module NativeRuntimeTypeQCall =
             // the byref being wrapped and the assembly of its element.
             // The dynamic-methods class is not refused here either, for the reason `makeArray`
             // gives: `typeof(hidden).MakeByRefType()` answers `(dynamicClass)&` on .NET 10.
-            if NativeRuntimeTypeHelpers.isByrefTarget typeHandleTarget then
+            if RuntimeTypeHandleTarget.isByref typeHandleTarget then
                 // `ClassLoader::ThrowTypeLoadException` (clsload.cpp:2724) renders the wrapped
                 // byref with `TypeString::AppendTypeKey` under `FormatNamespace` alone — nested
                 // types as `Outer+Inner`, instantiations as `List`1[System.String]`, function
@@ -607,7 +610,7 @@ module NativeRuntimeTypeQCall =
             // A byref-like element is legal (clsload.cpp:2727-2728: "We do allow parameterized
             // types of ByRefLike types"), as are `void`, a function pointer, a type variable, an
             // open definition and the dynamic-methods class.
-            if NativeRuntimeTypeHelpers.isByrefTarget typeHandleTarget then
+            if RuntimeTypeHandleTarget.isByref typeHandleTarget then
                 // Rendered and attributed exactly as MakeByRef's refusal: the byref being wrapped,
                 // under `FormatNamespace` alone, and the assembly of its element. The resource is
                 // `IDS_CLASSLOAD_POINTER_OF_BYREF` (resource.h:161).

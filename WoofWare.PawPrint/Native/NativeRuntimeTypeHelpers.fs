@@ -4,44 +4,16 @@ open System.Collections.Immutable
 open System.Reflection
 open Microsoft.Extensions.Logging
 
-/// Which array type to build over an element: CoreCLR's two array type keys,
-/// `ELEMENT_TYPE_SZARRAY` (`T[]`) and `ELEMENT_TYPE_ARRAY` with a rank (`T[*]`, `T[,]`, ...).
-/// A rank-1 `MultiDim` is a different type from `SzArray`.
-[<RequireQualifiedAccess>]
-type ArrayTypeKind =
-    | SzArray
-    | MultiDim of rank : int
-
-    override this.ToString () : string =
-        match this with
-        | ArrayTypeKind.SzArray -> "szarray"
-        | ArrayTypeKind.MultiDim rank -> $"array of rank %d{rank}"
-
-[<RequireQualifiedAccess>]
-module ArrayTypeKind =
-    /// The number of dimensions; an szarray has one.
-    let rank (kind : ArrayTypeKind) : int =
-        match kind with
-        | ArrayTypeKind.SzArray -> 1
-        | ArrayTypeKind.MultiDim rank -> rank
-
-    let toCompositeShape (kind : ArrayTypeKind) : CompositeShape =
-        match kind with
-        | ArrayTypeKind.SzArray -> CompositeShape.OneDimArrayZero
-        | ArrayTypeKind.MultiDim rank -> CompositeShape.Array rank
-
 /// The reason CoreCLR's type loader refuses to construct an array type over an element type. Each
-/// case is one `mscorrc` resource, and they are checked in this order.
+/// is one `mscorrc` resource, and the type key's are checked before the value class's.
 [<RequireQualifiedAccess>]
 type ArrayTypeRefusal =
-    | ByRef
-    | ByRefLike
-    | Void
-    /// More dimensions than `MethodTableProjection.maxArrayRank`. Never the verdict for an szarray.
-    | RankTooLarge
-    /// A value type too big for the array's `ComponentSize` field to describe. Unlike the four
-    /// above, this one is raised when the array's own MethodTable is built rather than when its
-    /// type key is validated, and its message names the *element* rather than the array.
+    /// Refused as the array's type key is validated, as every other route to an array type refuses
+    /// it (`ArrayTypeKeyRefusal.ofArray`).
+    | TypeKey of ArrayTypeKeyRefusal
+    /// A value type too big for the array's `ComponentSize` field to describe. Unlike the type key's
+    /// refusals, this one is raised when the array's own MethodTable is built, and its message names
+    /// the *element* rather than the array.
     | ValueClassTooLarge
 
 /// A generic argument that the constraints of the parameter it is bound to refuse. CoreCLR reports a
@@ -1683,22 +1655,6 @@ module NativeRuntimeTypeHelpers =
             state.TypeSystem.ConcreteTypes
             (RuntimeTypeHandleTarget.Closed arg)
 
-    /// Whether `target` is a byref, the one element over which CoreCLR's type loader refuses to
-    /// build a byref or a pointer (`ClassLoader::CreateTypeHandleForTypeKey`, clsload.cpp:2721-2725),
-    /// and the first element it refuses to build an array over.
-    let isByrefTarget (target : RuntimeTypeHandleTarget) : bool =
-        match target with
-        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Byref _)
-        | RuntimeTypeHandleTarget.Composite (CompositeShape.Byref, _) -> true
-        | RuntimeTypeHandleTarget.Closed _
-        | RuntimeTypeHandleTarget.Composite _
-        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
-        | RuntimeTypeHandleTarget.OpenConstructed _
-        | RuntimeTypeHandleTarget.GenericParameter _
-        | RuntimeTypeHandleTarget.MethodGenericParameter _
-        | RuntimeTypeHandleTarget.DynamicMethodsClass _
-        | RuntimeTypeHandleTarget.FunctionPointer _ -> false
-
     /// Why CoreCLR's type loader will not construct an array type of `kind` over `element`, if it
     /// will not. The refusals are checked in `ArrayTypeRefusal`'s order
     /// (`ClassLoader::CreateTypeHandleForTypeKey`, clsload.cpp:2693-2713, then
@@ -1718,28 +1674,22 @@ module NativeRuntimeTypeHelpers =
 
         if rank < 1 then
             // `RuntimeType.MakeArrayType(int)` throws IndexOutOfRangeException for a rank below 1
-            // before reaching the type loader, and no other route constructs an array type key.
+            // before reaching the type loader. A signature spelling one is refused when it is
+            // concretised, so it never reaches here either.
             failwith $"%s{operation}: rank %d{rank} is below 1, which no managed caller passes to the type loader"
 
-        if isByrefTarget element then
-            state, Some ArrayTypeRefusal.ByRef
-        else if
-
-            RuntimeTypeHandleTarget.isByRefLike
+        let facts =
+            RuntimeTypeHandleTarget.arrayElementFacts
                 baseClassTypes
                 state.TypeSystem._LoadedAssemblies
                 state.TypeSystem.ConcreteTypes
                 element
-        then
-            state, Some ArrayTypeRefusal.ByRefLike
-        else
+
+        match ArrayTypeKeyRefusal.ofArray facts kind with
+        | Some refusal -> state, Some (ArrayTypeRefusal.TypeKey refusal)
+        | None ->
 
         match element with
-        // `TypeHandle::GetSignatureCorElementType() == ELEMENT_TYPE_VOID`: only the `System.Void`
-        // MethodTable itself, never a shape over it.
-        | RuntimeTypeHandleTarget.Closed (ConcreteVoid state.TypeSystem.ConcreteTypes) ->
-            state, Some ArrayTypeRefusal.Void
-        | _ when rank > MethodTableProjection.maxArrayRank -> state, Some ArrayTypeRefusal.RankTooLarge
         | (RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity | RuntimeTypeHandleTarget.OpenConstructed (identity,
                                                                                                                  _)) when
             state.TypeSystem._LoadedAssemblies
@@ -2766,12 +2716,14 @@ module NativeRuntimeTypeHelpers =
         | ArrayTypeRefusal.ValueClassTooLarge -> typeHandleGetName operation baseClassTypes state element
         // The byref refusal renders the byref alone rather than the array over it: the type-name
         // builder will not append `[]` after `&`.
-        | ArrayTypeRefusal.ByRef -> runtimeTypeHandleName operation baseClassTypes state formatNamespaceFlag element
-        | ArrayTypeRefusal.ByRefLike
-        | ArrayTypeRefusal.Void
-        | ArrayTypeRefusal.RankTooLarge ->
-            RuntimeTypeHandleTarget.composite (ArrayTypeKind.toCompositeShape kind) element
+        | ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.ByRef ->
+            runtimeTypeHandleName operation baseClassTypes state formatNamespaceFlag element
+        | ArrayTypeRefusal.TypeKey (ArrayTypeKeyRefusal.ByRefLike | ArrayTypeKeyRefusal.Void | ArrayTypeKeyRefusal.RankTooLarge) ->
+            RuntimeTypeHandleTarget.composite (CompositeShape.ofArrayTypeKind kind) element
             |> runtimeTypeHandleName operation baseClassTypes state formatNamespaceFlag
+        | ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.RankBelowOne ->
+            failwith
+                $"BUG: %s{operation}: an array of %O{kind} was refused for its rank below 1, which no managed caller passes to the type loader"
 
     /// PawPrint's rendering of CoreCLR's `CopyRuntimeTypeHandles` (runtimehandles.cpp:561), the
     /// single helper behind every QCall that hands a type list back through an

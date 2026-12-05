@@ -10,7 +10,7 @@ open WoofWare.PawPrint
 /// `NativeRuntimeTypeHelpers.arrayTypeRefusal` decides whether CoreCLR's type loader would
 /// construct an array type of a given kind over an element type, and `arrayRefusalTypeName`
 /// renders the type string its `TypeLoadException` carries when it would not;
-/// `NativeRuntimeTypeHelpers.isByrefTarget` decides the same for a pointer.
+/// `RuntimeTypeHandleTarget.isByref` decides the same for a pointer.
 /// `sourcesPure/TypeMakeArrayType.cs`, `TypeMakeArrayTypeRank.cs` and `TypeMakePointerType.cs`
 /// pin the shapes a guest can spell; here we load one image into both PawPrint and the host CLR
 /// and assert the two agree, on the verdict and on the type string, for every element in a corpus
@@ -404,13 +404,13 @@ public unsafe class FnPtrHolder<T>
         with :? TypeLoadException as e ->
             let refusal =
                 if e.Message.EndsWith "because the element type is ByRef." then
-                    ArrayTypeRefusal.ByRef
+                    (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.ByRef)
                 elif e.Message.EndsWith "because the element type is ByRef-like." then
-                    ArrayTypeRefusal.ByRefLike
+                    (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.ByRefLike)
                 elif e.Message.EndsWith "because the element type is System.Void." then
-                    ArrayTypeRefusal.Void
+                    (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.Void)
                 elif e.Message.EndsWith "has too many dimensions." then
-                    ArrayTypeRefusal.RankTooLarge
+                    (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.RankTooLarge)
                 elif e.Message.EndsWith "cannot be created because base value type is too large." then
                     ArrayTypeRefusal.ValueClassTooLarge
                 else
@@ -468,10 +468,10 @@ public unsafe class FnPtrHolder<T>
             Set.ofList
                 [
                     None
-                    Some ArrayTypeRefusal.ByRef
-                    Some ArrayTypeRefusal.ByRefLike
-                    Some ArrayTypeRefusal.Void
-                    Some ArrayTypeRefusal.RankTooLarge
+                    Some (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.ByRef)
+                    Some (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.ByRefLike)
+                    Some (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.Void)
+                    Some (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.RankTooLarge)
                     Some ArrayTypeRefusal.ValueClassTooLarge
                 ]
 
@@ -479,7 +479,7 @@ public unsafe class FnPtrHolder<T>
             failwith $"the corpus does not reach every verdict: saw only %A{Set.toList verdictsSeen}"
 
     /// `RuntimeTypeHandle_MakePointer`'s one refusal, a pointer to a byref, decided by
-    /// `isByrefTarget` and named as `MakeByRef`'s refusal names the byref it would wrap.
+    /// `RuntimeTypeHandleTarget.isByref` and named as `MakeByRef`'s refusal names the byref it would wrap.
     [<Test>]
     let ``every element's pointer refusal and type string agree with the host CLR`` () : unit =
         let mutable state = initialState
@@ -502,7 +502,7 @@ public unsafe class FnPtrHolder<T>
             state <- state'
 
             let actual =
-                if NativeRuntimeTypeHelpers.isByrefTarget element then
+                if RuntimeTypeHandleTarget.isByref element then
                     NativeRuntimeTypeHelpers.runtimeTypeHandleName
                         "test"
                         bct
@@ -538,13 +538,13 @@ public unsafe class FnPtrHolder<T>
             RuntimeTypeHandleTarget.OpenGenericTypeDefinition (guestType "GenericStruct`1").Identity
 
         for kind in arrayKinds do
-            if ArrayTypeKind.rank kind > MethodTableProjection.maxArrayRank then
+            if ArrayTypeKind.rank kind > ArrayRank.Max then
                 // The rank is refused before the element's size is consulted, so there is nothing
                 // to decline here.
                 let _, refusal =
                     NativeRuntimeTypeHelpers.arrayTypeRefusal "test" bct initialState kind openStruct
 
-                Assert.That (refusal, Is.EqualTo (Some ArrayTypeRefusal.RankTooLarge))
+                Assert.That (refusal, Is.EqualTo (Some (ArrayTypeRefusal.TypeKey ArrayTypeKeyRefusal.RankTooLarge)))
             else
                 let exn =
                     Assert.Throws (fun () ->

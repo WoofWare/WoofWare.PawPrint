@@ -600,6 +600,18 @@ module TestTypeSystemBindingFailure =
             | Ok _ -> ()
             | Error failure -> failwith $"expected %O{element}[] to bind, got %s{TypeBindingFailure.describe failure}"
 
+        // CoreCLR skips a custom modifier without loading it, so one that names nothing loadable
+        // stops neither the array binding nor the array being refused for what it modifies.
+        for modifier in [ spelled f f.Shapes.Absent ; spelled f f.Shapes.Unbound ] do
+            match resolve (TypeDefn.OneDimensionalArrayLowerBoundZero (modified int32 modifier)) with
+            | Ok _ -> ()
+            | Error failure ->
+                failwith
+                    $"expected an array of int32 modified by %O{modifier} to bind, got %s{TypeBindingFailure.describe failure}"
+
+            resolve (TypeDefn.OneDimensionalArrayLowerBoundZero (modified TypeDefn.Void modifier))
+            |> refusedWith (TypeLoadRefusal.InvalidArray ArrayTypeKeyRefusal.Void)
+
         // An array of an instantiation binds exactly where the instantiation does, through a
         // function pointer in its argument too.
         let listOfFunctionPointers (parameter : TypeDefn) =
@@ -650,6 +662,34 @@ module TestTypeSystemBindingFailure =
             ImmutableArray.Empty
             f.Analysed
             f.Assemblies
+
+    /// The Loader classifies an array's element from what binding it found, so an environment whose
+    /// parameters each denote an array of the next costs its depth, not twice its depth at each level.
+    [<Test>]
+    let ``an array over a chain of array parameters is classified in time linear in the chain`` () : unit =
+        let f = UnmodelledImage.fixture ()
+        let depth = 24
+
+        let environment =
+            List.init
+                depth
+                (fun index ->
+                    if index = depth - 1 then
+                        int32
+                    else
+                        TypeDefn.OneDimensionalArrayLowerBoundZero (TypeDefn.GenericTypeParameter (index + 1))
+                )
+
+        let stopwatch = System.Diagnostics.Stopwatch.StartNew ()
+
+        match
+            resolveIn f environment (TypeDefn.OneDimensionalArrayLowerBoundZero (TypeDefn.GenericTypeParameter 0))
+        with
+        | _, Ok _ -> ()
+        | _, Error failure -> failwith $"expected the chain to bind, got %s{TypeBindingFailure.describe failure}"
+
+        // Linear work takes milliseconds; doubling at each of 24 levels takes 2^24 resolutions.
+        stopwatch.Elapsed |> shouldBeSmallerThan (System.TimeSpan.FromSeconds 20.0)
 
     /// `List<ty>`, as an instantiation spells it.
     let private listOf (f : UnmodelledImage.Fixture) (ty : TypeDefn) : TypeDefn =
@@ -796,13 +836,18 @@ module TestTypeSystemBindingFailure =
             [
                 TypeDefn.OneDimensionalArrayLowerBoundZero (TypeDefn.Pointer int32)
                 TypeDefn.Array (functionPointer, 2)
-                listOf f (TypeDefn.OneDimensionalArrayLowerBoundZero (TypeDefn.Byref int32))
+                listOf f (TypeDefn.OneDimensionalArrayLowerBoundZero (TypeDefn.Pointer int32))
                 modified int32 (spelled f f.Shapes.Object)
             ] do
             match resolveIn f [] (listOf f argument) |> snd with
             | Ok _ -> ()
             | Error failure ->
                 failwith $"expected List<%O{argument}> to bind, got %s{TypeBindingFailure.describe failure}"
+
+        // An array over a byref is refused as an array before it can be an argument.
+        resolveIn f [] (listOf f (TypeDefn.OneDimensionalArrayLowerBoundZero (TypeDefn.Byref int32)))
+        |> snd
+        |> refusedWith (TypeLoadRefusal.InvalidArray ArrayTypeKeyRefusal.ByRef)
 
     /// A refusal costs the size of the refused type as a DAG, as resolving it does: its diagnostic
     /// does not spell the type out as a tree.
@@ -1045,6 +1090,8 @@ module TestTypeSystemBindingFailure =
         | RefusedBare
         | RefusedArity
         | RefusedArgument
+        /// An array over its element, which binds.
+        | RefusedArray of ArrayTypeKeyRefusal
 
     /// A leaf of a generated spelling: what it is, and how it fails to concretise if it does.
     type private Leaf =
@@ -1173,6 +1220,28 @@ module TestTypeSystemBindingFailure =
         | Spelling.Vector _
         | Spelling.ListOf _ -> false
 
+    /// Why CoreCLR refuses an array over `element`, read past custom modifiers and `pinned`, if it
+    /// does. Every generated rank is between 1 and 3, which none refuses.
+    let rec private arrayElementRefusal
+        (f : UnmodelledImage.Fixture)
+        (element : Spelling)
+        : ArrayTypeKeyRefusal option
+        =
+        match element with
+        | Spelling.Leaf leaf ->
+            match leaf.Spelling f with
+            | TypeDefn.PrimitiveType PrimitiveType.TypedReference -> Some ArrayTypeKeyRefusal.ByRefLike
+            | TypeDefn.Void -> Some ArrayTypeKeyRefusal.Void
+            | _ -> None
+        | Spelling.Byref _ -> Some ArrayTypeKeyRefusal.ByRef
+        | Spelling.Pinned element
+        | Spelling.Modified element -> arrayElementRefusal f element
+        | Spelling.Array _
+        | Spelling.Vector _
+        | Spelling.Pointer _
+        | Spelling.ListOf _
+        | Spelling.FunctionPointer _ -> None
+
     /// The reference implementation: the first part of the spelling, in the order a runtime type is
     /// built from it, that does not bind. An instantiation is refused outright where an argument
     /// carries a custom modifier, before any argument is bound; otherwise the generic definition,
@@ -1183,8 +1252,12 @@ module TestTypeSystemBindingFailure =
 
         match spelling with
         | Spelling.Leaf leaf -> leaf.Fails
+        // An array's element loads first, then the array is refused or not.
         | Spelling.Array (element, _)
-        | Spelling.Vector element
+        | Spelling.Vector element ->
+            match expected f element with
+            | Some failure -> Some failure
+            | None -> arrayElementRefusal f element |> Option.map Expected.RefusedArray
         | Spelling.Byref element
         | Spelling.Pointer element
         | Spelling.Pinned element
@@ -1279,6 +1352,7 @@ module TestTypeSystemBindingFailure =
         | RefusedForArity
         | RefusedBare
         | RefusedArgument
+        | RefusedArray
 
     [<Test>]
     let ``concretisation fails exactly where the first part that does not bind is`` () : unit =
@@ -1303,6 +1377,9 @@ module TestTypeSystemBindingFailure =
                 cover Shown.RefusedBare
             | Some Expected.RefusedArgument, Error (TypeBindingFailure.Refused (TypeLoadRefusal.InvalidInstantiation _)) ->
                 cover Shown.RefusedArgument
+            | Some (Expected.RefusedArray refusal),
+              Error (TypeBindingFailure.Refused (TypeLoadRefusal.InvalidArray actual)) when refusal = actual ->
+                cover Shown.RefusedArray
             | expected, actual -> failwith $"expected %A{expected}, got %A{actual}"
 
             true
@@ -1321,6 +1398,7 @@ module TestTypeSystemBindingFailure =
         coverage.Count Shown.RefusedForArity |> shouldBeGreaterThan 20
         coverage.Count Shown.RefusedBare |> shouldBeGreaterThan 20
         coverage.Count Shown.RefusedArgument |> shouldBeGreaterThan 20
+        coverage.Count Shown.RefusedArray |> shouldBeGreaterThan 20
 
     /// Where in a spelling the Loader reads a part, which decides how it binds that part.
     [<RequireQualifiedAccess>]
@@ -1356,10 +1434,15 @@ module TestTypeSystemBindingFailure =
         | Spelling.Leaf leaf -> leaf.Fails
         | Spelling.Array (element, _)
         | Spelling.Vector element ->
-            match position with
-            | Position.Whole -> loaderExpected f Position.ArrayElement element
-            | Position.ArrayElement
-            | Position.Argument -> loaderExpected f position element
+            let elementPosition =
+                match position with
+                | Position.Whole -> Position.ArrayElement
+                | Position.ArrayElement
+                | Position.Argument -> position
+
+            match loaderExpected f elementPosition element with
+            | Some failure -> Some failure
+            | None -> arrayElementRefusal f element |> Option.map Expected.RefusedArray
         // A `TypeInfo` cannot say what any of these is.
         | Spelling.Byref _
         | Spelling.Pointer _
@@ -1419,6 +1502,7 @@ module TestTypeSystemBindingFailure =
         | RefusedForABareDefinition
         | RefusedForArity
         | RefusedForAMalformedArgument
+        | RefusedForAnArray
 
     [<Test>]
     let ``the Loader fails exactly where the first part that does not bind is`` () : unit =
@@ -1441,6 +1525,9 @@ module TestTypeSystemBindingFailure =
                 cover Resolved.RefusedForArity
             | Some Expected.RefusedArgument, Error (TypeBindingFailure.Refused (TypeLoadRefusal.InvalidInstantiation _)) ->
                 cover Resolved.RefusedForAMalformedArgument
+            | Some (Expected.RefusedArray refusal),
+              Error (TypeBindingFailure.Refused (TypeLoadRefusal.InvalidArray actual)) when refusal = actual ->
+                cover Resolved.RefusedForAnArray
             | expected, actual -> failwith $"expected %A{expected}, got %A{actual}"
 
             true
@@ -1469,6 +1556,7 @@ module TestTypeSystemBindingFailure =
         coverage.Count Resolved.RefusedForABareDefinition |> shouldBeGreaterThan 20
         coverage.Count Resolved.RefusedForArity |> shouldBeGreaterThan 20
         coverage.Count Resolved.RefusedForAMalformedArgument |> shouldBeGreaterThan 20
+        coverage.Count Resolved.RefusedForAnArray |> shouldBeGreaterThan 20
 
     /// The type with every custom modifier inside it deleted.
     let rec private withoutModifiers (ty : TypeDefn) : TypeDefn =
@@ -1684,8 +1772,11 @@ module TestTypeSystemBindingFailure =
 
             true
 
+        // Only arguments that bind as arguments say anything here; one inside which CoreCLR refuses
+        // an array is not one.
         let argument =
             Gen.frequency [ 2, genBindingParts ; 1, Gen.map Spelling.Vector genBindingParts ]
+            |> Gen.filter (fun argument -> (loaderExpected f Position.Argument argument).IsNone)
 
         let coverage =
             CoverageSample.check

@@ -87,6 +87,12 @@ type CompositeShape =
 
 [<RequireQualifiedAccess>]
 module CompositeShape =
+    /// The shape of an array of `kind`.
+    let ofArrayTypeKind (kind : ArrayTypeKind) : CompositeShape =
+        match kind with
+        | ArrayTypeKind.SzArray -> CompositeShape.OneDimArrayZero
+        | ArrayTypeKind.MultiDim rank -> CompositeShape.Array rank
+
     /// The closed type of this shape over <paramref name="element"/>.
     let applyConcrete (shape : CompositeShape) (element : ConcreteTypeHandle) : ConcreteTypeHandle =
         match shape with
@@ -313,6 +319,44 @@ module RuntimeTypeHandleTarget =
         | Some identity ->
             loadedAssemblies.ByDefinitionName(identity.AssemblyFullName).TypeDefs.[identity.TypeDefinition.Get]
             |> LoadedTypeInfo.isByRefLike baseClassTypes loadedAssemblies
+
+    /// Whether `target` is a byref, the one element over which CoreCLR's type loader refuses to
+    /// build a byref or a pointer (`ClassLoader::CreateTypeHandleForTypeKey`, clsload.cpp:2721-2725),
+    /// and the first element it refuses to build an array over.
+    let isByref (target : RuntimeTypeHandleTarget) : bool =
+        match target with
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Byref _)
+        | RuntimeTypeHandleTarget.Composite (CompositeShape.Byref, _) -> true
+        | RuntimeTypeHandleTarget.Closed _
+        | RuntimeTypeHandleTarget.Composite _
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+        | RuntimeTypeHandleTarget.OpenConstructed _
+        | RuntimeTypeHandleTarget.GenericParameter _
+        | RuntimeTypeHandleTarget.MethodGenericParameter _
+        | RuntimeTypeHandleTarget.DynamicMethodsClass _
+        | RuntimeTypeHandleTarget.FunctionPointer _ -> false
+
+    /// What CoreCLR's class loader asks of `target` before it builds an array over it
+    /// (`ArrayTypeKeyRefusal.ofArray`), whether `target` is closed or open.
+    let arrayElementFacts
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (loadedAssemblies : LoadedAssemblies)
+        (concreteTypes : AllConcreteTypes)
+        (target : RuntimeTypeHandleTarget)
+        : ArrayElementFacts
+        =
+        {
+            IsByRef = isByref target
+            IsByRefLike = isByRefLike baseClassTypes loadedAssemblies concreteTypes target
+            // `TypeHandle::GetSignatureCorElementType() == ELEMENT_TYPE_VOID`: only the
+            // `System.Void` MethodTable itself, never a shape over it.
+            IsVoid =
+                match target with
+                | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as handle) ->
+                    AllConcreteTypes.lookup handle concreteTypes
+                    |> Option.exists (fun concreteType -> concreteType.Identity = baseClassTypes.Void.Identity)
+                | _ -> false
+        }
 
     /// CoreCLR's `TypeHandle::IsExternallyVisible` (typehandle.cpp:991), which `Type.IsVisible` of a
     /// `RuntimeType` asks through the `RuntimeTypeHandle_IsVisible` QCall: whether the target is visible

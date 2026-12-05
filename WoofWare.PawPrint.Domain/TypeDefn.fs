@@ -316,6 +316,14 @@ module TypeMethodSignature =
 
         state, answer
 
+/// The bounds CoreCLR puts on an array type's rank.
+[<RequireQualifiedAccess>]
+module ArrayRank =
+    /// The most dimensions an array type may have: CoreCLR's `MAX_RANK` (vm/array.h), which
+    /// `ClassLoader::CreateTypeHandleForTypeKey` enforces when it builds the type.
+    [<Literal>]
+    let Max : int = 32
+
 [<RequireQualifiedAccess>]
 module TypeDefn =
     /// The type this signature element describes with its `modreq`/`modopt` wrappers deleted.
