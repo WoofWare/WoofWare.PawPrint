@@ -262,76 +262,91 @@ module TestGuestParking =
         |> List.distinct
         |> shouldEqual []
 
+    /// Every consumer guest, each with its own fixture.
+    let private consumerGuests : ConsumerGuest list = [ TestConsumerCases.guest ]
+
     [<Test>]
     let ``Consumer scenarios parked or ending specially everywhere are so on every runtime`` () : unit =
-        for runtime in everyRuntime do
-            let cases = TestConsumerCases.onRuntime runtime
-            assertFoldedIn $"%O{runtime} parks" TestConsumerCases.parkedEverywhere cases.Parked
-            assertFoldedIn $"%O{runtime} endings" TestConsumerCases.endingsEverywhere cases.Endings
-            assertReasonsNotBlank $"%O{runtime}" (Map.toList cases.Parked)
+        for guest in consumerGuests do
+            for runtime in everyRuntime do
+                let cases = ConsumerGuest.onRuntime guest runtime
+                assertFoldedIn $"%s{guest.ProjectName} %O{runtime} parks" guest.ParkedEverywhere cases.Parked
+                assertFoldedIn $"%s{guest.ProjectName} %O{runtime} endings" guest.EndingsEverywhere cases.Endings
+                assertReasonsNotBlank $"%s{guest.ProjectName} %O{runtime}" (Map.toList cases.Parked)
 
-    /// The guest runs the first scenario of a name, so a second of the same name, listed by both the
+    /// A guest runs the first scenario of a name, so a second of the same name, listed by both the
     /// guest and the fixture, would never run.
     [<Test>]
     let ``No two consumer scenarios share a name`` () : unit =
-        TestConsumerCases.scenarios
-        |> List.countBy id
-        |> List.filter (fun (_, count) -> count > 1)
-        |> List.map fst
-        |> shouldEqual []
+        for guest in consumerGuests do
+            guest.Scenarios
+            |> List.countBy id
+            |> List.filter (fun (_, count) -> count > 1)
+            |> List.map fst
+            |> shouldEqual []
 
     [<Test>]
     let ``Every consumer scenario a table names is a consumer scenario`` () : unit =
-        let known = Set.ofList TestConsumerCases.scenarios
+        for guest in consumerGuests do
+            let known = Set.ofList guest.Scenarios
 
-        [
-            for runtime in everyRuntime do
-                let cases = TestConsumerCases.onRuntime runtime
-                yield! Map.keys cases.Parked
-                yield! Map.keys cases.Endings
-            yield! Map.keys TestConsumerCases.generatedTypeWitnesses
-        ]
-        |> List.filter (fun name -> not (known.Contains name))
-        |> List.distinct
-        |> shouldEqual []
+            [
+                for runtime in everyRuntime do
+                    let cases = ConsumerGuest.onRuntime guest runtime
+                    yield! Map.keys cases.Parked
+                    yield! Map.keys cases.Endings
+                match guest.GeneratedTypes with
+                | GeneratedTypeWitnessing.Required witnesses -> yield! Map.keys witnesses
+                | GeneratedTypeWitnessing.NotApplicable -> ()
+            ]
+            |> List.filter (fun name -> not (known.Contains name))
+            |> List.distinct
+            |> shouldEqual []
+
+    /// Every scenario of a guest names one of its libraries, and every library has a scenario.
+    [<Test>]
+    let ``Every consumer scenario names one of its guest's libraries`` () : unit =
+        for guest in consumerGuests do
+            guest.Scenarios
+            |> List.map ConsumerGuest.libraryOf
+            |> Set.ofList
+            |> shouldEqual (Set.ofList guest.Libraries)
 
     /// Agreement with the real runtime cannot show that a library emitted code: both sides could
-    /// take a path that never does. So on every runtime, each library with a scenario that runs
-    /// there has a scenario running there whose run must print a line that only a generated type
-    /// produces. A parked scenario runs only on the real runtime, so it witnesses nothing.
+    /// take a path that never does. So on every runtime, for a guest whose libraries generate types,
+    /// each library with a scenario that runs there has a scenario running there whose run must
+    /// print a line that only a generated type produces. A parked scenario runs only on the real
+    /// runtime, so it witnesses nothing.
     [<Test>]
     let ``Every consumer library has a running scenario that shows it generated a type`` () : unit =
-        let libraries = Set.ofList TestConsumerCases.libraries
+        for guest in consumerGuests do
+            match guest.GeneratedTypes with
+            | GeneratedTypeWitnessing.NotApplicable -> ()
+            | GeneratedTypeWitnessing.Required witnesses ->
 
-        // Every scenario names a known library, and every library has a scenario.
-        TestConsumerCases.scenarios
-        |> List.map TestConsumerCases.libraryOf
-        |> Set.ofList
-        |> shouldEqual libraries
+            for runtime in everyRuntime do
+                let parked = (ConsumerGuest.onRuntime guest runtime).Parked
 
-        for runtime in everyRuntime do
-            let parked = (TestConsumerCases.onRuntime runtime).Parked
+                let running (scenario : string) : bool = not (parked.ContainsKey scenario)
 
-            let running (scenario : string) : bool = not (parked.ContainsKey scenario)
+                let active =
+                    guest.Scenarios
+                    |> List.filter running
+                    |> List.map ConsumerGuest.libraryOf
+                    |> Set.ofList
 
-            let active =
-                TestConsumerCases.scenarios
-                |> List.filter running
-                |> List.map TestConsumerCases.libraryOf
-                |> Set.ofList
+                let witnessed =
+                    witnesses
+                    |> Map.keys
+                    |> Seq.filter running
+                    |> Seq.map ConsumerGuest.libraryOf
+                    |> Set.ofSeq
 
-            let witnessed =
-                TestConsumerCases.generatedTypeWitnesses
-                |> Map.keys
-                |> Seq.filter running
-                |> Seq.map TestConsumerCases.libraryOf
-                |> Set.ofSeq
+                let unwitnessed = Set.difference active witnessed |> Set.toList
 
-            let unwitnessed = Set.difference active witnessed |> Set.toList
-
-            if not unwitnessed.IsEmpty then
-                failwith
-                    $"On %O{runtime}, these libraries have running scenarios but no running scenario that shows a generated type: %A{unwitnessed}"
+                if not unwitnessed.IsEmpty then
+                    failwith
+                        $"On %O{runtime}, these libraries of %s{guest.ProjectName} have running scenarios but no running scenario that shows a generated type: %A{unwitnessed}"
 
     [<Test>]
     let ``Impure cases parked everywhere are so on every runtime, and every registered case runs or is parked``
