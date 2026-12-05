@@ -290,6 +290,11 @@ class Citations(unittest.TestCase):
         text = "```csharp\nThread.Sleep(100);\nMath.Max(1,2);\n```\n\nSee https://example.org:8443/status.\n"
         self.assertEqual(m.check({"AGENTS.md": text}, frozenset(), frozenset()), [])
 
+    def test_a_line_fragment_in_a_url_is_a_citation(self):
+        text = "See https://github.com/o/r/blob/main/src/Foo.fs#L42 for it.\n"
+        findings = m.check({"AGENTS.md": text}, frozenset(), frozenset())
+        self.assertEqual([kind_of(f) for f in findings], ["citation"])
+
     def test_numbers_that_are_not_citations_pass(self):
         text = "Version `10.0.7`, 3 lines of output, an online 5-step guide, `net8.0`, `head --lines 20 log`, at 10.30:15.\n"
         self.assertEqual(m.check({"AGENTS.md": text}, frozenset(), frozenset()), [])
@@ -383,6 +388,15 @@ class Spans(unittest.TestCase):
 
     def test_a_non_ascii_capital_marks_a_single_name(self):
         findings = m.check({"AGENTS.md": "`parseÉtat`\n"}, frozenset(), frozenset())
+        self.assertEqual([kind_of(f) for f in findings], ["missing"])
+
+    def test_an_explicit_relative_path_is_always_checked(self):
+        findings = m.check({"AGENTS.md": "Run `./old-tools/`.\n"}, frozenset(["tools/a.fs"]), frozenset())
+        self.assertEqual([f.message.split("'")[1] for f in findings], ["./old-tools/"])
+
+    def test_a_call_is_a_name_even_when_it_looks_like_a_file(self):
+        self.assertEqual(m.check({"AGENTS.md": "`Api.json ()`\n"}, frozenset(), frozenset(["Api", "json"])), [])
+        findings = m.check({"AGENTS.md": "`Api.json ()`\n"}, frozenset(["Api.json"]), frozenset())
         self.assertEqual([kind_of(f) for f in findings], ["missing"])
 
     def test_a_trailing_slash_names_a_directory(self):
