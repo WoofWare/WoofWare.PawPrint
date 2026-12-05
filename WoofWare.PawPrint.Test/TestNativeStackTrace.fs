@@ -754,6 +754,8 @@ public static class Entry
             | MethodHandle.FromMetadata identity -> identity.GetMethodGenerics () |> List.isEmpty |> shouldEqual true
             | MethodHandle.FromDynamic _ ->
                 failwith "a frame of this guest's startup stack should not name a dynamic method"
+            | MethodHandle.FromArray _ ->
+                failwith "a frame of this guest's startup stack should not name an array method"
 
         // The handle must name the frame's own method, not the innermost one repeated.
         let expectedTokens =
@@ -770,6 +772,7 @@ public static class Entry
                 match handle with
                 | MethodHandle.FromMetadata identity -> identity.GetMethodDefinitionHandle ()
                 | MethodHandle.FromDynamic _ -> failwith "unexpected dynamic method"
+                | MethodHandle.FromArray _ -> failwith "unexpected array method"
             )
 
         actualTokens |> shouldEqual expectedTokens

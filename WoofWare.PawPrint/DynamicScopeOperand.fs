@@ -830,6 +830,9 @@ module internal DynamicScopeOperand =
             | Some context ->
                 unsupported
                     $"TODO: %s{operation} names DynamicScope entry %d{scopeIndex}, a GenericMethodInfo pairing the dynamic method %O{dynamicHandle} with the context %O{context}. ILGenerator.Emit never builds one, so the scope has been rewritten, and real .NET's answer has not been measured"
+        | MethodHandle.FromArray arrayMethod ->
+            unsupported
+                $"TODO: %s{operation} names DynamicScope entry %d{scopeIndex}, the reflected method %O{arrayMethod}; PawPrint does not yet bind a dynamic method's instruction to an array type's synthesised method"
         | MethodHandle.FromMetadata identity ->
 
             match context with
@@ -1070,6 +1073,9 @@ module internal DynamicScopeOperand =
         | Some (MethodHandle.FromMetadata identity) ->
             failwith
                 $"%s{operation}: DynamicScope entry %d{scopeIndex} is a DynamicMethod whose _methodHandle names the metadata method %O{identity.GetMethodDefinitionHandle ()}; only mintDynamicMethod may populate that field"
+        | Some (MethodHandle.FromArray arrayMethod) ->
+            failwith
+                $"%s{operation}: DynamicScope entry %d{scopeIndex} is a DynamicMethod whose _methodHandle names %O{arrayMethod}; only mintDynamicMethod may populate that field"
         | None ->
             failwith
                 $"%s{operation}: DynamicScope entry %d{scopeIndex} is a DynamicMethod whose _methodHandle carries registry id %d{registryId}, which is not registered"

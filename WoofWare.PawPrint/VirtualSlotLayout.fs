@@ -4,6 +4,26 @@ open System.Collections.Immutable
 open System.Reflection
 open Microsoft.Extensions.Logging
 
+/// The methods a type's MethodTable introduces, as CoreCLR's `IntroducedMethodIterator` walks them:
+/// never an inherited one.
+[<RequireQualifiedAccess>]
+type IntroducedMethods =
+    /// The type has no MethodTable, so it introduces nothing: a byref, pointer or function-pointer
+    /// TypeDesc, or a generic parameter.
+    | NoMethodTable
+    /// The declaring type's own MethodDef rows, in metadata order, with the defining assembly and
+    /// the declaring target, which are what `MethodHandleRegistry.getOrAllocateInternalHandle`
+    /// needs to mint a handle for each and which differ between the closed and open-definition
+    /// cases.
+    | Declared of
+        assemblyFullName : string *
+        declaringType : RuntimeTypeHandleTarget *
+        methods : MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> list
+    /// The methods CoreCLR synthesises on the closed array type `arrayType`, as
+    /// `ArrayAccessor.introducedOn` lists them; `MethodHandleRegistry.getOrAllocateArrayMethodId`
+    /// mints a handle for each.
+    | Synthesised of arrayType : ConcreteTypeHandle * accessors : ArrayAccessor list
+
 /// Where a method sits in a type's method table: which slot each declaration owns, and how many of
 /// those slots form the vtable. This is slot *identity*; a MethodImpl changes what a slot holds
 /// without changing which slot its body was declared at, so slot *content* is a separate question.
@@ -576,20 +596,14 @@ module VirtualSlotLayout =
     /// too. `PopulateMethods` asks `GetSlot` about every virtual this walk yields, and the table
     /// can only answer for rows it placed.
     ///
-    /// Returns the defining assembly and the declaring target alongside them, because those are
-    /// what `MethodHandleRegistry.getOrAllocateInternalHandle` needs to mint a handle and they
-    /// differ between the closed and open-definition cases.
-    ///
-    /// `None` means "this type has no MethodTable, so it introduces nothing" — byref, pointer and
-    /// function-pointer TypeDescs. Callers should emit the null sentinel so the managed
-    /// `IntroducedMethodEnumerator` terminates immediately.
+    /// An array type introduces the methods CoreCLR synthesises on it, which no metadata row
+    /// declares. For `IntroducedMethods.NoMethodTable`, callers should emit the null sentinel so
+    /// the managed `IntroducedMethodEnumerator` terminates immediately.
     let introducedMethodsOf
         (operation : string)
         (state : IlMachineState)
         (target : RuntimeTypeHandleTarget)
-        : (string *
-          RuntimeTypeHandleTarget *
-          MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> list) option
+        : IntroducedMethods
         =
         match target with
         | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as handle) ->
@@ -603,7 +617,7 @@ module VirtualSlotLayout =
                 MethodTableLayout.declaredMethodsOf operation (slotOwnerOfClosed concreteType) typeInfo
                 |> List.map fst
 
-            Some (concreteType.AssemblyFullName, target, declared)
+            IntroducedMethods.Declared (concreteType.AssemblyFullName, target, declared)
         | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
         | RuntimeTypeHandleTarget.OpenConstructed (identity, _) ->
             // CoreCLR's typical instantiation of `G<>` is a MethodTable carrying the definition's
@@ -619,7 +633,7 @@ module VirtualSlotLayout =
                 MethodTableLayout.declaredMethodsOf operation (ownerOfDefinition operation state identity) typeInfo
                 |> List.map fst
 
-            Some (identity.AssemblyFullName, target, declared)
+            IntroducedMethods.Declared (identity.AssemblyFullName, target, declared)
         | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Byref _)
         | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Pointer _)
         | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.FunctionPointer _)
@@ -628,7 +642,7 @@ module VirtualSlotLayout =
             // CoreCLR's IntroducedMethodIterator runs on a MethodTable; byrefs/pointers/function-
             // pointers are TypeDescs with no MethodTable, so GetFirstIntroducedMethod returns null
             // and the managed enumerator terminates without iterating.
-            None
+            IntroducedMethods.NoMethodTable
         | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Continuation layout) ->
             ContinuationType.unasked operation layout
         | RuntimeTypeHandleTarget.GenericParameter _
@@ -636,14 +650,15 @@ module VirtualSlotLayout =
             // Also TypeVarTypeDescs, and CoreCLR agrees they introduce nothing:
             // `PopulateConstructors` returns an empty array for `IsGenericParameter`
             // (RuntimeType.CoreCLR.cs:755) rather than iterating.
-            None
-        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.OneDimArrayZero _)
-        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Array _)
+            IntroducedMethods.NoMethodTable
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.OneDimArrayZero _ as arrayType)
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Array _ as arrayType) ->
+            IntroducedMethods.Synthesised (arrayType, ArrayAccessor.introducedOn arrayType)
         | RuntimeTypeHandleTarget.Composite ((CompositeShape.OneDimArrayZero | CompositeShape.Array _), _) ->
-            // Synthesised array MethodTables have a small fixed set of introduced methods (Get/Set/
-            // Address/the parameterless ctor). PawPrint does not yet model these; no test exercises
-            // this path, so fail loudly to flag the gap rather than silently reporting zero.
+            // An array over a type variable, such as `T[]` read off an open generic definition.
+            // Its MethodTable introduces the same synthesised methods, over the variable, but
+            // `MethodHandleRegistry` identifies an array method by a closed array type only.
             failwith
-                $"TODO: %s{operation} for synthesised array handle %O{target}; need to surface the array's intrinsic Get/Set/Address methods"
+                $"TODO: %s{operation} for the array type %O{target}, whose element is open; PawPrint mints a handle for an array type's synthesised methods only when the array type is closed"
         | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
             RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly

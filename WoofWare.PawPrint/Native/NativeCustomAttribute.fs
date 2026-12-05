@@ -495,6 +495,9 @@ module NativeCustomAttribute =
                     | MethodHandle.FromDynamic dynamicHandle ->
                         failwith
                             $"%s{operation}: the constructor at %O{ctorAddr} names %O{dynamicHandle}, a Reflection.Emit method; an attribute constructor is named by a token in the blob being decoded, so this is a bug in whatever produced the constructor object"
+                    | MethodHandle.FromArray arrayMethod ->
+                        failwith
+                            $"%s{operation}: the constructor at %O{ctorAddr} names %O{arrayMethod}; an attribute's type is never an array, so this is a bug in whatever produced the constructor object"
 
                 // CoreCLR invokes the constructor on the attribute type
                 // (`MethodDescCallSite ctorCallSite(pCtorMD, th)`), and the decoder below reads its

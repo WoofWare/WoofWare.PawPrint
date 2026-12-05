@@ -89,6 +89,9 @@ module internal NativeReflectionInvocation =
                 // no interpretable body for it yet, so there is nothing to invoke.
                 failwith
                     $"TODO: %s{operation} was asked to invoke %O{dynamicHandle}, a Reflection.Emit method; PawPrint cannot yet execute a method with no metadata body"
+            | Some (MethodHandle.FromArray arrayMethod) ->
+                failwith
+                    $"TODO: %s{operation} was asked to invoke %O{arrayMethod}; PawPrint reflects over an array type's synthesised methods but does not yet invoke them"
             | None ->
                 failwith $"%s{operation}: method-registry id %d{methodHandleId} did not resolve to a known MethodHandle"
 

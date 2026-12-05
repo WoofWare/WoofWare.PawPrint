@@ -414,11 +414,11 @@ module ConcreteMethodTable =
         | ConcreteTypeHandle.OneDimArrayZero _
         | ConcreteTypeHandle.Array _ ->
             // A synthesised array MethodTable really does carry slots beyond its vtable, for the
-            // intrinsic Get/Set/Address and the ctor, and PawPrint models none of them --
-            // `introducedMethodsOfClosed` refuses the same question for the same reason. Answering
-            // "none" would be a wrong answer rather than an absent one, so refuse. Unreachable from
-            // `GetSlot` today: a method handle always resolves to a `Concrete` declaring type, there
-            // being no way to mint one naming an array intrinsic.
+            // intrinsic Get/Set/Address and the ctor, and this table does not place them.
+            // Answering "none" would be a wrong answer rather than an absent one, so refuse.
+            // Unreachable from `GetSlot` today: `PopulateMethods` asks it only about a virtual
+            // method, and an array's synthesised methods are not virtual; and `GetSlot` refuses an
+            // array method's handle before it gets here.
             failwith
                 $"TODO: %s{operation} for synthesised array handle %O{concreteType}; the array intrinsic methods (Get/Set/Address/.ctor) occupy slots beyond the vtable that PawPrint does not model"
         | ConcreteTypeHandle.Concrete _ ->

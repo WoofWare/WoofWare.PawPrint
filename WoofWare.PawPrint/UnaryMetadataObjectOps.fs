@@ -557,6 +557,9 @@ module internal UnaryMetadataObjectOps =
                     state
 
             constructOrRefuse ctx concretizedCtor declaringTypeHandle state
+        | ResolvedMetadataOperand.ScopeMethod (MethodHandle.FromArray arrayMethod) ->
+            failwith
+                $"BUG: newobj: DynamicScopeOperand.method resolved a scope entry to %O{arrayMethod}, but it refuses every array method"
         | ResolvedMetadataOperand.ScopeMethod (MethodHandle.FromDynamic _) ->
             // `UnaryMetadataIlOp.execute` has already minted the target, as `ResolveToken` mints it
             // before the JIT looks at it. A DynamicMethod is always static, which `NewobjTarget`

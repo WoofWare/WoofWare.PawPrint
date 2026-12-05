@@ -190,8 +190,9 @@ module MethodHandleResolution =
             | ConcreteTypeHandle.OneDimArrayZero _
             | ConcreteTypeHandle.Array _ ->
                 // The runtime-generated array methods (Get/Set/Address/.ctor) are the only members
-                // of a structural type. CoreCLR resolves their signatures against
-                // `GetClassOrArrayInstantiation`, which PawPrint does not model — it stores array
+                // of a structural type, and they are `MethodHandle.FromArray`, never a metadata
+                // identity. CoreCLR resolves their signatures against
+                // `GetClassOrArrayInstantiation`, which PawPrint does not model -- it stores array
                 // element types structurally in the handle rather than as a generic argument
                 // vector. `Array_CreateInstance` is the supported route to those.
                 failwith

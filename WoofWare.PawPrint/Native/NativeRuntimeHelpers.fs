@@ -117,6 +117,9 @@ module NativeRuntimeHelpers =
                 | MethodHandle.FromMetadata identity ->
                     failwith
                         $"%s{operation}: the method handle names the metadata method %O{identity}; DynamicMethod.CreateDelegate, the QCall's only caller in CoreLib, passes a dynamic method's handle"
+                | MethodHandle.FromArray arrayMethod ->
+                    failwith
+                        $"%s{operation}: the method handle names %O{arrayMethod}; DynamicMethod.CreateDelegate, the QCall's only caller in CoreLib, passes a dynamic method's handle"
 
             match DynamicMethodExecution.prepare ctx.BaseClassTypes operation handle state with
             | state, Ok _ -> NativeHandlerResult.completed state |> Some

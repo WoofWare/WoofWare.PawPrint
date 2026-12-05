@@ -560,8 +560,8 @@ module NativeSignature =
                 // CoreCLR reaches this via `declType.GetClassOrArrayInstantiation()`, which for an
                 // array type yields its element type as a one-element instantiation, so the
                 // runtime-generated array methods (Get/Set/Address/.ctor) resolve their signatures
-                // against it. PawPrint stores array element types structurally in the handle rather
-                // than as a generic argument vector, so that projection does not exist here.
+                // against it. Those are `MethodHandle.FromArray` here, which `fillArrayMethodSignature`
+                // answers; a metadata identity is never declared by a structural type.
                 failwith
                     $"TODO: %s{operation} on a method whose declaring type is the structural type %O{declaringTypeHandle}; CoreCLR resolves such a signature against GetClassOrArrayInstantiation, which PawPrint does not model"
             | other ->
@@ -776,6 +776,110 @@ module NativeSignature =
 
         let state =
             setSignatureField state signatureAddr "_csig" (CliType.Numeric (CliNumericType.Int32 peByteRange.Size))
+
+        setSignatureField state signatureAddr "_pMethod" methodHandleArg
+
+    /// Populate a method-backed `Signature` for one of an array type's synthesised methods, which
+    /// CoreCLR's `Signature_Init` reads from the signature `ArrayClass::GenerateArrayAccessorCallSig`
+    /// (vm/array.cpp:69) wrote when it built the array's MethodTable: its formal `!0` read as the
+    /// array's element type, every index or length an `int32`.
+    ///
+    /// `_sig` is left null and `_csig` zero, where CoreCLR's point at that generated blob: PawPrint
+    /// keeps no blob for these methods, only the decoded signature. The byte-level readers
+    /// (`GetParameterOffsetInternal`, `Signature_GetCustomModifiersAtOffset`) therefore refuse such a
+    /// `Signature`; the generated blob has no custom modifiers for them to find.
+    let private fillArrayMethodSignature
+        (ctx : NativeCallContext)
+        (signatureAddr : ManagedHeapAddress)
+        (methodHandleArg : CliType)
+        (arrayMethod : ArrayMethodIdentity)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        let operation = "Signature_Init"
+
+        let state, _, int32Handle =
+            NativeRuntimeTypeHelpers.concretizeNonGenericCorelibType
+                ctx.LoggerFactory
+                ctx.BaseClassTypes
+                state
+                "System"
+                "Int32"
+
+        let signature =
+            ArrayAccessor.signatureOn int32Handle (arrayMethod.GetArrayType ()) (arrayMethod.GetAccessor ())
+
+        // As for a metadata method: a void return is `System.Void`'s type, not null.
+        let state, returnTypeHandle =
+            match signature.ReturnType with
+            | MethodReturnType.Void ->
+                let state, _, voidHandle =
+                    NativeRuntimeTypeHelpers.concretizeNonGenericCorelibType
+                        ctx.LoggerFactory
+                        ctx.BaseClassTypes
+                        state
+                        "System"
+                        "Void"
+
+                state, voidHandle
+            | MethodReturnType.Returns ret -> state, ret
+
+        let returnTypeAddr, state =
+            IlMachineState.getOrAllocateType
+                ctx.LoggerFactory
+                ctx.BaseClassTypes
+                (RuntimeTypeHandleTarget.Closed returnTypeHandle)
+                state
+
+        let state =
+            setSignatureField state signatureAddr "_returnTypeORfieldType" (CliType.ObjectRef (Some returnTypeAddr))
+
+        let state =
+            setSignatureField
+                state
+                signatureAddr
+                "_managedCallingConventionAndArgIteratorFlags"
+                (CliType.Numeric (
+                    CliNumericType.Int32 (managedCallingConventionOfHeader operation signature.Header.Get)
+                ))
+
+        let state, _, runtimeTypeElementHandle =
+            NativeRuntimeTypeHelpers.concretizeNonGenericCorelibType
+                ctx.LoggerFactory
+                ctx.BaseClassTypes
+                state
+                "System"
+                "RuntimeType"
+
+        let arrayAddr, state =
+            IlMachineState.allocateArray
+                (ConcreteTypeHandle.OneDimArrayZero runtimeTypeElementHandle)
+                (fun () -> CliType.ObjectRef None)
+                signature.ParameterTypes.Length
+                state
+
+        let state =
+            ((state, 0), signature.ParameterTypes)
+            ||> List.fold (fun (state, index) parameterType ->
+                let addr, state =
+                    IlMachineState.getOrAllocateType
+                        ctx.LoggerFactory
+                        ctx.BaseClassTypes
+                        (RuntimeTypeHandleTarget.Closed parameterType)
+                        state
+
+                IlMachineState.setArrayValue arrayAddr (CliType.ObjectRef (Some addr)) index state, index + 1
+            )
+            |> fst
+
+        let state =
+            setSignatureField state signatureAddr "_arguments" (CliType.ObjectRef (Some arrayAddr))
+
+        let state =
+            setSignatureField state signatureAddr "_sig" (CliType.RuntimePointer (CliRuntimePointer.Verbatim 0L))
+
+        let state =
+            setSignatureField state signatureAddr "_csig" (CliType.Numeric (CliNumericType.Int32 0))
 
         setSignatureField state signatureAddr "_pMethod" methodHandleArg
 
@@ -1118,7 +1222,15 @@ module NativeSignature =
                     // CoreCLR overwrites the caller's blob from the handle, so a handle-backed call
                     // must not also carry one.
                     requireNullCorSig operation instruction.Arguments.[1] instruction.Arguments.[2]
-                    fillMethodSignature ctx operation signatureAddr instruction.Arguments.[4] state
+
+                    match
+                        MethodHandleResolution.resolveMethodHandleFromArg operation state instruction.Arguments.[4]
+                    with
+                    | MethodHandle.FromArray arrayMethod ->
+                        fillArrayMethodSignature ctx signatureAddr instruction.Arguments.[4] arrayMethod state
+                    | MethodHandle.FromMetadata _
+                    | MethodHandle.FromDynamic _ ->
+                        fillMethodSignature ctx operation signatureAddr instruction.Arguments.[4] state
                 | None, Some fieldHandle ->
                     requireNullCorSig operation instruction.Arguments.[1] instruction.Arguments.[2]
 
@@ -1438,7 +1550,8 @@ module NativeSignature =
             let parameterIndex = NativeCall.int32Argument operation instruction.Arguments.[2]
 
             if csig <= 0 then
-                failwith $"%s{operation}: csig must be positive, got %d{csig}"
+                failwith
+                    $"%s{operation}: csig must be positive, got %d{csig}; a Signature of an array type's synthesised method carries no blob under PawPrint (see fillArrayMethodSignature)"
 
             let bytes = resolveSignatureBlob operation state instruction.Arguments.[0]
 

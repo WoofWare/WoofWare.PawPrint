@@ -50,6 +50,70 @@ module ArrayAccessor =
             [ ArrayAccessor.Get ; ArrayAccessor.Set ; ArrayAccessor.Address ]
             @ (arities |> List.map ArrayAccessor.Constructor)
 
+    /// The name `ArrayMethodDesc::GetMethodName` (vm/array.cpp:37) reports.
+    let name (accessor : ArrayAccessor) : string =
+        match accessor with
+        | ArrayAccessor.Get -> "Get"
+        | ArrayAccessor.Set -> "Set"
+        | ArrayAccessor.Address -> "Address"
+        | ArrayAccessor.Constructor _ -> ".ctor"
+
+    /// The flags `ArrayMethodDesc::GetAttrs` (vm/array.cpp:55) reports: public, and a constructor
+    /// is runtime-special too. Never static, virtual or abstract.
+    let attributes (accessor : ArrayAccessor) : System.Reflection.MethodAttributes =
+        match accessor with
+        | ArrayAccessor.Get
+        | ArrayAccessor.Set
+        | ArrayAccessor.Address -> System.Reflection.MethodAttributes.Public
+        | ArrayAccessor.Constructor _ ->
+            System.Reflection.MethodAttributes.Public
+            ||| System.Reflection.MethodAttributes.RTSpecialName
+
+    /// The signature `ArrayClass::GenerateArrayAccessorCallSig` (vm/array.cpp:69) writes for
+    /// `accessor` on the closed array type `arrayType`: an instance method with the default calling
+    /// convention, each index and constructor argument an `int32` (whose handle is `int32`), and
+    /// the element type where the runtime's signature has its formal `!0`.
+    ///
+    /// Fails if `accessor` is not one `introducedOn` lists for `arrayType`.
+    let signatureOn
+        (int32 : ConcreteTypeHandle)
+        (arrayType : ConcreteTypeHandle)
+        (accessor : ArrayAccessor)
+        : TypeMethodSignature<ConcreteTypeHandle>
+        =
+        if not (List.contains accessor (introducedOn arrayType)) then
+            failwith $"%O{arrayType} has no synthesised method %O{accessor}"
+
+        let element, rank =
+            match arrayType with
+            | ConcreteTypeHandle.OneDimArrayZero element -> element, 1
+            | ConcreteTypeHandle.Array (element, rank) -> element, rank
+            | other -> failwith $"BUG: %O{other} introduces %O{accessor}, but is not an array"
+
+        let indices (count : int) : ConcreteTypeHandle list = List.replicate count int32
+
+        let returnType, parameters =
+            match accessor with
+            | ArrayAccessor.Get -> MethodReturnType.Returns element, indices rank
+            | ArrayAccessor.Set -> MethodReturnType.Void, indices rank @ [ element ]
+            | ArrayAccessor.Address -> MethodReturnType.Returns (ConcreteTypeHandle.Byref element), indices rank
+            | ArrayAccessor.Constructor arity -> MethodReturnType.Void, indices arity
+
+        {
+            Header =
+                ComparableSignatureHeader.Make (
+                    SignatureHeader (
+                        SignatureKind.Method,
+                        SignatureCallingConvention.Default,
+                        SignatureAttributes.Instance
+                    )
+                )
+            ParameterTypes = parameters
+            GenericParameterCount = 0
+            RequiredParameterCount = parameters.Length
+            ReturnType = returnType
+        }
+
 /// <summary>
 /// The method a MemberRef row names, as CoreCLR's <c>MemberLoader::GetDescFromMemberRef</c> binds it.
 /// </summary>

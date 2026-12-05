@@ -807,6 +807,9 @@ module internal UnaryMetadataCallOps =
                     state
 
             enterNamedCallee ctx concretizedMethod state
+        | ResolvedMetadataOperand.ScopeMethod (MethodHandle.FromArray arrayMethod) ->
+            failwith
+                $"BUG: call: DynamicScopeOperand.method resolved a scope entry to %O{arrayMethod}, but it refuses every array method"
         | ResolvedMetadataOperand.ScopeMethod (MethodHandle.FromDynamic handle) ->
             // Everything the metadata path does between here and `enterCallee` is token resolution:
             // multi-dim array Get/Set synthesis, MethodSpec/MemberRef lookup, and concretising the
@@ -1065,6 +1068,9 @@ module internal UnaryMetadataCallOps =
 
         match callee with
         | MethodHandle.FromDynamic _ -> raiseStaticCallee state
+        | MethodHandle.FromArray arrayMethod ->
+            failwith
+                $"BUG: callvirt: DynamicScopeOperand.method resolved a scope entry to %O{arrayMethod}, but it refuses every array method"
         | MethodHandle.FromMetadata identity ->
 
         let state, concretizedMethod, _declaringType =

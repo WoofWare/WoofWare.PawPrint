@@ -943,6 +943,11 @@ module NativeDelegate =
             // asks `Delegate.Method` of a delegate over a dynamic method on every runtime.
             failwith
                 $"TODO: %s{operation} was handed %O{handle}, a method minted by Reflection.Emit; %s{dynamicMethodCache}, so Delegate.Method answers from there and never reaches this QCall"
+        | Some (MethodHandle.FromArray arrayMethod) ->
+            // Delegate binding refuses an array method first (`Delegate_BindToMethodInfo` below),
+            // so no delegate over one exists to be asked.
+            failwith
+                $"%s{operation} was handed %O{arrayMethod}, but PawPrint refuses to bind a delegate to an array type's synthesised method, so no delegate can name one"
         | None -> failwith $"%s{operation}: method-registry id %d{registryId} names no method in this registry"
 
         // `FindOrCreateAssociatedMethodDescForReflection`'s whole job is to replace a *shared*
@@ -1249,6 +1254,10 @@ module NativeDelegate =
                     state,
                     TargetSignature.Closed concretised.Signature,
                     BindTarget.Metadata (concretised, declaringType)
+
+                | MethodHandle.FromArray arrayMethod ->
+                    failwith
+                        $"TODO: %s{operation} was asked to bind a delegate to %O{arrayMethod}; PawPrint does not yet bind a delegate to an array type's synthesised method"
 
                 | MethodHandle.FromDynamic dynamicHandle ->
 

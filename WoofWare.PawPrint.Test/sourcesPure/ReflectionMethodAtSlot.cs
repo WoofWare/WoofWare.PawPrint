@@ -136,10 +136,9 @@ public static class Program
         if (typeof(GenericBase<int>).GetMethod("Echo").GetBaseDefinition().DeclaringType != typeof(GenericBase<int>)) return 17;
         // An abstract slot filled by an override.
         if (typeof(Concrete).GetMethod("A").GetBaseDefinition().DeclaringType != typeof(AbstractBase)) return 18;
-        // Not checked here: an array. Its slots are System.Array's, but `typeof(int[]).GetMethod`
-        // enumerates the array's introduced methods first, and PawPrint does not yet surface an
-        // array's intrinsic Get/Set/Address methods (`RuntimeTypeHandle.GetFirstIntroducedMethod`
-        // refuses), so no slot is ever read.
+        // Through an array: its slots are System.Array's, reached after the array's own
+        // synthesised methods.
+        if (typeof(int[]).GetMethod("ToString").GetBaseDefinition().DeclaringType != typeof(object)) return 19;
         // A non-virtual method is its own base definition without any slot being read.
         MethodInfo main = typeof(Program).GetMethod("Main");
         if (!ReferenceEquals(main.GetBaseDefinition(), main)) return 21;
