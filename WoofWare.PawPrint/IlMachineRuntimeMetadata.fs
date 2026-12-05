@@ -905,13 +905,12 @@ module IlMachineRuntimeMetadata =
     let private foreignStackTraceBoundary =
         "--- End of stack trace from previous location ---"
 
-    /// `newLine` is the guest CoreLib's own `Environment.NewLine`, which `StackTrace.ToString` joins
-    /// frames with.
-    let private renderExceptionStackTrace
-        (newLine : string)
+    /// The lines of a stack trace, which `StackTrace.ToString` joins with the guest CoreLib's own
+    /// `Environment.NewLine`.
+    let private renderExceptionStackTraceLines
         (state : IlMachineState)
         (stackTrace : ExceptionStackFrame<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle> list)
-        : string
+        : string list
         =
         stackTrace
         |> List.collect (fun frame ->
@@ -925,7 +924,6 @@ module IlMachineRuntimeMetadata =
             else
                 [ rendered ]
         )
-        |> String.concat newLine
 
     /// `System.Exception`'s concrete handle if `objType` is `System.Exception` or derives from it,
     /// and `None` for any other type: CoreCLR's `IsException` (excep.cpp), which walks the parent
@@ -1025,14 +1023,15 @@ module IlMachineRuntimeMetadata =
             failwith
                 $"setExceptionStackTraceString: object @ %O{exceptionAddr} of type %O{objType} is not an exception, but only an exception is ever dispatched: a `throw` wraps any other object in a `RuntimeWrappedException`. This is an interpreter bug."
         | state, Some exceptionHandle ->
-            let newLine =
-                match CoreLibNewLine.ofCoreLib baseClassTypes.Corelib with
-                | Ok newLine -> newLine
-                | Error reason ->
-                    failwith
-                        $"setExceptionStackTraceString: cannot find the guest CoreLib's newline, which a stack trace's frames are joined with: %s{reason}"
-
-            let trace = renderExceptionStackTrace newLine state stackTrace
+            let trace =
+                match renderExceptionStackTraceLines state stackTrace with
+                | [ line ] -> line
+                | lines ->
+                    match CoreLibNewLine.ofCoreLib baseClassTypes.Corelib with
+                    | Ok newLine -> String.concat newLine lines
+                    | Error reason ->
+                        failwith
+                            $"setExceptionStackTraceString: cannot find the guest CoreLib's newline, which a stack trace's lines are joined with: %s{reason}"
 
             let traceAddr, state =
                 allocateManagedString loggerFactory baseClassTypes trace state
