@@ -31,6 +31,7 @@
     <Compile Include="TestDispatchFailureRatchet.fs" />
     <Compile Include="PatchedCoreLib.fs" />
     <Compile Include="Roslyn.fs" />
+    <Compile Include="TestNoHostReads.fs" />
     <Compile Include="TestRoslyn.fs" />
     <Compile Include="TestCoreLibNewLine.fs" />
     <Compile Include="LoneProcess.fs" />

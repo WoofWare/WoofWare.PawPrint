@@ -61,7 +61,7 @@ The libraries target `net8.0` for compatibility with future consumers; executabl
 
 ### Determinism and the emulated kernel
 
-The library must never read the host: no `System.Environment`, `DateTime.Now`, `Guid.NewGuid` or similar, because a replay would then depend on the machine that produced it. Values the real runtime would read from the host are *data* in the emulated kernel.
+The library must never read the host: no `System.Environment`, `DateTime.Now`, `Guid.NewGuid` or similar, because a replay would then depend on the machine that produced it. Values the real runtime would read from the host are *data* in the emulated kernel. `TestNoHostReads` holds the library assemblies to this by their IL; its allowances name the deliberate reads, of files the host named.
 
 The emulated POSIX kernel is the external NuGet package `WoofWare.PosixKernel` (source, tests and issues at https://github.com/Smaug123/WoofWare.PosixKernel; see its `AGENTS.md`). The `emulated-posix-kernel` skill covers PawPrint's side. In brief:
 

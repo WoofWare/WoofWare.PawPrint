@@ -134,6 +134,12 @@ module TestFrameworkLocatorRatchet =
                 Reason = "locates the test assembly, whose runtimeconfig names the test host's framework"
             }
             {
+                File = "TestNoHostReads.fs"
+                Locator = "Location"
+                Count = 1
+                Reason = "locates each library assembly, to scan its IL for host reads"
+            }
+            {
                 File = "TestAssemblyBinding.fs"
                 Locator = "Location"
                 Count = 1
