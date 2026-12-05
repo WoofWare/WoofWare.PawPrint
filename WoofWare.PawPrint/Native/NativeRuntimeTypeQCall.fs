@@ -456,7 +456,7 @@ module NativeRuntimeTypeQCall =
             // the byref being wrapped and the assembly of its element.
             // The dynamic-methods class is not refused here either, for the reason `makeArray`
             // gives: `typeof(hidden).MakeByRefType()` answers `(dynamicClass)&` on .NET 10.
-            if NativeRuntimeTypeHelpers.isByrefTarget typeHandleTarget then
+            if RuntimeTypeHandleTarget.isByref typeHandleTarget then
                 // `ClassLoader::ThrowTypeLoadException` (clsload.cpp:2724) renders the wrapped
                 // byref with `TypeString::AppendTypeKey` under `FormatNamespace` alone — nested
                 // types as `Outer+Inner`, instantiations as `List`1[System.String]`, function
@@ -610,7 +610,7 @@ module NativeRuntimeTypeQCall =
             // A byref-like element is legal (clsload.cpp:2727-2728: "We do allow parameterized
             // types of ByRefLike types"), as are `void`, a function pointer, a type variable, an
             // open definition and the dynamic-methods class.
-            if NativeRuntimeTypeHelpers.isByrefTarget typeHandleTarget then
+            if RuntimeTypeHandleTarget.isByref typeHandleTarget then
                 // Rendered and attributed exactly as MakeByRef's refusal: the byref being wrapped,
                 // under `FormatNamespace` alone, and the assembly of its element. The resource is
                 // `IDS_CLASSLOAD_POINTER_OF_BYREF` (resource.h:161).

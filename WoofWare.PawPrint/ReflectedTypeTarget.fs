@@ -402,6 +402,31 @@ module ReflectedTypeTarget =
                     state
                     element
 
+            // An array is refused as CoreCLR's class loader refuses it, whatever its element
+            // denotes, as the closed path refuses it in concretisation.
+            let arrayKind =
+                match shape with
+                | CompositeShape.OneDimArrayZero -> Some ArrayTypeKind.SzArray
+                | CompositeShape.Array rank -> Some (ArrayTypeKind.MultiDim rank)
+                | CompositeShape.Byref
+                | CompositeShape.Pointer -> None
+
+            match arrayKind with
+            | None -> ()
+            | Some kind ->
+                let facts =
+                    RuntimeTypeHandleTarget.arrayElementFacts
+                        baseClassTypes
+                        state.TypeSystem._LoadedAssemblies
+                        state.TypeSystem.ConcreteTypes
+                        elementTarget
+
+                match ArrayTypeKeyRefusal.ofArray facts kind with
+                | None -> ()
+                | Some refusal ->
+                    failwith
+                        $"%s{operation}: %s{ownerDescription}: %s{TypeLoadRefusal.describe (TypeLoadRefusal.InvalidArray refusal)}"
+
             // `composite` collapses a closed element back into the closed shape; the axis test
             // above means the element here mentions a formal, but the collapse is what keeps this
             // canonical if that ever changes.

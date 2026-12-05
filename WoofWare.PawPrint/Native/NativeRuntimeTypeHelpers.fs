@@ -1655,22 +1655,6 @@ module NativeRuntimeTypeHelpers =
             state.TypeSystem.ConcreteTypes
             (RuntimeTypeHandleTarget.Closed arg)
 
-    /// Whether `target` is a byref, the one element over which CoreCLR's type loader refuses to
-    /// build a byref or a pointer (`ClassLoader::CreateTypeHandleForTypeKey`, clsload.cpp:2721-2725),
-    /// and the first element it refuses to build an array over.
-    let isByrefTarget (target : RuntimeTypeHandleTarget) : bool =
-        match target with
-        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Byref _)
-        | RuntimeTypeHandleTarget.Composite (CompositeShape.Byref, _) -> true
-        | RuntimeTypeHandleTarget.Closed _
-        | RuntimeTypeHandleTarget.Composite _
-        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
-        | RuntimeTypeHandleTarget.OpenConstructed _
-        | RuntimeTypeHandleTarget.GenericParameter _
-        | RuntimeTypeHandleTarget.MethodGenericParameter _
-        | RuntimeTypeHandleTarget.DynamicMethodsClass _
-        | RuntimeTypeHandleTarget.FunctionPointer _ -> false
-
     /// Why CoreCLR's type loader will not construct an array type of `kind` over `element`, if it
     /// will not. The refusals are checked in `ArrayTypeRefusal`'s order
     /// (`ClassLoader::CreateTypeHandleForTypeKey`, clsload.cpp:2693-2713, then
@@ -1694,22 +1678,12 @@ module NativeRuntimeTypeHelpers =
             // concretised, so it never reaches here either.
             failwith $"%s{operation}: rank %d{rank} is below 1, which no managed caller passes to the type loader"
 
-        let facts : ArrayElementFacts =
-            {
-                IsByRef = isByrefTarget element
-                IsByRefLike =
-                    RuntimeTypeHandleTarget.isByRefLike
-                        baseClassTypes
-                        state.TypeSystem._LoadedAssemblies
-                        state.TypeSystem.ConcreteTypes
-                        element
-                // `TypeHandle::GetSignatureCorElementType() == ELEMENT_TYPE_VOID`: only the
-                // `System.Void` MethodTable itself, never a shape over it.
-                IsVoid =
-                    match element with
-                    | RuntimeTypeHandleTarget.Closed (ConcreteVoid state.TypeSystem.ConcreteTypes) -> true
-                    | _ -> false
-            }
+        let facts =
+            RuntimeTypeHandleTarget.arrayElementFacts
+                baseClassTypes
+                state.TypeSystem._LoadedAssemblies
+                state.TypeSystem.ConcreteTypes
+                element
 
         match ArrayTypeKeyRefusal.ofArray facts kind with
         | Some refusal -> state, Some (ArrayTypeRefusal.TypeKey refusal)

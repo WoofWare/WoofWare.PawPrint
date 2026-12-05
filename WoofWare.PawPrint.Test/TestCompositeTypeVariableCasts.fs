@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint.Test
 open System
 open System.Collections.Immutable
 open System.IO
+open FsUnitTyped
 open Microsoft.CodeAnalysis
 open NUnit.Framework
 open WoofWare.PawPrint
@@ -293,3 +294,47 @@ public class V<T> where T : struct { }
         // Agreement says nothing if the host accepts everything or nothing.
         Assert.That (hostAccepted, Is.GreaterThan 0)
         Assert.That (hostAccepted, Is.LessThan compared)
+
+    /// CoreCLR refuses an array of more than `MAX_RANK` dimensions, or over a byref, whatever its
+    /// element is, so reflection refuses one alike whether its element is open or bound.
+    [<Test>]
+    let ``reflection refuses an array CoreCLR refuses, over an open element as over a bound one`` () : unit =
+        let owner = guestType "N`1"
+
+        let int32Handle =
+            AllConcreteTypes.getRequiredNonGenericHandle initialState.TypeSystem.ConcreteTypes bct.Int32
+
+        let reflect (typeVariables : ReflectedTypeTarget.ReflectionVariableBinding) (defn : TypeDefn) =
+            ReflectedTypeTarget.reflectedTypeTarget
+                loggerFactory
+                bct
+                "TestCompositeTypeVariableCasts"
+                "an array"
+                guest
+                {
+                    ReflectedTypeTarget.ReflectionTypeEnvironment.TypeVariables = typeVariables
+                    ReflectedTypeTarget.ReflectionTypeEnvironment.MethodVariables =
+                        ReflectedTypeTarget.ReflectionVariableBinding.Open ImmutableArray.Empty
+                }
+                initialState
+                defn
+
+        let bindings =
+            [
+                ReflectedTypeTarget.ReflectionVariableBinding.Open (
+                    ImmutableArray.Create (RuntimeTypeHandleTarget.GenericParameter (owner.Identity, 0))
+                )
+                ReflectedTypeTarget.ReflectionVariableBinding.Bound (ImmutableArray.Create int32Handle)
+            ]
+
+        let variable = TypeDefn.GenericTypeParameter 0
+
+        for binding in bindings do
+            reflect binding (TypeDefn.Array (variable, 32)) |> ignore
+
+            for refused in
+                [
+                    TypeDefn.Array (variable, 33)
+                    TypeDefn.OneDimensionalArrayLowerBoundZero (TypeDefn.Byref variable)
+                ] do
+                (fun () -> reflect binding refused |> ignore) |> shouldFail
