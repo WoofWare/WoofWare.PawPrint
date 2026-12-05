@@ -86,6 +86,8 @@ class Program
         foreach (MethodInfo method in methods)
         {
             if (!CommonShape(method, arrayType, MethodAttributes.Public)) return failureBase + 5;
+            // Asked of a method, not a constructor, which throws NotSupportedException for it.
+            if (method.GetGenericArguments().Length != 0) return failureBase + 13;
         }
 
         Type[] setParameters = new Type[rank + 1];

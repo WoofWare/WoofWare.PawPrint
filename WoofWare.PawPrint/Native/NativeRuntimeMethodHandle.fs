@@ -1278,12 +1278,6 @@ module NativeRuntimeMethodHandle =
             if instruction.Arguments.Length <> 3 then
                 failwith $"%s{operation}: expected three native arguments, got %d{instruction.Arguments.Length}"
 
-            let identity =
-                resolveMetadataIdentityFromArg operation state instruction.Arguments.[0]
-
-            let methodInfo =
-                MethodHandleResolution.methodInfoOfMetadataIdentity operation state identity
-
             let retTypes =
                 NativeCall.objectHandleOnStackTarget operation state "retTypes" instruction.Arguments.[1]
 
@@ -1295,12 +1289,23 @@ module NativeRuntimeMethodHandle =
                 | other -> failwith $"%s{operation}: expected Interop.BOOL as Int32, got %O{other}"
 
             let targets =
-                methodInstantiationTargets
-                    operation
-                    methodInfo.RequiredDeclaringType.Identity
-                    (identity.GetMethodDefinitionHandle ())
-                    methodInfo.Generics.Length
-                    (identity.GetMethodGenerics ())
+                match MethodHandleResolution.resolveMethodHandleFromArg operation state instruction.Arguments.[0] with
+                // An array type's synthesised methods are never generic.
+                | MethodHandle.FromArray _ -> []
+                | MethodHandle.FromMetadata _
+                | MethodHandle.FromDynamic _ ->
+                    let identity =
+                        resolveMetadataIdentityFromArg operation state instruction.Arguments.[0]
+
+                    let methodInfo =
+                        MethodHandleResolution.methodInfoOfMetadataIdentity operation state identity
+
+                    methodInstantiationTargets
+                        operation
+                        methodInfo.RequiredDeclaringType.Identity
+                        (identity.GetMethodDefinitionHandle ())
+                        methodInfo.Generics.Length
+                        (identity.GetMethodGenerics ())
 
             // An empty instantiation leaves `retTypes` unwritten, so the caller's local stays
             // null. That is what CopyRuntimeTypeHandles does for 0 args (runtimehandles.cpp:573),
