@@ -360,39 +360,118 @@ module TestNoHostReads =
         |> Map.toList
         |> List.map snd
 
-    /// For each library assembly, how many times each method refers to each denied member, and how
-    /// many references to other assemblies' members the scan decoded at all.
-    let private scan () : Map<string * string * string, int> * Map<string, int> =
+    /// For one assembly image, how many times each method refers to each denied member (keyed by
+    /// caller and `Type::Member`), and how many references to other assemblies' members the scan
+    /// decoded at all.
+    let private scanImage (image : byte[]) : Map<string * string, int> * int =
+        use pe = new PEReader (new MemoryStream (image, false))
+        let metadata = pe.GetMetadataReader ()
         let mutable found = Map.empty
-        let mutable decoded = Map.empty
+        let mutable decoded = 0
 
-        for assembly in libraryAssemblies do
-            let assemblyName = assembly.GetName().Name |> Option.ofObj |> Option.defaultValue ""
-            use stream = File.OpenRead (HostImage.assemblyPath assembly)
-            use pe = new PEReader (stream)
-            let metadata = pe.GetMetadataReader ()
+        for typeHandle in metadata.TypeDefinitions do
+            let typeName = typeDefinitionName metadata typeHandle
 
-            for typeHandle in metadata.TypeDefinitions do
-                let typeName = typeDefinitionName metadata typeHandle
+            for methodHandle in (metadata.GetTypeDefinition typeHandle).GetMethods () do
+                let methodDef = metadata.GetMethodDefinition methodHandle
 
-                for methodHandle in (metadata.GetTypeDefinition typeHandle).GetMethods () do
-                    let methodDef = metadata.GetMethodDefinition methodHandle
+                if methodDef.RelativeVirtualAddress <> 0 then
+                    let caller =
+                        typeName + "::" + withoutLineNumbers (metadata.GetString methodDef.Name)
 
-                    if methodDef.RelativeVirtualAddress <> 0 then
-                        let caller =
-                            typeName + "::" + withoutLineNumbers (metadata.GetString methodDef.Name)
+                    for token in memberOperands (pe.GetMethodBody methodDef.RelativeVirtualAddress) do
+                        match externalMember metadata token with
+                        | None -> ()
+                        | Some (t, m) ->
+                            decoded <- decoded + 1
 
-                        for token in memberOperands (pe.GetMethodBody methodDef.RelativeVirtualAddress) do
-                            match externalMember metadata token with
-                            | None -> ()
-                            | Some (t, m) ->
-                                decoded <- decoded.Change (assemblyName, fun n -> Some (1 + Option.defaultValue 0 n))
-
-                                if isDenied t m then
-                                    let key = assemblyName, caller, t + "::" + m
-                                    found <- found.Change (key, fun n -> Some (1 + Option.defaultValue 0 n))
+                            if isDenied t m then
+                                let key = caller, t + "::" + m
+                                found <- found.Change (key, fun n -> Some (1 + Option.defaultValue 0 n))
 
         found, decoded
+
+    /// `scanImage` over every library assembly, keyed by the assembly's simple name too.
+    let private scan () : Map<string * string * string, int> * Map<string, int> =
+        let results =
+            libraryAssemblies
+            |> List.map (fun assembly ->
+                let name = assembly.GetName().Name |> Option.ofObj |> Option.defaultValue ""
+                name, scanImage (File.ReadAllBytes (HostImage.assemblyPath assembly))
+            )
+
+        let found =
+            results
+            |> List.collect (fun (name, (found, _)) ->
+                found
+                |> Map.toList
+                |> List.map (fun ((caller, callee), n) -> (name, caller, callee), n)
+            )
+            |> Map.ofList
+
+        let decoded =
+            results |> List.map (fun (name, (_, decoded)) -> name, decoded) |> Map.ofList
+
+        found, decoded
+
+    /// A fixture whose every host read is known, in each shape the compiler emits one: a direct call,
+    /// a generic method's instantiation, a call inside a lambda's closure, and a call after a
+    /// `switch`, whose variable-length operand the walk must step over.
+    let private fixture : string =
+        """
+using System;
+
+public static class Probe
+{
+    public static string Plain() => Environment.GetEnvironmentVariable("X");
+
+    public static int[] Generic() => Random.Shared.GetItems<int>(new[] { 1, 2 }, 3);
+
+    public static Func<long> InLambda() => () => DateTime.UtcNow.Ticks;
+
+    public static Guid AfterSwitch(int k)
+    {
+        switch (k)
+        {
+            case 0: return Guid.Empty;
+            case 1: return Guid.Empty;
+            case 2: return Guid.Empty;
+            default: return Guid.NewGuid();
+        }
+    }
+}
+"""
+
+    [<Test>]
+    let ``the scan finds host reads in every shape the compiler emits`` () : unit =
+        let image =
+            Roslyn.compileAssembly
+                "NoHostReadsFixture"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                []
+                [ fixture ]
+
+        let found, _ = scanImage image
+
+        let byCallee =
+            found
+            |> Map.toList
+            |> List.groupBy (fun ((_, callee), _) -> callee)
+            |> List.map (fun (callee, uses) -> callee, uses |> List.sumBy snd)
+            |> Map.ofList
+
+        let expected =
+            Map.ofList
+                [
+                    "System.Environment::GetEnvironmentVariable", 1
+                    "System.Random::get_Shared", 1
+                    "System.Random::GetItems", 1
+                    "System.DateTime::get_UtcNow", 1
+                    "System.Guid::NewGuid", 1
+                ]
+
+        if byCallee <> expected then
+            failwith $"The scan found %A{byCallee} in the fixture, where it holds exactly %A{expected}"
 
     [<Test>]
     let ``the library assemblies read nothing from the host`` () : unit =
