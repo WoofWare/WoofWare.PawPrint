@@ -90,118 +90,80 @@ module TestNoHostReads =
             )
         )
 
-    /// A call the rule would refuse, and why it is not a host read the rule is about.
+    /// A host read the rule allows, and why it is not one the rule is about.
     type private Allowance =
         {
             /// The library assembly's simple name.
             Assembly : string
-            /// The calling method, as a violation names it.
-            Caller : string
+            /// The outermost type whose code makes the call: an F# module, or a class. The optimiser
+            /// moves calls between a function and the closures it builds, so a Debug and a Release
+            /// build agree on the type that calls, not on the method.
+            Module : string
             /// The denied member, as `Type::Member`.
             Callee : string
-            /// Exactly how many times `Caller` refers to `Callee`, so that a second use there is
-            /// not waved through by the first one's reason.
+            /// Exactly how many times `Module`'s code refers to `Callee`, so that a further use there
+            /// is not waved through by the first one's reason.
             Count : int
             Reason : string
         }
 
     let private allowances : Allowance list =
         let assemblyFile =
-            "reads an assembly the host named, from a guest's or a framework's directory in HostConfig: an explicit filesystem operation, whose bytes are what the run depends on"
-
-        let cacheKey =
-            "keys the parse cache by an assembly file's identity, so that a changed file is parsed again; the parse depends only on the file's bytes"
+            "reads an assembly the host named, from a guest's or a framework's directory in HostConfig, and keys the parse cache by that file's identity so a changed file is parsed again: explicit filesystem operations, on whose bytes alone the run depends"
 
         let pdbFile =
             "reads the portable PDB beside an assembly the host named, for sequence points in diagnostics"
 
-        let frameworkListing =
+        let directoryListing =
             "lists a directory the host named in HostConfig, to find the assemblies in it"
 
         let print =
-            "writes to the console rather than reading the host: a debugging dump that nothing in this repository calls"
+            "writes to the console rather than reading the host: Assembly.print, a debugging dump that nothing in this repository calls"
+
+        let allow
+            (assembly : string)
+            (moduleName : string)
+            (reason : string)
+            (callee : string, count : int)
+            : Allowance
+            =
+            {
+                Assembly = assembly
+                Module = moduleName
+                Callee = callee
+                Count = count
+                Reason = reason
+            }
 
         [
-            {
-                Assembly = "WoofWare.PawPrint.Domain"
-                Caller = "WoofWare.PawPrint.Assembly/cached@::Invoke"
-                Callee = "System.IO.File::ReadAllBytes"
-                Count = 1
-                Reason = assemblyFile
-            }
             yield!
                 [
-                    "System.IO.FileInfo::.ctor", 1
+                    "System.IO.File::ReadAllBytes", 1
+                    "System.IO.FileInfo::.ctor", 2
                     "System.IO.FileInfo::get_Length", 2
                     "System.IO.FileSystemInfo::get_FullName", 2
                     "System.IO.FileSystemInfo::get_LastWriteTimeUtc", 2
                     "System.IO.FileSystemInfo::get_Exists", 1
                 ]
-                |> List.map (fun (callee, count) ->
-                    {
-                        Assembly = "WoofWare.PawPrint.Domain"
-                        Caller = "WoofWare.PawPrint.Assembly::fileCacheKey"
-                        Callee = callee
-                        Count = count
-                        Reason = cacheKey
-                    }
-                )
-            {
-                Assembly = "WoofWare.PawPrint.Domain"
-                Caller = "WoofWare.PawPrint.Assembly/pdbInfo@::Invoke"
-                Callee = "System.IO.FileInfo::.ctor"
-                Count = 1
-                Reason = cacheKey
-            }
-            {
-                Assembly = "WoofWare.PawPrint.Domain"
-                Caller = "WoofWare.PawPrint.PortablePdb::sidecarPath"
-                Callee = "System.IO.Path::GetFullPath"
-                Count = 1
-                Reason = pdbFile
-            }
-            {
-                Assembly = "WoofWare.PawPrint.Domain"
-                Caller = "WoofWare.PawPrint.PortablePdb/opener@::Invoke"
-                Callee = "System.IO.File::Exists"
-                Count = 1
-                Reason = pdbFile
-            }
-            {
-                Assembly = "WoofWare.PawPrint.Domain"
-                Caller = "WoofWare.PawPrint.PortablePdb/opener@::Invoke"
-                Callee = "System.IO.File::OpenRead"
-                Count = 1
-                Reason = pdbFile
-            }
-            {
-                Assembly = "WoofWare.PawPrint.Loader"
-                Caller = "WoofWare.PawPrint.AssemblyBinding/probed@::Invoke"
-                Callee = "System.IO.Directory::EnumerateFiles"
-                Count = 1
-                Reason = frameworkListing
-            }
-            {
-                Assembly = "WoofWare.PawPrint.Loader"
-                Caller = "WoofWare.PawPrint.AssemblyProbe/tryReadFromRuntimeDirs@::Invoke"
-                Callee = "System.IO.Directory::EnumerateFiles"
-                Count = 1
-                Reason = frameworkListing
-            }
-            {
-                Assembly = "WoofWare.PawPrint.Domain"
-                Caller = "WoofWare.PawPrint.Assembly::print"
-                Callee = "System.Console::WriteLine"
-                Count = 16
-                Reason = print
-            }
-            {
-                Assembly = "WoofWare.PawPrint.Domain"
-                Caller = "WoofWare.PawPrint.Assembly/print@::Invoke"
-                Callee = "System.Console::WriteLine"
-                Count = 2
-                Reason = print
-            }
+                |> List.map (allow "WoofWare.PawPrint.Domain" "WoofWare.PawPrint.Assembly" assemblyFile)
+            allow "WoofWare.PawPrint.Domain" "WoofWare.PawPrint.Assembly" print ("System.Console::WriteLine", 18)
+            yield!
+                [
+                    "System.IO.Path::GetFullPath", 1
+                    "System.IO.File::Exists", 1
+                    "System.IO.File::OpenRead", 1
+                ]
+                |> List.map (allow "WoofWare.PawPrint.Domain" "WoofWare.PawPrint.PortablePdb" pdbFile)
+            allow
+                "WoofWare.PawPrint.Loader"
+                "WoofWare.PawPrint.AssemblyBinding"
+                directoryListing
+                ("System.IO.Directory::EnumerateFiles", 1)
+            allow
+                "WoofWare.PawPrint.Loader"
+                "WoofWare.PawPrint.AssemblyProbe"
+                directoryListing
+                ("System.IO.Directory::EnumerateFiles", 1)
         ]
 
     /// Each IL opcode's operand type, keyed by its encoding (a two-byte opcode as `0xFE00 ||| b`),
@@ -215,7 +177,7 @@ module TestNoHostReads =
         )
         |> readOnlyDict
 
-    /// The metadata tokens of every method and field operand in `body`.
+    /// The metadata tokens of every method and field operand in `body`, `ldtoken`'s included.
     let private memberOperands (body : MethodBodyBlock) : int list =
         let mutable reader = body.GetILReader ()
         let tokens = ResizeArray<int> ()
@@ -234,7 +196,9 @@ module TestNoHostReads =
             | true, operand ->
                 match operand with
                 | System.Reflection.Emit.OperandType.InlineMethod
-                | System.Reflection.Emit.OperandType.InlineField -> tokens.Add (reader.ReadInt32 ())
+                | System.Reflection.Emit.OperandType.InlineField
+                // `ldtoken`, which an expression tree uses to name the member it will call.
+                | System.Reflection.Emit.OperandType.InlineTok -> tokens.Add (reader.ReadInt32 ())
                 | System.Reflection.Emit.OperandType.InlineSwitch ->
                     let count = reader.ReadInt32 ()
                     reader.Offset <- reader.Offset + 4 * count
@@ -360,9 +324,9 @@ module TestNoHostReads =
         |> Map.toList
         |> List.map snd
 
-    /// For one assembly image, how many times each method refers to each denied member (keyed by
-    /// caller and `Type::Member`), and how many references to other assemblies' members the scan
-    /// decoded at all.
+    /// For one assembly image, how many times each outermost type's code refers to each denied
+    /// member (keyed by that type and `Type::Member`), and how many references to other assemblies'
+    /// members the scan decoded at all.
     let private scanImage (image : byte[]) : Map<string * string, int> * int =
         use pe = new PEReader (new MemoryStream (image, false))
         let metadata = pe.GetMetadataReader ()
@@ -376,8 +340,7 @@ module TestNoHostReads =
                 let methodDef = metadata.GetMethodDefinition methodHandle
 
                 if methodDef.RelativeVirtualAddress <> 0 then
-                    let caller =
-                        typeName + "::" + withoutLineNumbers (metadata.GetString methodDef.Name)
+                    let outermost = typeName.Split('/').[0]
 
                     for token in memberOperands (pe.GetMethodBody methodDef.RelativeVirtualAddress) do
                         match externalMember metadata token with
@@ -386,7 +349,7 @@ module TestNoHostReads =
                             decoded <- decoded + 1
 
                             if isDenied t m then
-                                let key = caller, t + "::" + m
+                                let key = outermost, t + "::" + m
                                 found <- found.Change (key, fun n -> Some (1 + Option.defaultValue 0 n))
 
         found, decoded
@@ -397,7 +360,14 @@ module TestNoHostReads =
             libraryAssemblies
             |> List.map (fun assembly ->
                 let name = assembly.GetName().Name |> Option.ofObj |> Option.defaultValue ""
-                name, scanImage (File.ReadAllBytes (HostImage.assemblyPath assembly))
+
+                let path =
+                    match assembly.Location with
+                    | null
+                    | "" -> failwith $"%s{name} was loaded without a file, so there is no IL of it to read"
+                    | path -> path
+
+                name, scanImage (File.ReadAllBytes path)
             )
 
         let found =
@@ -405,7 +375,7 @@ module TestNoHostReads =
             |> List.collect (fun (name, (found, _)) ->
                 found
                 |> Map.toList
-                |> List.map (fun ((caller, callee), n) -> (name, caller, callee), n)
+                |> List.map (fun ((moduleName, callee), n) -> (name, moduleName, callee), n)
             )
             |> Map.ofList
 
@@ -415,11 +385,12 @@ module TestNoHostReads =
         found, decoded
 
     /// A fixture whose every host read is known, in each shape the compiler emits one: a direct call,
-    /// a generic method's instantiation, a call inside a lambda's closure, and a call after a
-    /// `switch`, whose variable-length operand the walk must step over.
+    /// a generic method's instantiation, a call inside a lambda's closure, a call after a `switch`
+    /// (whose variable-length operand the walk must step over), and an expression tree's `ldtoken`.
     let private fixture : string =
         """
 using System;
+using System.Linq.Expressions;
 
 public static class Probe
 {
@@ -428,6 +399,8 @@ public static class Probe
     public static int[] Generic() => Random.Shared.GetItems<int>(new[] { 1, 2 }, 3);
 
     public static Func<long> InLambda() => () => DateTime.UtcNow.Ticks;
+
+    public static Expression<Func<Guid>> InExpressionTree() => () => Guid.NewGuid();
 
     public static Guid AfterSwitch(int k)
     {
@@ -467,7 +440,7 @@ public static class Probe
                     "System.Random::get_Shared", 1
                     "System.Random::GetItems", 1
                     "System.DateTime::get_UtcNow", 1
-                    "System.Guid::NewGuid", 1
+                    "System.Guid::NewGuid", 2
                 ]
 
         if byCallee <> expected then
@@ -479,20 +452,20 @@ public static class Probe
 
         let allowed =
             allowances
-            |> List.map (fun a -> (a.Assembly, a.Caller, a.Callee), a.Count)
+            |> List.map (fun a -> (a.Assembly, a.Module, a.Callee), a.Count)
             |> Map.ofList
 
         let keys = Set.union (found.Keys |> Set.ofSeq) (allowed.Keys |> Set.ofSeq)
 
         let violations =
             [
-                for (assembly, caller, callee) as key in keys do
+                for (assembly, moduleName, callee) as key in keys do
                     let n = found.TryFind key |> Option.defaultValue 0
                     let expected = allowed.TryFind key |> Option.defaultValue 0
 
                     if n <> expected then
                         yield
-                            $"%s{assembly}: %s{caller} refers to %s{callee} %d{n} time(s), where %d{expected} are allowed"
+                            $"%s{assembly}: %s{moduleName}'s code refers to %s{callee} %d{n} time(s), where %d{expected} are allowed"
             ]
 
         if not violations.IsEmpty then

@@ -11,8 +11,8 @@ open System.IO
 /// compares what PawPrint reads from an image with what the host's reflection says about the same
 /// types, must read this one, because it is the image the host has loaded.
 ///
-/// This is the only place in the test project that locates the host's CoreLib file, or any
-/// other loaded assembly's (`TestFrameworkLocatorRatchet` enforces it).
+/// This is the only place in the test project that locates the host's CoreLib file
+/// (`TestFrameworkLocatorRatchet` enforces it).
 [<RequireQualifiedAccess>]
 module HostImage =
 
@@ -21,15 +21,6 @@ module HostImage =
         match typeof<obj>.Assembly.Location with
         | null
         | "" -> failwith "The test host's CoreLib has no file location, so there is no image of it to read"
-        | path -> path
-
-    /// The file the test host loaded `assembly` from, for a test that reads an assembly's own
-    /// image (its IL, not only the metadata reflection exposes).
-    let assemblyPath (assembly : System.Reflection.Assembly) : string =
-        match assembly.Location with
-        | null
-        | "" ->
-            failwith $"The test host loaded %s{assembly.FullName} without a file, so there is no image of it to read"
         | path -> path
 
     /// The test host's shared framework directory, which holds `coreLibPath`. The framework
