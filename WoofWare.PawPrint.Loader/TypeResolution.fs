@@ -1480,36 +1480,83 @@ module TypeResolution =
                     | assemblies, Ok (resolvedIn, resolved) ->
                         assemblies, refuseBareDefinition element resolvedIn resolved
 
-            // An array of `kind` over `element`, which binds first. Its element is substituted to
-            // read what CoreCLR's class loader asks of it.
+            // An array of `kind` over `element`, which binds first.
             and arrayBinds (assemblies : LoadedAssemblies) (element : TypeDefn) (kind : ArrayTypeKind) =
                 match elementBinds assemblies element with
                 | assemblies, Error failure -> assemblies, Error failure
                 | assemblies, Ok () ->
 
-                match
-                    substituteGenericsInTypeDefn
-                        loggerFactory
-                        dotnetRuntimeDirs
-                        baseClassTypes
-                        element
-                        typeGenericArgs
-                        methodGenericArgs
-                        expanding
-                        memo
-                        assy
-                        assemblies
-                with
+                match arrayElementFacts assemblies element with
                 | assemblies, Error failure -> assemblies, Error failure
-                | assemblies, Ok substituted ->
-                    let array =
-                        match kind with
-                        | ArrayTypeKind.SzArray -> TypeDefn.OneDimensionalArrayLowerBoundZero substituted
-                        | ArrayTypeKind.MultiDim rank -> TypeDefn.Array (substituted, rank)
+                | assemblies, Ok facts ->
+                    match ArrayTypeKeyRefusal.ofArray facts kind with
+                    | Some refusal ->
+                        assemblies, Error (TypeBindingFailure.Refused (TypeLoadRefusal.InvalidArray refusal))
+                    | None -> assemblies, Ok ()
 
-                    match refuseInvalidArray baseClassTypes assemblies array with
-                    | Error failure -> assemblies, Error failure
-                    | Ok _ -> assemblies, Ok ()
+            // What CoreCLR's class loader asks of an array's element, which has bound. A type
+            // handle carries no custom modifiers and `pinned` is not part of a type, so both are read
+            // past without loading anything, as `elementBinds` reads past them; only a nominal or
+            // parameter element is resolved, which `elementBinds` has already done.
+            and arrayElementFacts
+                (assemblies : LoadedAssemblies)
+                (element : TypeDefn)
+                : LoadedAssemblies * Result<ArrayElementFacts, TypeBindingFailure>
+                =
+                let neither : ArrayElementFacts =
+                    {
+                        IsByRef = false
+                        IsByRefLike = false
+                        IsVoid = false
+                    }
+
+                match element with
+                | TypeDefn.Modified modified -> arrayElementFacts assemblies modified.Unmodified
+                | TypeDefn.Pinned inner -> arrayElementFacts assemblies inner
+                | TypeDefn.Byref _ ->
+                    assemblies,
+                    Ok
+                        { neither with
+                            IsByRef = true
+                        }
+                | TypeDefn.Void ->
+                    assemblies,
+                    Ok
+                        { neither with
+                            IsVoid = true
+                        }
+                // A structural type is never byref-like, whatever it is over.
+                | TypeDefn.OneDimensionalArrayLowerBoundZero _
+                | TypeDefn.Array _
+                | TypeDefn.Pointer _
+                | TypeDefn.FunctionPointer _ -> assemblies, Ok neither
+                | TypeDefn.PrimitiveType _
+                | TypeDefn.FromReference _
+                | TypeDefn.FromDefinition _
+                | TypeDefn.GenericInstantiation _
+                | TypeDefn.GenericTypeParameter _
+                | TypeDefn.GenericMethodParameter _ ->
+                    match
+                        resolveTypeFromDefnTracked
+                            loggerFactory
+                            dotnetRuntimeDirs
+                            baseClassTypes
+                            element
+                            typeGenericArgs
+                            methodGenericArgs
+                            expanding
+                            memo
+                            assy
+                            assemblies
+                    with
+                    | assemblies, Error failure -> assemblies, Error failure
+                    | assemblies, Ok (_, resolved) ->
+                        assemblies,
+                        Ok
+                            { neither with
+                                IsByRefLike = LoadedTypeInfo.isByRefLike baseClassTypes assemblies resolved
+                                IsVoid = resolved.Identity = baseClassTypes.Void.Identity
+                            }
 
             match elementBinds assemblies ty with
             | assemblies, Error failure -> assemblies, Error failure

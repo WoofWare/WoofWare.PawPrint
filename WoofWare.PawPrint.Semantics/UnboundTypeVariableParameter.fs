@@ -168,7 +168,7 @@ module UnboundTypeVariableParameter =
 
     /// Whether every type `signature` names, in its result and its parameters, is a primitive, one of
     /// the declaring type's `declaringTypeArity` type variables or the method's `methodArity`, or an
-    /// array (of rank 1 to 32, `MAX_RANK`) or pointer built from those, behind at most one byref, or
+    /// array (of rank 1 to `ArrayRank.Max`, CoreCLR's `MAX_RANK`) or pointer built from those, behind at most one byref, or
     /// a pin on a parameter, at the top. An array's element is neither a byref, `void` nor `TypedReference`, and a pointer's
     /// pointee is no byref. Reading such a signature loads no type that can fail to load, nor any
     /// variable out of scope, so nothing in it can fail before the JIT checks the call's arguments.
@@ -182,7 +182,7 @@ module UnboundTypeVariableParameter =
             | TypeDefn.PrimitiveType _ -> true
             | TypeDefn.GenericTypeParameter index -> index < declaringTypeArity
             | TypeDefn.GenericMethodParameter index -> index < methodArity
-            | TypeDefn.Array (element, rank) -> rank >= 1 && rank <= 32 && inner element
+            | TypeDefn.Array (element, rank) -> rank >= 1 && rank <= ArrayRank.Max && inner element
             | TypeDefn.OneDimensionalArrayLowerBoundZero element -> inner element
             | TypeDefn.Pointer TypeDefn.Void -> true
             | TypeDefn.Pointer pointee -> inner pointee

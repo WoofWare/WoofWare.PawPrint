@@ -600,6 +600,18 @@ module TestTypeSystemBindingFailure =
             | Ok _ -> ()
             | Error failure -> failwith $"expected %O{element}[] to bind, got %s{TypeBindingFailure.describe failure}"
 
+        // CoreCLR skips a custom modifier without loading it, so one that names nothing loadable
+        // stops neither the array binding nor the array being refused for what it modifies.
+        for modifier in [ spelled f f.Shapes.Absent ; spelled f f.Shapes.Unbound ] do
+            match resolve (TypeDefn.OneDimensionalArrayLowerBoundZero (modified int32 modifier)) with
+            | Ok _ -> ()
+            | Error failure ->
+                failwith
+                    $"expected an array of int32 modified by %O{modifier} to bind, got %s{TypeBindingFailure.describe failure}"
+
+            resolve (TypeDefn.OneDimensionalArrayLowerBoundZero (modified TypeDefn.Void modifier))
+            |> refusedWith (TypeLoadRefusal.InvalidArray ArrayTypeKeyRefusal.Void)
+
         // An array of an instantiation binds exactly where the instantiation does, through a
         // function pointer in its argument too.
         let listOfFunctionPointers (parameter : TypeDefn) =
