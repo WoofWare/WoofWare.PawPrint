@@ -59,6 +59,14 @@ module TestCoreLibNewLine =
         | Ok value -> failwith $"An overload taking a parameter was read as the newline %A{value}"
         | Error _ -> ()
 
+        match
+            compile
+                "namespace System { public static class Environment { public static string get_NewLine(__arglist) => \"x\"; } }"
+            |> CoreLibNewLine.ofCoreLib
+        with
+        | Ok value -> failwith $"A vararg get_NewLine was read as the newline %A{value}"
+        | Error _ -> ()
+
     [<Test>]
     let ``a literal outside the string heap is an error rather than an exception`` () : unit =
         let image =
