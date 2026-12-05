@@ -76,9 +76,8 @@ EXTENSIONS = frozenset(
 # own), in Unicode's sense.
 IDENT = r"[^\W\d][\w']*"
 # A corpus word starts at a word boundary, so that `123UL` and `0xFF` are not evidence for `UL`
-# or `xFF`. One opened by a quote (`'BUILD_TARGET'`) is closed by its trailing apostrophe rather
-# than primed by it.
-WORD = re.compile(r"(?<!\w)('?)(" + IDENT + r")")
+# or `xFF`.
+WORD = re.compile(r"(?<!\w)" + IDENT)
 
 
 # The text between a pair of single quotes on one line, such as a configuration key.
@@ -89,9 +88,9 @@ def corpus_words(text: str) -> set:
     """Every word in a corpus file's text that counts as evidence that a name exists. The words
     inside single quotes count as well, without the closing quote, so `'Pkg.FeatureSwitch'` is
     evidence for `FeatureSwitch` while `push'` outside quotes stays primed."""
-    words = {m.group(2).rstrip("'") if m.group(1) else m.group(2) for m in WORD.finditer(text)}
+    words = set(WORD.findall(text))
     for q in QUOTED.finditer(text):
-        words.update(m.group(2) for m in WORD.finditer(q.group(1)))
+        words.update(WORD.findall(q.group(1)))
     return words
 DOTTED = re.compile(IDENT + r"(?:(?:\.|::)" + IDENT + r")+")
 SINGLE = re.compile(IDENT)
