@@ -81,12 +81,21 @@ IDENT = r"[^\W\d][\w']*"
 WORD = re.compile(r"(?<!\w)('?)(" + IDENT + r")")
 
 
+# The text between a pair of single quotes on one line, such as a configuration key.
+QUOTED = re.compile(r"'([^'\n]+)'")
+
+
 def corpus_words(text: str) -> set:
-    """Every word in a corpus file's text that counts as evidence that a name exists."""
-    return {m.group(2).rstrip("'") if m.group(1) else m.group(2) for m in WORD.finditer(text)}
+    """Every word in a corpus file's text that counts as evidence that a name exists. The words
+    inside single quotes count as well, without the closing quote, so `'Pkg.FeatureSwitch'` is
+    evidence for `FeatureSwitch` while `push'` outside quotes stays primed."""
+    words = {m.group(2).rstrip("'") if m.group(1) else m.group(2) for m in WORD.finditer(text)}
+    for q in QUOTED.finditer(text):
+        words.update(m.group(2) for m in WORD.finditer(q.group(1)))
+    return words
 DOTTED = re.compile(IDENT + r"(?:(?:\.|::)" + IDENT + r")+")
 SINGLE = re.compile(IDENT)
-PATH = re.compile(r"[\w.*/-]+")
+PATH = re.compile(r"[\w.*/+-]+")
 EXEMPTION = re.compile(r"<!--\s*external:([^>]*?)-->")
 def line_citations(text: str, extensions: frozenset):
     """Yield the offset and text of each line-number citation in `text`: `line 42` (or
@@ -103,8 +112,15 @@ def line_citations(text: str, extensions: frozenset):
         re.IGNORECASE,
     )
     for m in pattern.finditer(text):
-        if m.group("file") and text[m.end() : m.end() + 1] == "}":
-            continue  # an interpolation's format specifier, such as {item.Value:0000}
+        if m.group("file"):
+            # Inside an interpolation hole on its line, the colon starts a format specifier, as in
+            # {item.Value:0000} or {item.Value:0.00}.
+            line_start = text.rfind("\n", 0, m.start()) + 1
+            line_end = text.find("\n", m.end())
+            before = text[line_start : m.start()]
+            after = text[m.end() : line_end if line_end >= 0 else len(text)]
+            if before.rfind("{") > before.rfind("}") and "}" in after:
+                continue
         if m.group("file") and ":" in m.group("file"):
             token_start = max(text.rfind(c, 0, m.start()) for c in " \t\n") + 1
             before = text[token_start : m.start()]
