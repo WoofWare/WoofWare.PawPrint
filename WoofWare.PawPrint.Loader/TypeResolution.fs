@@ -1424,6 +1424,13 @@ module TypeResolution =
             // can only miss, never lie.
             let bound = System.Collections.Generic.HashSet<TypeDefn> HashIdentity.Reference
 
+            // What the class loader asks of each nominal or parameter node, recorded as the node is
+            // resolved, so that an array over it is classified without resolving it again: resolving
+            // a parameter whose argument is an array walks that array, so doing it twice per level
+            // would double the work at each.
+            let resolvedFacts =
+                System.Collections.Generic.Dictionary<TypeDefn, ArrayElementFacts> HashIdentity.Reference
+
             let rec elementBinds (assemblies : LoadedAssemblies) (element : TypeDefn) =
                 if bound.Contains element then
                     assemblies, Ok ()
@@ -1478,6 +1485,13 @@ module TypeResolution =
                     with
                     | assemblies, Error failure -> assemblies, Error failure
                     | assemblies, Ok (resolvedIn, resolved) ->
+                        resolvedFacts.[element] <-
+                            {
+                                IsByRef = false
+                                IsByRefLike = LoadedTypeInfo.isByRefLike baseClassTypes assemblies resolved
+                                IsVoid = resolved.Identity = baseClassTypes.Void.Identity
+                            }
+
                         assemblies, refuseBareDefinition element resolvedIn resolved
 
             // An array of `kind` over `element`, which binds first.
@@ -1486,23 +1500,15 @@ module TypeResolution =
                 | assemblies, Error failure -> assemblies, Error failure
                 | assemblies, Ok () ->
 
-                match arrayElementFacts assemblies element with
-                | assemblies, Error failure -> assemblies, Error failure
-                | assemblies, Ok facts ->
-                    match ArrayTypeKeyRefusal.ofArray facts kind with
-                    | Some refusal ->
-                        assemblies, Error (TypeBindingFailure.Refused (TypeLoadRefusal.InvalidArray refusal))
-                    | None -> assemblies, Ok ()
+                match ArrayTypeKeyRefusal.ofArray (arrayElementFacts element) kind with
+                | Some refusal -> assemblies, Error (TypeBindingFailure.Refused (TypeLoadRefusal.InvalidArray refusal))
+                | None -> assemblies, Ok ()
 
             // What CoreCLR's class loader asks of an array's element, which has bound. A type
             // handle carries no custom modifiers and `pinned` is not part of a type, so both are read
-            // past without loading anything, as `elementBinds` reads past them; only a nominal or
-            // parameter element is resolved, which `elementBinds` has already done.
-            and arrayElementFacts
-                (assemblies : LoadedAssemblies)
-                (element : TypeDefn)
-                : LoadedAssemblies * Result<ArrayElementFacts, TypeBindingFailure>
-                =
+            // past without loading anything, as `elementBinds` reads past them; a nominal or
+            // parameter element's facts were recorded as `elementBinds` resolved it.
+            and arrayElementFacts (element : TypeDefn) : ArrayElementFacts =
                 let neither : ArrayElementFacts =
                     {
                         IsByRef = false
@@ -1511,52 +1517,37 @@ module TypeResolution =
                     }
 
                 match element with
-                | TypeDefn.Modified modified -> arrayElementFacts assemblies modified.Unmodified
-                | TypeDefn.Pinned inner -> arrayElementFacts assemblies inner
+                | TypeDefn.Modified modified -> arrayElementFacts modified.Unmodified
+                | TypeDefn.Pinned inner -> arrayElementFacts inner
                 | TypeDefn.Byref _ ->
-                    assemblies,
-                    Ok
-                        { neither with
-                            IsByRef = true
-                        }
+                    { neither with
+                        IsByRef = true
+                    }
                 | TypeDefn.Void ->
-                    assemblies,
-                    Ok
-                        { neither with
-                            IsVoid = true
-                        }
+                    { neither with
+                        IsVoid = true
+                    }
                 // A structural type is never byref-like, whatever it is over.
                 | TypeDefn.OneDimensionalArrayLowerBoundZero _
                 | TypeDefn.Array _
                 | TypeDefn.Pointer _
-                | TypeDefn.FunctionPointer _ -> assemblies, Ok neither
-                | TypeDefn.PrimitiveType _
+                | TypeDefn.FunctionPointer _ -> neither
+                // CoreLib's primitives: only `typedref` is byref-like, and none is `void`.
+                | TypeDefn.PrimitiveType PrimitiveType.TypedReference ->
+                    { neither with
+                        IsByRefLike = LoadedTypeInfo.isByRefLike baseClassTypes assemblies baseClassTypes.TypedReference
+                    }
+                | TypeDefn.PrimitiveType _ -> neither
                 | TypeDefn.FromReference _
                 | TypeDefn.FromDefinition _
                 | TypeDefn.GenericInstantiation _
                 | TypeDefn.GenericTypeParameter _
                 | TypeDefn.GenericMethodParameter _ ->
-                    match
-                        resolveTypeFromDefnTracked
-                            loggerFactory
-                            dotnetRuntimeDirs
-                            baseClassTypes
-                            element
-                            typeGenericArgs
-                            methodGenericArgs
-                            expanding
-                            memo
-                            assy
-                            assemblies
-                    with
-                    | assemblies, Error failure -> assemblies, Error failure
-                    | assemblies, Ok (_, resolved) ->
-                        assemblies,
-                        Ok
-                            { neither with
-                                IsByRefLike = LoadedTypeInfo.isByRefLike baseClassTypes assemblies resolved
-                                IsVoid = resolved.Identity = baseClassTypes.Void.Identity
-                            }
+                    match resolvedFacts.TryGetValue element with
+                    | true, facts -> facts
+                    | false, _ ->
+                        failwith
+                            $"BUG: the array element %O{element} has bound, but elementBinds recorded nothing about it"
 
             match elementBinds assemblies ty with
             | assemblies, Error failure -> assemblies, Error failure

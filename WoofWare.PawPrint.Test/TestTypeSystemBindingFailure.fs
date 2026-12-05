@@ -663,6 +663,34 @@ module TestTypeSystemBindingFailure =
             f.Analysed
             f.Assemblies
 
+    /// The Loader classifies an array's element from what binding it found, so an environment whose
+    /// parameters each denote an array of the next costs its depth, not twice its depth at each level.
+    [<Test>]
+    let ``an array over a chain of array parameters is classified in time linear in the chain`` () : unit =
+        let f = UnmodelledImage.fixture ()
+        let depth = 24
+
+        let environment =
+            List.init
+                depth
+                (fun index ->
+                    if index = depth - 1 then
+                        int32
+                    else
+                        TypeDefn.OneDimensionalArrayLowerBoundZero (TypeDefn.GenericTypeParameter (index + 1))
+                )
+
+        let stopwatch = System.Diagnostics.Stopwatch.StartNew ()
+
+        match
+            resolveIn f environment (TypeDefn.OneDimensionalArrayLowerBoundZero (TypeDefn.GenericTypeParameter 0))
+        with
+        | _, Ok _ -> ()
+        | _, Error failure -> failwith $"expected the chain to bind, got %s{TypeBindingFailure.describe failure}"
+
+        // Linear work takes milliseconds; doubling at each of 24 levels takes 2^24 resolutions.
+        stopwatch.Elapsed |> shouldBeSmallerThan (System.TimeSpan.FromSeconds 20.0)
+
     /// `List<ty>`, as an instantiation spells it.
     let private listOf (f : UnmodelledImage.Fixture) (ty : TypeDefn) : TypeDefn =
         TypeDefn.GenericInstantiation (spelled f f.Shapes.List, ImmutableArray.Create ty)
