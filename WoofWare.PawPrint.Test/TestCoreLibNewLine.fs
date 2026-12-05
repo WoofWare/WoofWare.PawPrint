@@ -45,6 +45,46 @@ module TestCoreLibNewLine =
         | Error _ -> ()
 
     [<Test>]
+    let ``only the parameterless string getter decides`` () : unit =
+        compile
+            "namespace System { public static class Environment { public static string NewLine => \"\\r\\n\"; public static string get_NewLine(int ignored) => \"x\"; } }"
+        |> CoreLibNewLine.ofCoreLib
+        |> shouldEqual (Ok "\r\n")
+
+        match
+            compile
+                "namespace System { public static class Environment { public static string get_NewLine(int ignored) => \"x\"; } }"
+            |> CoreLibNewLine.ofCoreLib
+        with
+        | Ok value -> failwith $"An overload taking a parameter was read as the newline %A{value}"
+        | Error _ -> ()
+
+    [<Test>]
+    let ``a literal outside the string heap is an error rather than an exception`` () : unit =
+        let image =
+            Roslyn.compileOptimizedAssembly
+                "NewLineFixture"
+                OutputKind.DynamicallyLinkedLibrary
+                [
+                    "namespace System { public static class Environment { public static string NewLine => \"\\r\\n\"; } }"
+                ]
+
+        // The getter's body is `ldstr 0x70000001; ret`; point its token past the end of the heap.
+        let body = [| 0x72uy ; 0x01uy ; 0x00uy ; 0x00uy ; 0x70uy ; 0x2Auy |]
+
+        let at =
+            [ 0 .. image.Length - body.Length ]
+            |> List.filter (fun i -> image.[i .. i + body.Length - 1] = body)
+            |> List.exactlyOne
+
+        image.[at + 1] <- 0xFFuy
+        image.[at + 2] <- 0xFFuy
+
+        match CoreLibNewLine.ofCoreLib (read image) with
+        | Ok value -> failwith $"A token outside the string heap was read as %A{value}"
+        | Error _ -> ()
+
+    [<Test>]
     let ``an image without System.Environment is refused`` () : unit =
         match CoreLibNewLine.ofCoreLib (compile "public static class Unrelated { }") with
         | Ok value -> failwith $"An image without System.Environment was read as %A{value}"
