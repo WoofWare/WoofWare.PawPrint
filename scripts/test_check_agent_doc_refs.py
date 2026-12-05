@@ -287,7 +287,7 @@ class Citations(unittest.TestCase):
         self.assertEqual([kind_of(f) for f in findings], ["citation"])
 
     def test_calls_and_ports_are_not_citations(self):
-        text = "```csharp\nThread.Sleep(100);\nMath.Max(1,2);\n```\n\nSee https://example.org:8443/status.\n"
+        text = "```csharp\nThread.Sleep(100);\nMath.Max(1,2);\nvar s = $\"{item.Value:0000}\";\n```\n\nSee https://example.org:8443/status.\n"
         self.assertEqual(m.check({"AGENTS.md": text}, frozenset(), frozenset()), [])
 
     def test_a_line_fragment_in_a_url_is_a_citation(self):
@@ -386,9 +386,13 @@ class Spans(unittest.TestCase):
         self.assertEqual(m.check({"AGENTS.md": "`Mod.push'`\n"}, frozenset(), frozenset(["Mod", "push'"])), [])
 
     def test_corpus_words_start_at_a_word_boundary(self):
-        words = set(m.WORD.findall("let push' x = 123UL + 0xFF + 'c'"))
+        words = m.corpus_words("let push' x = 123UL + 0xFF")
         self.assertIn("push'", words)
-        self.assertFalse({"push", "UL", "xFF", "c"} & words, words)
+        self.assertFalse({"push", "UL", "xFF"} & words, words)
+
+    def test_a_quoted_key_is_a_corpus_word(self):
+        words = m.corpus_words("os.environ['BUILD_TARGET'] and 'Other_key'")
+        self.assertTrue({"BUILD_TARGET", "Other_key"} <= words, words)
 
     def test_a_non_ascii_capital_marks_a_single_name(self):
         findings = m.check({"AGENTS.md": "`parseÉtat`\n"}, frozenset(), frozenset())
@@ -543,6 +547,10 @@ class CommandLine(unittest.TestCase):
     def test_clean_guidance_exits_zero(self):
         d, r = self.run_in({"src/Code.fs": "let concretizeType x = x\n", "AGENTS.md": "`concretizeType`\n"})
         self.assertEqual((r.returncode, r.stdout), (0, ""))
+
+    def test_isolated_python_finds_the_scripts_repository(self):
+        r = subprocess.run([sys.executable, "-I", SCRIPT], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 2, r.stderr)
 
     def test_not_a_work_tree_exits_two(self):
         d = self.tempdir()
