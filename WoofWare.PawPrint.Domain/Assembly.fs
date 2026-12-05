@@ -1681,57 +1681,6 @@ module Assembly =
                             $"Manifest resource %s{name} points at missing assembly reference handle %O{assemblyReferenceHandle}"
                 | other -> failwith $"Manifest resource %s{name} has unsupported implementation handle kind %O{other}"
 
-    let print (main : MethodDefinitionHandle) (dumped : DumpedAssembly) : unit =
-        for KeyValue (_, typ) in dumped.TypeDefs do
-            Console.WriteLine $"\nType: %s{typ.Namespace}.%s{typ.Name}"
-
-            for method in typ.Methods do
-                if method.TryMetadata |> Option.map _.Handle = Some main then
-                    Console.WriteLine "Entry point!"
-
-                Console.WriteLine $"\nMethod: %s{method.Name}"
-
-                match method.Body with
-                | MethodBody.Il instructions ->
-                    instructions.Instructions
-                    |> List.map (fun (op, index) -> IlOp.Format op index)
-                    |> List.iter Console.WriteLine
-                | MethodBody.AsyncIl instructions ->
-                    Console.WriteLine "<runtime-async IL, written for the async calling convention>"
-
-                    instructions.Instructions
-                    |> List.map (fun (op, index) -> IlOp.Format op index)
-                    |> List.iter Console.WriteLine
-                | MethodBody.InternalCall -> Console.WriteLine "<InternalCall: no IL>"
-                | MethodBody.PInvoke -> Console.WriteLine "<P/Invoke: no IL>"
-                | MethodBody.RuntimeProvided RuntimeBehaviour.DelegateCtor ->
-                    Console.WriteLine "<runtime-provided: delegate .ctor>"
-                | MethodBody.RuntimeProvided RuntimeBehaviour.DelegateInvoke ->
-                    Console.WriteLine "<runtime-provided: delegate Invoke>"
-                | MethodBody.RuntimeProvided RuntimeBehaviour.StructMarshalStub ->
-                    Console.WriteLine "<runtime-provided: struct-marshal stub>"
-                | MethodBody.RuntimeProvided (RuntimeBehaviour.StructureMarshalerBody operation) ->
-                    Console.WriteLine $"<runtime-provided: StructureMarshaler<T> body (%O{operation})>"
-                | MethodBody.RuntimeProvided RuntimeBehaviour.MulticastDelegateInvoke ->
-                    Console.WriteLine "<runtime-provided: multicast delegate invoke stub>"
-                | MethodBody.RuntimeProvided (RuntimeBehaviour.UnsafeAccessor (kind, targetName, typeNameOverrides)) ->
-                    let nameStr =
-                        match targetName with
-                        | Some n -> $"\"%s{n}\""
-                        | None -> "<inherits attributed name>"
-
-                    let overrides = UnsafeAccessorTypeOverride.describeAll typeNameOverrides
-
-                    Console.WriteLine $"<runtime-provided: UnsafeAccessor %O{kind}, target=%s{nameStr}%s{overrides}>"
-                | MethodBody.RuntimeProvided (RuntimeBehaviour.UnsafeAccessorInvalidKind (raw, typeNameOverrides)) ->
-                    let overrides = UnsafeAccessorTypeOverride.describeAll typeNameOverrides
-
-                    Console.WriteLine $"<runtime-provided: UnsafeAccessor naming no kind (%d{raw})%s{overrides}>"
-                | MethodBody.RuntimeProvided (RuntimeBehaviour.Unrecognised name) ->
-                    Console.WriteLine $"<runtime-provided: unclassified ({name})>"
-                | MethodBody.Abstract -> Console.WriteLine "<abstract: no IL>"
-                | MethodBody.MissingIl -> Console.WriteLine "<IL method with no body: RVA 0>"
-
     let resolveTypeIdentityDefinition
         (assy : DumpedAssembly)
         (identity : ResolvedTypeIdentity)

@@ -136,9 +136,6 @@ module TestNoHostReads =
         let directoryListing =
             "lists a directory the host named in HostConfig, to find the assemblies in it"
 
-        let print =
-            "writes to the console rather than reading the host: Assembly.print, a debugging dump that nothing in this repository calls"
-
         let hostByteOrder =
             "converts between a value and bytes in the host's byte order, which is the guest's only on a little-endian host; BinaryPrimitives, which names the order, would not depend on the host"
 
@@ -167,7 +164,6 @@ module TestNoHostReads =
                         "System.IO.FileSystemInfo::get_LastWriteTimeUtc"
                         "System.IO.FileSystemInfo::get_Exists"
                     ]
-            yield! allow "WoofWare.PawPrint.Domain" "WoofWare.PawPrint.Assembly" print [ "System.Console::WriteLine" ]
             yield!
                 allow
                     "WoofWare.PawPrint.Domain"
