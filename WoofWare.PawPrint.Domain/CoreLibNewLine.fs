@@ -21,17 +21,29 @@ module CoreLibNewLine =
         | None -> Error $"%s{corelib.Name.FullName} defines no System.Environment"
         | Some environment ->
 
-        match
-            environment.Methods
-            |> List.filter (fun m -> m.Name = "get_NewLine" && m.IsStatic)
-        with
+        // `string get_NewLine()`, static and not generic: an overload cannot decide the answer.
+        let isTheGetter (m : MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>) : bool =
+            m.Name = "get_NewLine"
+            && m.IsStatic
+            && m.Signature.ParameterTypes.IsEmpty
+            && m.Signature.GenericParameterCount = 0
+            && (
+                match m.Signature.ReturnType with
+                | MethodReturnType.Returns (TypeDefn.PrimitiveType PrimitiveType.String) -> true
+                | _ -> false
+            )
+
+        match environment.Methods |> List.filter isTheGetter with
         | [ getter ] ->
             match getter.Body with
             | MethodBody.Il body ->
                 match body.Instructions with
                 | [ IlOp.UnaryStringToken (UnaryStringTokenIlOp.Ldstr, StringOperand.FromMetadata token), _
                     IlOp.Nullary NullaryIlOp.Ret, _ ] when token.SourceAssembly.FullName = corelib.Name.FullName ->
-                    Ok (corelib.Strings token.Token)
+                    try
+                        Ok (corelib.Strings token.Token)
+                    with :? System.BadImageFormatException as e ->
+                        Error $"%s{where} loads a literal its image cannot read: %s{e.Message}"
                 | instructions ->
                     let found = instructions |> List.map (fst >> string) |> String.concat "; "
                     Error $"%s{where} is `%s{found}`, not `ldstr S; ret`"
