@@ -1071,9 +1071,10 @@ module TestFabricatedVtableLayout =
             (target : RuntimeTypeHandleTarget)
             : MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> list
             =
-            let _, _, methods =
-                VirtualSlotLayout.introducedMethodsOf "test" state target
-                |> Option.defaultWith (fun () -> failwith $"%s{name} reported no introduced methods")
+            let methods =
+                match VirtualSlotLayout.introducedMethodsOf "test" state target with
+                | IntroducedMethods.Declared (_, _, methods) -> methods
+                | other -> failwith $"%s{name} introduced %O{other} rather than metadata methods"
 
             // Vacuity guard, and a check on the fixture: the row this test is about really is in the
             // metadata, so an empty or gap-free answer is the walk's doing rather than the image's.

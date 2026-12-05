@@ -15,4 +15,5 @@ let main (argv : string array) : int =
     | "SprintfPercentA" -> SprintfPercentA.main argv.[1..]
     | "SprintfPercentO" -> SprintfPercentO.main argv.[1..]
     | "JsonRecordRoundTrip" -> JsonRecordRoundTrip.main argv.[1..]
+    | "JsonRecordCollections" -> JsonRecordCollections.main argv.[1..]
     | name -> failwith $"Unknown test case: {name}"

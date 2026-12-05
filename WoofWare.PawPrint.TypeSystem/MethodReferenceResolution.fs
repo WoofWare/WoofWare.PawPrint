@@ -32,11 +32,18 @@ module ArrayAccessor =
     /// `Address`, then the constructors. A szarray has one constructor per level of szarray
     /// nesting, the first taking only its own length; any other array, rank 1 included, has one
     /// taking a length per dimension and one taking a lower bound and a length per dimension.
-    /// Empty if `arrayType` is not an array.
+    /// Empty if `arrayType` is not an array. Fails for a multi-dimensional array whose rank is
+    /// outside 1 to `ArrayRank.Max`, which no CoreCLR type is.
     let introducedOn (arrayType : ConcreteTypeHandle) : ArrayAccessor list =
         let constructorArities =
             match arrayType with
             | ConcreteTypeHandle.OneDimArrayZero element -> [ 1 .. szArrayNesting element + 1 ]
+            | ConcreteTypeHandle.Array (_, rank) when rank < 1 || rank > ArrayRank.Max ->
+                // CoreCLR refuses to load a type of more than `MAX_RANK` dimensions, and
+                // `ArrayClass::GenerateArrayAccessorCallSig` asserts `dwRank >= 1`. Malformed
+                // metadata can spell either; a rank-zero one's two constructor arities would
+                // coincide.
+                failwith $"%O{arrayType} is an array of rank %d{rank}, which no CoreCLR type is"
             | ConcreteTypeHandle.Array (_, rank) -> [ rank ; 2 * rank ]
             | ConcreteTypeHandle.Concrete _
             | ConcreteTypeHandle.Byref _
@@ -49,6 +56,88 @@ module ArrayAccessor =
         | arities ->
             [ ArrayAccessor.Get ; ArrayAccessor.Set ; ArrayAccessor.Address ]
             @ (arities |> List.map ArrayAccessor.Constructor)
+
+    /// The name `ArrayMethodDesc::GetMethodName` (vm/array.cpp:37) reports.
+    let name (accessor : ArrayAccessor) : string =
+        match accessor with
+        | ArrayAccessor.Get -> "Get"
+        | ArrayAccessor.Set -> "Set"
+        | ArrayAccessor.Address -> "Address"
+        | ArrayAccessor.Constructor _ -> ".ctor"
+
+    /// The flags `ArrayMethodDesc::GetAttrs` (vm/array.cpp:55) reports: public, and a constructor
+    /// is runtime-special too. Never static, virtual or abstract.
+    let attributes (accessor : ArrayAccessor) : System.Reflection.MethodAttributes =
+        match accessor with
+        | ArrayAccessor.Get
+        | ArrayAccessor.Set
+        | ArrayAccessor.Address -> System.Reflection.MethodAttributes.Public
+        | ArrayAccessor.Constructor _ ->
+            System.Reflection.MethodAttributes.Public
+            ||| System.Reflection.MethodAttributes.RTSpecialName
+
+    /// The header of every method CoreCLR synthesises on an array type, as reflection reads it: an
+    /// instance method with the default calling convention.
+    let header : ComparableSignatureHeader =
+        ComparableSignatureHeader.Make (
+            SignatureHeader (SignatureKind.Method, SignatureCallingConvention.Default, SignatureAttributes.Instance)
+        )
+
+    /// The signature `ArrayClass::GenerateArrayAccessorCallSig` (vm/array.cpp:69) writes for
+    /// `accessor` on an array of `element` and rank `rank`, as reflection reads it, in whichever
+    /// representation of types the caller holds: an instance method with the default calling
+    /// convention, each index and constructor argument `int32`, and `element` where the runtime's
+    /// signature has its formal `!0`. `byref` makes the managed pointer `Address` returns.
+    ///
+    /// For `Address`, CoreCLR's header also carries `CORINFO_CALLCONV_PARAMTYPE` (0x80), which asks
+    /// the JIT for a hidden type argument and which no ECMA-335 signature header can hold; reflection
+    /// discards it, and so does this.
+    ///
+    /// Says nothing about which constructors the array has; a caller asks `introducedOn`, or works
+    /// that out for itself.
+    let signatureOver<'ty>
+        (int32 : 'ty)
+        (byref : 'ty -> 'ty)
+        (element : 'ty)
+        (rank : int)
+        (accessor : ArrayAccessor)
+        : TypeMethodSignature<'ty>
+        =
+        let indices (count : int) : 'ty list = List.replicate count int32
+
+        let returnType, parameters =
+            match accessor with
+            | ArrayAccessor.Get -> MethodReturnType.Returns element, indices rank
+            | ArrayAccessor.Set -> MethodReturnType.Void, indices rank @ [ element ]
+            | ArrayAccessor.Address -> MethodReturnType.Returns (byref element), indices rank
+            | ArrayAccessor.Constructor arity -> MethodReturnType.Void, indices arity
+
+        {
+            Header = header
+            ParameterTypes = parameters
+            GenericParameterCount = 0
+            RequiredParameterCount = parameters.Length
+            ReturnType = returnType
+        }
+
+    /// `signatureOver` for `accessor` on the closed array type `arrayType`, whose `int32` handle is
+    /// `int32`. Fails if `accessor` is not one `introducedOn` lists for `arrayType`.
+    let signatureOn
+        (int32 : ConcreteTypeHandle)
+        (arrayType : ConcreteTypeHandle)
+        (accessor : ArrayAccessor)
+        : TypeMethodSignature<ConcreteTypeHandle>
+        =
+        if not (List.contains accessor (introducedOn arrayType)) then
+            failwith $"%O{arrayType} has no synthesised method %O{accessor}"
+
+        let element, rank =
+            match arrayType with
+            | ConcreteTypeHandle.OneDimArrayZero element -> element, 1
+            | ConcreteTypeHandle.Array (element, rank) -> element, rank
+            | other -> failwith $"BUG: %O{other} introduces %O{accessor}, but is not an array"
+
+        signatureOver int32 ConcreteTypeHandle.Byref element rank accessor
 
 /// <summary>
 /// The method a MemberRef row names, as CoreCLR's <c>MemberLoader::GetDescFromMemberRef</c> binds it.
@@ -113,13 +202,6 @@ module MethodReferenceResolution =
             Context : TypeConcretization.SubstitutionContext
         }
 
-    /// The header of every method the runtime synthesises on an array type: an instance method with
-    /// the default calling convention.
-    let private arrayMethodHeader : ComparableSignatureHeader =
-        ComparableSignatureHeader.Make (
-            SignatureHeader (SignatureKind.Method, SignatureCallingConvention.Default, SignatureAttributes.Instance)
-        )
-
     /// The methods the runtime synthesises on an array type (array.cpp, <c>ArrayClass::
     /// GenerateArrayAccessorCallSig</c>), each signature spelled with the array's element type where
     /// the runtime's has its formal <c>!0</c>: <c>Get</c>, <c>Set</c> and <c>Address</c> of the
@@ -150,25 +232,17 @@ module MethodReferenceResolution =
                 element, 1, [ 1 .. 1 + depth ], openEnded
             | other -> failwith $"not an array type: %O{other}"
 
-        let instance (ret : MethodReturnType<TypeDefn>) (parameters : TypeDefn list) : TypeMethodSignature<TypeDefn> =
-            {
-                Header = arrayMethodHeader
-                ParameterTypes = parameters
-                GenericParameterCount = 0
-                RequiredParameterCount = parameters.Length
-                ReturnType = ret
-            }
-
-        let indices (count : int) : TypeDefn list =
-            List.replicate count (TypeDefn.PrimitiveType PrimitiveType.Int32)
-
-        [
-            ArrayAccessor.Get, instance (MethodReturnType.Returns element) (indices rank)
-            ArrayAccessor.Set, instance MethodReturnType.Void (indices rank @ [ element ])
-            ArrayAccessor.Address, instance (MethodReturnType.Returns (TypeDefn.Byref element)) (indices rank)
-        ]
-        @ (constructorArities
-           |> List.map (fun arity -> ArrayAccessor.Constructor arity, instance MethodReturnType.Void (indices arity))),
+        [ ArrayAccessor.Get ; ArrayAccessor.Set ; ArrayAccessor.Address ]
+        @ (constructorArities |> List.map ArrayAccessor.Constructor)
+        |> List.map (fun accessor ->
+            accessor,
+            ArrayAccessor.signatureOver
+                (TypeDefn.PrimitiveType PrimitiveType.Int32)
+                TypeDefn.Byref
+                element
+                rank
+                accessor
+        ),
         openEnded
 
     /// <summary>
@@ -442,7 +516,7 @@ module MethodReferenceResolution =
             let couldBeDeeperConstructor =
                 openEnded
                 && name = ".ctor"
-                && signature.Header.Get.RawValue = arrayMethodHeader.Get.RawValue
+                && signature.Header.Get.RawValue = ArrayAccessor.header.Get.RawValue
                 && signature.GenericParameterCount = 0
                 && signature.ReturnType = MethodReturnType.Void
                 && signature.ParameterTypes.Length > deepestKnownConstructor

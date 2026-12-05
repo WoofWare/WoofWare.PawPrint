@@ -994,14 +994,14 @@ module NativeRuntimeTypeFCall =
                 NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef operation state runtimeTypeRef
 
             let returnValue, state =
-                match VirtualSlotLayout.introducedMethodsOf operation state target with
-                | None
-                | Some (_, _, []) ->
-                    let zero =
-                        MethodHandleRegistry.zeroInternalHandle ctx.BaseClassTypes state.TypeSystem.ConcreteTypes
+                let zero () =
+                    MethodHandleRegistry.zeroInternalHandle ctx.BaseClassTypes state.TypeSystem.ConcreteTypes
 
-                    zero, state
-                | Some (assemblyFullName, declaringType, first :: _) ->
+                match VirtualSlotLayout.introducedMethodsOf operation state target with
+                | IntroducedMethods.NoMethodTable
+                | IntroducedMethods.Declared (_, _, [])
+                | IntroducedMethods.Synthesised (_, []) -> zero (), state
+                | IntroducedMethods.Declared (assemblyFullName, declaringType, first :: _) ->
                     let value, reg =
                         MethodHandleRegistry.getOrAllocateInternalHandle
                             ctx.BaseClassTypes
@@ -1011,12 +1011,23 @@ module NativeRuntimeTypeFCall =
                             first
                             state.MethodHandles
 
-                    let state =
-                        { state with
-                            MethodHandles = reg
-                        }
+                    value,
+                    { state with
+                        MethodHandles = reg
+                    }
+                | IntroducedMethods.Synthesised (arrayType, first :: _) ->
+                    let value, reg =
+                        MethodHandleRegistry.getOrAllocateArrayMethodInternalHandle
+                            ctx.BaseClassTypes
+                            state.TypeSystem.ConcreteTypes
+                            arrayType
+                            first
+                            state.MethodHandles
 
-                    value, state
+                    value,
+                    { state with
+                        MethodHandles = reg
+                    }
 
             let state =
                 IlMachineState.pushToEvalStack (CliType.ValueType returnValue) ctx.Thread state
@@ -1059,67 +1070,102 @@ module NativeRuntimeTypeFCall =
                 failwith
                     $"%s{operation}: byref already held a null RuntimeMethodHandleInternal; the BCL's IntroducedMethodEnumerator only calls GetNextIntroducedMethod when the current handle is non-null"
 
-            // The iterator walks method-table slots, every one of which is a metadata method
-            // definition; a no-metadata (`DynamicMethod`) handle could never have been produced by
-            // `GetFirstIntroducedMethod`, so there is nothing sensible to resume from here.
-            let identity =
+            let zero () =
+                MethodHandleRegistry.zeroInternalHandle ctx.BaseClassTypes state.TypeSystem.ConcreteTypes
+
+            // The iterator walks method-table slots: each is a metadata method definition or one
+            // of an array type's synthesised methods. A no-metadata (`DynamicMethod`) handle could
+            // never have been produced by `GetFirstIntroducedMethod`, so there is nothing sensible
+            // to resume from there.
+            let nextValue, state =
                 match MethodHandleRegistry.resolveMethodFromId currentId state.MethodHandles with
-                | Some (MethodHandle.FromMetadata identity) -> identity
+                | Some (MethodHandle.FromMetadata identity) ->
+                    // `GetFirst` emits the null sentinel rather than a handle for any declaring type
+                    // that introduces nothing, so anything but `Declared` here would mean the
+                    // iterator was resumed against a handle whose declaring type can no longer
+                    // produce the methods it did.
+                    let assemblyFullName, declaringType, methods =
+                        match VirtualSlotLayout.introducedMethodsOf operation state (identity.GetDeclaringType ()) with
+                        | IntroducedMethods.Declared (assemblyFullName, declaringType, methods) ->
+                            assemblyFullName, declaringType, methods
+                        | other ->
+                            failwith
+                                $"%s{operation}: registry handle %d{currentId} resolves to declaring type %O{identity.GetDeclaringType ()}, which introduces %O{other} rather than metadata methods"
+
+                    let currentMetadataHandle = identity.GetMethodDefinitionHandle ()
+
+                    let rec findNext
+                        (xs : MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> list)
+                        =
+                        match xs with
+                        | [] ->
+                            failwith
+                                $"%s{operation}: current method (token %O{currentMetadataHandle}) was not found in declaring type's introduced-methods list"
+                        | head :: tail ->
+                            if
+                                head.TryMetadata
+                                |> Option.map (fun facts -> ComparableMethodDefinitionHandle.Make facts.Handle) = Some
+                                    currentMetadataHandle
+                            then
+                                tail
+                            else
+                                findNext tail
+
+                    match findNext methods with
+                    | [] -> zero (), state
+                    | nextMethod :: _ ->
+                        let value, reg =
+                            MethodHandleRegistry.getOrAllocateInternalHandle
+                                ctx.BaseClassTypes
+                                state.TypeSystem.ConcreteTypes
+                                assemblyFullName
+                                declaringType
+                                nextMethod
+                                state.MethodHandles
+
+                        value,
+                        { state with
+                            MethodHandles = reg
+                        }
+                | Some (MethodHandle.FromArray arrayMethod) ->
+                    let arrayType = arrayMethod.GetArrayType ()
+
+                    let accessors =
+                        match
+                            VirtualSlotLayout.introducedMethodsOf
+                                operation
+                                state
+                                (RuntimeTypeHandleTarget.Closed arrayType)
+                        with
+                        | IntroducedMethods.Synthesised (_, accessors) -> accessors
+                        | other ->
+                            failwith
+                                $"%s{operation}: registry handle %d{currentId} names %O{arrayMethod}, but its array type introduces %O{other}"
+
+                    match
+                        accessors
+                        |> List.skipWhile (fun accessor -> accessor <> arrayMethod.GetAccessor ())
+                    with
+                    | [] ->
+                        failwith $"%s{operation}: %O{arrayMethod} is not among the methods its array type introduces"
+                    | [ _ ] -> zero (), state
+                    | _ :: next :: _ ->
+                        let value, reg =
+                            MethodHandleRegistry.getOrAllocateArrayMethodInternalHandle
+                                ctx.BaseClassTypes
+                                state.TypeSystem.ConcreteTypes
+                                arrayType
+                                next
+                                state.MethodHandles
+
+                        value,
+                        { state with
+                            MethodHandles = reg
+                        }
                 | Some (MethodHandle.FromDynamic dynamicHandle) ->
                     failwith
                         $"%s{operation}: registry id %d{currentId} names %O{dynamicHandle}, a Reflection.Emit method; the enumerator can only have been resumed from a method-table slot, so this is a bug in whatever produced the handle it was given"
                 | None -> failwith $"%s{operation}: registry id %d{currentId} did not resolve to a known MethodHandle"
-
-            // `GetFirst` emits the null sentinel rather than a handle for any declaring type that
-            // introduces nothing, so `None` here would mean the iterator was resumed against a
-            // handle whose declaring type can no longer produce methods.
-            let assemblyFullName, declaringType, methods =
-                VirtualSlotLayout.introducedMethodsOf operation state (identity.GetDeclaringType ())
-                |> Option.defaultWith (fun () ->
-                    failwith
-                        $"%s{operation}: registry handle %d{currentId} resolves to declaring type %O{identity.GetDeclaringType ()}, which does not enumerate introduced methods"
-                )
-
-            let currentMetadataHandle = identity.GetMethodDefinitionHandle ()
-
-            let nextValue, state =
-                let rec findNext (xs : MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn> list) =
-                    match xs with
-                    | [] ->
-                        failwith
-                            $"%s{operation}: current method (token %O{currentMetadataHandle}) was not found in declaring type's introduced-methods list"
-                    | head :: tail ->
-                        if
-                            head.TryMetadata
-                            |> Option.map (fun facts -> ComparableMethodDefinitionHandle.Make facts.Handle) = Some
-                                currentMetadataHandle
-                        then
-                            tail
-                        else
-                            findNext tail
-
-                match findNext methods with
-                | [] ->
-                    let zero =
-                        MethodHandleRegistry.zeroInternalHandle ctx.BaseClassTypes state.TypeSystem.ConcreteTypes
-
-                    zero, state
-                | nextMethod :: _ ->
-                    let value, reg =
-                        MethodHandleRegistry.getOrAllocateInternalHandle
-                            ctx.BaseClassTypes
-                            state.TypeSystem.ConcreteTypes
-                            assemblyFullName
-                            declaringType
-                            nextMethod
-                            state.MethodHandles
-
-                    let state =
-                        { state with
-                            MethodHandles = reg
-                        }
-
-                    value, state
 
             let state =
                 IlMachineState.writeManagedByrefWithBase

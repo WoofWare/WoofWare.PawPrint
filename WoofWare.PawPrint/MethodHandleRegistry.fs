@@ -157,23 +157,46 @@ type DynamicMethodDefinition =
     /// goes through `latchPreparation` instead.
     member this.GetPreparation () : PreparedDynamicMethod option = this.Prepared
 
+/// One of the methods CoreCLR synthesises on a closed array type's MethodTable (`ArrayMethodDesc`,
+/// vm/array.cpp): `Get`, `Set`, `Address` or a constructor. No MethodDef row names it, so its
+/// identity is the array type and which of those methods it is. CoreCLR builds these MethodDescs
+/// once per array MethodTable, so two arrays of one type share them.
+type ArrayMethodIdentity =
+    private
+        {
+            ArrayType : ConcreteTypeHandle
+            Accessor : ArrayAccessor
+        }
+
+    /// The array type that declares the method: a szarray or a multi-dimensional array.
+    member this.GetArrayType () : ConcreteTypeHandle = this.ArrayType
+    /// Which of the array type's synthesised methods this is; always one `ArrayAccessor.introducedOn`
+    /// lists for `GetArrayType ()`.
+    member this.GetAccessor () : ArrayAccessor = this.Accessor
+
+    override this.ToString () : string =
+        $"%O{this.Accessor} synthesised on the array type %O{this.ArrayType}"
+
 /// What a `RuntimeMethodHandleInternal` registry id can name.
 ///
 /// The cases are public (the payloads are not) specifically so that consumers must match, and so
 /// that adding a case forces every site that cares to be revisited by the compiler rather than by
 /// a reader. CoreCLR's `MethodDesc` covers both metadata-backed methods and "no metadata" ones --
 /// `DynamicMethod`/LCG stubs, which have no MethodDef token and no defining assembly, and which
-/// `RuntimeMethodHandle.IsDynamicMethod` (`MethodDesc::IsNoMetadata()`) exists to distinguish.
+/// `RuntimeMethodHandle.IsDynamicMethod` (`MethodDesc::IsNoMetadata()`) exists to distinguish --
+/// as well as an array type's synthesised methods, which have no MethodDef token either but are
+/// not "no metadata" in that sense: `IsNoMetadata()` is false for them.
 type MethodHandle =
     | FromMetadata of MetadataMethodIdentity
     | FromDynamic of DynamicMethodHandle
+    | FromArray of ArrayMethodIdentity
 
 type MethodHandleRegistry =
     private
         {
             /// Dedup index over *structural* method identities, so that asking twice for the
-            /// handle of the same method yields the same id. Only `FromMetadata` handles appear
-            /// here: a dynamic method has no structural identity to dedup on (see
+            /// handle of the same method yields the same id. Only `FromMetadata` and `FromArray`
+            /// handles appear here: a dynamic method has no structural identity to dedup on (see
             /// `DynamicMethodHandle`), so `mintDynamicMethod` deliberately does not populate it.
             MethodHandleToId : Map<MethodHandle, int64>
             /// Every id this registry has minted, mapped to what it names. A superset of the
@@ -306,8 +329,18 @@ module MethodHandleRegistry =
         : unit
         =
         match declaringType with
-        | RuntimeTypeHandleTarget.Closed _
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _)
         | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ -> ()
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.OneDimArrayZero _ | ConcreteTypeHandle.Array _ as arrayType) ->
+            // An array type's own methods are synthesised, and are `MethodHandle.FromArray`; a
+            // MethodDef row it inherits, such as `System.Array.GetLength`, is declared by the
+            // nominal type that has the row.
+            failwith
+                $"%s{operation}: the array type %O{arrayType} declares no MethodDef row; its synthesised methods are MethodHandle.FromArray"
+        | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Byref _ | ConcreteTypeHandle.Pointer _ | ConcreteTypeHandle.FunctionPointer _ | ConcreteTypeHandle.Continuation _ as structural) ->
+            // A byref, pointer or function pointer is a TypeDesc with no methods, and a
+            // continuation type is made by the runtime with none of its own.
+            failwith $"%s{operation}: %O{structural} declares no MethodDef row"
         | RuntimeTypeHandleTarget.OpenConstructed _ ->
             // The registry dedups on the declaring type, so a non-canonical spelling -- the typical
             // instantiation, which is the definition, or an all-closed one, which is a `Closed`
@@ -389,6 +422,45 @@ module MethodHandleRegistry =
         =
         let registryId, reg =
             getOrAllocateInternalId assemblyFullName declaringType method reg
+
+        let mHandle =
+            CliType.RuntimePointer (CliRuntimePointer.MethodRegistryHandle registryId)
+
+        buildRuntimeMethodHandleInternal baseClassTypes allConcreteTypes mHandle, reg
+
+    /// The registry id identifying the synthesised method `accessor` of the closed array type
+    /// `arrayType`, allocating a fresh one if necessary. Fails unless `ArrayAccessor.introducedOn`
+    /// lists `accessor` for `arrayType`.
+    let getOrAllocateArrayMethodId
+        (arrayType : ConcreteTypeHandle)
+        (accessor : ArrayAccessor)
+        (reg : MethodHandleRegistry)
+        : int64 * MethodHandleRegistry
+        =
+        if not (List.contains accessor (ArrayAccessor.introducedOn arrayType)) then
+            failwith
+                $"MethodHandleRegistry.getOrAllocateArrayMethodId: %O{arrayType} has no synthesised method %O{accessor}"
+
+        let handle =
+            {
+                ArrayType = arrayType
+                Accessor = accessor
+            }
+            |> MethodHandle.FromArray
+
+        idOfHandle handle reg
+
+    /// As `getOrAllocateArrayMethodId`, wrapped as the `RuntimeMethodHandleInternal` value type the
+    /// managed side reads.
+    let getOrAllocateArrayMethodInternalHandle
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (allConcreteTypes : AllConcreteTypes)
+        (arrayType : ConcreteTypeHandle)
+        (accessor : ArrayAccessor)
+        (reg : MethodHandleRegistry)
+        : CliValueType * MethodHandleRegistry
+        =
+        let registryId, reg = getOrAllocateArrayMethodId arrayType accessor reg
 
         let mHandle =
             CliType.RuntimePointer (CliRuntimePointer.MethodRegistryHandle registryId)

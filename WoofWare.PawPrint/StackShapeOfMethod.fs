@@ -358,6 +358,9 @@ module StackShapeOfMethod =
                 )
             | Ok (ScopeMethodResolution.NeedsMinting callee) ->
                 unmintedCalleeShape baseClassTypes operation state callee |> Result.map Some
+            | Ok (ScopeMethodResolution.Resolved (MethodHandle.FromArray arrayMethod)) ->
+                failwith
+                    $"BUG: %s{operation}: DynamicScopeOperand.tryMethod resolved a scope entry to %O{arrayMethod}, but it refuses every array method"
         | UnaryMetadataTokenIlOp.Newobj ->
             // As for `call`: an entry the instruction refuses gets no shape, and neither does a
             // method `NewobjTarget` refuses whatever the stack holds. Real .NET raises that refusal
@@ -388,6 +391,9 @@ module StackShapeOfMethod =
                 | NewobjTarget.StaticMethod
                 | NewobjTarget.NotInstanceConstructor
                 | NewobjTarget.AbstractClass -> refused "a reflected method" $"%O{target}"
+            | Ok (ScopeMethodResolution.Resolved (MethodHandle.FromArray arrayMethod)) ->
+                failwith
+                    $"BUG: %s{operation}: DynamicScopeOperand.tryMethod resolved a scope entry to %O{arrayMethod}, but it refuses every array method"
         | UnaryMetadataTokenIlOp.Calli
         | UnaryMetadataTokenIlOp.Jmp ->
             // The decoder refuses a minted body carrying a scope operand on these, so none

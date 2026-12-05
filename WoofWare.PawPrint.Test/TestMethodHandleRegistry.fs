@@ -517,6 +517,8 @@ public static class GenericMethodHolder
             | Some (MethodHandle.FromMetadata identity) -> identity
             | Some (MethodHandle.FromDynamic handle) ->
                 failwith $"registry id %d{registryId} resolved to %O{handle}, but a metadata method was registered"
+            | Some (MethodHandle.FromArray handle) ->
+                failwith $"registry id %d{registryId} resolved to %O{handle}, but a metadata method was registered"
             | None -> failwith $"registry id %d{registryId} did not resolve"
 
         resolved.GetMethodDefinitionHandle ()
@@ -1158,6 +1160,8 @@ public static class InstantiationHolder
         | Some (MethodHandle.FromMetadata identity) -> identity.GetMethodGenerics () |> shouldEqual []
         | Some (MethodHandle.FromDynamic handle) ->
             failwith $"registry id 1 resolved to %O{handle}, but a metadata method was registered"
+        | Some (MethodHandle.FromArray handle) ->
+            failwith $"registry id 1 resolved to %O{handle}, but a metadata method was registered"
         | None -> failwith "expected the freshly minted handle to resolve"
 
         let state =
@@ -1687,14 +1691,16 @@ public class HasNestedGeneric<TKey, TValue>
                     }
             }
 
-        let _, _, walked =
-            VirtualSlotLayout.introducedMethodsOf
-                "test"
-                state
-                (RuntimeTypeHandleTarget.OpenGenericTypeDefinition typeInfo.Identity)
-            |> Option.defaultWith (fun () ->
-                failwith $"open generic definition %s{typeName} reported no introduced methods"
-            )
+        let walked =
+            match
+                VirtualSlotLayout.introducedMethodsOf
+                    "test"
+                    state
+                    (RuntimeTypeHandleTarget.OpenGenericTypeDefinition typeInfo.Identity)
+            with
+            | IntroducedMethods.Declared (_, _, walked) -> walked
+            | other ->
+                failwith $"open generic definition %s{typeName} introduced %O{other} rather than metadata methods"
 
         // An open construction of the same definition introduces the same rows, and names itself
         // rather than the definition as their declaring type, since its methods are its own.
@@ -1709,11 +1715,10 @@ public class HasNestedGeneric<TKey, TValue>
                             (RuntimeTypeHandleTarget.GenericParameter (typeInfo.Identity, index))
                     ))
 
-        let _, constructionDeclaring, constructionWalked =
-            VirtualSlotLayout.introducedMethodsOf "test" state construction
-            |> Option.defaultWith (fun () ->
-                failwith $"open construction of %s{typeName} reported no introduced methods"
-            )
+        let constructionDeclaring, constructionWalked =
+            match VirtualSlotLayout.introducedMethodsOf "test" state construction with
+            | IntroducedMethods.Declared (_, declaring, walked) -> declaring, walked
+            | other -> failwith $"open construction of %s{typeName} introduced %O{other} rather than metadata methods"
 
         constructionDeclaring |> shouldEqual construction
 
@@ -2310,6 +2315,8 @@ public static class TypicalHolder<T>
         match MethodHandleRegistry.resolveMethodFromId (registryIdOf internalHandle) registry with
         | Some (MethodHandle.FromMetadata identity) -> identity.GetMethodGenerics () |> shouldEqual []
         | Some (MethodHandle.FromDynamic handle) ->
+            failwith $"registry id resolved to %O{handle}, but a metadata method was registered"
+        | Some (MethodHandle.FromArray handle) ->
             failwith $"registry id resolved to %O{handle}, but a metadata method was registered"
         | None -> failwith "expected the freshly minted handle to resolve"
 

@@ -380,49 +380,21 @@ module TestNativeRuntimeMethodHandle =
                 functionPointer
             ]
 
-    let private isNominal (handle : ConcreteTypeHandle) : bool =
-        match handle with
-        | ConcreteTypeHandle.Concrete _ -> true
-        | _ -> false
-
     [<Test>]
-    let ``property: GetMethodTable accepts exactly the nominal declaring types, unchanged`` () : unit =
+    let ``property: GetMethodTable accepts exactly the declaring types that own a MethodTable, unchanged`` () : unit =
+        // Nominal types and arrays own MethodTables, and an array's synthesised methods' MethodDescs
+        // live on it; byrefs, pointers and function pointers are TypeDescs, which own no
+        // MethodDescs. The single home of CoreCLR's tagged-pointer rule says which is which, and it
+        // matters here because `NativeIntSource.MethodTablePtr` is what the caller wraps the answer
+        // in.
         let property (handle : ConcreteTypeHandle) : bool =
-            match NativeRuntimeMethodHandle.methodTableOfDeclaringType handle with
-            | Ok target ->
-                // Accepted handles are returned verbatim -- no canonicalisation, no projection --
-                // and must be MethodTable-backed by the single home of CoreCLR's tagged-pointer
-                // rule, since `NativeIntSource.MethodTablePtr` is what the caller wraps them in.
-                isNominal handle
-                && target = RuntimeTypeHandleTarget.Closed handle
-                && TypeHandleTag.forTarget target = 0L
-            | Error _ -> not (isNominal handle)
-
-        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (concreteTypeHandleOfDepth 3)) property)
-
-    [<Test>]
-    let ``property: the shapes refused despite owning a MethodTable are exactly the arrays`` () : unit =
-        // Arrays are the one refusal that is not justified by CoreCLR: they are not TypeDescs, they
-        // do own MethodTables, and their Get/Set/Address MethodDescs live on them. They are refused
-        // only because PawPrint's registry cannot mint such a handle. Keeping that distinction
-        // visible in a test means the day it becomes wrong, it fails here rather than silently
-        // rejecting a legitimate handle.
-        let property (handle : ConcreteTypeHandle) : bool =
-            let refused =
-                match NativeRuntimeMethodHandle.methodTableOfDeclaringType handle with
-                | Ok _ -> false
-                | Error _ -> true
-
             let methodTableBacked =
                 TypeHandleTag.forTarget (RuntimeTypeHandleTarget.Closed handle) = 0L
 
-            let isArray =
-                match handle with
-                | ConcreteTypeHandle.OneDimArrayZero _
-                | ConcreteTypeHandle.Array _ -> true
-                | _ -> false
-
-            (refused && methodTableBacked) = isArray
+            match NativeRuntimeMethodHandle.methodTableOfDeclaringType handle with
+            // Accepted handles are returned verbatim: no canonicalisation, no projection.
+            | Ok target -> methodTableBacked && target = RuntimeTypeHandleTarget.Closed handle
+            | Error _ -> not methodTableBacked
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen (concreteTypeHandleOfDepth 3)) property)
 
@@ -435,9 +407,6 @@ module TestNativeRuntimeMethodHandle =
 
         reasonFor (ConcreteTypeHandle.Byref (ConcreteTypeHandle.Concrete 1))
         |> shouldContainText "TypeDesc"
-
-        reasonFor (ConcreteTypeHandle.OneDimArrayZero (ConcreteTypeHandle.Concrete 1))
-        |> shouldContainText "array"
 
     // ---------------------------------------------------------------------------------------
     // `isConstructorOrClassConstructor`: CoreCLR's `MethodDesc::IsClassConstructorOrCtor`

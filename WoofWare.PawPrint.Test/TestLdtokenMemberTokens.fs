@@ -303,6 +303,8 @@ public static class Caller
         | Some (MethodHandle.FromMetadata identity) -> identity
         | Some (MethodHandle.FromDynamic handle) ->
             failwith $"ldtoken of a metadata token produced the dynamic-method handle %O{handle}"
+        | Some (MethodHandle.FromArray handle) ->
+            failwith $"ldtoken of a metadata token produced the array-method handle %O{handle}"
         | None -> failwith $"method registry id %d{id} was not registered"
 
     /// The `FieldHandle` the registry recorded for the handle `ldtoken` just pushed.

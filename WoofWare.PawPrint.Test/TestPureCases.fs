@@ -24,6 +24,8 @@ module TestPureCases =
     /// was verified to behave on real .NET. `onRuntime` folds these into every runtime's parks.
     let parkedEverywhere : Map<string, string> =
         [
+            "ArrayMethodParameterCustomModifiers.cs",
+            """The custom modifiers of an array type's synthesised methods' parameters, which CoreCLR reads from the signature blob `ArrayClass::GenerateArrayAccessorCallSig` generates, finding none. PawPrint keeps no blob for these methods, only the decoded signature, so the `Signature` it builds for one has a null `_sig` and a zero `_csig` (`NativeSignature.fillArrayMethodSignature`), and `Signature.GetParameterOffsetInternal` refuses it. Un-park when that `Signature` carries a blob the byte-level readers can walk. Verified to exit 0 on real .NET 10."""
             "UnsafeAccessorTypeByrefArgument.cs",
             """An `[UnsafeAccessorType("Hidden&")]` on a `ref object` (and an `out object`) parameter. CoreCLR's stub (`EmitTypeCheck`, unsafeaccessors.cpp) type-checks what the caller's byref holds, copies it into a local of the named type, passes the target a byref to that local, and writes the local back through the caller's byref once the target returns, unless the parameter is `in`. The name resolves and the lookup binds; dispatch then refuses rather than pass the caller's byref straight through: "TODO: [UnsafeAccessor] .TestUnsafeAccessorTypeByrefArgument::Replace retypes its byref parameter 1 to Hidden&". The only such declaration in the shared framework is COM licensing's `out License` (`ComActivator`). Un-park when the accessor's frame can hold the typed local and write it back after the target returns. Verified to exit 0 on real .NET 10 and 11."""
             "UnsafeAccessorTypeGenericParameter.cs",
