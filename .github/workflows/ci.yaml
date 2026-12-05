@@ -239,6 +239,17 @@ jobs:
       - name: Run Alejandra
         run: nix develop --command alejandra --check .
 
+  # Every path and identifier the agent guidance names must exist; the script's docstring says
+  # what it checks and how to exempt a name that lives outside this repository. Its own contract
+  # runs in the flake check.
+  check-agent-doc-refs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Check the agent guidance names only things that exist
+        run: python3 scripts/check-agent-doc-refs.py
+
   # Pull requests only. The script needs GitHub's merge of the branch into main,
   # whose second parent is the branch's head; a merge-queue run checks out a
   # squash, which has one parent. That squash is of a pull request
@@ -431,7 +442,7 @@ jobs:
 
   all-required-checks-complete:
     if: ${{ always() }}
-    needs: [check-dotnet-format, check-nix-format, check-docstring-attachment, check-footprints, build, test-guest, build-nix, flake-check, nuget-pack, expected-pack, github-release-dry-run]
+    needs: [check-dotnet-format, check-nix-format, check-agent-doc-refs, check-docstring-attachment, check-footprints, build, test-guest, build-nix, flake-check, nuget-pack, expected-pack, github-release-dry-run]
     runs-on: ubuntu-latest
     steps:
       - uses: G-Research/common-actions/check-required-lite@2b7dc49cb14f3344fbe6019c14a31165e258c059

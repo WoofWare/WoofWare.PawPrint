@@ -20,13 +20,13 @@ For anything inside the kernel — how a syscall family is laid out, which
 Linux/Darwin divergence it models and which test owns each row, how to probe a
 fact on both platforms — read `.claude/skills/emulated-posix-kernel/` in the
 kernel's repository (its `reference/flavour-divergence.md` is the index of every
-measured divergence). **Read its tests rather than re-measuring.**
+measured divergence). **Read its tests rather than re-measuring.** <!-- external: reference/flavour-divergence.md -->
 
 ## 1. Where does this fact live?
 
 First ask whether it is the kernel's at all. The kernel's `README.md`, "What the
 kernel leaves to the client", lists what it deliberately does not do — user
-memory and `mmap`, blocks inside the process (`futex`, `__psynch`), choosing
+memory and `mmap`, blocks inside the process (`futex`, `__psynch`), choosing <!-- external: __psynch -->
 which task runs, when time passes, the errno slot, running a signal handler,
 `sigaltstack`, process creation — with why each is the client's and how the two
 meet. Those are PawPrint's to do.
@@ -35,6 +35,7 @@ If it is the kernel's, there are four homes, and picking the wrong one is the
 most common mistake in this area because three of them look alike from the call
 site.
 
+<!-- external: reportsBirthTime creatingOpenRules -->
 | home | the fact is… | examples |
 | --- | --- | --- |
 | `SimulatedUnixPlatform` (in the kernel) | true of *this kernel's source*, the same on every machine running it | the architecture and page size the image was built for, `sa_family_t` width, `AF_INET6`'s number, `sizeof(struct sockaddr_storage)`, `reportsBirthTime`, `creatingOpenRules` |
@@ -114,7 +115,7 @@ so the request would be refused there anyway.
 
 **Read the prose when you move or add an adapter.** A declaration with a POSIX
 name and a PAL-flavoured docstring reads as clean to every check; three
-consecutive stages of the kernel's extraction found one (`SocketEventInterest`'s
+consecutive stages of the kernel's extraction found one (`SocketEventInterest`'s <!-- external: SocketEventInterest -->
 fields named as the PAL's five bits, `SocketDomain` documented as "`AF_INET`,
 PAL 2", `Signal.Other` claiming to carry "the raw managed `PosixSignal` enum
 value", which it never could).
