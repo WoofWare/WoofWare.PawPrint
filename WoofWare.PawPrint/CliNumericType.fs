@@ -335,6 +335,40 @@ module Int64Source =
         | Int64Source.Verbatim a, Int64Source.OpaqueHashBits b -> compare a b
         | _, _ -> failwith $"TODO: refusing to compare Int64Source values numerically: %O{i1} vs %O{i2}"
 
+/// A primitive's bytes in the guest's order, least significant first: the order of every platform
+/// PawPrint emulates, whatever the host's.
+[<RequireQualifiedAccess>]
+module internal LittleEndianBytes =
+    let ofInt16 (value : int16) : byte[] =
+        let bytes = Array.zeroCreate<byte> 2
+        System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian (Span<byte> bytes, value)
+        bytes
+
+    let ofUInt16 (value : uint16) : byte[] =
+        let bytes = Array.zeroCreate<byte> 2
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian (Span<byte> bytes, value)
+        bytes
+
+    let ofInt32 (value : int32) : byte[] =
+        let bytes = Array.zeroCreate<byte> 4
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian (Span<byte> bytes, value)
+        bytes
+
+    let ofInt64 (value : int64) : byte[] =
+        let bytes = Array.zeroCreate<byte> 8
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian (Span<byte> bytes, value)
+        bytes
+
+    let ofSingle (value : float32) : byte[] =
+        let bytes = Array.zeroCreate<byte> 4
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian (Span<byte> bytes, value)
+        bytes
+
+    let ofDouble (value : float) : byte[] =
+        let bytes = Array.zeroCreate<byte> 8
+        System.Buffers.Binary.BinaryPrimitives.WriteDoubleLittleEndian (Span<byte> bytes, value)
+        bytes
+
 /// Defined in III.1.1.1
 type CliNumericType =
     | Int32 of int32
@@ -394,8 +428,8 @@ type CliNumericType =
 
     static member ToBytes (t : CliNumericType) : byte[] =
         match t with
-        | CliNumericType.Int32 i -> BitConverter.GetBytes i
-        | CliNumericType.Int64 (Int64Source.Verbatim i) -> BitConverter.GetBytes i
+        | CliNumericType.Int32 i -> LittleEndianBytes.ofInt32 i
+        | CliNumericType.Int64 (Int64Source.Verbatim i) -> LittleEndianBytes.ofInt64 i
         | CliNumericType.Int64 (Int64Source.SyntheticCrossArrayOffset _) ->
             failwith "refusing to convert cross-array offset to bytes"
         | CliNumericType.Int64 (Int64Source.WidenedNativeInt (src, _)) ->
@@ -404,7 +438,7 @@ type CliNumericType =
             failwith $"refusing to convert synthesised pointer-hash bits 0x%x{bits} to bytes"
         | CliNumericType.NativeInt src ->
             match src with
-            | NativeIntSource.Verbatim i -> BitConverter.GetBytes i
+            | NativeIntSource.Verbatim i -> LittleEndianBytes.ofInt64 i
             | NativeIntSource.SyntheticCrossArrayOffset _ -> failwith "refusing to convert cross-array offset to bytes"
             | NativeIntSource.ManagedPointer _ -> failwith "refusing to express pointer as bytes"
             | NativeIntSource.FieldHandlePtr _ -> failwith "refusing to express FieldHandlePtr as bytes"
@@ -430,15 +464,12 @@ type CliNumericType =
             | NativeIntSource.MetadataImportHandle _ -> failwith "refusing to express MetadataImportHandle as bytes"
             | NativeIntSource.OpaqueHashBits bits ->
                 failwith $"refusing to convert synthesised pointer-hash bits 0x%x{bits} (native int) to bytes"
-        | CliNumericType.NativeFloat f -> BitConverter.GetBytes f
-        // Overload resolution for sbyte/byte silently picks
-        // `BitConverter.GetBytes(System.Half)` (2 bytes) in net8/net9; build
-        // the single-byte result explicitly to stay faithful to CLR layout.
-        // Route a negative sbyte through int32 + mask to preserve bit
+        | CliNumericType.NativeFloat f -> LittleEndianBytes.ofDouble f
+        // Route a negative sbyte through int32 + mask to preserve its bit
         // pattern without hitting the checked-conversion throw.
         | CliNumericType.Int8 i -> [| byte (int i &&& 0xFF) |]
-        | CliNumericType.Int16 i -> BitConverter.GetBytes i
+        | CliNumericType.Int16 i -> LittleEndianBytes.ofInt16 i
         | CliNumericType.UInt8 i -> [| UInt8Source.value "CliNumericType.ToBytes" i |]
-        | CliNumericType.UInt16 i -> BitConverter.GetBytes i
-        | CliNumericType.Float32 i -> BitConverter.GetBytes i
-        | CliNumericType.Float64 i -> BitConverter.GetBytes i
+        | CliNumericType.UInt16 i -> LittleEndianBytes.ofUInt16 i
+        | CliNumericType.Float32 i -> LittleEndianBytes.ofSingle i
+        | CliNumericType.Float64 i -> LittleEndianBytes.ofDouble i

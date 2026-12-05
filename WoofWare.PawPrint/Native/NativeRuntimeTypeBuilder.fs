@@ -1155,7 +1155,9 @@ module NativeRuntimeTypeBuilder =
                 [
                     for i in 0 .. count - 1 do
                         let field (index : int) =
-                            System.BitConverter.ToInt32 (raw, 28 * i + 4 * index)
+                            System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian (
+                                System.ReadOnlySpan<byte> (raw, 28 * i + 4 * index, 4)
+                            )
 
                         let classToken = field 0
                         let tryStart = field 1
