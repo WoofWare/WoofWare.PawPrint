@@ -18,6 +18,38 @@ type ArrayAccessor =
     /// lower bounds and lengths; or, for a vector, the lengths of that many levels of nested vectors.
     | Constructor of arity : int
 
+[<RequireQualifiedAccess>]
+module ArrayAccessor =
+    /// How many consecutive levels of szarray `ty` is: 0 for `int`, 2 for `int[][]`, and 1 for
+    /// `int[,][]`, whose element is not a szarray.
+    let rec private szArrayNesting (ty : ConcreteTypeHandle) : int =
+        match ty with
+        | ConcreteTypeHandle.OneDimArrayZero element -> 1 + szArrayNesting element
+        | _ -> 0
+
+    /// Every method CoreCLR synthesises on the closed array type `arrayType`, in the order its
+    /// MethodTable introduces them (`ArrayClass`, vm/array.cpp:248 and :480-508): `Get`, `Set`,
+    /// `Address`, then the constructors. A szarray has one constructor per level of szarray
+    /// nesting, the first taking only its own length; any other array, rank 1 included, has one
+    /// taking a length per dimension and one taking a lower bound and a length per dimension.
+    /// Empty if `arrayType` is not an array.
+    let introducedOn (arrayType : ConcreteTypeHandle) : ArrayAccessor list =
+        let constructorArities =
+            match arrayType with
+            | ConcreteTypeHandle.OneDimArrayZero element -> [ 1 .. szArrayNesting element + 1 ]
+            | ConcreteTypeHandle.Array (_, rank) -> [ rank ; 2 * rank ]
+            | ConcreteTypeHandle.Concrete _
+            | ConcreteTypeHandle.Byref _
+            | ConcreteTypeHandle.Pointer _
+            | ConcreteTypeHandle.FunctionPointer _
+            | ConcreteTypeHandle.Continuation _ -> []
+
+        match constructorArities with
+        | [] -> []
+        | arities ->
+            [ ArrayAccessor.Get ; ArrayAccessor.Set ; ArrayAccessor.Address ]
+            @ (arities |> List.map ArrayAccessor.Constructor)
+
 /// <summary>
 /// The method a MemberRef row names, as CoreCLR's <c>MemberLoader::GetDescFromMemberRef</c> binds it.
 /// </summary>
