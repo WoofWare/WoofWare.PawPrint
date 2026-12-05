@@ -84,6 +84,7 @@ module TestNoHostReads =
                     [
                         "IsLittleEndian"
                         "GetBytes"
+                        "TryWriteBytes"
                         "ToChar"
                         "ToInt16"
                         "ToUInt16"
@@ -499,6 +500,8 @@ public static class Probe
 
     public static bool AField() => BitConverter.IsLittleEndian;
 
+    public static bool SpanWriter(Span<byte> destination) => BitConverter.TryWriteBytes(destination, 1);
+
     public static Guid AfterSwitch(int k)
     {
         switch (k)
@@ -539,6 +542,7 @@ public static class Probe
                     "System.DateTime::get_UtcNow", 1
                     "System.Guid::NewGuid", 2
                     "System.BitConverter::IsLittleEndian", 1
+                    "System.BitConverter::TryWriteBytes", 1
                 ]
 
         if byCallee <> expected then
