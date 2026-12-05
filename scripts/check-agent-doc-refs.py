@@ -14,7 +14,8 @@ there. This script reports, as `path:line: message`:
          tracked file or tail, a `*` matching within one component as a shell's
          does. A path with a `/` and no file extension is checked only when its
          first component is the name of a tracked directory, since `origin/main`,
-         `dotnet/runtime` or `bin/` name no file here. A leading `./` is dropped;
+         `dotnet/runtime` or `bin/` name no file here; a path spelt with a leading
+         `./` is always checked, without it;
        * a dotted name (`A.b`, `A.B.c`, `T::m`) any of whose parts never occurs as a
          word in a tracked file other than Markdown, `docs/`, and this check's own
          two files;
@@ -84,7 +85,7 @@ def line_citations(text: str, extensions: frozenset):
     """Yield the offset and text of each line-number citation in `text`: `line 42` (or
     `` line `42` ``) in prose, but not the option `--lines 20`; `file.ext:42` or
     `file.ext#L42` after any file name, including one outside this repository such as an
-    upstream `.cpp`, but not a URL's port; a bare `#L42` fragment; and a compiler's
+    upstream `.cpp`, but not a URL's port (a `#L42` in a URL's path is a citation); a bare `#L42` fragment; and a compiler's
     `File.fs(42,7)` after one of `extensions`, which a method call such as
     `Math.Max(1,2)` is not."""
     pattern = re.compile(
@@ -95,10 +96,11 @@ def line_citations(text: str, extensions: frozenset):
         re.IGNORECASE,
     )
     for m in pattern.finditer(text):
-        if m.group("file"):
+        if m.group("file") and ":" in m.group("file"):
             token_start = max(text.rfind(c, 0, m.start()) for c in " \t\n") + 1
-            if "://" in text[token_start : m.end()]:
-                continue  # a URL's host and port
+            before = text[token_start : m.start()]
+            if "://" in before and "/" not in before.split("://", 1)[1]:
+                continue  # a URL's host and port, before any path in it
         yield m.start(), m.group(0)
 
 # A fence may open a list item, after its marker.
@@ -218,12 +220,13 @@ def classify(content: str, extensions: frozenset):
     t = content.strip()
     if not t or t[0] in "$~/" or "://" in t:
         return None, t
-    if t.endswith("()"):
-        t = t[:-2].rstrip()  # F# spells a unit call `f ()`
+    is_call = t.endswith("()")
+    if is_call:
+        t = t[:-2].rstrip()  # F# spells a unit call `f ()`; a call names a member, never a file
     has_extension = "." in t and t.rsplit(".", 1)[1] in extensions
     if has_extension and t.rsplit(".", 1)[0] == "":
         return None, t  # `.fsproj` names a kind of file, not a file
-    if PATH.fullmatch(t) and ("/" in t or has_extension):
+    if not is_call and PATH.fullmatch(t) and ("/" in t or has_extension):
         return "path", t
     if DOTTED.fullmatch(t):
         return "dotted", t
@@ -290,12 +293,14 @@ def check(guidance: dict, tracked: frozenset, words: frozenset) -> list:
             used = set()
             for offset, content in found_spans:
                 kind, t = classify(content, extensions)
+                explicit = kind == "path" and t.startswith("./")
                 while kind == "path" and t.startswith("./"):
                     t = t[2:]
                 if kind == "path" and t == "":
                     continue  # `./`, the repository's root
                 if kind is None or (
                     kind == "path"
+                    and not explicit
                     and "/" in t
                     and t.rsplit(".", 1)[-1] not in extensions
                     and t.split("/", 1)[0] not in directory_names
