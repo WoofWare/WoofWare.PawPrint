@@ -23,6 +23,23 @@ type MethodInstantiationFault =
     /// arguments.
     | Arity of declared : int * supplied : int
 
+/// Why CoreCLR's class loader refuses to build an array type over its element, in the order
+/// `ClassLoader::CreateTypeHandleForTypeKey` (clsload.cpp:2688-2713) checks. Each case says which
+/// exception CoreCLR raises.
+[<RequireQualifiedAccess>]
+type ArrayTypeKeyRefusal =
+    /// A multi-dimensional array of rank below 1. `BadImageFormatException` (`BFA_MDARRAY_BADRANK`).
+    | RankBelowOne
+    /// An array over a byref. `TypeLoadException` (`IDS_CLASSLOAD_BYREFARRAY`).
+    | ByRef
+    /// An array over a byref-like type. `TypeLoadException` (`IDS_CLASSLOAD_BYREFLIKEARRAY`).
+    | ByRefLike
+    /// An array over `System.Void` itself. `TypeLoadException` (`IDS_CLASSLOAD_VOIDARRAY`).
+    | Void
+    /// An array of more than `ArrayRank.Max` dimensions. `TypeLoadException`
+    /// (`IDS_CLASSLOAD_RANK_TOOLARGE`).
+    | RankTooLarge
+
 /// <summary>
 /// A type that CoreCLR's class loader refuses to load, whatever kind of type it is, or a generic
 /// method's instantiation it refuses to create, and why.
@@ -68,6 +85,8 @@ type TypeLoadRefusal =
     /// `!!index`, where the context instantiates `inScope` method parameters.
     /// `BadImageFormatException`.
     | MethodParameterOutOfScope of index : int * inScope : int
+    /// An array type, refused for `refusal`, which says which exception CoreCLR raises.
+    | InvalidArray of refusal : ArrayTypeKeyRefusal
 
 /// Functions on <see cref="TypeLoadRefusal" />.
 [<RequireQualifiedAccess>]
@@ -99,3 +118,15 @@ module TypeLoadRefusal =
             $"CoreCLR refuses a signature with BadImageFormatException: it names the type parameter !%d{index}, and its context instantiates %d{inScope}"
         | TypeLoadRefusal.MethodParameterOutOfScope (index, inScope) ->
             $"CoreCLR refuses a signature with BadImageFormatException: it names the method parameter !!%d{index}, and its context instantiates %d{inScope}"
+        | TypeLoadRefusal.InvalidArray refusal ->
+            match refusal with
+            | ArrayTypeKeyRefusal.RankBelowOne ->
+                "CoreCLR refuses a signature with BadImageFormatException: it names a multi-dimensional array of rank below 1"
+            | ArrayTypeKeyRefusal.ByRef ->
+                "CoreCLR refuses to load an array type with TypeLoadException: its element is a byref"
+            | ArrayTypeKeyRefusal.ByRefLike ->
+                "CoreCLR refuses to load an array type with TypeLoadException: its element is byref-like"
+            | ArrayTypeKeyRefusal.Void ->
+                "CoreCLR refuses to load an array type with TypeLoadException: its element is System.Void"
+            | ArrayTypeKeyRefusal.RankTooLarge ->
+                $"CoreCLR refuses to load an array type with TypeLoadException: it has more than %d{ArrayRank.Max} dimensions"
