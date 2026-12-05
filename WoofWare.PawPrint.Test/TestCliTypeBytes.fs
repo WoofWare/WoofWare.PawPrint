@@ -540,6 +540,19 @@ module TestCliTypeBytes =
         | CliType.Numeric (CliNumericType.NativeFloat f) -> littleEndian 8 (System.BitConverter.DoubleToInt64Bits f)
         | other -> failwith $"guestBytes: the generator produced %O{other}, which has no primitive byte image"
 
+    /// The expected byte images and decodings of the tests below, in the guest's order whatever the
+    /// host's: `BitConverter`'s shape without its host order.
+    type private GuestBytes =
+        static member GetBytes (value : int16) : byte[] = littleEndian 2 (int64 value)
+        static member GetBytes (value : int32) : byte[] = littleEndian 4 (int64 value)
+        static member GetBytes (value : int64) : byte[] = littleEndian 8 value
+
+        static member ToInt32 (bytes : byte[], offset : int) : int32 =
+            System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian (System.ReadOnlySpan<byte> (bytes, offset, 4))
+
+        static member ToInt64 (bytes : byte[], offset : int) : int64 =
+            System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian (System.ReadOnlySpan<byte> (bytes, offset, 8))
+
     let private genGuestPrimitive : Gen<CliType> =
         Gen.oneof
             [
@@ -921,11 +934,11 @@ module TestCliTypeBytes =
 
         CliType.TryBytesAt 0 8 value
         |> expectBytes
-        |> shouldEqual (System.BitConverter.GetBytes 0x1122334455667788L)
+        |> shouldEqual (GuestBytes.GetBytes 0x1122334455667788L)
 
         CliType.TryBytesAt 2 4 value
         |> expectBytes
-        |> shouldEqual (Array.sub (System.BitConverter.GetBytes 0x1122334455667788L) 2 4)
+        |> shouldEqual (Array.sub (GuestBytes.GetBytes 0x1122334455667788L) 2 4)
 
         for offset, count in [ 8, 8 ; 4, 8 ; 0, 16 ; 12, 4 ; 15, 1 ] do
             match CliType.TryBytesAt offset count value |> expectRefusal with
@@ -941,7 +954,7 @@ module TestCliTypeBytes =
 
         CliType.TryBytesAt 8 4 tagged
         |> expectBytes
-        |> shouldEqual (System.BitConverter.GetBytes 0x11223344)
+        |> shouldEqual (GuestBytes.GetBytes 0x11223344)
 
         match CliType.TryBytesAt 4 8 tagged |> expectRefusal with
         | CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (_,
@@ -980,7 +993,7 @@ module TestCliTypeBytes =
 
         CliType.TryBytesAt 4 4 aliasNewer
         |> expectBytes
-        |> shouldEqual (System.BitConverter.GetBytes 0x11223344)
+        |> shouldEqual (GuestBytes.GetBytes 0x11223344)
 
         CliType.TryBytesAt 6 1 aliasNewer |> expectBytes |> shouldEqual [| 0x22uy |]
 
@@ -1041,9 +1054,7 @@ module TestCliTypeBytes =
 
         CliType.TryBytesAt 0 12 longNewer
         |> expectBytes
-        |> shouldEqual (
-            Array.append (System.BitConverter.GetBytes 0x0102030405060708L) (System.BitConverter.GetBytes 0x11223344)
-        )
+        |> shouldEqual (Array.append (GuestBytes.GetBytes 0x0102030405060708L) (GuestBytes.GetBytes 0x11223344))
 
         let innerNewer =
             outer ()
@@ -1059,7 +1070,7 @@ module TestCliTypeBytes =
 
         CliType.TryBytesAt 8 4 innerNewer
         |> expectBytes
-        |> shouldEqual (System.BitConverter.GetBytes 0x11223344)
+        |> shouldEqual (GuestBytes.GetBytes 0x11223344)
 
     [<Test>]
     let ``TryBytesAt answers an empty slice of anything in range`` () : unit =
@@ -1305,14 +1316,14 @@ module TestCliTypeBytes =
             let template = trailingStorageValueType ()
             let bytes : byte[] = Array.zeroCreate 8
 
-            let initialBytes = System.BitConverter.GetBytes initialPrefix
+            let initialBytes = GuestBytes.GetBytes initialPrefix
             Array.blit initialBytes 0 bytes 0 initialBytes.Length
 
-            let trailingBytes = System.BitConverter.GetBytes trailing
+            let trailingBytes = GuestBytes.GetBytes trailing
             Array.blit trailingBytes 0 bytes 4 trailingBytes.Length
 
             let recovered = CliValueType.OfBytesLike template bytes
-            let replacementBytes = System.BitConverter.GetBytes replacement
+            let replacementBytes = GuestBytes.GetBytes replacement
             let updated = CliValueType.WithBytesAt 0 replacementBytes recovered
 
             let expected = Array.copy bytes
@@ -1375,7 +1386,7 @@ module TestCliTypeBytes =
                 |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim expected.[0])))
 
                 CliValueType.DereferenceField "Int" updated
-                |> shouldEqual (CliType.Numeric (CliNumericType.Int32 (System.BitConverter.ToInt32 (expected, 4))))
+                |> shouldEqual (CliType.Numeric (CliNumericType.Int32 (GuestBytes.ToInt32 (expected, 4))))
 
         Check.One (
             config,
@@ -1442,7 +1453,7 @@ module TestCliTypeBytes =
     let ``WithBytesAt updates explicit-layout overlapping fields consistently`` () : unit =
         let property (initialWhole : int64) (replacementSource : byte[]) : unit =
             let template = explicitOverlapWithTailValueType ()
-            let initialBytes = System.BitConverter.GetBytes initialWhole
+            let initialBytes = GuestBytes.GetBytes initialWhole
             let recovered = CliValueType.OfBytesLike template initialBytes
 
             for offset = 0 to initialBytes.Length - 1 do
@@ -1459,13 +1470,11 @@ module TestCliTypeBytes =
 
                     CliValueType.DereferenceField "Whole" updated
                     |> shouldEqual (
-                        CliType.Numeric (
-                            CliNumericType.Int64 (Int64Source.Verbatim (System.BitConverter.ToInt64 (expected, 0)))
-                        )
+                        CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim (GuestBytes.ToInt64 (expected, 0))))
                     )
 
                     CliValueType.DereferenceField "Low" updated
-                    |> shouldEqual (CliType.Numeric (CliNumericType.Int32 (System.BitConverter.ToInt32 (expected, 0))))
+                    |> shouldEqual (CliType.Numeric (CliNumericType.Int32 (GuestBytes.ToInt32 (expected, 0))))
 
         Check.One (
             config,
@@ -1482,7 +1491,7 @@ module TestCliTypeBytes =
     let ``OfBytesLike round-trips overlapping field-backed value types`` () : unit =
         let property (value : int32) : unit =
             let template = explicitUnionValueType 0
-            let expectedBytes = System.BitConverter.GetBytes value
+            let expectedBytes = GuestBytes.GetBytes value
 
             let recovered = CliValueType.OfBytesLike template expectedBytes
 
@@ -1503,10 +1512,10 @@ module TestCliTypeBytes =
             let template = nestedUnionValueType ()
             let expectedBytes : byte[] = Array.zeroCreate 8
 
-            System.BitConverter.GetBytes lowInt
+            GuestBytes.GetBytes lowInt
             |> fun low -> Array.blit low 0 expectedBytes 0 low.Length
 
-            System.BitConverter.GetBytes upperInt
+            GuestBytes.GetBytes upperInt
             |> fun upper -> Array.blit upper 0 expectedBytes 4 upper.Length
 
             let recovered = CliValueType.OfBytesLike template expectedBytes
@@ -1524,9 +1533,7 @@ module TestCliTypeBytes =
 
             CliValueType.DereferenceField "AsLong" recovered
             |> shouldEqual (
-                CliType.Numeric (
-                    CliNumericType.Int64 (Int64Source.Verbatim (System.BitConverter.ToInt64 (expectedBytes, 0)))
-                )
+                CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim (GuestBytes.ToInt64 (expectedBytes, 0))))
             )
 
         Check.One (
@@ -1566,7 +1573,7 @@ module TestCliTypeBytes =
             CliValueType.WithFieldSet "Int" (CliType.Numeric (CliNumericType.Int32 0x11223344)) recovered
 
         let expectedInt = Array.copy bytes
-        let intBytes = System.BitConverter.GetBytes 0x11223344
+        let intBytes = GuestBytes.GetBytes 0x11223344
         Array.blit intBytes 0 expectedInt 4 intBytes.Length
 
         CliValueType.ToBytes updatedInt |> shouldEqual expectedInt
@@ -1591,10 +1598,10 @@ module TestCliTypeBytes =
             let template = trailingStorageValueType ()
             let bytes : byte[] = Array.zeroCreate 8
 
-            let initialBytes = System.BitConverter.GetBytes initialPrefix
+            let initialBytes = GuestBytes.GetBytes initialPrefix
             Array.blit initialBytes 0 bytes 0 initialBytes.Length
 
-            let trailingBytes = System.BitConverter.GetBytes trailing
+            let trailingBytes = GuestBytes.GetBytes trailing
             Array.blit trailingBytes 0 bytes 4 trailingBytes.Length
 
             let recovered = CliValueType.OfBytesLike template bytes
@@ -1605,7 +1612,7 @@ module TestCliTypeBytes =
                 CliValueType.WithFieldSet "Prefix" (CliType.Numeric (CliNumericType.Int32 updatedPrefix)) recovered
 
             let expected = Array.copy bytes
-            let updatedBytes = System.BitConverter.GetBytes updatedPrefix
+            let updatedBytes = GuestBytes.GetBytes updatedPrefix
             Array.blit updatedBytes 0 expected 0 updatedBytes.Length
 
             CliValueType.ToBytes updated |> shouldEqual expected
@@ -1629,7 +1636,7 @@ module TestCliTypeBytes =
     let ``explicit-layout union updates after byte recovery preserve untouched overlap bytes`` () : unit =
         let property (initialWhole : int64) (updatedLow : int32) : unit =
             let template = explicitOverlapWithTailValueType ()
-            let bytes = System.BitConverter.GetBytes initialWhole
+            let bytes = GuestBytes.GetBytes initialWhole
 
             let recovered = CliValueType.OfBytesLike template bytes
 
@@ -1641,16 +1648,14 @@ module TestCliTypeBytes =
                 CliValueType.WithFieldSet "Low" (CliType.Numeric (CliNumericType.Int32 updatedLow)) recovered
 
             let expected = Array.copy bytes
-            let lowBytes = System.BitConverter.GetBytes updatedLow
+            let lowBytes = GuestBytes.GetBytes updatedLow
             Array.blit lowBytes 0 expected 0 lowBytes.Length
 
             CliValueType.ToBytes updated |> shouldEqual expected
 
             CliValueType.DereferenceField "Whole" updated
             |> shouldEqual (
-                CliType.Numeric (
-                    CliNumericType.Int64 (Int64Source.Verbatim (System.BitConverter.ToInt64 (expected, 0)))
-                )
+                CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim (GuestBytes.ToInt64 (expected, 0))))
             )
 
             CliValueType.DereferenceField "Low" updated
@@ -2466,12 +2471,12 @@ module TestCliTypeBytes =
         let value = handleThenIntValueType () |> CliType.ValueType
 
         CliType.SymbolicBytesAt 8 4 value
-        |> shouldEqual (System.BitConverter.GetBytes 0x11223344 |> Array.map UInt8Source.Verbatim)
+        |> shouldEqual (GuestBytes.GetBytes 0x11223344 |> Array.map UInt8Source.Verbatim)
 
     [<Test>]
     let ``SymbolicBytesAt spans the boundary between named and verbatim bytes`` () : unit =
         let value = handleThenIntValueType () |> CliType.ValueType
-        let tail = System.BitConverter.GetBytes 0x11223344
+        let tail = GuestBytes.GetBytes 0x11223344
 
         CliType.SymbolicBytesAt 6 4 value
         |> shouldEqual
