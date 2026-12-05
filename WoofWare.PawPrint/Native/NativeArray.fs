@@ -132,12 +132,12 @@ module NativeArray =
 
             if rank = 1 then
                 Ok (ConcreteTypeHandle.OneDimArrayZero typeHandle, typeHandle)
-            elif rank > MethodTableProjection.maxArrayRank then
+            elif rank > ArrayRank.Max then
                 // `ClassLoader::LoadArrayTypeThrowing` refuses the type itself with
                 // IDS_CLASSLOAD_RANK_TOOLARGE, so the guest sees a TypeLoadException naming
                 // the array type and its assembly.
                 failwith
-                    $"TODO: %s{operation} for rank %d{rank}, above CoreCLR's MAX_RANK of %d{MethodTableProjection.maxArrayRank}; should raise TypeLoadException"
+                    $"TODO: %s{operation} for rank %d{rank}, above CoreCLR's MAX_RANK of %d{ArrayRank.Max}; should raise TypeLoadException"
             else
                 Ok (ConcreteTypeHandle.Array (typeHandle, rank), typeHandle)
 

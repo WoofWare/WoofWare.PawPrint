@@ -111,10 +111,6 @@ module ParentLoadVouching =
         /// A type reference that names nothing, where the miss is the failure CoreCLR throws.
         | Absent
 
-    /// CoreCLR's limit on an array's rank, `MAX_RANK`.
-    [<Literal>]
-    let private MaxRank : int = 32
-
     /// Deeper than any signature a compiler writes, and shallow enough that nothing here exhausts
     /// the stack.
     [<Literal>]
@@ -272,7 +268,7 @@ module ParentLoadVouching =
                         | None -> Ok ()
             | TypeDefn.OneDimensionalArrayLowerBoundZero element -> check (depth + 1) Position.Element element
             | TypeDefn.Array (element, rank) ->
-                if rank < 1 || rank > MaxRank then
+                if rank < 1 || rank > ArrayRank.Max then
                     Error (UnvouchedLoad.UnsupportedSpelling spelling)
                 else
                     check (depth + 1) Position.Element element

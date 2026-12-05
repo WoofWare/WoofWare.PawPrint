@@ -538,7 +538,7 @@ public unsafe class FnPtrHolder<T>
             RuntimeTypeHandleTarget.OpenGenericTypeDefinition (guestType "GenericStruct`1").Identity
 
         for kind in arrayKinds do
-            if ArrayTypeKind.rank kind > MethodTableProjection.maxArrayRank then
+            if ArrayTypeKind.rank kind > ArrayRank.Max then
                 // The rank is refused before the element's size is consulted, so there is nothing
                 // to decline here.
                 let _, refusal =

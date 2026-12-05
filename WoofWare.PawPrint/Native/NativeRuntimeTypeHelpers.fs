@@ -37,7 +37,7 @@ type ArrayTypeRefusal =
     | ByRef
     | ByRefLike
     | Void
-    /// More dimensions than `MethodTableProjection.maxArrayRank`. Never the verdict for an szarray.
+    /// More dimensions than `ArrayRank.Max`. Never the verdict for an szarray.
     | RankTooLarge
     /// A value type too big for the array's `ComponentSize` field to describe. Unlike the four
     /// above, this one is raised when the array's own MethodTable is built rather than when its
@@ -1739,7 +1739,7 @@ module NativeRuntimeTypeHelpers =
         // MethodTable itself, never a shape over it.
         | RuntimeTypeHandleTarget.Closed (ConcreteVoid state.TypeSystem.ConcreteTypes) ->
             state, Some ArrayTypeRefusal.Void
-        | _ when rank > MethodTableProjection.maxArrayRank -> state, Some ArrayTypeRefusal.RankTooLarge
+        | _ when rank > ArrayRank.Max -> state, Some ArrayTypeRefusal.RankTooLarge
         | (RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity | RuntimeTypeHandleTarget.OpenConstructed (identity,
                                                                                                                  _)) when
             state.TypeSystem._LoadedAssemblies
