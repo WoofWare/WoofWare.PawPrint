@@ -136,9 +136,6 @@ module TestNoHostReads =
         let directoryListing =
             "lists a directory the host named in HostConfig, to find the assemblies in it"
 
-        let hostByteOrder =
-            "converts between a value and bytes in the host's byte order, which is the guest's only on a little-endian host; BinaryPrimitives, which names the order, would not depend on the host"
-
         let allow (assembly : string) (moduleName : string) (reason : string) (callees : string list) : Allowance list =
             callees
             |> List.map (fun callee ->
@@ -186,49 +183,6 @@ module TestNoHostReads =
                     "WoofWare.PawPrint.AssemblyProbe"
                     directoryListing
                     [ "System.IO.Directory::EnumerateFiles" ]
-            yield!
-                allow
-                    "WoofWare.PawPrint"
-                    "WoofWare.PawPrint.CliNumericType"
-                    hostByteOrder
-                    [ "System.BitConverter::GetBytes" ]
-            yield!
-                allow
-                    "WoofWare.PawPrint"
-                    "WoofWare.PawPrint.CliType"
-                    hostByteOrder
-                    [
-                        "System.BitConverter::ToDouble"
-                        "System.BitConverter::ToInt16"
-                        "System.BitConverter::ToInt32"
-                        "System.BitConverter::ToInt64"
-                        "System.BitConverter::ToSingle"
-                        "System.BitConverter::ToUInt16"
-                    ]
-            yield!
-                allow
-                    "WoofWare.PawPrint"
-                    "WoofWare.PawPrint.NativeRuntimeTypeBuilder"
-                    hostByteOrder
-                    [ "System.BitConverter::ToInt32" ]
-            yield!
-                allow
-                    "WoofWare.PawPrint"
-                    "WoofWare.PawPrint.NativeSystemNative"
-                    hostByteOrder
-                    [ "System.BitConverter::GetBytes" ]
-            yield!
-                allow
-                    "WoofWare.PawPrint"
-                    "WoofWare.PawPrint.NativeSystemNative"
-                    "refuses on a big-endian host, where the host-order bytes of the guest's struct kevent would be wrong"
-                    [ "System.BitConverter::IsLittleEndian" ]
-            yield!
-                allow
-                    "WoofWare.PawPrint.Semantics"
-                    "WoofWare.PawPrint.UnmanagedTargetModule"
-                    hostByteOrder
-                    [ "System.BitConverter::ToInt32" ]
         ]
 
     /// Each IL opcode's operand type, keyed by its encoding (a two-byte opcode as `0xFE00 ||| b`),

@@ -593,9 +593,8 @@ type CliType =
     /// Reconstruct a primitive `CliType` from its byte encoding, using
     /// `template` only for its shape (which primitive flavour to produce).
     /// Inverse of `CliType.ToBytes` for the primitive cases it handles.
-    /// Little-endian throughout, matching `CliType.ToBytes`; every platform
-    /// the CLR runs on (x64/arm64/x86) is little-endian, so this assumes a
-    /// little-endian host. Value types delegate to `CliValueType.OfBytesLike`;
+    /// `bytes` is little-endian, the guest's order and `CliType.ToBytes`'s,
+    /// whatever the host's. Value types delegate to `CliValueType.OfBytesLike`;
     /// object refs, runtime pointers etc. are out of scope for this helper and
     /// fall through to a specific `failwith`.
     static member OfBytesLike (template : CliType) (bytes : byte[]) : CliType =
@@ -618,21 +617,52 @@ type CliType =
         | CliType.Numeric (CliNumericType.UInt8 _) ->
             CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim bytes.[0]))
         | CliType.Numeric (CliNumericType.Int16 _) ->
-            CliType.Numeric (CliNumericType.Int16 (BitConverter.ToInt16 (bytes, 0)))
+            CliType.Numeric (
+                CliNumericType.Int16 (System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian (ReadOnlySpan bytes))
+            )
         | CliType.Numeric (CliNumericType.UInt16 _) ->
-            CliType.Numeric (CliNumericType.UInt16 (BitConverter.ToUInt16 (bytes, 0)))
+            CliType.Numeric (
+                CliNumericType.UInt16 (
+                    System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian (ReadOnlySpan bytes)
+                )
+            )
         | CliType.Numeric (CliNumericType.Int32 _) ->
-            CliType.Numeric (CliNumericType.Int32 (BitConverter.ToInt32 (bytes, 0)))
+            CliType.Numeric (
+                CliNumericType.Int32 (System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian (ReadOnlySpan bytes))
+            )
         | CliType.Numeric (CliNumericType.Int64 _) ->
-            CliType.Numeric (CliNumericType.Int64 (BitConverter.ToInt64 (bytes, 0) |> Int64Source.Verbatim))
+            CliType.Numeric (
+                CliNumericType.Int64 (
+                    System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian (ReadOnlySpan bytes)
+                    |> Int64Source.Verbatim
+                )
+            )
         | CliType.Numeric (CliNumericType.Float32 _) ->
-            CliType.Numeric (CliNumericType.Float32 (BitConverter.ToSingle (bytes, 0)))
+            CliType.Numeric (
+                CliNumericType.Float32 (
+                    System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian (ReadOnlySpan bytes)
+                )
+            )
         | CliType.Numeric (CliNumericType.Float64 _) ->
-            CliType.Numeric (CliNumericType.Float64 (BitConverter.ToDouble (bytes, 0)))
+            CliType.Numeric (
+                CliNumericType.Float64 (
+                    System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian (ReadOnlySpan bytes)
+                )
+            )
         | CliType.Numeric (CliNumericType.NativeFloat _) ->
-            CliType.Numeric (CliNumericType.NativeFloat (BitConverter.ToDouble (bytes, 0)))
+            CliType.Numeric (
+                CliNumericType.NativeFloat (
+                    System.Buffers.Binary.BinaryPrimitives.ReadDoubleLittleEndian (ReadOnlySpan bytes)
+                )
+            )
         | CliType.Numeric (CliNumericType.NativeInt _) ->
-            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim (BitConverter.ToInt64 (bytes, 0))))
+            CliType.Numeric (
+                CliNumericType.NativeInt (
+                    NativeIntSource.Verbatim (
+                        System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian (ReadOnlySpan bytes)
+                    )
+                )
+            )
         | CliType.ValueType vt -> CliValueType.OfBytesLike vt bytes |> CliType.ValueType
         | CliType.ObjectRef _
         | CliType.RuntimePointer _ ->

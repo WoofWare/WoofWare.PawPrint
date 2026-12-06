@@ -124,7 +124,8 @@ module UnmanagedTarget =
             blob.Length >= 6
             && blob.[0] = 1uy
             && blob.[1] = 0uy
-            && System.BitConverter.ToInt32 (blob.AsSpan (2, 4)) <> -1
+            && System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian (blob.AsSpan (2, 4))
+               <> -1
 
     let private runtimeMarshalling (assembly : DumpedAssembly) : bool =
         (NamedAttribute.ofAssembly disableRuntimeMarshalling assembly).IsEmpty

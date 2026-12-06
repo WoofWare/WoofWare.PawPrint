@@ -8043,31 +8043,29 @@ module NativeSystemNative =
                     let socketEventSize = 16
                     let image = Array.zeroCreate<byte> (List.length events * keventSize)
 
-                    let put (offset : int) (bytes : byte[]) =
-                        Array.blit bytes 0 image offset bytes.Length
-
                     events
                     |> List.iteri (fun j event ->
                         let at = j * keventSize
-                        put at (BitConverter.GetBytes event.Ident)
-                        put (at + 8) (BitConverter.GetBytes event.Filter)
-                        put (at + 10) (BitConverter.GetBytes event.Flags)
-                        put (at + 12) (BitConverter.GetBytes event.FilterFlags)
-                        put (at + 16) (BitConverter.GetBytes event.Data)
-                        put (at + 24) (BitConverter.GetBytes event.UserData)
+                        BinaryPrimitives.WriteUInt64LittleEndian (Span<byte> (image, at, 8), event.Ident)
+                        BinaryPrimitives.WriteInt16LittleEndian (Span<byte> (image, at + 8, 2), event.Filter)
+                        BinaryPrimitives.WriteUInt16LittleEndian (Span<byte> (image, at + 10, 2), event.Flags)
+                        BinaryPrimitives.WriteUInt32LittleEndian (Span<byte> (image, at + 12, 4), event.FilterFlags)
+                        BinaryPrimitives.WriteInt64LittleEndian (Span<byte> (image, at + 16, 8), event.Data)
+                        BinaryPrimitives.WriteUInt64LittleEndian (Span<byte> (image, at + 24, 8), event.UserData)
                     )
 
                     events
                     |> List.iteri (fun i event ->
                         let at = i * socketEventSize
-                        put at (BitConverter.GetBytes event.UserData)
-                        put (at + 8) (BitConverter.GetBytes (SocketEventsPal.ofKevent event.Filter event.Flags))
-                        put (at + 12) (Array.zeroCreate<byte> 4)
-                    )
+                        BinaryPrimitives.WriteUInt64LittleEndian (Span<byte> (image, at, 8), event.UserData)
 
-                    if not BitConverter.IsLittleEndian then
-                        failwith
-                            $"%s{operation}: the host is big-endian, and the guest's struct kevent is laid out little-endian (this is an interpreter limitation)."
+                        BinaryPrimitives.WriteInt32LittleEndian (
+                            Span<byte> (image, at + 8, 4),
+                            SocketEventsPal.ofKevent event.Filter event.Flags
+                        )
+
+                        (Span<byte> (image, at + 12, 4)).Clear ()
+                    )
 
                     let bufferPointer =
                         match BufferPointer.dereferenceable buffer with
