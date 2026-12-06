@@ -128,6 +128,18 @@ type ExceptionSearchOutcome =
     /// it — and terminates the thread when it reaches the outermost frame.
     | NoHandler
 
+/// Whether an exception object's `_stackTrace` holds the trace a raise of it has built so far.
+[<RequireQualifiedAccess>]
+type ObjectTraceStatus =
+    /// It does: no frame has been appended since the trace was written to the object or read from
+    /// it. Writing it again would change nothing CoreCLR changes, and must not: a string a filter
+    /// wrote to `_stackTraceString` since stays until the next frame is appended.
+    | UpToDate
+    /// Frames have been appended since. CoreCLR appends each to the object as it goes, nulling
+    /// `_stackTraceString` with each; PawPrint writes them all at once
+    /// (`IlMachineRuntimeMetadata.recordThrownStackTrace`) before guest code next sees the object.
+    | FramesPending
+
 /// The state of a first-pass handler search: a walk outward along the `ReturnState.JumpTo`
 /// chain that pops nothing, appending a stack-trace frame per frame boundary crossed and
 /// running any filter it meets in place.
@@ -150,6 +162,8 @@ type ExceptionSearchState<'typeGen, 'methodGen, 'methodVar
         /// Filters of `Frame` that have already run and rejected this exception. Cleared
         /// whenever the walk advances to a caller.
         SkippedFilters : ExceptionFilterRegion list
+        /// Whether the exception object already holds `Exception.Trace`.
+        ObjectTrace : ObjectTraceStatus
     }
 
 /// The state of a second-pass unwind: a walk from the throw point to the frame that `Target`

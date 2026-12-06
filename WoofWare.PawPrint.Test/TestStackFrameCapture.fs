@@ -254,6 +254,7 @@ module TestStackFrameCapture =
                                     Frame = thread.ActiveMethodState
                                     SearchPC = 0
                                     SkippedFilters = []
+                                    ObjectTrace = ObjectTraceStatus.UpToDate
                                 }
                         }
             }

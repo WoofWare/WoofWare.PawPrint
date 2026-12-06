@@ -279,6 +279,9 @@ through this QCall, leaving one renderer. That is blocked on the pair *and* on U
 dispatch. Naming it here so the two-truths state is understood as a transition rather than an end
 state; a half-finished migration taxes every later change.
 
+Status: done. A raise now records frames only, and `Exception.StackTrace` renders through
+`StackTrace.ToString`, so there is one renderer.
+
 ## Plan
 
 Stage 1 — landed (#1119). `Native/NativeStackTrace.fs`, registered in `NativeQCall.fs`, plus the

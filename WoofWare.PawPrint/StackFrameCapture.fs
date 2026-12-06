@@ -37,8 +37,7 @@ module StackFrameCapture =
     /// delegate's `Invoke`. PawPrint's stub frame, unlike `Invoke`'s, is live for the whole of
     /// every element's execution, so this is what keeps it out of every trace taken inside one.
     ///
-    /// Only these two are suppressed, not runtime-provided frames at large: an InternalCall or
-    /// QCall *is* a managed method by name and real traces do show it.
+    /// Traces treat frames as <c>traceTreatment</c> says.
     /// </remarks>
     let isDelegateInvokeStub (frame : MethodState) : bool =
         match frame.ExecutingMethod.Body with
@@ -76,6 +75,51 @@ module StackFrameCapture =
                declaringType.Generics.IsEmpty
                && declaringType.Namespace = "System"
                && declaringType.Name = "Environment"
+
+    /// <summary>
+    /// What CoreCLR's traces do with a frame: an exception's (<c>StackTraceInfo::AppendElement</c>)
+    /// and a captured one alike.
+    /// </summary>
+    [<RequireQualifiedAccess>]
+    type TraceFrameTreatment =
+        /// The frame is in the trace.
+        | Recorded
+        /// CoreCLR has no frame here at all: a delegate's <c>Invoke</c> is a stub, not a managed
+        /// method. Nothing is recorded, and so nothing reads a pending foreign-raise flag.
+        | NoFrame
+        /// CoreCLR walks the frame, and <c>AppendElement</c> resets any pending foreign-raise flag
+        /// and then declines to record it, before it would mark the last frame already present as
+        /// the end of an earlier trace. .NET 10 declines an IL stub (<c>IsILStub()</c>,
+        /// excep.cpp:3021): the multicast invoke stub and the struct-marshalling stub. .NET 11
+        /// declines a method <c>IsDiagnosticsHidden()</c> (the IL stubs and a runtime-async VM
+        /// stub) and <c>Environment.CallEntryPoint</c> (excep.cpp:2581). A <c>DynamicMethod</c> is
+        /// neither, so its frame is recorded.
+        | DeclinedByAppend
+
+    /// <summary>
+    /// What CoreCLR's traces do with <paramref name="frame" />.
+    /// </summary>
+    /// <remarks>
+    /// Measured for the struct-marshalling stub: an exception raised beneath
+    /// <c>Marshal.PtrToStructure</c> on .NET 10 reports <c>PtrToStructureHelper</c> as the caller of
+    /// what the stub called. Of the runtime-provided frames, only these are omitted: an
+    /// InternalCall or QCall *is* a managed method by name and real traces do show it.
+    /// </remarks>
+    let traceTreatment (frame : MethodState) : TraceFrameTreatment =
+        match frame.ExecutingMethod.Body with
+        | MethodBody.RuntimeProvided RuntimeBehaviour.DelegateInvoke -> TraceFrameTreatment.NoFrame
+        | MethodBody.RuntimeProvided RuntimeBehaviour.MulticastDelegateInvoke -> TraceFrameTreatment.DeclinedByAppend
+        | _ ->
+
+        match frame.ExecutingMethod.SynthesisedKind with
+        | Some SynthesisedMethod.StructMarshalStub
+        | Some SynthesisedMethod.MulticastDelegateInvokeStub -> TraceFrameTreatment.DeclinedByAppend
+        | Some (SynthesisedMethod.DynamicMethod _)
+        | None ->
+            if isVmStub frame || isEntryPointCaller frame then
+                TraceFrameTreatment.DeclinedByAppend
+            else
+                TraceFrameTreatment.Recorded
 
     /// <summary>
     /// The frames of <paramref name="thread" />'s live stack, innermost first — the order
@@ -167,10 +211,10 @@ module StackFrameCapture =
             )
 
             let acc =
-                if isDelegateInvokeStub frame || isVmStub frame || isEntryPointCaller frame then
-                    acc
-                else
-                    describe frame ilOffset :: acc
+                match traceTreatment frame with
+                | TraceFrameTreatment.NoFrame
+                | TraceFrameTreatment.DeclinedByAppend -> acc
+                | TraceFrameTreatment.Recorded -> describe frame ilOffset :: acc
 
             match frame.ReturnState with
             | None -> List.rev acc

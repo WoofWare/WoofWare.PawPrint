@@ -214,7 +214,16 @@ module TestFaultHandlers =
         // must be gone by the time the exception is reported unhandled, and the outermost frame
         // must not be: that is the frame the report is about.
         let state =
-            match ExceptionDispatching.dispatchException loggerFactory bct state thread cliException objectHandle with
+            match
+                ExceptionDispatching.dispatchException
+                    loggerFactory
+                    bct
+                    state
+                    thread
+                    cliException
+                    objectHandle
+                    ObjectTraceStatus.FramesPending
+            with
             | ExceptionDispatchResult.ExceptionUnhandled (state, _) -> state
             | other -> failwith $"Expected unhandled exception after unwinding to caller, got %O{other}"
 
@@ -516,6 +525,7 @@ module TestFaultHandlers =
                     Frame = frameId
                     SearchPC = layout.OriginalPC
                     SkippedFilters = []
+                    ObjectTrace = ObjectTraceStatus.UpToDate
                 }
 
             let methodState =
@@ -554,6 +564,7 @@ module TestFaultHandlers =
                                 }
                         }
                         objectHandle
+                        ObjectTraceStatus.FramesPending
                 with
                 | ExceptionDispatchResult.Dispatched state -> state
                 | ExceptionDispatchResult.ExceptionUnhandled (_, exn) ->

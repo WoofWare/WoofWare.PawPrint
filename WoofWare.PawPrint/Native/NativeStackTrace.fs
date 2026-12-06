@@ -355,7 +355,7 @@ module NativeStackTrace =
             // Normalised here rather than in `StackFrameCapture`, because it is a property of what
             // `rgiILOffset` means: `ExceptionStackFrame.IlOffset` is documented as a byte position
             // within a method's IL, and -1 is not one. The frozen traces the exception branch
-            // returns are shared with `renderExceptionStackTrace`, which must keep reading that
+            // returns are shared with `UnhandledExceptionReport`, which must keep reading that
             // field as the position it claims to be.
             let state, ilOffsetArray =
                 frames

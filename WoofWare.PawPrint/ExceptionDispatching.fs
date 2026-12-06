@@ -546,24 +546,6 @@ module ExceptionDispatching =
             failwith
                 $"Logic error: the second pass of exception dispatch selected region %O{region} of %s{methodState.ExecutingMethod.Name} to run as cleanup, but only Finally and Fault are cleanup clauses"
 
-    /// Write a raise's accumulated frames onto the exception object, into both of the sinks a
-    /// guest can read them from: `_stackTraceString`, and the frozen `_stackTrace` token that
-    /// `Exception.HasBeenThrown` and `ExceptionDispatchInfo` key off.
-    let private projectStackTrace
-        (loggerFactory : ILoggerFactory)
-        (corelib : BaseClassTypes<DumpedAssembly>)
-        (cliException : CliException<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
-        (state : IlMachineState)
-        : IlMachineState
-        =
-        IlMachineState.setExceptionStackTraceString
-            loggerFactory
-            corelib
-            cliException.ExceptionObject
-            cliException.Trace.Frames
-            state
-        |> IlMachineState.recordThrownStackTrace loggerFactory corelib cliException.ExceptionObject cliException.Trace
-
     /// The search parked on a filter, as it continues once the filter has run, whether the filter
     /// returned or let an exception escape it.
     ///
@@ -599,14 +581,45 @@ module ExceptionDispatching =
                     { search.Exception with
                         Trace = trace
                     }
+                ObjectTrace = ObjectTraceStatus.UpToDate
             }
         // No frames on entry (a rethrow, from its own frame, of an exception whose trace was
         // cleared) minted no token, and the filter has not given it one either.
-        | None, [] -> state, search
+        | None, [] ->
+            state,
+            { search with
+                ObjectTrace = ObjectTraceStatus.UpToDate
+            }
         | None, _ :: _ ->
             failwith
                 $"TODO: the filter at IL offset %d{filter.FilterOffset} left the exception it was offered with no trace (its _stackTrace null), where entering it gave it one. CoreCLR would continue the raise from that empty trace, whose first frame is then the next one the raise passes through rather than any it was raised in; PawPrint does not model that."
 
+
+    /// Write `search`'s trace to its exception object if frames have been appended since the
+    /// object's trace was last written (`ObjectTraceStatus.FramesPending`), so that guest code about
+    /// to see the object sees every frame the raise has appended; otherwise change nothing.
+    let private recordPendingFrames
+        (loggerFactory : ILoggerFactory)
+        (corelib : BaseClassTypes<DumpedAssembly>)
+        (search : ExceptionSearchState<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
+        (state : IlMachineState)
+        : IlMachineState * ExceptionSearchState<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>
+        =
+        match search.ObjectTrace with
+        | ObjectTraceStatus.UpToDate -> state, search
+        | ObjectTraceStatus.FramesPending ->
+            let state =
+                IlMachineState.recordThrownStackTrace
+                    loggerFactory
+                    corelib
+                    search.Exception.ExceptionObject
+                    search.Exception.Trace
+                    state
+
+            state,
+            { search with
+                ObjectTrace = ObjectTraceStatus.UpToDate
+            }
 
     /// Mark the last frame of `frames` as the end of an earlier throw's trace. The empty list is a
     /// fixed point, which is CoreCLR's `numCurrentFrames > 0` guard (excep.cpp:3093) and is what
@@ -625,6 +638,25 @@ module ExceptionDispatching =
                 }
 
             List.rev (last :: earlierReversed)
+
+    /// Clear `currentThread`'s pending foreign-raise flag, if it has one, and mark nothing: what
+    /// `StackTraceInfo::AppendElement` does for a frame it then declines to record
+    /// (`StackFrameCapture.TraceFrameTreatment.DeclinedByAppend`).
+    let private resetForeignExceptionRaise (currentThread : ThreadId) (state : IlMachineState) : IlMachineState =
+        let threadState = state.ThreadState.[currentThread]
+
+        if not threadState.IsRaisingForeignException then
+            state
+        else
+            { state with
+                ThreadState =
+                    state.ThreadState
+                    |> Map.add
+                        currentThread
+                        { threadState with
+                            IsRaisingForeignException = false
+                        }
+            }
 
     /// If `currentThread` has a pending foreign-raise flag, clear it and return the trace the
     /// exception already carried, with its last frame marked as the end of that earlier trace, so
@@ -674,22 +706,11 @@ module ExceptionDispatching =
         (state : IlMachineState)
         : IlMachineState * ExceptionTrace<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle> option
         =
-        let threadState = state.ThreadState.[currentThread]
-
-        if not threadState.IsRaisingForeignException then
+        if not state.ThreadState.[currentThread].IsRaisingForeignException then
             state, None
         else
 
-        let state =
-            { state with
-                ThreadState =
-                    state.ThreadState
-                    |> Map.add
-                        currentThread
-                        { threadState with
-                            IsRaisingForeignException = false
-                        }
-            }
+        let state = resetForeignExceptionRaise currentThread state
 
         let restored =
             traceAlreadyPresent ()
@@ -704,33 +725,24 @@ module ExceptionDispatching =
     /// Append the caller's frame to a raise's trace as the first pass crosses into it, consuming
     /// any pending foreign-raise flag in the process.
     ///
-    /// A suppressed delegate stub (`Invoke`, or the multicast invoke stub) appends nothing, so it
-    /// consumes nothing either: real .NET has no `StackTraceElement` for that stub and hence no
-    /// `AppendElement` call to read the flag, which stays pending for the next genuine frame the
-    /// raise reaches.
+    /// A frame CoreCLR's traces omit appends nothing (`StackFrameCapture.traceTreatment`). One
+    /// with no CoreCLR frame at all leaves a pending flag pending for the next frame the raise
+    /// reaches; one `AppendElement` declines clears the flag without marking anything.
     ///
-    /// .NET 11's `Environment.CallEntryPoint`, beneath `Main`, appends nothing either
-    /// (`StackFrameCapture.isEntryPointCaller`).
+    /// The returned flag says whether a frame was appended.
     let private appendCallerFrame
         (currentThread : ThreadId)
         (caller : MethodState)
         (callSitePC : int)
         (cliException : CliException<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
         (state : IlMachineState)
-        : IlMachineState * CliException<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>
+        : IlMachineState * CliException<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle> * bool
         =
-        if
-            StackFrameCapture.isDelegateInvokeStub caller
-            || StackFrameCapture.isVmStub caller
-        then
-            state, cliException
-        elif StackFrameCapture.isEntryPointCaller caller then
-            // CoreCLR's `AppendElement` clears a pending foreign-raise flag before it declines to
-            // append this frame. Leaving the flag alone instead differs from that only if one is
-            // pending here, and none can be: the raise has already appended `Main`'s frame, its
-            // only callee, which consumed it.
-            state, cliException
-        else
+        match StackFrameCapture.traceTreatment caller with
+        | StackFrameCapture.TraceFrameTreatment.NoFrame -> state, cliException, false
+        | StackFrameCapture.TraceFrameTreatment.DeclinedByAppend ->
+            resetForeignExceptionRaise currentThread state, cliException, false
+        | StackFrameCapture.TraceFrameTreatment.Recorded ->
 
         let stackFrame : ExceptionStackFrame<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle> =
             {
@@ -754,7 +766,8 @@ module ExceptionDispatching =
                 { traceBefore with
                     Frames = traceBefore.Frames @ [ stackFrame ]
                 }
-        }
+        },
+        true
 
     /// The innermost `filter` clause of this frame that is currently being evaluated, if any.
     let private activeFilterOf
@@ -850,7 +863,7 @@ module ExceptionDispatching =
             // ending at its own frame. Project before entering, or a filter observes
             // `StackTrace == null` on an exception that has been thrown, and
             // `Exception.HasBeenThrown`, which keys off the frozen token, answers false.
-            let state = projectStackTrace loggerFactory corelib search.Exception state
+            let state, search = recordPendingFrames loggerFactory corelib search state
 
             // The filter runs in its own frame while every frame inner to it stays live: this is
             // a *search*, not an unwind, and the second pass still has those frames to walk.
@@ -934,7 +947,7 @@ module ExceptionDispatching =
 
         let caller = ThreadState.getFrame returnState.JumpTo threadState
 
-        let state, cliException =
+        let state, cliException, appended =
             appendCallerFrame currentThread caller returnState.CallSiteIlOpIndex search.Exception state
 
         // Search the caller at the *call-site* PC, not at its resumed `IlOpIndex`: the latter has
@@ -946,6 +959,11 @@ module ExceptionDispatching =
                 Frame = returnState.JumpTo
                 SearchPC = returnState.CallSiteIlOpIndex
                 SkippedFilters = []
+                ObjectTrace =
+                    if appended then
+                        ObjectTraceStatus.FramesPending
+                    else
+                        search.ObjectTrace
             }
 
         firstPass loggerFactory corelib state currentThread search
@@ -1052,7 +1070,12 @@ module ExceptionDispatching =
             let caller =
                 ThreadState.getFrame returnState.JumpTo state.ThreadState.[currentThread]
 
-            appendCallerFrame currentThread caller returnState.CallSiteIlOpIndex wrapper state
+            // The search for the wrapper starts with its frames pending, whether or not this
+            // appended one: the wrapper's object holds no trace yet.
+            let state, wrapper, _appended =
+                appendCallerFrame currentThread caller returnState.CallSiteIlOpIndex wrapper state
+
+            state, wrapper
 
         // If this frame was running a .cctor, mark the type initialisation as failed and wrap the
         // exception in TypeInitializationException (CLR behaviour). Synthesize the TIE first so
@@ -1206,7 +1229,9 @@ module ExceptionDispatching =
     /// The projection happens for *every* outcome, not only when a handler was found. An
     /// exception that goes unhandled, one abandoned at a filter boundary, and one about to be
     /// swallowed by a synthesised wrapper have all propagated, and a guest holding any
-    /// of them can read `StackTrace` afterwards.
+    /// of them can read `StackTrace` afterwards. If no frame has been appended since the object's
+    /// trace was last written, as after an accepting filter, the object already holds it and is
+    /// left alone (`ObjectTraceStatus`).
     and private concludeFirstPass
         (loggerFactory : ILoggerFactory)
         (corelib : BaseClassTypes<DumpedAssembly>)
@@ -1216,7 +1241,7 @@ module ExceptionDispatching =
         (outcome : ExceptionSearchOutcome)
         : ExceptionDispatchResult
         =
-        let state = projectStackTrace loggerFactory corelib search.Exception state
+        let state, search = recordPendingFrames loggerFactory corelib search state
 
         let unwind : ExceptionUnwindState<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle> =
             {
@@ -1530,10 +1555,13 @@ module ExceptionDispatching =
                 Frame = returnState.JumpTo
                 SearchPC = returnState.CallSiteIlOpIndex
                 SkippedFilters = []
+                ObjectTrace = ObjectTraceStatus.FramesPending
             }
 
     /// Dispatch an exception that has been thrown or is being propagated, starting the handler
-    /// search in the thread's active frame at its current program counter.
+    /// search in the thread's active frame at its current program counter. `objectTrace` says
+    /// whether the exception object already holds `cliException`'s trace: it does for a `rethrow`,
+    /// which continues the object's own trace, and does not once a `throw` has appended its frame.
     let dispatchException
         (loggerFactory : ILoggerFactory)
         (corelib : BaseClassTypes<DumpedAssembly>)
@@ -1541,6 +1569,7 @@ module ExceptionDispatching =
         (currentThread : ThreadId)
         (cliException : CliException<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
         (exceptionType : ConcreteTypeHandle)
+        (objectTrace : ObjectTraceStatus)
         : ExceptionDispatchResult
         =
         let threadState = state.ThreadState.[currentThread]
@@ -1560,6 +1589,7 @@ module ExceptionDispatching =
                 Frame = frameId
                 SearchPC = searchPC
                 SkippedFilters = []
+                ObjectTrace = objectTrace
             }
 
     /// Resume a first-pass search that suspended to evaluate a filter, now that `endfilter` has
@@ -1728,27 +1758,52 @@ module ExceptionDispatching =
         // into `_stackTrace`, and if some other exception were raised while the flag was set,
         // CoreCLR would likewise splice whatever that one's `_stackTrace` held.
         //
-        // Consumed here for every raise reaching this function, not only for the `throw` opcode,
-        // matching the unconditional reset at excep.cpp:3017: the flag belongs to the thread's
-        // next dispatch, whatever raises it. `rethrow` does not come through here — it appends no
-        // frame of its own — and so carries the question forward instead.
-        let state, restored =
-            state
-            |> consumeForeignExceptionRaise
-                currentThread
-                (fun () -> IlMachineState.frozenStackTrace corelib exceptionAddr state)
+        // Consumed here for every raise beginning in a frame CoreCLR records, not only for the
+        // `throw` opcode, matching the unconditional reset at excep.cpp:3017: the flag belongs to
+        // the thread's next dispatch, whatever raises it. `rethrow` does not come through here —
+        // it appends no frame of its own — and so carries the question forward instead.
+        //
+        // A raise can begin in a frame CoreCLR's traces omit: the runtime raises in the multicast
+        // invoke stub when entering one of its elements fails (`AbstractMachine`'s
+        // `raiseFromPoppedStub`). Such a raise is of an exception the runtime has just made, so it
+        // has no earlier trace to restore, and it appends no frame for the stub: its trace begins
+        // at the stub's caller, which the first pass appends before any handler sees the
+        // exception, a stub having no clauses of its own.
+        let state, trace =
+            match StackFrameCapture.traceTreatment currentMethodState with
+            | StackFrameCapture.TraceFrameTreatment.NoFrame ->
+                state,
+                {
+                    Frames = []
+                    HeadOrigin = origin
+                }
+            | StackFrameCapture.TraceFrameTreatment.DeclinedByAppend ->
+                resetForeignExceptionRaise currentThread state,
+                {
+                    Frames = []
+                    HeadOrigin = origin
+                }
+            | StackFrameCapture.TraceFrameTreatment.Recorded ->
 
-        // Restored frames come first, so the first of them is the head, and its origin is theirs.
-        // With none (no flag, or the captured exception was never thrown, so that
-        // `RestoreDispatchState` left `_stackTrace` null), this raise's own frame is the head, as
-        // it is in CoreCLR. A trace with a token always has frames (`recordThrownStackTrace`).
-        let trace =
+            let state, restored =
+                state
+                |> consumeForeignExceptionRaise
+                    currentThread
+                    (fun () -> IlMachineState.frozenStackTrace corelib exceptionAddr state)
+
+            // Restored frames come first, so the first of them is the head, and its origin is
+            // theirs. With none (no flag, or the captured exception was never thrown, so that
+            // `RestoreDispatchState` left `_stackTrace` null), this raise's own frame is the head,
+            // as it is in CoreCLR. A trace with a token always has frames
+            // (`recordThrownStackTrace`).
             match restored with
             | Some restored ->
+                state,
                 { restored with
                     Frames = restored.Frames @ [ stackFrame ]
                 }
             | None ->
+                state,
                 {
                     Frames = [ stackFrame ]
                     HeadOrigin = origin
@@ -1760,7 +1815,14 @@ module ExceptionDispatching =
                 Trace = trace
             }
 
-        dispatchException loggerFactory corelib state currentThread cliException exceptionType
+        dispatchException
+            loggerFactory
+            corelib
+            state
+            currentThread
+            cliException
+            exceptionType
+            ObjectTraceStatus.FramesPending
 
     /// Raise `exceptionAddr` again from the active frame of `currentThread`, as from the instruction
     /// at IL offset `pc`, keeping the trace it already has, as CoreCLR's `IL_ThrowExact`
@@ -1806,6 +1868,8 @@ module ExceptionDispatching =
                 Frame = frameId
                 SearchPC = pc
                 SkippedFilters = []
+                // The trace is the object's own, read from its token.
+                ObjectTrace = ObjectTraceStatus.UpToDate
             }
 
     /// Append a frame of `method` at IL offset `ilOffset` to the trace of `exceptionAddr`, an
@@ -1841,15 +1905,12 @@ module ExceptionDispatching =
                 IsLastFrameFromForeignExceptionStackTrace = false
             }
 
-        projectStackTrace
+        IlMachineState.recordThrownStackTrace
             loggerFactory
             corelib
-            {
-                ExceptionObject = exceptionAddr
-                Trace =
-                    { trace with
-                        Frames = trace.Frames @ [ frame ]
-                    }
+            exceptionAddr
+            { trace with
+                Frames = trace.Frames @ [ frame ]
             }
             state
 

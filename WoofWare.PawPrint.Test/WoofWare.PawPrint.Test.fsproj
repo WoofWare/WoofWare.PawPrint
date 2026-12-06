@@ -33,7 +33,6 @@
     <Compile Include="Roslyn.fs" />
     <Compile Include="TestNoHostReads.fs" />
     <Compile Include="TestRoslyn.fs" />
-    <Compile Include="TestCoreLibNewLine.fs" />
     <Compile Include="LoneProcess.fs" />
     <Compile Include="KernelSignals.fs" />
     <Compile Include="SignalFrames.fs" />

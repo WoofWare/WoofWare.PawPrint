@@ -2656,6 +2656,7 @@ module NullaryIlOp =
                         currentThread
                         cliException
                         exceptionType
+                        ObjectTraceStatus.UpToDate
                 with
                 | ExceptionDispatchResult.Dispatched state -> (state, WhatWeDid.Executed) |> ExecutionResult.stepped
                 | ExceptionDispatchResult.ExceptionUnhandled (state, exn) ->
