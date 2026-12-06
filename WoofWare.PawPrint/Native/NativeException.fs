@@ -207,19 +207,6 @@ module NativeException =
                     $"TODO: %s{operation} (Exception.TargetSite, which Exception.Source reads): the runtime raised this exception (RuntimeRaiseSite.%A{site}). %s{firstFrame}; that frame begins its trace and is what TargetSite names, and PawPrint runs no frame for it. PawPrint's first frame is %s{head.Method.Name}."
             | TraceHeadOrigin.IlThrow ->
 
-            match head.Method.SynthesisedKind with
-            | Some (SynthesisedMethod.DynamicMethod _) ->
-                // `LoadTypicalMethodDefinition` returns a `DynamicMethodDesc` unchanged, but
-                // `RuntimeType.GetMethodBase` then asks `RuntimeMethodHandle.GetResolver` for the
-                // `DynamicMethod`, which PawPrint does not implement.
-                failwith
-                    $"TODO: %s{operation} (Exception.TargetSite): the exception was thrown in the dynamic method %s{head.Method.Name}, and naming it needs RuntimeMethodHandle.GetResolver, which PawPrint does not implement."
-            | Some other ->
-                // An IL `throw` executes only in a body with IL: a metadata method or a dynamic one.
-                failwith
-                    $"%s{operation}: an IL throw raised this exception in %s{head.Method.Name}, a synthesised %O{other} method, which has no IL; this is an interpreter bug"
-            | None ->
-
             let retMethodInfo =
                 NativeCall.objectHandleOnStackTarget operation state "retMethodInfo" instruction.Arguments.[1]
 
@@ -228,19 +215,39 @@ module NativeException =
                     state.TypeSystem.ConcreteTypes
                     ctx.BaseClassTypes.RuntimeMethodInfoStub
 
-            let stub, registry, state =
-                MethodHandleRegistry.allocateFreshStubOfTypicalDefinition
-                    ctx.BaseClassTypes
-                    state.TypeSystem.ConcreteTypes
-                    state
-                    (fun fields state -> IlMachineState.allocateManagedObject stubType fields state)
-                    head.Method
-                    state.MethodHandles
+            let allocateStub (fields : CliValueType) (state : IlMachineState) : ManagedHeapAddress * IlMachineState =
+                IlMachineState.allocateManagedObject stubType fields state
 
-            let state =
-                { state with
-                    MethodHandles = registry
-                }
+            let stub, state =
+                match head.Method.SynthesisedKind with
+                | Some (SynthesisedMethod.DynamicMethod handle) ->
+                    // `LoadTypicalMethodDefinition` returns a `DynamicMethodDesc` unchanged, so the
+                    // stub names the frame's own method, by the registry id `Reflection.Emit`
+                    // minted for it, as `StackTrace_GetStackFramesInternal` reports the frame.
+                    MethodHandleRegistry.allocateFreshStubForId
+                        ctx.BaseClassTypes
+                        state.TypeSystem.ConcreteTypes
+                        state
+                        allocateStub
+                        (handle.GetRegistryId ())
+                | Some other ->
+                    // An IL `throw` executes only in a body with IL: a metadata method or a dynamic one.
+                    failwith
+                        $"%s{operation}: an IL throw raised this exception in %s{head.Method.Name}, a synthesised %O{other} method, which has no IL; this is an interpreter bug"
+                | None ->
+                    let stub, registry, state =
+                        MethodHandleRegistry.allocateFreshStubOfTypicalDefinition
+                            ctx.BaseClassTypes
+                            state.TypeSystem.ConcreteTypes
+                            state
+                            allocateStub
+                            head.Method
+                            state.MethodHandles
+
+                    stub,
+                    { state with
+                        MethodHandles = registry
+                    }
 
             let state =
                 IlMachineState.writeManagedByrefWithBase
