@@ -6754,6 +6754,42 @@ module TestImpureCases =
                 AssertTerminalState = None
             }
             {
+                // `MethodBase.GetCurrentMethod()` called from a `Reflection.Emit` method is the
+                // `DynamicMethod` itself. Verified to exit 0 on real .NET 10 and 11.
+                FileName = "DynamicMethodGetCurrentMethod.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
+                // `MethodBase.GetCurrentMethod()` invoked through `MethodInfo.Invoke` with the
+                // invoker forced to emit from the first call: the caller is CoreLib's emitted
+                // `InvokeStub_` dynamic method. Verified to exit 0 on real .NET 10 and 11.
+                FileName = "GetCurrentMethodThroughForcedEmitInvoke.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                                "Switch.System.Reflection.ForceEmitInvoke", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
                 // `MethodInfo.Invoke` of runtime-async methods through the `InvokeStub_` dynamic
                 // method, which binds their task-returning thunks. Registered with the dynamic-code
                 // switch overridden, like its siblings; verified to exit 0 on real .NET 10 and 11,

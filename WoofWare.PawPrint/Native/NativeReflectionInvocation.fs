@@ -1142,11 +1142,25 @@ module internal NativeReflectionInvocation =
             let callerMethod = caller.ExecutingMethod
 
             match callerMethod.SynthesisedKind with
-            | Some (SynthesisedMethod.DynamicMethod _) ->
-                // CoreCLR answers the `DynamicMethodDesc` unchanged, and `RuntimeType.GetMethodBase`
-                // then asks `RuntimeMethodHandle.GetResolver` for the `DynamicMethod`.
-                failwith
-                    $"TODO: %s{operation}: MethodBase.GetCurrentMethod was called from the dynamic method %s{callerMethod.Name}, and naming it needs RuntimeMethodHandle.GetResolver, which PawPrint does not implement."
+            | Some (SynthesisedMethod.DynamicMethod dynamicHandle) ->
+                // `LoadTypicalMethodDefinition` returns a `DynamicMethodDesc` unchanged, so the answer
+                // names the frame's own method, by the registry id `Reflection.Emit` minted for it.
+                // `RuntimeType.GetMethodBase` recognises it as a dynamic method and recovers the
+                // `DynamicMethod` through `RuntimeMethodHandle.GetResolver`.
+                //
+                // That includes the `InvokeStub_*` methods CoreLib's `MethodBaseInvoker` emits, so
+                // the reflection-infrastructure refusal below does not apply to them: PawPrint runs
+                // CoreLib's own stub, so its frame is the one CoreCLR's walk answers.
+                let handle =
+                    MethodHandleRegistry.internalHandleFromId
+                        ctx.BaseClassTypes
+                        state.TypeSystem.ConcreteTypes
+                        (dynamicHandle.GetRegistryId ())
+
+                state
+                |> IlMachineState.pushToEvalStack (CliType.ValueType handle) ctx.Thread
+                |> NativeHandlerResult.completed
+                |> Some
             | Some SynthesisedMethod.MulticastDelegateInvokeStub ->
                 failwith
                     $"%s{operation}: the walk answered PawPrint's multicast invoke stub %s{callerMethod.Name}, which it steps over. This is an interpreter bug."
@@ -1157,10 +1171,9 @@ module internal NativeReflectionInvocation =
 
             // CoreCLR's walk does not skip reflection infrastructure for this QCall, so a guest that
             // reaches `GetCurrentMethod` through `MethodInfo.Invoke` or `Delegate.DynamicInvoke`
-            // gets whichever CoreLib frame CoreCLR's invoker interposes. PawPrint's invoker
-            // interposes different frames from CoreCLR's (which also changes with the call count,
-            // as CoreCLR moves from its interpreted invoke to an emitted stub), so answering with
-            // PawPrint's frame would name a method CoreCLR would not.
+            // before the invoker has emitted a stub gets whichever CoreLib frame CoreCLR's runtime
+            // invoker interposes. PawPrint's invoker interposes different frames from CoreCLR's, so
+            // answering with PawPrint's frame would name a method CoreCLR would not.
             if StackCrawlMark.isReflectionInvocation caller then
                 failwith
                     $"TODO: %s{operation}: MethodBase.GetCurrentMethod was reached through reflection, so its caller is the reflection-infrastructure frame %s{callerMethod.Name}. CoreCLR answers whichever frame its own invoker interposes there, and PawPrint's invoker does not interpose the same ones."
