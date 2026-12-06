@@ -9,9 +9,8 @@ using System.Threading.Tasks;
 // sharing the method's name, which the runtime leaves out of stack traces as it leaves out every IL
 // stub (`MethodDesc::IsDiagnosticsHidden`). So does a stack captured live inside the same methods.
 //
-// The trace is formatted without source information (`new StackTrace (e, false)`). Formatted with
-// it, as `Exception.StackTrace` formats it, every check below passes and `Main` returns 0 under
-// PawPrint, but the run ends with exit code 2, on .NET 10 as on .NET 11.
+// The trace is read as `Exception.StackTrace`, which CoreLib formats with source information
+// (`new StackTrace (this, fNeedFileInfo: true)`).
 //
 // .NET 10's state machines give the same text for the exception: the trace formatter names a state
 // machine's `MoveNext` by its method, and draws no line where an await raised the exception again.
@@ -69,18 +68,14 @@ public class Program
         Task<string> faulted = new StreamReader (new ThrowingStream ()).ReadToEndAsync ();
         if (!faulted.IsFaulted) return 1;
 
-        string trace = new System.Diagnostics.StackTrace (faulted.Exception.InnerException, false).ToString ().TrimEnd ();
-        string newLine = Environment.NewLine;
+        string[] lines = faulted.Exception.InnerException.StackTrace.TrimEnd ().Split (Environment.NewLine);
 
-        if (!trace.StartsWith ("   at Program.ThrowingStream.ReadAsync(", StringComparison.Ordinal)) return 2;
-        int firstLineEnd = trace.IndexOf (newLine, StringComparison.Ordinal);
-        if (firstLineEnd < 0) return 3;
-
-        string expectedRest =
-            "   at System.IO.StreamReader.ReadBufferAsync(CancellationToken cancellationToken)" + newLine
-            + "   at System.IO.StreamReader.ReadToEndAsyncInternal(CancellationToken cancellationToken)";
-
-        if (trace.Substring (firstLineEnd + newLine.Length) != expectedRest) return 4;
+        // Each line is checked by its prefix: where the framework ships symbols, a frame ends in
+        // " in <file>:line <n>".
+        if (!lines[0].StartsWith ("   at Program.ThrowingStream.ReadAsync(", StringComparison.Ordinal)) return 2;
+        if (lines.Length != 3) return 3;
+        if (!lines[1].StartsWith ("   at System.IO.StreamReader.ReadBufferAsync(CancellationToken cancellationToken)", StringComparison.Ordinal)) return 4;
+        if (!lines[2].StartsWith ("   at System.IO.StreamReader.ReadToEndAsyncInternal(CancellationToken cancellationToken)", StringComparison.Ordinal)) return 4;
 
         // A stack captured live inside the same methods leaves the thunks out too.
         var capturing = new ThrowingStream { Capture = true };
