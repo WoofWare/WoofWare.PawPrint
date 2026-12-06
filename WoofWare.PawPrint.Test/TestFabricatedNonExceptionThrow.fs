@@ -477,10 +477,6 @@ public static class Driver
     let ``TargetSite of a wrapped non-exception is the method that threw it, as the real runtime does`` () : unit =
         FabricatedGuest.run "Thrower" (fabricate ()) "NonExceptionTargetSiteDriver" targetSiteDriverSource 0
 
-    /// Why the cases in which preserving a trace reads the culture are parked on .NET 11.
-    let private traceRenderedWhenThrown : string =
-        "PawPrint renders a thrown exception's trace when it is thrown, so preserving it never reads the culture and never raises: PawPrint catches the culture's first exception, where real .NET 11 raises and preserves the exceptions that reading the culture raises in turn (docs/divergences.md, \"A thrown exception's trace is rendered when it is thrown, not when it is read\"). Un-park when `Exception.StackTrace` renders through CoreLib's `StackTrace` on demand."
-
     /// Throws a string while the current UI culture's name, which the wrapper's constructor reads
     /// to look up its message, throws a `TimeZoneNotFoundException`. Returns 0 if that exception
     /// reached the caller's filter with the lock CoreLib's resource lookup takes already
@@ -573,9 +569,7 @@ public static class Driver
             // The overflow aborts the process (SIGABRT), which the oracle reports as exit 134.
             onHost |> shouldEqual (RealRuntimeResult.NormalExit 134)
 
-            ParkedOn.check [ EmulatedRuntime.Net11 ] traceRenderedWhenThrown
-
-            // Once un-parked: PawPrint follows a bounded number of the re-raises, and then refuses.
+            // PawPrint follows a bounded number of the re-raises, and then refuses.
             match onPawPrint with
             | FabricatedOutcome.Failed e ->
                 e.ToString ()
@@ -1121,8 +1115,6 @@ public static class Driver
                 twiceThrowingCultureDriverSource
 
         onHost |> shouldEqual (RealRuntimeResult.NormalExit 0)
-
-        ParkedOn.check [ EmulatedRuntime.Net11 ] traceRenderedWhenThrown
 
         match onPawPrint with
         | FabricatedOutcome.Exited code -> code |> shouldEqual 0

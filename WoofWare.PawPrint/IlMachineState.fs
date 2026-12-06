@@ -235,9 +235,6 @@ module IlMachineState =
 
     let tryExceptionAncestor = IlMachineRuntimeMetadata.tryExceptionAncestor
 
-    let setExceptionStackTraceString =
-        IlMachineRuntimeMetadata.setExceptionStackTraceString
-
     let recordThrownStackTrace = IlMachineRuntimeMetadata.recordThrownStackTrace
 
     let frozenStackTraceToken = IlMachineRuntimeMetadata.frozenStackTraceToken

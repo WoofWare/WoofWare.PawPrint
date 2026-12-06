@@ -11,8 +11,8 @@ using System.Runtime.ExceptionServices;
 // "--- End of stack trace from previous location ---".
 //
 // Trace text is not comparable across runtimes — real .NET appends " in file:line" to each frame
-// and hides `[StackTraceHidden]` frames, PawPrint does neither — so everything below is a
-// substring or a count of substrings, never an equality. All of it was measured on .NET 10 before
+// where it finds a PDB, and PawPrint never does — so everything below is a substring or a count
+// of substrings, never an equality. All of it was measured on .NET 10 before
 // being written down.
 //
 // The counts are the point. "Contains the annotation" would pass on an implementation that emitted

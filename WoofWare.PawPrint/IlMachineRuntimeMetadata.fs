@@ -726,205 +726,6 @@ module IlMachineRuntimeMetadata =
 
         addr, state
 
-    let private concreteTypeFullName (state : IlMachineState) (ty : ConcreteType<ConcreteTypeHandle>) : string =
-        match state.LoadedAssembly ty.AssemblyFullName with
-        | Some assy -> Assembly.fullName assy ty.Identity
-        | None when String.IsNullOrEmpty ty.Namespace -> ty.Name
-        | None -> $"{ty.Namespace}.{ty.Name}"
-
-    /// `Type.Name` for the BCL primitive types — CoreCLR's stack-trace rendering emits these
-    /// rather than the IL keyword forms (e.g. `"Int32"`, not `"int32"`).
-    let private primitiveBclName (pt : PrimitiveType) : string =
-        match pt with
-        | PrimitiveType.Boolean -> "Boolean"
-        | PrimitiveType.Char -> "Char"
-        | PrimitiveType.SByte -> "SByte"
-        | PrimitiveType.Byte -> "Byte"
-        | PrimitiveType.Int16 -> "Int16"
-        | PrimitiveType.UInt16 -> "UInt16"
-        | PrimitiveType.Int32 -> "Int32"
-        | PrimitiveType.UInt32 -> "UInt32"
-        | PrimitiveType.Int64 -> "Int64"
-        | PrimitiveType.UInt64 -> "UInt64"
-        | PrimitiveType.Single -> "Single"
-        | PrimitiveType.Double -> "Double"
-        | PrimitiveType.String -> "String"
-        | PrimitiveType.TypedReference -> "TypedReference"
-        | PrimitiveType.IntPtr -> "IntPtr"
-        | PrimitiveType.UIntPtr -> "UIntPtr"
-        | PrimitiveType.Object -> "Object"
-
-    /// Render a parameter's type using the CLR's stack-trace convention: just `Type.Name`.
-    /// `Type.Name` for a constructed generic such as `List<int>` is `"List`1"` — the
-    /// instantiation is NOT appended (verified against `typeof(List<int>).Name` in CoreCLR),
-    /// so this differs from full reflection name rendering (cf. `NativeRuntimeType.fs`
-    /// `concreteTypeHandleName`, which appends `[args]` under FormatNamespace/Assembly).
-    /// Array, pointer, and byref wrappers do show up in `Type.Name`, so we render those.
-    ///
-    /// Generic-method and generic-type parameter references resolve to the parameter's
-    /// declared name (e.g. `TC`, `TM`) via the supplied name arrays. This mirrors
-    /// CoreCLR — stack frames captured for shared-generic JITted code keep the formal
-    /// parameter names rather than the call-site substitution, so a call to
-    /// `Container<int>.Throw<string>(int, string)` renders as `Throw[TM](TC c, TM m)`.
-    let rec private renderTypeDefnForStackFrame
-        (state : IlMachineState)
-        (typeGenericNames : string array)
-        (methodGenericNames : string array)
-        (ty : TypeDefn)
-        : string
-        =
-        let recurse = renderTypeDefnForStackFrame state typeGenericNames methodGenericNames
-
-        match ty with
-        | TypeDefn.PrimitiveType pt -> primitiveBclName pt
-        | TypeDefn.Void -> "Void"
-        | TypeDefn.Byref inner -> recurse inner + "&"
-        | TypeDefn.Pointer inner -> recurse inner + "*"
-        | TypeDefn.OneDimensionalArrayLowerBoundZero inner -> recurse inner + "[]"
-        | TypeDefn.Array (inner, rank) ->
-            let dims = if rank <= 1 then "*" else System.String (',', rank - 1)
-            recurse inner + "[" + dims + "]"
-        | TypeDefn.Pinned inner -> recurse inner
-        // Modified types: render the type the modifier is attached to, so optional/required
-        // custom modifiers (e.g. the `modreq InAttribute` C# emits on an `in` parameter of a
-        // virtual method) don't leak into the printed name.
-        | TypeDefn.Modified m -> recurse m.Unmodified
-        // CLR `Type.Name` on `List<int>` is `"List`1"`; the instantiation is dropped.
-        | TypeDefn.GenericInstantiation (generic, _args) -> recurse generic
-        | TypeDefn.GenericTypeParameter index ->
-            if index >= 0 && index < typeGenericNames.Length then
-                typeGenericNames.[index]
-            else
-                // The signature referenced a type-generic position the declaring type
-                // doesn't declare — bad metadata. Render a debuggable placeholder rather
-                // than crash the stack-trace path.
-                $"!{index}"
-        | TypeDefn.GenericMethodParameter index ->
-            if index >= 0 && index < methodGenericNames.Length then
-                methodGenericNames.[index]
-            else
-                $"!!{index}"
-        | TypeDefn.FromReference (typeRef, _) -> typeRef.Name
-        | TypeDefn.FromDefinition (identity, _) ->
-            match state.LoadedAssembly identity.AssemblyFullName with
-            | None -> "<unresolved>"
-            | Some assy ->
-                match assy.TypeDefs.TryGetValue identity.TypeDefinition.Get with
-                | true, ti -> ti.Name
-                | false, _ -> "<unresolved>"
-        // CoreCLR's TypeString::AppendType emits the empty string for FnPtr when FormatNamespace
-        // is unset; stack-trace parameter rendering uses the no-namespace form, so match that.
-        | TypeDefn.FunctionPointer _ -> ""
-
-    let private renderExceptionStackFrame
-        (state : IlMachineState)
-        (frame : ExceptionStackFrame<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
-        : string
-        =
-        // A method minted by `Reflection.Emit` has no declaring type, and real .NET renders its
-        // frame with no type name at all: measured, a `DynamicMethod` called "Thrower" appears as
-        // `at Thrower(Int32)` where an ordinary method appears as `at Ns.Type.M(Int32)`. So the
-        // separating dot goes too, rather than leaving a leading `.` for a name that is not there.
-        let qualifier =
-            match frame.Method.TryDeclaringType with
-            | Some declaringType -> $"%s{concreteTypeFullName state declaringType}."
-            | None -> ""
-
-        // The method's defining assembly is the assembly that contains its declaring type;
-        // both the type-level and the method-level generic-parameter names live in there.
-        let declaringAssembly = state.LoadedAssembly frame.Method.DeclaringAssemblyFullName
-
-        let typeGenericNames : string array =
-            match declaringAssembly, frame.Method.TryDeclaringType with
-            | None, _
-            | _, None -> Array.empty
-            | Some assy, Some declaringType ->
-                match assy.TypeDefs.TryGetValue declaringType.Definition.Get with
-                | true, ti -> ti.Generics |> Seq.map (fun (gp, _) -> gp.Name) |> Seq.toArray
-                | false, _ -> Array.empty
-
-        let methodGenericNames : string array =
-            match declaringAssembly with
-            | None -> Array.empty
-            | Some assy ->
-                match frame.Method.TryMetadata with
-                | None -> Array.empty
-                | Some facts ->
-
-                match assy.Methods.TryGetValue facts.Handle with
-                | true, m -> m.Generics |> Seq.map (fun (gp, _) -> gp.Name) |> Seq.toArray
-                | false, _ -> Array.empty
-
-        // CoreCLR renders the method's generic argument list as `[T1,T2]` (comma-separated,
-        // no space) between the method name and the parameter list. Non-generic methods get
-        // no `[...]` suffix at all.
-        let methodGenericsText =
-            if methodGenericNames.Length = 0 then
-                ""
-            else
-                "[" + (methodGenericNames |> String.concat ",") + "]"
-
-        // Metadata Parameters skip SequenceNumber=0 (`this` / ref return), so signature index `i`
-        // pairs with the parameter whose SequenceNumber is `i + 1` regardless of static-ness.
-        // A synthesised method has no Param rows at all, so its frame renders positionally.
-        let parameterByPosition =
-            match frame.Method.TryMetadata with
-            | None -> Map.empty
-            | Some facts -> facts.Parameters |> Seq.map (fun p -> p.SequenceNumber, p.Name) |> Map.ofSeq
-
-        // Walk the raw (TypeDefn) signature rather than the concretized one so
-        // `GenericTypeParameter`/`GenericMethodParameter` references survive to render
-        // as their formal names (`TC`, `TM`, etc.).
-        // A synthesised method has no raw signature to walk. CoreCLR's own IL stubs do appear in
-        // stack traces, so render the frame rather than refusing — just without parameter detail,
-        // which is the only part that needs the metadata form.
-        let paramText =
-            match frame.Method.TryMetadata with
-            | None -> "…"
-            | Some facts ->
-
-            facts.RawSignature.ParameterTypes
-            |> List.mapi (fun i ty ->
-                let typeStr =
-                    renderTypeDefnForStackFrame state typeGenericNames methodGenericNames ty
-
-                match Map.tryFind (i + 1) parameterByPosition with
-                | Some name when not (String.IsNullOrEmpty name) -> $"%s{typeStr} %s{name}"
-                | _ -> typeStr
-            )
-            |> String.concat ", "
-
-        $"   at %s{qualifier}%s{frame.Method.Name}%s{methodGenericsText}(%s{paramText})"
-
-    /// CoreLib's `SR.Exception_EndStackTraceFromPreviousThrow` (Strings.resx:2291), emitted by
-    /// `StackTrace.ToString` after a frame whose `IsLastFrameFromForeignExceptionStackTrace` is
-    /// set (StackTrace.cs:365). Hard-coded for the same reason as
-    /// `NativeException.messageForKind`'s strings: PawPrint has no resource pipeline, and this is
-    /// the invariant (non-localised) value.
-    [<Literal>]
-    let private foreignStackTraceBoundary =
-        "--- End of stack trace from previous location ---"
-
-    /// The lines of a stack trace, which `StackTrace.ToString` joins with the guest CoreLib's own
-    /// `Environment.NewLine`.
-    let private renderExceptionStackTraceLines
-        (state : IlMachineState)
-        (stackTrace : ExceptionStackFrame<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle> list)
-        : string list
-        =
-        stackTrace
-        |> List.collect (fun frame ->
-            let rendered = renderExceptionStackFrame state frame
-
-            if frame.IsLastFrameFromForeignExceptionStackTrace then
-                // Unconditionally, where `StackTrace.ToString` suppresses the annotation on an
-                // async state machine's frame. That, and the rest of that method's display
-                // policy, is a documented rendering gap; see docs/divergences.md.
-                [ rendered ; foreignStackTraceBoundary ]
-            else
-                [ rendered ]
-        )
-
     /// `System.Exception`'s concrete handle if `objType` is `System.Exception` or derives from it,
     /// and `None` for any other type: CoreCLR's `IsException` (excep.cpp), which walks the parent
     /// chain looking for `Exception`. IL may `throw` any object, and only an exception has the
@@ -998,53 +799,6 @@ module IlMachineRuntimeMetadata =
         // project into in that case.
         | None, _
         | _, None -> state
-
-    /// Project PawPrint's structured exception trace into the managed `System.Exception`
-    /// object so guest code observing `Exception.StackTrace` sees a non-null trace string.
-    let setExceptionStackTraceString
-        (loggerFactory : ILoggerFactory)
-        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
-        (exceptionAddr : ManagedHeapAddress)
-        (stackTrace : ExceptionStackFrame<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle> list)
-        (state : IlMachineState)
-        : IlMachineState
-        =
-        match stackTrace with
-        | [] -> state
-        | _ :: _ ->
-
-        match ManagedHeap.tryGetObjectConcreteType exceptionAddr state.ManagedHeap with
-        // Low-level dispatch tests use synthetic exception addresses with nothing on the heap.
-        | None -> state
-        | Some objType ->
-
-        match tryExceptionAncestor loggerFactory baseClassTypes objType state with
-        | _, None ->
-            failwith
-                $"setExceptionStackTraceString: object @ %O{exceptionAddr} of type %O{objType} is not an exception, but only an exception is ever dispatched: a `throw` wraps any other object in a `RuntimeWrappedException`. This is an interpreter bug."
-        | state, Some exceptionHandle ->
-            let trace =
-                match renderExceptionStackTraceLines state stackTrace with
-                | [ line ] -> line
-                | lines ->
-                    match CoreLibNewLine.ofCoreLib baseClassTypes.Corelib with
-                    | Ok newLine -> String.concat newLine lines
-                    | Error reason ->
-                        failwith
-                            $"setExceptionStackTraceString: cannot find the guest CoreLib's newline, which a stack trace's lines are joined with: %s{reason}"
-
-            let traceAddr, state =
-                allocateManagedString loggerFactory baseClassTypes trace state
-
-            let stackTraceStringField =
-                FieldIdentity.requiredOwnInstanceField baseClassTypes.Exception "_stackTraceString"
-                |> FieldIdentity.fieldId exceptionHandle
-
-            IlMachineThreadState.setInstanceFieldById
-                exceptionAddr
-                stackTraceStringField
-                (CliType.ObjectRef (Some traceAddr))
-                state
 
     /// The concrete field id of `System.Exception._stackTrace`, given the concrete handle of
     /// `System.Exception` itself. The field is declared on `Exception`, so it must be resolved
@@ -1153,28 +907,28 @@ module IlMachineRuntimeMetadata =
 
     /// Record that `exceptionAddr` has been thrown, with `stackTrace` as the trace behind it:
     /// mint a fresh token object, register `token -> stackTrace` in `IlMachineState.FrozenStackTraces`,
-    /// and store the token in the exception's `_stackTrace`.
+    /// store the token in the exception's `_stackTrace`, and null its `_stackTraceString`.
     ///
-    /// A separate function from `setExceptionStackTraceString` rather than folded
-    /// into it: that one is a pure string projection and is also called from
-    /// `IlMachineStateExecution`, where a literal empty list means "I have nothing to say about
-    /// this cached exception"; this one is a claim about dispatch, and only the four
-    /// dispatch-conclusion sites in `ExceptionDispatching` make it.
+    /// This is a claim about dispatch, and only the dispatch-conclusion sites in
+    /// `ExceptionDispatching` make it.
     ///
     /// `_stackTrace` is what CoreLib's `Exception.HasBeenThrown` tests, so without this an
     /// exception PawPrint has dispatched still claims never to have been thrown, and
-    /// `Exception.Source` silently answers null where the real runtime names the assembly.
-    /// See `FrozenStackTraces` for why the token is opaque.
+    /// `Exception.Source` silently answers null where the real runtime names the assembly. It is
+    /// also all a raise leaves behind: `Exception.StackTrace` renders the trace from it when read,
+    /// through `StackTrace_GetStackFramesInternal`. See `FrozenStackTraces` for why the token is
+    /// opaque.
     ///
-    /// A trace with no frames mints no token. `HasBeenThrown`
-    /// being true is what sends `Exception.StackTrace` down `GetStackTrace()` and into the
-    /// structured decoder, so a token with no frames would promise an answer PawPrint cannot
-    /// give and turn a readable `null` trace into a crash at the unimplemented
-    /// `StackTrace_GetStackFramesInternal`.
+    /// Writing the trace also nulls `_stackTraceString`, as each of CoreCLR's appends does, so call
+    /// this only once frames have been appended since the object's trace was last written
+    /// (`ObjectTraceStatus.FramesPending`): a string guest code wrote there since stays on CoreCLR
+    /// until the next append.
     ///
-    /// `ExceptionDispatching.applyFrameWraps` seeds each wrapper it synthesises with the
-    /// frame raising it, so a synthesised wrapper arrives here with a frame; the empty-list
-    /// guard is about this function's contract rather than about that caller.
+    /// A trace with no frames changes nothing, leaving `_stackTrace` and `_stackTraceString` as
+    /// they were: no frame has been appended, and CoreCLR changes them only by appending one. That
+    /// is reachable: a `rethrow` of an exception left with no trace, caught by a filter in the
+    /// method that rethrew it, appends no frame before the filter runs
+    /// (`sourcesPure/FilterOverTracelessRethrow.cs`).
     let recordThrownStackTrace
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -1228,11 +982,23 @@ module IlMachineRuntimeMetadata =
                     FrozenStackTraces = state.FrozenStackTraces |> Map.add tokenAddr stackTrace
                 }
 
-            IlMachineThreadState.setInstanceFieldById
-                exceptionAddr
-                (stackTraceFieldId baseClassTypes exceptionHandle)
-                (CliType.ObjectRef (Some tokenAddr))
-                state
+            let state =
+                IlMachineThreadState.setInstanceFieldById
+                    exceptionAddr
+                    (stackTraceFieldId baseClassTypes exceptionHandle)
+                    (CliType.ObjectRef (Some tokenAddr))
+                    state
+
+            // CoreCLR's `StackTraceInfo::AppendElement` nulls `_stackTraceString` with every frame
+            // it records (excep.cpp:3146-3147), because a string left there, by `Exception`'s
+            // serialization constructor say, no longer describes the trace. `Exception.StackTrace`
+            // answers that string in preference to rendering the trace, so it must go.
+            // `_remoteStackTraceString` stays: it is the head of the rendered trace.
+            let stackTraceStringField =
+                FieldIdentity.requiredOwnInstanceField baseClassTypes.Exception "_stackTraceString"
+                |> FieldIdentity.fieldId exceptionHandle
+
+            IlMachineThreadState.setInstanceFieldById exceptionAddr stackTraceStringField (CliType.ObjectRef None) state
 
     /// Return the managed `System.Threading.Thread` heap object corresponding to the given guest
     /// thread, allocating it on first request and caching the address thereafter so that repeated

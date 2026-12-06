@@ -1153,110 +1153,31 @@ sees are `systemTimeAsTicks`, `monotonicTimestampNanos` and `lowResolutionTimest
 shim reads on the simulated flavour. `TestSchedulerSleepFairness` pins that a sleeping thread
 is observably asleep.
 
-## Rendered stack traces apply none of `StackTrace.ToString`'s display policy
+## A rendered stack trace names no source file or line
 
-**CoreCLR**: `Exception.StackTrace` renders through `System.Diagnostics.StackTrace.ToString`
-(`StackTrace.cs:216`), which is not a straight dump of the frames the runtime recorded. It applies
-three display rules on top:
+**CoreCLR**: `Exception.StackTrace` renders through `new StackTrace(this, fNeedFileInfo: true)`.
+`StackTrace_GetStackFramesInternal` reports each frame's MethodDef token and where its module is
+loaded, and `StackFrameHelper.InitializeSourceInfo` asks `System.Diagnostics.StackTraceSymbols` to
+map each frame with a non-zero token to a source position through the module's portable PDB
+(`StackFrameHelper.cs:115-122`). `StackTrace.ToString` then appends ` in {file}:line {n}` to every
+frame it found a position for (`StackTrace.cs:339-345`).
 
-* `ShowInStackTrace` (`StackTrace.cs:375`) drops frames carrying `[StackTraceHidden]` or
-  `AggressiveInlining`, unless the frame is the last one. This is why an
-  `ExceptionDispatchInfo.Throw()` rethrow shows the *caller's* frame and not
-  `ExceptionDispatchInfo.Throw` itself, and why `TaskAwaiter.ThrowForNonSuccess` never appears.
-* `TryResolveStateMachineMethod` (`StackTrace.cs:249`) rewrites a compiler-generated async or
-  iterator `MoveNext` frame back to the method the guest wrote, so `<Inner>d__8.MoveNext()` prints
-  as `Inner()`.
-* the `--- End of stack trace from previous location ---` annotation is suppressed when the frame
-  carrying `IsLastFrameFromForeignExceptionStackTrace` is an async state machine
-  (`StackTrace.cs:361`, `&& !isAsync`) — so an `await` of a faulted async method records the
-  boundary but does not print it.
+**PawPrint**: the QCall reports token 0 for every frame, which `InitializeSourceInfo` reads as "no
+source information to look up", so no frame carries a file or line, and a trace reads as real
+.NET's does for a module without symbols.
 
-**PawPrint**: `IlMachineRuntimeMetadata.renderExceptionStackTrace` renders every recorded frame,
-in order, with none of the above. Traces therefore contain frames real .NET hides, spell async
-frames as their state-machine `MoveNext`, and print a boundary annotation in the one place real
-.NET suppresses it.
+**Spec status**: Outside ECMA-335, which says nothing about stack-trace text or symbols.
 
-**Spec status**: Outside ECMA-335, which says nothing about stack-trace text.
+**Why we chose this**: a non-zero token obliges the QCall to name the module's loaded image and its
+PDB, and PawPrint has no loaded PE image to name and does not read PDBs on the guest's behalf.
+`Native/NativeStackTrace.fs`'s design (`docs/plans/2026-08-21-stacktrace-getstackframesinternal.md`,
+D2) has the detail.
 
-**Why we chose this**: These are three parts of one rule set, and implementing any of them alone
-makes the rendered trace differently wrong rather than less wrong — a trace with the async
-suppression but without state-machine name resolution, say, still does not match .NET on any async
-frame. They also share machinery PawPrint does not yet have at render time: attribute lookup on
-the frame's method and declaring type, and interface-assignability against `IAsyncStateMachine`.
-Doing them together, once, is the honest ordering. The data side is already complete: the
-per-frame `IsLastFrameFromForeignExceptionStackTrace` that decides the annotation is recorded
-faithfully, so this is a rendering gap and not an information loss.
+**Observable example**: a guest compiled with a portable PDB beside it, reading `e.StackTrace`,
+sees `at Program.Main() in /src/Program.cs:line 12` on CoreCLR and `at Program.Main()` on PawPrint.
+The guests that read traces therefore compare substrings, never whole traces.
 
-**Observable example**:
-
-```csharp
-static void Boom() => throw new InvalidOperationException("x");
-
-try { Boom(); } catch (Exception e) { captured = e; }
-try { ExceptionDispatchInfo.Capture(captured).Throw(); }
-catch (Exception e) { Console.WriteLine(e.StackTrace); }
-
-// CoreCLR:  at Program.Boom()
-//           at Program.Main()
-//           --- End of stack trace from previous location ---
-//           at Program.Main()
-// PawPrint: the same, plus an `at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()`
-//           frame that CoreCLR hides.
-```
-
-**Where this lives in code**: `IlMachineRuntimeMetadata.renderExceptionStackFrame` and
-`renderExceptionStackTrace`. `sourcesPure/ExceptionDispatchInfoThrowPreservesTrace.cs` asserts on
-substrings and counts precisely because of this: trace text is not comparable across the two
-runtimes, but the presence, count and ordering of the boundary annotation is.
-
-**A second, narrower gap in the same renderer**: a *synthesised* method's frame prints its
-parameter list as `(…)` where real .NET prints the types — so a `DynamicMethod` called `Thrower`
-taking an `int` renders `at Thrower(…)` against CoreCLR's `at Thrower(Int32)`. The reason is that
-the renderer walks the *raw* (`TypeDefn`) signature rather than the concretised one, deliberately,
-so that generic parameters survive as their formal names (`T`, `TResult`) rather than as whatever
-they were instantiated to — and a synthesised method has no raw signature, only a concretised one.
-Rendering from the concretised signature for this case alone would be straightforward and is the
-obvious fix whenever the parameter text starts mattering; it is not done here because the two
-halves of that decision (formal names for metadata methods, actual types for synthesised ones)
-should be made together. Note the *name* half of such a frame is faithful, including the absence
-of a declaring type — see `sourcesImpure/DynamicMethodStackTrace.cs`, which asserts only the
-cross-runtime facts for exactly this reason.
-
-## A thrown exception's trace is rendered when it is thrown, not when it is read
-
-**CoreCLR**: a raise records frames into the exception's `_stackTrace` and leaves
-`_stackTraceString` null. `Exception.StackTrace` (`Exception.cs:208`) renders the trace only when
-it is read, in managed code: `new StackTrace(this, fNeedFileInfo: true).ToString(...)`, which
-looks up `SR.Word_At` (`StackTrace.cs:220`) and so reads the current UI culture, and resolves a
-`MethodBase` for every frame. Whatever that code does happens at the read, and can raise there.
-
-**PawPrint**: each raise writes the rendered trace into `_stackTraceString` as well
-(`ExceptionDispatching.projectStackTrace`, before any filter it reaches runs and once its first
-pass ends, so before any guest code can read it), and `Exception.StackTrace` returns that string,
-running none of CoreLib's rendering. A read of the trace never consults the culture, never looks up a
-resource, and never raises.
-
-**Spec status**: Outside ECMA-335, which says nothing about stack-trace text.
-
-**Why we chose this**: PawPrint renders the trace itself (see "Rendered stack traces apply none of
-`StackTrace.ToString`'s display policy" above), and storing the rendering at the raise is what
-makes it readable at all. Rendering on demand through CoreLib's own `StackTrace` would close this
-and the display-policy gap together, and is deferred work.
-
-**Observable example**: .NET 11 preserves the trace of an exception that wrapping a thrown
-non-exception raised (`Exception.InternalPreserveStackTrace`, which reads `StackTrace`), and raises
-whatever preserving raises in its place. With a UI culture whose `Name` throws on its first `k`
-reads, real .NET 11 reads it `k + 3` times and catches the `k`th exception; PawPrint reads it once,
-in `RuntimeWrappedException`'s constructor, and catches the first. With a culture whose `Name`
-always throws, real .NET 11 overflows its stack and aborts, and PawPrint catches the first
-exception and runs on. On either runtime, a guest that reads `e.StackTrace` under such a culture
-gets an exception on CoreCLR and the trace on PawPrint.
-
-**Where this lives in code**: `ExceptionDispatching.projectStackTrace`, and
-`IlMachineRuntimeMetadata.setExceptionStackTraceString`. The .NET 11 arm of
-`TestFabricatedNonExceptionThrow`'s "what wrapping a thrown non-exception raises is thrown in the
-wrapper's place" and "what wrapping a thrown non-exception raises twice is the second, as the
-real runtime does" are parked on it on .NET 11, each after asserting what real .NET 11 does.
+**Where this lives in code**: `NativeStackTrace.tryExecuteQCall`, the `rgiMethodToken` array.
 
 ## A captured stack frame has no native offset
 

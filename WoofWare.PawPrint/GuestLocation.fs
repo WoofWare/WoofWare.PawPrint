@@ -87,9 +87,9 @@ type GuestThreadLocation =
 /// Strictly a read over existing state, and not reachable by guest code: this is
 /// what PawPrint tells the person debugging PawPrint, and it may say things — absolute paths from
 /// the machine that built the guest, frame counts — that the real runtime would never expose. The
-/// guest-observable rendering of a stack lives in
-/// <c>IlMachineRuntimeMetadata.renderExceptionStackFrame</c> and is a separate, CoreCLR-shaped
-/// thing; the two must not be unified, because fidelity constrains one and legibility the other.
+/// guest-observable rendering of a stack is CoreLib's own <c>StackTrace.ToString</c>, over the
+/// frames <c>StackTrace_GetStackFramesInternal</c> (<c>Native/NativeStackTrace.fs</c>) hands it;
+/// the two must not be unified, because fidelity constrains one and legibility the other.
 /// </para>
 /// <para>
 /// Nothing here may affect execution. It is called from failure paths, so a bug in it would

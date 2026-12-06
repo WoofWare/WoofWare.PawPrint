@@ -188,7 +188,16 @@ module TestPrologueExceptionScope =
                     }
             }
 
-        match ExceptionDispatching.dispatchException loggerFactory bct state thread cliException (objectHandle ()) with
+        match
+            ExceptionDispatching.dispatchException
+                loggerFactory
+                bct
+                state
+                thread
+                cliException
+                (objectHandle ())
+                ObjectTraceStatus.FramesPending
+        with
         | ExceptionDispatchResult.Dispatched state -> state
         | other -> failwith $"Expected the exception to be delivered to a handler, got %O{other}"
 
@@ -260,7 +269,14 @@ module TestPrologueExceptionScope =
         // in — the callee's cleanup would be entered first, with the callee still live.
         let state =
             match
-                ExceptionDispatching.dispatchException loggerFactory bct state thread cliException (objectHandle ())
+                ExceptionDispatching.dispatchException
+                    loggerFactory
+                    bct
+                    state
+                    thread
+                    cliException
+                    (objectHandle ())
+                    ObjectTraceStatus.FramesPending
             with
             | ExceptionDispatchResult.Dispatched state -> state
             | other -> failwith $"Expected the caller's finally to be entered, got %O{other}"
@@ -292,7 +308,14 @@ module TestPrologueExceptionScope =
 
         let state =
             match
-                ExceptionDispatching.dispatchException loggerFactory bct state thread cliException (objectHandle ())
+                ExceptionDispatching.dispatchException
+                    loggerFactory
+                    bct
+                    state
+                    thread
+                    cliException
+                    (objectHandle ())
+                    ObjectTraceStatus.FramesPending
             with
             | ExceptionDispatchResult.Dispatched state -> state
             | other -> failwith $"Expected the callee's finally to be entered, got %O{other}"
@@ -379,7 +402,16 @@ module TestPrologueExceptionScope =
         (thread : ThreadId)
         : IlMachineState
         =
-        match ExceptionDispatching.dispatchException loggerFactory bct state thread anException (objectHandle ()) with
+        match
+            ExceptionDispatching.dispatchException
+                loggerFactory
+                bct
+                state
+                thread
+                anException
+                (objectHandle ())
+                ObjectTraceStatus.FramesPending
+        with
         | ExceptionDispatchResult.Dispatched state -> state
         | other -> failwith $"Expected the exception to be dispatched, got %O{other}"
 
