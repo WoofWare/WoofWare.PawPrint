@@ -684,7 +684,7 @@ public abstract class Shape
         { doublingBody with
             Code =
                 Array.append
-                    (Array.append [| 0x72uy |] (System.BitConverter.GetBytes (index ||| 0x70000000)))
+                    (Array.append [| 0x72uy |] (LittleEndianBytes.GetBytes (index ||| 0x70000000)))
                     [| 0x2Auy |]
             Scope = scope
         }
@@ -698,7 +698,7 @@ public abstract class Shape
                     [
                         [| 0x17uy |]
                         [| 0x8Duy |]
-                        System.BitConverter.GetBytes (index ||| 0x02000000)
+                        LittleEndianBytes.GetBytes (index ||| 0x02000000)
                         [| 0x2Auy |]
                     ]
             Scope = scope
@@ -712,7 +712,7 @@ public abstract class Shape
                 Array.concat
                     [
                         [| 0x7Euy |]
-                        System.BitConverter.GetBytes (index ||| 0x04000000)
+                        LittleEndianBytes.GetBytes (index ||| 0x04000000)
                         [| 0x2Auy |]
                     ]
             Scope = scope
@@ -1878,7 +1878,7 @@ public abstract class Shape
                 Array.concat
                     [
                         [| 0xD0uy |]
-                        System.BitConverter.GetBytes (index ||| 0x02000000)
+                        LittleEndianBytes.GetBytes (index ||| 0x02000000)
                         [| 0x2Auy |]
                     ]
             Scope = scope
@@ -1944,7 +1944,7 @@ public abstract class Shape
 
                 let body =
                     { doublingBody with
-                        Code = Array.concat [ [| 0xD0uy |] ; System.BitConverter.GetBytes (2 ||| tag) ; [| 0x2Auy |] ]
+                        Code = Array.concat [ [| 0xD0uy |] ; LittleEndianBytes.GetBytes (2 ||| tag) ; [| 0x2Auy |] ]
                         Scope = [ ScopeEntry.Null ; ScopeEntry.Blob [| 0x00uy |] ; entry ]
                     }
 
@@ -1968,7 +1968,7 @@ public abstract class Shape
                           ScopeEntry.Blob [| 0x00uy |]
                           ScopeEntry.TypeHandle target
                       ] with
-                    Code = Array.concat [ [| 0xD0uy |] ; System.BitConverter.GetBytes (2 ||| tag) ; [| 0x2Auy |] ]
+                    Code = Array.concat [ [| 0xD0uy |] ; LittleEndianBytes.GetBytes (2 ||| tag) ; [| 0x2Auy |] ]
                 }
 
             mintExpectingFailureIn loggerFactory prepared body state
@@ -1989,13 +1989,7 @@ public abstract class Shape
                       ScopeEntry.Blob [| 0x00uy |]
                       ScopeEntry.TypeHandle target
                   ] with
-                Code =
-                    Array.concat
-                        [
-                            [| 0xD0uy |]
-                            System.BitConverter.GetBytes (2 ||| 0x01000000)
-                            [| 0x2Auy |]
-                        ]
+                Code = Array.concat [ [| 0xD0uy |] ; LittleEndianBytes.GetBytes (2 ||| 0x01000000) ; [| 0x2Auy |] ]
             }
 
         let stubAddress, _, state =
@@ -2029,7 +2023,7 @@ public abstract class Shape
                             Array.concat
                                 [
                                     [| 0x14uy ; opcode |]
-                                    System.BitConverter.GetBytes (2 ||| 0x0A000000)
+                                    LittleEndianBytes.GetBytes (2 ||| 0x0A000000)
                                     [| 0x2Auy |]
                                 ]
                         Scope = [ ScopeEntry.Null ; ScopeEntry.Blob [| 0x00uy |] ; entry ]
@@ -2066,7 +2060,7 @@ public abstract class Shape
                         Array.concat
                             [
                                 [| 0x14uy ; 0x73uy |]
-                                System.BitConverter.GetBytes (2 ||| 0x06000000)
+                                LittleEndianBytes.GetBytes (2 ||| 0x06000000)
                                 [| 0x2Auy |]
                             ]
                     Scope = [ ScopeEntry.Null ; ScopeEntry.Blob [| 0x00uy |] ; entry ]
@@ -2100,7 +2094,7 @@ public abstract class Shape
                     Array.concat
                         [
                             [| 0x14uy ; 0x28uy |]
-                            System.BitConverter.GetBytes (index ||| 0x06000000)
+                            LittleEndianBytes.GetBytes (index ||| 0x06000000)
                             [| 0x2Auy |]
                         ]
                 Scope = scope
@@ -2185,7 +2179,7 @@ public abstract class Shape
                     Array.concat
                         [
                             [| 0x14uy ; 0x28uy |]
-                            System.BitConverter.GetBytes (2 ||| 0x06000000)
+                            LittleEndianBytes.GetBytes (2 ||| 0x06000000)
                             [| 0x2Auy |]
                         ]
                 Scope =
@@ -2218,7 +2212,7 @@ public abstract class Shape
                     Array.concat
                         [
                             [| 0x14uy ; 0x28uy |]
-                            System.BitConverter.GetBytes (2 ||| 0x0A000000)
+                            LittleEndianBytes.GetBytes (2 ||| 0x0A000000)
                             [| 0x2Auy |]
                         ]
                 Scope =
@@ -2333,7 +2327,7 @@ public abstract class Shape
                     Array.concat
                         [
                             [| 0x14uy ; 0x28uy |]
-                            System.BitConverter.GetBytes (2 ||| 0x0A000000)
+                            LittleEndianBytes.GetBytes (2 ||| 0x0A000000)
                             [| 0x2Auy |]
                         ]
                 Scope = [ ScopeEntry.Null ; ScopeEntry.Blob [| 0x00uy |] ; entry ]
@@ -2552,7 +2546,7 @@ public abstract class Shape
                     Array.concat
                         [
                             [| 0x02uy ; 0x73uy |]
-                            System.BitConverter.GetBytes (2 ||| 0x06000000)
+                            LittleEndianBytes.GetBytes (2 ||| 0x06000000)
                             [| 0x2Auy |]
                         ]
                 Scope = [ ScopeEntry.Null ; ScopeEntry.Blob [| 0x00uy |] ; entry ]

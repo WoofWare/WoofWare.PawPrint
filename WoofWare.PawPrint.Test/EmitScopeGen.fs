@@ -516,10 +516,10 @@ module EmitScopeGen =
 
             [
                 // Fat format, three dwords of header; `CorILMethod_InitLocals` when there are locals.
-                yield! BitConverter.GetBytes (uint16 (0x3003 ||| (if localsToken = 0 then 0 else 0x10)))
-                yield! BitConverter.GetBytes maxStack
-                yield! BitConverter.GetBytes codeSize
-                yield! BitConverter.GetBytes localsToken
+                yield! LittleEndianBytes.GetBytes (uint16 (0x3003 ||| (if localsToken = 0 then 0 else 0x10)))
+                yield! LittleEndianBytes.GetBytes maxStack
+                yield! LittleEndianBytes.GetBytes codeSize
+                yield! LittleEndianBytes.GetBytes localsToken
                 yield! List.replicate nops 0x00uy
                 yield 0x2Auy
             ]
@@ -1302,7 +1302,7 @@ module EmitScopeGen =
                                 if width = 2 then
                                     int block.[at] ||| (int block.[at + 1] <<< 8)
                                 else
-                                    BitConverter.ToInt32 (block.AsSpan (at, 4))
+                                    LittleEndianBytes.ToInt32 (block.AsSpan (at, 4))
 
                             at <- at + width
                             yield value

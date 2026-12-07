@@ -192,7 +192,7 @@ static class Out
         if bytes.Length % 8 <> 0 then
             failwith $"expected whole longs on standard output, got %d{bytes.Length} bytes"
 
-        [ for i in 0 .. bytes.Length / 8 - 1 -> BitConverter.ToInt64 (bytes, 8 * i) ]
+        [ for i in 0 .. bytes.Length / 8 - 1 -> GuestBytes.ToInt64 (bytes, 8 * i) ]
 
     let private pidSource (label : string) : string =
         $$"""
@@ -232,9 +232,7 @@ public static class Program
             secondPid |> shouldNotEqual firstPid
 
             let expected (label : string) (pid : ProcessId) : byte[] =
-                Array.append
-                    (Text.Encoding.ASCII.GetBytes label)
-                    (BitConverter.GetBytes (int64 (ProcessId.toInt32 pid)))
+                Array.append (Text.Encoding.ASCII.GetBytes label) (GuestBytes.GetBytes (int64 (ProcessId.toInt32 pid)))
 
             stdoutOf first |> shouldEqual (expected "first:" firstPid)
             stdoutOf second |> shouldEqual (expected "second:" secondPid)

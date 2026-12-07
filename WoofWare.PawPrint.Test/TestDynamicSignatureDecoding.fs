@@ -110,6 +110,7 @@ module TestDynamicSignatureDecoding =
 
         internalUniverse
         |> List.iteri (fun index t ->
+            // Host order on purpose: the blob is the host runtime's, holding its own live pointers.
             let needle =
                 Array.append [| 0x21uy |] (BitConverter.GetBytes (t.TypeHandle.Value.ToInt64 ()))
 

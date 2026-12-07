@@ -119,7 +119,7 @@ module TestPointerCompareExchange =
                     state
 
             let state =
-                (state, BitConverter.GetBytes initial |> Array.indexed)
+                (state, GuestBytes.GetBytes initial |> Array.indexed)
                 ||> Array.fold (fun state (i, b) -> IlMachineState.setArrayValue array (byteValue b) i state)
 
             array, elementZero array, state
@@ -171,7 +171,7 @@ module TestPointerCompareExchange =
                 | CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim b)) -> b
                 | other -> failwith $"byte %d{i} of the buffer is %O{other}"
             )
-            |> fun bytes -> BitConverter.ToInt32 (bytes, 0)
+            |> fun bytes -> GuestBytes.ToInt32 (bytes, 0)
         | Storage.Int32Cell ->
             match IlMachineState.getArrayValue array 0 state with
             | CliType.Numeric (CliNumericType.Int32 i) -> i

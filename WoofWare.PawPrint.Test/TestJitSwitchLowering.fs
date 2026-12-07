@@ -113,7 +113,7 @@ module TestJitSwitchLowering =
         [
             for i in 0 .. il.Length - 5 do
                 if il.[i] = 0x45uy then
-                    yield BitConverter.ToInt32 (il, i + 1)
+                    yield LittleEndianBytes.ToInt32 (il, i + 1)
         ]
         |> shouldContain 64
 

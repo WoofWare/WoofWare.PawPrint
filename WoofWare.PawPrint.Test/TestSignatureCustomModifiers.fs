@@ -62,6 +62,7 @@ module TestSignatureCustomModifiers =
 
     let private typeHandleSet : Set<nativeint> = Set.ofList typeHandles
 
+    // Host order on purpose: these are the host runtime's own type-handle pointers, in blobs the host parses.
     let private pointerBytes (p : nativeint) : byte[] =
         if IntPtr.Size = 8 then
             BitConverter.GetBytes (int64 p)

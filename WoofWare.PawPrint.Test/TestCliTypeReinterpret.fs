@@ -345,7 +345,7 @@ module TestCliTypeReinterpret =
         | Word.Handle _, (Word.Bytes _ | Word.Reference None) ->
             let bits =
                 match CliType.TryBytesAt offset 8 source with
-                | Ok bytes -> System.BitConverter.ToInt64 (bytes, 0)
+                | Ok bytes -> GuestBytes.ToInt64 (bytes, 0)
                 | Error e -> failwith $"the source word %d{index} was expected to have bytes: %s{e.Description}"
 
             fieldOf index result

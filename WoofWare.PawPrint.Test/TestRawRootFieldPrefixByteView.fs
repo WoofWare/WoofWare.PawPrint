@@ -173,7 +173,7 @@ module TestRawRootFieldPrefixByteView =
                 else
                     1000 + slot
 
-            BitConverter.GetBytes(value).CopyTo (image, slot * 4)
+            GuestBytes.GetBytes(value).CopyTo (image, slot * 4)
 
         image
 
@@ -389,7 +389,7 @@ module TestRawRootFieldPrefixByteView =
 
             let expected =
                 match case.View with
-                | View.Int32 -> CliType.Numeric (CliNumericType.Int32 (BitConverter.ToInt32 (image, address)))
+                | View.Int32 -> CliType.Numeric (CliNumericType.Int32 (GuestBytes.ToInt32 (image, address)))
                 | View.Byte -> CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim image.[address]))
 
             IlMachineState.readManagedByrefBytesAs
@@ -412,7 +412,7 @@ module TestRawRootFieldPrefixByteView =
 
             let written, writtenBytes =
                 match case.View with
-                | View.Int32 -> CliType.Numeric (CliNumericType.Int32 case.Written), BitConverter.GetBytes case.Written
+                | View.Int32 -> CliType.Numeric (CliNumericType.Int32 case.Written), GuestBytes.GetBytes case.Written
                 | View.Byte ->
                     let b = byte<int> (case.Written &&& 0xFF)
                     CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim b)), [| b |]

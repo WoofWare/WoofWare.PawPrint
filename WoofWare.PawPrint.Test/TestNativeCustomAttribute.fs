@@ -1225,14 +1225,14 @@ public sealed class TypeAttribute : System.Attribute
                     | CliType.Char (hi, lo) -> (hi, lo) |> shouldEqual (0uy, byte 'Z')
                     | other -> failwithf "Char box payload: %A" other
                 0x0Cuy,
-                System.BitConverter.GetBytes 1.5f,
+                LittleEndianBytes.GetBytes 1.5f,
                 "System.Single",
                 fun v ->
                     match v with
                     | CliType.Numeric (CliNumericType.Float32 f) -> f |> shouldEqual 1.5f
                     | other -> failwithf "Single box payload: %A" other
                 0x0Buy,
-                System.BitConverter.GetBytes System.UInt64.MaxValue,
+                LittleEndianBytes.GetBytes System.UInt64.MaxValue,
                 "System.UInt64",
                 fun v ->
                     match v with

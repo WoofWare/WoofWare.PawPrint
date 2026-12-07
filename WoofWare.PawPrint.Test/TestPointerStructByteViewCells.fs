@@ -99,8 +99,8 @@ module TestPointerStructByteViewCells =
     let private viewValue (view : View) (bytes : byte[]) : CliType =
         match view with
         | View.Byte -> CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim bytes.[0]))
-        | View.Int32 -> CliType.Numeric (CliNumericType.Int32 (BitConverter.ToInt32 (bytes, 0)))
-        | View.Int64 -> CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim (BitConverter.ToInt64 (bytes, 0))))
+        | View.Int32 -> CliType.Numeric (CliNumericType.Int32 (GuestBytes.ToInt32 (bytes, 0)))
+        | View.Int64 -> CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim (GuestBytes.ToInt64 (bytes, 0))))
 
     // `struct Inner { int* P; int A; int B; }` and
     // `struct Outer { int Lead; int Pad; Inner I; int Tail; int Last; }`, sequential with no
@@ -246,14 +246,14 @@ module TestPointerStructByteViewCells =
         [|
             for cell in cells do
                 match cell with
-                | ModelCell.Int32 v -> yield! BitConverter.GetBytes v |> Array.map Some
-                | ModelCell.Int64 v -> yield! BitConverter.GetBytes v |> Array.map Some
+                | ModelCell.Int32 v -> yield! GuestBytes.GetBytes v |> Array.map Some
+                | ModelCell.Int64 v -> yield! GuestBytes.GetBytes v |> Array.map Some
                 | ModelCell.Gap bytes -> yield! bytes |> Array.map Some
                 | ModelCell.Outer (ints, _) ->
                     let bytes = Array.create<byte option> outerSize None
 
                     for (_, offset), value in List.zip intFields (List.ofArray ints) do
-                        BitConverter.GetBytes (value)
+                        GuestBytes.GetBytes (value)
                         |> Array.iteri (fun i b -> bytes.[offset + i] <- Some b)
 
                     yield! bytes
@@ -785,14 +785,14 @@ module TestPointerStructByteViewCells =
         List.zip (cellOffsets cells) cells
         |> List.map (fun (offset, cell) ->
             match cell with
-            | ModelCell.Int32 v -> ModelCell.Int32 (BitConverter.ToInt32 (overlay offset (BitConverter.GetBytes v), 0))
-            | ModelCell.Int64 v -> ModelCell.Int64 (BitConverter.ToInt64 (overlay offset (BitConverter.GetBytes v), 0))
+            | ModelCell.Int32 v -> ModelCell.Int32 (GuestBytes.ToInt32 (overlay offset (GuestBytes.GetBytes v), 0))
+            | ModelCell.Int64 v -> ModelCell.Int64 (GuestBytes.ToInt64 (overlay offset (GuestBytes.GetBytes v), 0))
             | ModelCell.Gap bytes -> ModelCell.Gap (overlay offset bytes)
             | ModelCell.Outer (ints, pointer) ->
                 let ints =
                     List.zip intFields (List.ofArray ints)
                     |> List.map (fun ((_, fieldOffset), value) ->
-                        BitConverter.ToInt32 (overlay (offset + fieldOffset) (BitConverter.GetBytes value), 0)
+                        GuestBytes.ToInt32 (overlay (offset + fieldOffset) (GuestBytes.GetBytes value), 0)
                     )
                     |> Array.ofList
 

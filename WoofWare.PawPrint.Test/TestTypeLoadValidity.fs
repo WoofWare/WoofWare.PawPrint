@@ -426,9 +426,13 @@ module TestTypeLoadValidity =
                 use reader = new PEReader (ImmutableArray.CreateRange image)
                 reader.PEHeaders.MetadataStartOffset
 
-            let int32At (offset : int) : int = BitConverter.ToInt32 (image, offset)
+            let int32At (offset : int) : int =
+                LittleEndianBytes.ToInt32 (image, offset)
+
             let versionLength = int32At (root + 12)
-            let streams = int (BitConverter.ToUInt16 (image, root + 16 + versionLength + 2))
+
+            let streams =
+                int (LittleEndianBytes.ToUInt16 (image, root + 16 + versionLength + 2))
 
             let rec find (header : int) (remaining : int) : int =
                 if remaining = 0 then

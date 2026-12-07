@@ -467,7 +467,7 @@ module TestEmitScopeCustomAttributes =
             match argument, bytes with
             | ModelArgument.U2, lo :: hi :: rest -> Some (ModelValue.U2 (int lo + 0x100 * int hi), rest)
             | ModelArgument.I4, a :: b :: c :: d :: rest ->
-                Some (ModelValue.I4 (BitConverter.ToInt32 ([| a ; b ; c ; d |], 0)), rest)
+                Some (ModelValue.I4 (LittleEndianBytes.ToInt32 ([| a ; b ; c ; d |], 0)), rest)
             | ModelArgument.String, 0xFFuy :: rest -> Some (ModelValue.String None, rest)
             | ModelArgument.String, _ ->
                 match packedLength bytes with
@@ -494,7 +494,7 @@ module TestEmitScopeCustomAttributes =
             | None -> Error KnownCustomAttributeRefusal.MalformedBlob
             | Some (values, tail) ->
                 match tail with
-                | lo :: hi :: _ when BitConverter.ToInt16 ([| lo ; hi |], 0) > 0s ->
+                | lo :: hi :: _ when LittleEndianBytes.ToInt16 ([| lo ; hi |], 0) > 0s ->
                     Error KnownCustomAttributeRefusal.NamedArgument
                 | _ -> Ok values
         | _ -> Error KnownCustomAttributeRefusal.MalformedBlob
@@ -561,7 +561,7 @@ module TestEmitScopeCustomAttributes =
         [ byte (value &&& 0xFF) ; byte ((value >>> 8) &&& 0xFF) ]
 
     let private int32Bytes (value : int) : byte list =
-        List.ofArray (BitConverter.GetBytes value)
+        List.ofArray (LittleEndianBytes.GetBytes value)
 
     /// A well-formed named argument, a property or field `int Foo = 1` (`SERIALIZATION_TYPE_PROPERTY` or `_FIELD`,
     /// `ELEMENT_TYPE_I4`).

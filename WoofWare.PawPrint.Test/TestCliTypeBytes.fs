@@ -519,39 +519,23 @@ module TestCliTypeBytes =
     let ``OfBytesLike inverts ToBytes for primitive CliType values`` () : unit =
         Check.One (config, Prop.forAll (Arb.fromGen genPrimitiveCliType) roundTripIsIdentity)
 
-    /// The low `width` bytes of `bits`, least significant first: the guest's byte order on every
-    /// platform PawPrint emulates, computed by shifting rather than by any host-order conversion.
-    let private littleEndian (width : int) (bits : int64) : byte[] =
-        Array.init width (fun k -> byte ((bits >>> (8 * k)) &&& 0xFFL))
-
     let private guestBytes (v : CliType) : byte[] =
         match v with
         | CliType.Bool b -> [| b |]
         | CliType.Char (high, low) -> [| low ; high |]
-        | CliType.Numeric (CliNumericType.Int8 i) -> littleEndian 1 (int64 i)
-        | CliType.Numeric (CliNumericType.UInt8 i) -> littleEndian 1 (int64 (UInt8Source.value "guestBytes" i))
-        | CliType.Numeric (CliNumericType.Int16 i) -> littleEndian 2 (int64 i)
-        | CliType.Numeric (CliNumericType.UInt16 i) -> littleEndian 2 (int64 i)
-        | CliType.Numeric (CliNumericType.Int32 i) -> littleEndian 4 (int64 i)
-        | CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim i)) -> littleEndian 8 i
-        | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim i)) -> littleEndian 8 i
-        | CliType.Numeric (CliNumericType.Float32 f) -> littleEndian 4 (int64 (System.BitConverter.SingleToInt32Bits f))
+        | CliType.Numeric (CliNumericType.Int8 i) -> GuestBytes.OfBits (1, int64 i)
+        | CliType.Numeric (CliNumericType.UInt8 i) -> GuestBytes.OfBits (1, int64 (UInt8Source.value "guestBytes" i))
+        | CliType.Numeric (CliNumericType.Int16 i) -> GuestBytes.OfBits (2, int64 i)
+        | CliType.Numeric (CliNumericType.UInt16 i) -> GuestBytes.OfBits (2, int64 i)
+        | CliType.Numeric (CliNumericType.Int32 i) -> GuestBytes.OfBits (4, int64 i)
+        | CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim i)) -> GuestBytes.OfBits (8, i)
+        | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim i)) -> GuestBytes.OfBits (8, i)
+        | CliType.Numeric (CliNumericType.Float32 f) ->
+            GuestBytes.OfBits (4, int64 (System.BitConverter.SingleToInt32Bits f))
         | CliType.Numeric (CliNumericType.Float64 f)
-        | CliType.Numeric (CliNumericType.NativeFloat f) -> littleEndian 8 (System.BitConverter.DoubleToInt64Bits f)
+        | CliType.Numeric (CliNumericType.NativeFloat f) ->
+            GuestBytes.OfBits (8, System.BitConverter.DoubleToInt64Bits f)
         | other -> failwith $"guestBytes: the generator produced %O{other}, which has no primitive byte image"
-
-    /// The expected byte images and decodings of the tests below, in the guest's order whatever the
-    /// host's: `BitConverter`'s shape without its host order.
-    type private GuestBytes =
-        static member GetBytes (value : int16) : byte[] = littleEndian 2 (int64 value)
-        static member GetBytes (value : int32) : byte[] = littleEndian 4 (int64 value)
-        static member GetBytes (value : int64) : byte[] = littleEndian 8 value
-
-        static member ToInt32 (bytes : byte[], offset : int) : int32 =
-            System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian (System.ReadOnlySpan<byte> (bytes, offset, 4))
-
-        static member ToInt64 (bytes : byte[], offset : int) : int64 =
-            System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian (System.ReadOnlySpan<byte> (bytes, offset, 8))
 
     let private genGuestPrimitive : Gen<CliType> =
         Gen.oneof

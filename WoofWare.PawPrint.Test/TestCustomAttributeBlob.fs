@@ -210,12 +210,12 @@ module TestCustomAttributeBlob =
             let u = uint16 v
             [| byte (u &&& 0xFFus) ; byte ((u >>> 8) &&& 0xFFus) |]
         | CustomAttribFixedArg.U2 v -> [| byte (v &&& 0xFFus) ; byte ((v >>> 8) &&& 0xFFus) |]
-        | CustomAttribFixedArg.I4 v -> System.BitConverter.GetBytes (v)
-        | CustomAttribFixedArg.U4 v -> System.BitConverter.GetBytes (v)
-        | CustomAttribFixedArg.I8 v -> System.BitConverter.GetBytes (v)
-        | CustomAttribFixedArg.U8 v -> System.BitConverter.GetBytes (v)
-        | CustomAttribFixedArg.R4 v -> System.BitConverter.GetBytes (v)
-        | CustomAttribFixedArg.R8 v -> System.BitConverter.GetBytes (v)
+        | CustomAttribFixedArg.I4 v -> LittleEndianBytes.GetBytes (v)
+        | CustomAttribFixedArg.U4 v -> LittleEndianBytes.GetBytes (v)
+        | CustomAttribFixedArg.I8 v -> LittleEndianBytes.GetBytes (v)
+        | CustomAttribFixedArg.U8 v -> LittleEndianBytes.GetBytes (v)
+        | CustomAttribFixedArg.R4 v -> LittleEndianBytes.GetBytes (v)
+        | CustomAttribFixedArg.R8 v -> LittleEndianBytes.GetBytes (v)
         | CustomAttribFixedArg.String None -> [| 0xFFuy |]
         | CustomAttribFixedArg.String (Some s) ->
             let utf8 = Encoding.UTF8.GetBytes (s : string)
@@ -223,9 +223,9 @@ module TestCustomAttributeBlob =
         // ECMA-335 II.23.3: a System.Type is encoded as the SerString of its name, byte-for-byte
         // as a string argument would be.
         | CustomAttribFixedArg.Type name -> encodeFixedArg (CustomAttribFixedArg.String name)
-        | CustomAttribFixedArg.Array None -> System.BitConverter.GetBytes (0xFFFFFFFFu)
+        | CustomAttribFixedArg.Array None -> LittleEndianBytes.GetBytes (0xFFFFFFFFu)
         | CustomAttribFixedArg.Array (Some elts) ->
-            let count = System.BitConverter.GetBytes (uint32 (List.length elts))
+            let count = LittleEndianBytes.GetBytes (uint32 (List.length elts))
             let body = elts |> List.collect (encodeFixedArg >> Array.toList) |> List.toArray
             Array.append count body
         // ECMA-335 II.23.3: an enum is encoded exactly as its underlying value, with no tag and
@@ -849,7 +849,7 @@ module TestCustomAttributeBlob =
                     [| 0x01uy ; 0x00uy ; 0x55uy |]
                     encodeName "ByteFlag"
                     [| 200uy |]
-                    System.BitConverter.GetBytes 1018
+                    LittleEndianBytes.GetBytes 1018
                 ]
             |> ImmutableArray.Create<byte>
 

@@ -60,7 +60,7 @@ module TestStackEffect =
     /// kind names.
     let private operandBytes (operand : string) : byte list =
         let token (value : int) =
-            BitConverter.GetBytes value |> List.ofArray
+            LittleEndianBytes.GetBytes value |> List.ofArray
 
         match operand with
         | "InlineNone" -> []

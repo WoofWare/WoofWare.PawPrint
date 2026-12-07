@@ -474,19 +474,19 @@ public unsafe struct Nest
             |> List.map (fun (offset, stored) ->
                 match stored with
                 | Stored.Int32 v ->
-                    put offset (BitConverter.GetBytes v)
+                    put offset (GuestBytes.GetBytes v)
                     offset, ModelCell.Scalar 4
                 | Stored.Int64 v ->
-                    put offset (BitConverter.GetBytes v)
+                    put offset (GuestBytes.GetBytes v)
                     offset, ModelCell.Scalar 8
                 | Stored.Outer (lead, a, b, tail) ->
                     [ lead ; a ; b ; tail ]
-                    |> List.iteri (fun i v -> put (offset + 4 * i) (BitConverter.GetBytes v))
+                    |> List.iteri (fun i v -> put (offset + 4 * i) (GuestBytes.GetBytes v))
 
                     offset, ModelCell.Struct 16
                 | Stored.Holder (twin, pointer, a, b) ->
-                    put (offset + 8) (BitConverter.GetBytes a)
-                    put (offset + 12) (BitConverter.GetBytes b)
+                    put (offset + 8) (GuestBytes.GetBytes a)
+                    put (offset + 12) (GuestBytes.GetBytes b)
                     offset, ModelCell.Holder (twin, pointer)
             )
             |> Map.ofList
@@ -979,8 +979,8 @@ public unsafe struct Nest
         | Choice1Of2 bytes ->
             match access with
             | Access.Byte -> CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim bytes.[0]))
-            | Access.Int32 -> int32Cell (BitConverter.ToInt32 (bytes, 0))
-            | Access.Inner -> innerValue (BitConverter.ToInt32 (bytes, 0)) (BitConverter.ToInt32 (bytes, 4))
+            | Access.Int32 -> int32Cell (GuestBytes.ToInt32 (bytes, 0))
+            | Access.Inner -> innerValue (GuestBytes.ToInt32 (bytes, 0)) (GuestBytes.ToInt32 (bytes, 4))
             | Access.Pointer -> failwith "a pointer store carries a pointer"
 
     /// Everything a model claims about the block, read back through bare byrefs, which name no

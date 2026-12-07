@@ -113,25 +113,26 @@ module TestEmitScopeConstants =
         Gen.oneof
             [
                 genBytes 1 |> Gen.map (fun b -> ConstantValue.Boolean b.[0])
-                genBytes 2 |> Gen.map (fun b -> ConstantValue.Char (BitConverter.ToChar (b, 0)))
+                genBytes 2
+                |> Gen.map (fun b -> ConstantValue.Char (LittleEndianBytes.ToChar (b, 0)))
                 genBytes 1 |> Gen.map (fun b -> ConstantValue.SByte (sbyte b.[0]))
                 genBytes 1 |> Gen.map (fun b -> ConstantValue.Byte b.[0])
                 genBytes 2
-                |> Gen.map (fun b -> ConstantValue.Int16 (BitConverter.ToInt16 (b, 0)))
+                |> Gen.map (fun b -> ConstantValue.Int16 (LittleEndianBytes.ToInt16 (b, 0)))
                 genBytes 2
-                |> Gen.map (fun b -> ConstantValue.UInt16 (BitConverter.ToUInt16 (b, 0)))
+                |> Gen.map (fun b -> ConstantValue.UInt16 (LittleEndianBytes.ToUInt16 (b, 0)))
                 genBytes 4
-                |> Gen.map (fun b -> ConstantValue.Int32 (BitConverter.ToInt32 (b, 0)))
+                |> Gen.map (fun b -> ConstantValue.Int32 (LittleEndianBytes.ToInt32 (b, 0)))
                 genBytes 4
-                |> Gen.map (fun b -> ConstantValue.UInt32 (BitConverter.ToUInt32 (b, 0)))
+                |> Gen.map (fun b -> ConstantValue.UInt32 (LittleEndianBytes.ToUInt32 (b, 0)))
                 genBytes 8
-                |> Gen.map (fun b -> ConstantValue.Int64 (BitConverter.ToInt64 (b, 0)))
+                |> Gen.map (fun b -> ConstantValue.Int64 (LittleEndianBytes.ToInt64 (b, 0)))
                 genBytes 8
-                |> Gen.map (fun b -> ConstantValue.UInt64 (BitConverter.ToUInt64 (b, 0)))
+                |> Gen.map (fun b -> ConstantValue.UInt64 (LittleEndianBytes.ToUInt64 (b, 0)))
                 genBytes 4
-                |> Gen.map (fun b -> ConstantValue.Single (BitConverter.ToInt32 (b, 0)))
+                |> Gen.map (fun b -> ConstantValue.Single (LittleEndianBytes.ToInt32 (b, 0)))
                 genBytes 8
-                |> Gen.map (fun b -> ConstantValue.Double (BitConverter.ToInt64 (b, 0)))
+                |> Gen.map (fun b -> ConstantValue.Double (LittleEndianBytes.ToInt64 (b, 0)))
                 genCodeUnits |> Gen.map ConstantValue.String
                 Gen.constant ConstantValue.NullReference
             ]

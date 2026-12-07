@@ -797,15 +797,15 @@ module TestStackMemoryPool =
 
         Gen.oneof [ genCell ; genBytes ]
 
-    /// The primitive cell whose little-endian image is `bytes`. Decoded with `BitConverter`
+    /// The primitive cell whose little-endian image is `bytes`. Decoded with `GuestBytes`
     /// rather than with the interpreter's own `CliType` byte helpers, so the model is an
     /// independent oracle for the layout and not merely a restatement of it.
     let private cellOfBytes (bytes : byte[]) : CliType =
         match bytes.Length with
         | 1 -> CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim bytes.[0]))
-        | 2 -> CliType.Numeric (CliNumericType.Int16 (System.BitConverter.ToInt16 (bytes, 0)))
-        | 4 -> CliType.Numeric (CliNumericType.Int32 (System.BitConverter.ToInt32 (bytes, 0)))
-        | 8 -> int64Cell (System.BitConverter.ToInt64 (bytes, 0))
+        | 2 -> CliType.Numeric (CliNumericType.Int16 (GuestBytes.ToInt16 (bytes, 0)))
+        | 4 -> CliType.Numeric (CliNumericType.Int32 (GuestBytes.ToInt32 (bytes, 0)))
+        | 8 -> int64Cell (GuestBytes.ToInt64 (bytes, 0))
         | other -> failwith $"no primitive cell is %d{other} bytes wide"
 
     /// Where a cell write overlapped only part of an existing cell.

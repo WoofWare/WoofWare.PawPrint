@@ -1616,7 +1616,7 @@ module TestEmitScopeExtension =
         // The blobs of the constants the tests set, so that setting one adds no heap entry.
         for value in 1..7 do
             scope <-
-                EmitScope.internBlob (ImmutableArray.Create<byte> (BitConverter.GetBytes value)) scope
+                EmitScope.internBlob (ImmutableArray.Create<byte> (LittleEndianBytes.GetBytes value)) scope
                 |> snd
 
         scope
@@ -1645,7 +1645,7 @@ module TestEmitScopeExtension =
     /// function, and nothing else.
     let private withRawConstant (owner : HasConstant) (value : int) (scope : EmitScope) : EmitScope =
         let blob, scope =
-            EmitScope.internBlob (ImmutableArray.Create<byte> (BitConverter.GetBytes value)) scope
+            EmitScope.internBlob (ImmutableArray.Create<byte> (LittleEndianBytes.GetBytes value)) scope
 
         EmitScope.setConstant
             {

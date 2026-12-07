@@ -243,7 +243,7 @@ public static class Program
                                 // A `call` or `callvirt` whose operand is a MethodSpec token (table 0x2B).
                                 for offset in 0 .. il.Length - 5 do
                                     if (il.[offset] = 0x28uy || il.[offset] = 0x6Fuy) && il.[offset + 4] = 0x2Buy then
-                                        yield System.BitConverter.ToInt32 (il, offset + 1)
+                                        yield LittleEndianBytes.ToInt32 (il, offset + 1)
             ]
             |> List.distinct
 
