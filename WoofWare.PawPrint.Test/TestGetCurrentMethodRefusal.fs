@@ -7,10 +7,11 @@ open WoofWare.PawPrint
 
 /// `MethodBase.GetCurrentMethod()` reached through reflection. CoreCLR's walk for it does not skip
 /// reflection infrastructure, so it names whichever CoreLib frame CoreCLR's invoker interposes:
-/// `MethodBaseInvoker.InterpretedInvoke_Method` at first, and an `InvokeStub_*` dynamic method once
-/// CoreCLR has emitted one. PawPrint's invoker interposes different frames, so it refuses the
-/// question rather than name one of its own. `sourcesPure/MethodBaseGetCurrentMethod.cs` covers the
-/// callers PawPrint answers.
+/// `MethodBaseInvoker.InterpretedInvoke_Method` on a first call, and an `InvokeStub_*` dynamic
+/// method once CoreLib has emitted one. PawPrint's runtime invoker interposes different frames from
+/// CoreCLR's, so it refuses the first call rather than name one of its own frames. (It runs CoreLib's
+/// emitted stub itself, so it answers that one: `sourcesImpure/GetCurrentMethodThroughForcedEmitInvoke.cs`.)
+/// `sourcesPure/MethodBaseGetCurrentMethod.cs` covers the direct callers PawPrint answers.
 ///
 /// Each guest exits 0 on real .NET only if the answer is a CoreLib method, which is what makes the
 /// refusal warranted: a guest whose real answer were its own method would be one PawPrint should
