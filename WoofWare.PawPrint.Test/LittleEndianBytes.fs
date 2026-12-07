@@ -3,9 +3,11 @@ namespace WoofWare.PawPrint.Test
 open System
 
 /// `BitConverter`'s byte conversions without its host byte order: always least significant byte
-/// first, whatever the host's order. That is the order ECMA-335 fixes for metadata, IL operands and
-/// signature and custom-attribute blobs (spell it `LittleEndianBytes` there), and the guest's order on
-/// every platform PawPrint emulates (spell it `GuestBytes` there).
+/// first, whatever the host's order. That is the order of every fixed-width field of a PE image and
+/// of ECMA-335 metadata: headers, table columns, IL operands, and fixed-size custom-attribute and
+/// constant values (spell it `LittleEndianBytes` there). It is not the encoding of a compressed
+/// integer (II.23.2), such as a blob's length or a signature's parameter count. It is also the
+/// guest's order on every platform PawPrint emulates (spell it `GuestBytes` there).
 ///
 /// Every conversion shifts bytes itself rather than calling a library conversion, so that an expected
 /// image shares no code with the interpreter's own.
