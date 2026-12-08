@@ -216,6 +216,7 @@ public static class Driver
     private static int LoadMisaligned()
     {
         byte[] arr = new byte[8];
+        // The guest's own BitConverter, so the image is in the guest's byte order.
         byte[] image = BitConverter.GetBytes(Sentinel);
         for (int i = 0; i < 4; i++) arr[1 + i] = image[i];
 

@@ -5451,7 +5451,7 @@ public static class Cases
                - 1)
               * metadata.GetTableRowSize TableIndex.TypeDef
 
-        BitConverter.GetBytes(int attributes).CopyTo (image, offset)
+        LittleEndianBytes.GetBytes(int attributes).CopyTo (image, offset)
         image
 
     /// Which of `RuntimeMethodInfoStub.FromPtr`, `RuntimeFieldInfoStub.FromPtr` and
@@ -8603,7 +8603,7 @@ public static unsafe class Program
 
     /// The little-endian bytes of a 32-bit count.
     let private count32 (count : int) : byte list =
-        BitConverter.GetBytes count |> List.ofArray
+        LittleEndianBytes.GetBytes count |> List.ofArray
 
     /// .NET 11's VM refuses a named argument its attribute declares where the blob names it twice
     /// (`META_E_CA_REPEATED_ARG`, which the host's .NET 10 shows for `CallConvs` and `EntryPoint`),
@@ -9291,13 +9291,15 @@ public static unsafe class Calls
 
             let start = rva - section.VirtualAddress + section.PointerToRawData
             let size = (pe.GetMethodBody rva).Size
-            let ldvirtftn = Array.append [| 0xFEuy ; 0x07uy |] (BitConverter.GetBytes plain)
+
+            let ldvirtftn =
+                Array.append [| 0xFEuy ; 0x07uy |] (LittleEndianBytes.GetBytes plain)
 
             match
                 [ start .. start + size - ldvirtftn.Length ]
                 |> List.filter (fun i -> patched.[i .. i + ldvirtftn.Length - 1] = ldvirtftn)
             with
-            | [ at ] -> Array.blit (BitConverter.GetBytes variadic) 0 patched (at + 2) 4
+            | [ at ] -> Array.blit (LittleEndianBytes.GetBytes variadic) 0 patched (at + 2) 4
             | found -> failwith $"VirtualAddressOfHoldsGone takes Plain's address %d{found.Length} times, not once"
 
             patched
@@ -9802,14 +9804,14 @@ public static unsafe class Calls
             let row =
                 [ 0 .. metadata.GetTableRowCount TableIndex.ImplMap - 1 ]
                 |> List.filter (fun row ->
-                    int (BitConverter.ToUInt16 (patched, tableStart + row * rowSize + 2)) = memberForwarded
+                    int (LittleEndianBytes.ToUInt16 (patched, tableStart + row * rowSize + 2)) = memberForwarded
                 )
                 |> List.exactlyOne
 
             let offset = tableStart + row * rowSize
-            let flags = BitConverter.ToUInt16 (patched, offset)
+            let flags = LittleEndianBytes.ToUInt16 (patched, offset)
             let cleared = flags &&& ~~~(uint16 MethodImportAttributes.CallingConventionMask)
-            Array.blit (BitConverter.GetBytes cleared) 0 patched offset 2
+            Array.blit (LittleEndianBytes.GetBytes cleared) 0 patched offset 2
             patched
 
         let clientImage =
@@ -11807,9 +11809,9 @@ public static unsafe class Calls
                 + metadata.GetTableMetadataOffset TableIndex.Param
                 + (row - 1) * metadata.GetTableRowSize TableIndex.Param
 
-            let flags = BitConverter.ToUInt16 (patched, offset)
+            let flags = LittleEndianBytes.ToUInt16 (patched, offset)
             let flagged = flags ||| uint16 ParameterAttributes.HasFieldMarshal
-            Array.blit (BitConverter.GetBytes flagged) 0 patched offset 2
+            Array.blit (LittleEndianBytes.GetBytes flagged) 0 patched offset 2
             patched
 
         let clientImage =
@@ -12819,7 +12821,7 @@ public static class Members
                     Ecma335.MetadataTokens.GetToken (MethodDefinitionHandle.op_Implicit handle : EntityHandle)
 
             let ldftn (name : string) : byte[] =
-                Array.append [| 0xFEuy ; 0x06uy |] (BitConverter.GetBytes (tokenOf name))
+                Array.append [| 0xFEuy ; 0x06uy |] (LittleEndianBytes.GetBytes (tokenOf name))
 
             let body =
                 methodsOf "Members"

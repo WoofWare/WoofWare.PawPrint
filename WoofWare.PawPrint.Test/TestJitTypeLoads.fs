@@ -918,7 +918,7 @@ public class ThingException : System.Exception { }
             |> fst
             |> fun handle -> Ecma335.MetadataTokens.GetToken (MethodDefinitionHandle.op_Implicit handle : EntityHandle)
 
-        let call = Array.append [| 0x28uy |] (BitConverter.GetBytes useToken)
+        let call = Array.append [| 0x28uy |] (LittleEndianBytes.GetBytes useToken)
 
         for _, m in methods do
             if (metadata.GetString m.Name).StartsWith "Discarded" then

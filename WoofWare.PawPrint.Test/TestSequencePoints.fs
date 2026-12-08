@@ -284,16 +284,16 @@ module TestSequencePoints =
     /// its layout, and the test built on it would go vacuous rather than fail.
     let private streamOffset (name : string) (pdb : byte[]) : int =
         let mutable p = 12
-        let versionLength = BitConverter.ToInt32 (pdb, p)
+        let versionLength = LittleEndianBytes.ToInt32 (pdb, p)
         p <- p + 4 + ((versionLength + 3) / 4) * 4
         p <- p + 2 // Flags
-        let streamCount = int (BitConverter.ToUInt16 (pdb, p))
+        let streamCount = int (LittleEndianBytes.ToUInt16 (pdb, p))
         p <- p + 2
 
         let mutable found = -1
 
         for _ in 1..streamCount do
-            let offset = BitConverter.ToInt32 (pdb, p)
+            let offset = LittleEndianBytes.ToInt32 (pdb, p)
             p <- p + 8
             let nameStart = p
 

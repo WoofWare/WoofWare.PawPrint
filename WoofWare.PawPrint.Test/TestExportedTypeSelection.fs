@@ -245,7 +245,7 @@ module TestExportedTypeSelection =
 
         let moduleType = metadata.GetTypeDefinition (MetadataTokens.TypeDefinitionHandle 1)
 
-        if BitConverter.ToUInt32 (copy, offset) <> uint32 moduleType.Attributes then
+        if LittleEndianBytes.ToUInt32 (copy, offset) <> uint32 moduleType.Attributes then
             failwith "TypeDef row 1's Flags column is not where it was expected"
 
         if
@@ -254,7 +254,7 @@ module TestExportedTypeSelection =
         then
             failwith $"TypeDef row 1 is already %O{moduleType.Attributes}"
 
-        BitConverter.GetBytes (uint32 TypeAttributes.Public)
+        LittleEndianBytes.GetBytes (uint32 TypeAttributes.Public)
         |> Array.iteri (fun i b -> copy.[offset + i] <- b)
 
         copy

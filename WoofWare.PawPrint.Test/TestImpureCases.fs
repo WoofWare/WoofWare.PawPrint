@@ -2054,7 +2054,7 @@ module TestImpureCases =
 
         let section (rid : int) : byte list =
             let body = (EmitScope.methodDefs scope).[rid - 1].Body.Value
-            let codeLength = int (BitConverter.ToUInt32 (body.AsSpan().Slice (4, 4)))
+            let codeLength = int (LittleEndianBytes.ToUInt32 (body.AsSpan().Slice (4, 4)))
             // The section starts at the first 4-byte boundary after the code.
             let start = 12 + ((codeLength + 3) &&& ~~~3)
             List.ofSeq body |> List.skip start
@@ -2975,7 +2975,8 @@ module TestImpureCases =
             let code =
                 match body.[0] &&& 0x03uy with
                 | 0x02uy -> body.AsSpan().Slice(1, int body.[0] >>> 2).ToArray ()
-                | 0x03uy -> body.AsSpan().Slice(12, int (BitConverter.ToUInt32 (body.AsSpan().Slice (4, 4)))).ToArray ()
+                | 0x03uy ->
+                    body.AsSpan().Slice(12, int (LittleEndianBytes.ToUInt32 (body.AsSpan().Slice (4, 4)))).ToArray ()
                 | other -> failwith $"%s{typeName}.%s{name}'s body has no method header (0x%02x{other})"
 
             let rec scan (at : int) (found : int list) : int list =
@@ -2992,7 +2993,7 @@ module TestImpureCases =
                     | 0x1Fuy -> scan (at + 2) found
                     | 0x20uy -> scan (at + 5) found
                     | 0x21uy -> scan (at + 9) found
-                    | 0x28uy -> scan (at + 5) (BitConverter.ToInt32 (code, at + 1) :: found)
+                    | 0x28uy -> scan (at + 5) (LittleEndianBytes.ToInt32 (code, at + 1) :: found)
                     | op ->
                         failwith
                             $"%s{typeName}.%s{name} holds the opcode 0x%02x{op} at %d{at}, which the guest does not emit"
@@ -3650,10 +3651,11 @@ module TestImpureCases =
             let code =
                 match body.[0] &&& 0x03uy with
                 | 0x02uy -> body.AsSpan().Slice(1, int body.[0] >>> 2).ToArray ()
-                | 0x03uy -> body.AsSpan().Slice(12, int (BitConverter.ToUInt32 (body.AsSpan().Slice (4, 4)))).ToArray ()
+                | 0x03uy ->
+                    body.AsSpan().Slice(12, int (LittleEndianBytes.ToUInt32 (body.AsSpan().Slice (4, 4)))).ToArray ()
                 | other -> failwith $"%s{name}'s body has no method header (0x%02x{other})"
 
-            let token (at : int) = BitConverter.ToInt32 (code, at)
+            let token (at : int) = LittleEndianBytes.ToInt32 (code, at)
 
             let rec scan (at : int) (found : (string * int) list) : (string * int) list =
                 if at = code.Length then

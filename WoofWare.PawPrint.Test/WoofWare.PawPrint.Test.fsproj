@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="LittleEndianBytes.fs" />
     <Compile Include="CoverageSample.fs" />
     <Compile Include="LoggerFactory.fs" />
     <Compile Include="BindingResult.fs" />
@@ -16,6 +17,7 @@
     <Compile Include="SynthesisedLayoutKind.fs" />
     <Compile Include="TestGcHeapHardLimit.fs" />
     <Compile Include="TestCoverageSample.fs" />
+    <Compile Include="TestLittleEndianBytes.fs" />
     <Compile Include="TestJitSwitchLowering.fs" />
     <Compile Include="TestNoMissedInterpolation.fs" />
     <Compile Include="TestFixturesDeclareParallelism.fs" />

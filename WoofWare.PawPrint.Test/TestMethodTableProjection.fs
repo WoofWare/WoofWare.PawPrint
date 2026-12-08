@@ -1814,8 +1814,8 @@ public unsafe struct PointerWrapper
                 projectRawDataDataPointer boxedAddr state
                 |> ManagedPointerSource.appendProjection (ByrefProjection.ByteOffset sample.Offset)
 
-            let expectedBytes = System.BitConverter.GetBytes sample.Initial
-            let payloadBytes = System.BitConverter.GetBytes sample.Payload
+            let expectedBytes = GuestBytes.GetBytes sample.Initial
+            let payloadBytes = GuestBytes.GetBytes sample.Payload
             Array.blit payloadBytes 0 expectedBytes sample.Offset payloadBytes.Length
 
             let state =
@@ -1842,8 +1842,8 @@ public unsafe struct PointerWrapper
             let state = state ()
             let boxedAddr, state = allocateBoxedIntPtr sample.Initial state
             let payloadBefore = boxedPayloadValueType boxedAddr state
-            let initialBytes = System.BitConverter.GetBytes sample.Initial
-            let payload = System.BitConverter.ToUInt16 (initialBytes, sample.Offset)
+            let initialBytes = GuestBytes.GetBytes sample.Initial
+            let payload = GuestBytes.ToUInt16 (initialBytes, sample.Offset)
 
             let ptr =
                 projectRawDataDataPointer boxedAddr state
@@ -1874,13 +1874,13 @@ public unsafe struct PointerWrapper
                 let state =
                     writeFourBytesField types fieldIndex sample.Payloads.[fieldIndex] addr state
 
-                let expectedBytes = System.BitConverter.GetBytes sample.Initial
+                let expectedBytes = GuestBytes.GetBytes sample.Initial
                 expectedBytes.[fieldIndex] <- sample.Payloads.[fieldIndex]
 
                 boxedPayloadBytes addr state |> shouldEqual expectedBytes
 
                 wrapperValue types addr state
-                |> shouldEqual (System.BitConverter.ToInt32 (expectedBytes, 0))
+                |> shouldEqual (GuestBytes.ToInt32 (expectedBytes, 0))
 
         Check.One (reinterpretWritePropertyConfig, Prop.forAll (Arb.fromGen genReinterpretByteWriteCase) property)
 
@@ -1889,7 +1889,7 @@ public unsafe struct PointerWrapper
         let _, loggerFactory = LoggerFactory.makeTest ()
         let types = reinterpretWriteTypes loggerFactory
         let initial = 0x01020304
-        let initialBytes = System.BitConverter.GetBytes initial
+        let initialBytes = GuestBytes.GetBytes initial
 
         for fieldIndex = 0 to 3 do
             let addr, state = allocateInt32Wrapper types initial
@@ -2090,8 +2090,7 @@ public unsafe struct PointerWrapper
                     Projections = []
                 }
 
-        let replacement =
-            System.BitConverter.ToInt32 ([| 0xDDuy ; 0xCCuy ; 0xBBuy ; 0xAAuy |], 0)
+        let replacement = GuestBytes.ToInt32 ([| 0xDDuy ; 0xCCuy ; 0xBBuy ; 0xAAuy |], 0)
 
         boxedPayloadBytes boxedAddr state |> shouldEqual initialBytes
 
@@ -2127,8 +2126,8 @@ public unsafe struct PointerWrapper
             let arrayAddr, state = allocateSingleValueTypeArray valueType state
             let arrayBefore = arrayRecord arrayAddr state
             let payloadBefore = arrayElementValueType arrayAddr 0 state
-            let initialBytes = System.BitConverter.GetBytes sample.Initial
-            let payload = System.BitConverter.ToUInt16 (initialBytes, sample.Offset)
+            let initialBytes = GuestBytes.GetBytes sample.Initial
+            let payload = GuestBytes.ToUInt16 (initialBytes, sample.Offset)
 
             let ptr =
                 ManagedPointerSource.Byref
@@ -2164,7 +2163,7 @@ public unsafe struct PointerWrapper
             let valueType = boxedPayloadValueType boxedAddr state
             let arrayAddr, state = allocateSingleValueTypeArray valueType state
             let valueField = intPtrValueFieldId ()
-            let initialBytes = System.BitConverter.GetBytes sample.Initial
+            let initialBytes = GuestBytes.GetBytes sample.Initial
 
             let plainPtr =
                 ManagedPointerSource.Byref
@@ -2173,7 +2172,7 @@ public unsafe struct PointerWrapper
                         Projections = [ ByrefProjection.Field valueField ]
                     }
 
-            let plainPayload = System.BitConverter.ToUInt16 (initialBytes, 0)
+            let plainPayload = GuestBytes.ToUInt16 (initialBytes, 0)
 
             let stateAfterPlain =
                 IlMachineState.writeManagedByrefBytesOrTypedCell
@@ -2282,9 +2281,7 @@ public unsafe struct PointerWrapper
             [| yield! CliType.ToBytes first ; yield! CliType.ToBytes second |]
 
         let written =
-            CliType.Numeric (
-                CliNumericType.Int64 (Int64Source.Verbatim (System.BitConverter.ToInt64 (writtenBytes, 0)))
-            )
+            CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim (GuestBytes.ToInt64 (writtenBytes, 0))))
 
         let ptr =
             ManagedPointerSource.Byref
@@ -3313,7 +3310,7 @@ public unsafe struct PointerWrapper
                 | other -> failwith $"FourBytes::B%d{fieldIndex} was not UInt8: %O{other}"
 
             [| readField 0 ; readField 1 ; readField 2 ; readField 3 |]
-            |> shouldEqual (System.BitConverter.GetBytes 0x04030201)
+            |> shouldEqual (GuestBytes.GetBytes 0x04030201)
         | other -> failwith $"expected FourBytes-shaped result from byte-walk path; got %O{other}"
 
     [<Test>]

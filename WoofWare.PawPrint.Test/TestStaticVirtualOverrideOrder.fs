@@ -241,7 +241,9 @@ public static class Caller
     /// `ldc.i4 value; ret`, as the emitter stores it.
     let private constantBody (value : int) : ImmutableArray<byte> =
         let code =
-            ImmutableArray.Create<byte> (Array.concat [ [| 0x20uy |] ; BitConverter.GetBytes value ; [| 0x2Auy |] ])
+            ImmutableArray.Create<byte> (
+                Array.concat [ [| 0x20uy |] ; LittleEndianBytes.GetBytes value ; [| 0x2Auy |] ]
+            )
 
         EmitScopeDefinitions.methodBody false 8us code None []
 

@@ -2312,7 +2312,7 @@ module TestNullaryIlOp =
     let ``a narrow ldind over an int64 cell reinterprets its bytes`` () : unit =
         let property (value : int64) : unit =
             let cell = CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim value))
-            let bytes = BitConverter.GetBytes value
+            let bytes = GuestBytes.GetBytes value
 
             runLdindOverCell NullaryIlOp.Ldind_u1 cell
             |> int32Value "ldind.u1"
@@ -2324,15 +2324,15 @@ module TestNullaryIlOp =
 
             runLdindOverCell NullaryIlOp.Ldind_u2 cell
             |> int32Value "ldind.u2"
-            |> shouldEqual (int32 (BitConverter.ToUInt16 (bytes, 0)))
+            |> shouldEqual (int32 (GuestBytes.ToUInt16 (bytes, 0)))
 
             runLdindOverCell NullaryIlOp.Ldind_i2 cell
             |> int32Value "ldind.i2"
-            |> shouldEqual (int32 (BitConverter.ToInt16 (bytes, 0)))
+            |> shouldEqual (int32 (GuestBytes.ToInt16 (bytes, 0)))
 
             runLdindOverCell NullaryIlOp.Ldind_i4 cell
             |> int32Value "ldind.i4"
-            |> shouldEqual (BitConverter.ToInt32 (bytes, 0))
+            |> shouldEqual (GuestBytes.ToInt32 (bytes, 0))
 
         // The default int64 generator is size-bounded, so drive the full range explicitly:
         // a value whose low byte differs from its low word is what distinguishes a byte view
@@ -2352,16 +2352,15 @@ module TestNullaryIlOp =
         // pattern, not the numeric narrowing `(float)aDouble`; 2.0 is the cleanest witness,
         // because its low four bytes are zero while `(float)2.0` is 2.0f.
         let cell = CliType.Numeric (CliNumericType.Float64 2.0)
-        let bytes = BitConverter.GetBytes 2.0
+        let bytes = GuestBytes.GetBytes 2.0
 
         match runLdindOverCell NullaryIlOp.Ldind_r4 cell with
-        | EvalStackValue.Float (EvalStackFloat.Single actual) ->
-            actual |> shouldEqual (BitConverter.ToSingle (bytes, 0))
+        | EvalStackValue.Float (EvalStackFloat.Single actual) -> actual |> shouldEqual (GuestBytes.ToSingle (bytes, 0))
         | other -> failwith $"Expected a single-precision float from ldind.r4, got %O{other}"
 
         runLdindOverCell NullaryIlOp.Ldind_i4 cell
         |> int32Value "ldind.i4"
-        |> shouldEqual (BitConverter.ToInt32 (bytes, 0))
+        |> shouldEqual (GuestBytes.ToInt32 (bytes, 0))
 
     [<Test>]
     let ``a narrow ldind over a native-int cell reinterprets its bytes`` () : unit =
@@ -2370,7 +2369,7 @@ module TestNullaryIlOp =
         let cell =
             CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim value))
 
-        let bytes = BitConverter.GetBytes value
+        let bytes = GuestBytes.GetBytes value
 
         runLdindOverCell NullaryIlOp.Ldind_u1 cell
         |> int32Value "ldind.u1"
@@ -2378,7 +2377,7 @@ module TestNullaryIlOp =
 
         runLdindOverCell NullaryIlOp.Ldind_i4 cell
         |> int32Value "ldind.i4"
-        |> shouldEqual (BitConverter.ToInt32 (bytes, 0))
+        |> shouldEqual (GuestBytes.ToInt32 (bytes, 0))
 
     [<Test>]
     let ``a narrow ldind unwraps a primitive-like wrapper before deciding`` () : unit =
@@ -2408,7 +2407,7 @@ module TestNullaryIlOp =
         | CliType.ValueType vt -> vt.PrimitiveLikeKind |> shouldEqual (Some PrimitiveLikeKind.FlattenToNativeInt)
         | other -> failwith $"Expected a value type, got %O{other}"
 
-        let bytes = BitConverter.GetBytes value
+        let bytes = GuestBytes.GetBytes value
 
         runLdindOverCell NullaryIlOp.Ldind_u1 cell
         |> int32Value "ldind.u1"

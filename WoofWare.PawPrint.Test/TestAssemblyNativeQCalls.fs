@@ -259,10 +259,10 @@ public static class StreamVersionLibrary
         // IMAGE_COR20_HEADER: cb, MajorRuntimeVersion, MinorRuntimeVersion, MetaData
         // directory, then Flags at offset 16 and the ManagedNativeHeader directory at 64.
         let corFlags =
-            System.BitConverter.ToInt32 (image, corHeaderStart + 16) |> enum<CorFlags>
+            LittleEndianBytes.ToInt32 (image, corHeaderStart + 16) |> enum<CorFlags>
 
-        let nativeHeaderRva = System.BitConverter.ToInt32 (image, corHeaderStart + 64)
-        let nativeHeaderSize = System.BitConverter.ToInt32 (image, corHeaderStart + 68)
+        let nativeHeaderRva = LittleEndianBytes.ToInt32 (image, corHeaderStart + 64)
+        let nativeHeaderSize = LittleEndianBytes.ToInt32 (image, corHeaderStart + 68)
 
         let rvaToOffset (rva : int) : int option =
             headers.SectionHeaders
@@ -286,10 +286,10 @@ public static class StreamVersionLibrary
                 | None -> None
                 | Some offset ->
                     // READYTORUN_SIGNATURE, "RTR\0".
-                    if System.BitConverter.ToUInt32 (image, offset) <> 0x00525452u then
+                    if LittleEndianBytes.ToUInt32 (image, offset) <> 0x00525452u then
                         None
                     else
-                        System.BitConverter.ToUInt32 (image, offset + 8) |> Some
+                        LittleEndianBytes.ToUInt32 (image, offset + 8) |> Some
 
         {|
             Machine = headers.CoffHeader.Machine
@@ -307,7 +307,7 @@ public static class StreamVersionLibrary
         use peImage = new MemoryStream (image)
         use peReader = new PEReader (peImage)
         let patched = Array.copy image
-        let bytes = System.BitConverter.GetBytes (int flags)
+        let bytes = LittleEndianBytes.GetBytes (int flags)
         bytes.CopyTo (patched, peReader.PEHeaders.CorHeaderStartOffset + 16)
         patched
 
@@ -319,7 +319,7 @@ public static class StreamVersionLibrary
         use peImage = new MemoryStream (image)
         use peReader = new PEReader (peImage)
         let patched = Array.copy image
-        let bytes = System.BitConverter.GetBytes (uint16 machine)
+        let bytes = LittleEndianBytes.GetBytes (uint16 machine)
         bytes.CopyTo (patched, peReader.PEHeaders.CoffHeaderStartOffset)
         patched
 
@@ -363,15 +363,15 @@ public static class StreamVersionLibrary
 
         // READYTORUN_HEADER: Signature ("RTR\0"), MajorVersion, MinorVersion, then the core
         // header's Flags and NumberOfSections.
-        write headerOffset (System.BitConverter.GetBytes 0x00525452u)
-        write (headerOffset + 4) (System.BitConverter.GetBytes 16us)
-        write (headerOffset + 6) (System.BitConverter.GetBytes 0us)
-        write (headerOffset + 8) (System.BitConverter.GetBytes flags)
-        write (headerOffset + 12) (System.BitConverter.GetBytes 0)
+        write headerOffset (LittleEndianBytes.GetBytes 0x00525452u)
+        write (headerOffset + 4) (LittleEndianBytes.GetBytes 16us)
+        write (headerOffset + 6) (LittleEndianBytes.GetBytes 0us)
+        write (headerOffset + 8) (LittleEndianBytes.GetBytes flags)
+        write (headerOffset + 12) (LittleEndianBytes.GetBytes 0)
 
         // IMAGE_COR20_HEADER.ManagedNativeHeader, the last of its data directories.
-        write (headers.CorHeaderStartOffset + 64) (System.BitConverter.GetBytes headerRva)
-        write (headers.CorHeaderStartOffset + 68) (System.BitConverter.GetBytes declaredSize)
+        write (headers.CorHeaderStartOffset + 64) (LittleEndianBytes.GetBytes headerRva)
+        write (headers.CorHeaderStartOffset + 68) (LittleEndianBytes.GetBytes declaredSize)
 
         patched
 

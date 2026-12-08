@@ -134,7 +134,7 @@ public static class Program
                                 // An `ldtoken` whose operand is a TypeSpec token (table 0x1B).
                                 for offset in 0 .. il.Length - 5 do
                                     if il.[offset] = 0xD0uy && il.[offset + 4] = 0x1Buy then
-                                        yield System.BitConverter.ToInt32 (il, offset + 1)
+                                        yield LittleEndianBytes.ToInt32 (il, offset + 1)
             ]
             |> List.distinct
 

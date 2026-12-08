@@ -60,22 +60,22 @@ public static class Entry
     /// A copy of `image` whose CLI header names `token` as the entry point.
     let private withEntryPointToken (token : int) (image : byte[]) : byte[] =
         let patched = Array.copy image
-        (System.BitConverter.GetBytes token).CopyTo (patched, corHeaderStart image + 20)
+        (LittleEndianBytes.GetBytes token).CopyTo (patched, corHeaderStart image + 20)
         patched
 
     /// A copy of `image` with `flag` added to the CLI header's `Flags`.
     let private withCorFlag (flag : CorFlags) (image : byte[]) : byte[] =
         let offset = corHeaderStart image + 16
-        let existing = System.BitConverter.ToInt32 (image, offset)
+        let existing = LittleEndianBytes.ToInt32 (image, offset)
         let patched = Array.copy image
-        (System.BitConverter.GetBytes (existing ||| int flag)).CopyTo (patched, offset)
+        (LittleEndianBytes.GetBytes (existing ||| int flag)).CopyTo (patched, offset)
         patched
 
     let private tokenOf (handle : MethodDefinitionHandle) : int =
         MetadataTokens.GetToken (MethodDefinitionHandle.op_Implicit handle : EntityHandle)
 
     let private entryPointToken (image : byte[]) : int =
-        System.BitConverter.ToInt32 (image, corHeaderStart image + 20)
+        LittleEndianBytes.ToInt32 (image, corHeaderStart image + 20)
 
     /// What the host CLR reports as the entry point of the same bytes.
     let private hostEntryPoint (image : byte[]) : MethodInfo = (Assembly.Load image).EntryPoint

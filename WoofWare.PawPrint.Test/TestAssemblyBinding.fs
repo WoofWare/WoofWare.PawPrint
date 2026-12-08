@@ -438,7 +438,7 @@ module TestAssemblyBinding =
         File.WriteAllBytes (Path.Combine (root, fileName), bytes)
 
     let private writeImageWithManifestFlags (root : string) (fileName : string) (flags : uint32) : unit =
-        writeImageWithManifestPatch root fileName 12 (BitConverter.GetBytes flags)
+        writeImageWithManifestPatch root fileName 12 (LittleEndianBytes.GetBytes flags)
 
     /// `AssemblySpec::PopulateAssemblyNameData` hands the binder `0.0.0.0` for a request whose
     /// major is unspecified, and a found component of 65535 satisfies no specific request: so an
@@ -453,7 +453,7 @@ module TestAssemblyBinding =
 
         try
             // The major version is the row's first column after `HashAlgId`.
-            writeImageWithManifestPatch root (imageSimpleName + ".dll") 4 (BitConverter.GetBytes 0xFFFFus)
+            writeImageWithManifestPatch root (imageSimpleName + ".dll") 4 (LittleEndianBytes.GetBytes 0xFFFFus)
             let _messages, loggerFactory = LoggerFactory.makeTest ()
 
             match
@@ -542,9 +542,9 @@ module TestAssemblyBinding =
                 use pe = new PEReader (new MemoryStream (bytes))
                 pe.PEHeaders.CorHeaderStartOffset + 16
 
-            let flags = BitConverter.ToUInt32 (bytes, flagsOffset) ||| 0x2u &&& ~~~0x20000u
+            let flags = LittleEndianBytes.ToUInt32 (bytes, flagsOffset) ||| 0x2u &&& ~~~0x20000u
 
-            BitConverter.GetBytes flags
+            LittleEndianBytes.GetBytes flags
             |> Array.iteri (fun i b -> bytes.[flagsOffset + i] <- b)
 
             File.WriteAllBytes (Path.Combine (root, imageSimpleName + ".dll"), bytes)
@@ -720,7 +720,7 @@ module TestAssemblyBinding =
                 use pe = new PEReader (new MemoryStream (bytes))
                 pe.PEHeaders.CoffHeaderStartOffset
 
-            BitConverter.GetBytes (uint16 Machine.Amd64)
+            LittleEndianBytes.GetBytes (uint16 Machine.Amd64)
             |> Array.iteri (fun i b -> bytes.[machineOffset + i] <- b)
 
             File.WriteAllBytes (Path.Combine (root, imageSimpleName + ".dll"), bytes)
@@ -777,7 +777,7 @@ module TestAssemblyBinding =
                 use pe = new PEReader (new MemoryStream (bytes))
                 pe.PEHeaders.CorHeaderStartOffset + 16, pe.PEHeaders.CorHeader.Flags
 
-            BitConverter.GetBytes (uint32 (flags &&& ~~~CorFlags.ILOnly))
+            LittleEndianBytes.GetBytes (uint32 (flags &&& ~~~CorFlags.ILOnly))
             |> Array.iteri (fun i b -> bytes.[flagsOffset + i] <- b)
 
             File.WriteAllBytes (Path.Combine (root, imageSimpleName + ".dll"), bytes)

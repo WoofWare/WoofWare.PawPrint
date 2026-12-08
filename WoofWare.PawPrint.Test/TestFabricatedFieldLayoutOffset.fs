@@ -135,11 +135,11 @@ module TestFabricatedFieldLayoutOffset =
 
         for row = 0 to mr.GetTableRowCount TableIndex.FieldLayout - 1 do
             let at = layoutStart + row * layoutRowSize
-            let current = BitConverter.ToUInt32 (bytes, at)
+            let current = LittleEndianBytes.ToUInt32 (bytes, at)
 
             match wanted.TryFind current with
             | Some offset ->
-                BitConverter.GetBytes(offset).CopyTo (bytes, at)
+                LittleEndianBytes.GetBytes(offset).CopyTo (bytes, at)
                 patched <- patched.Add current
             | None -> failwith $"FieldLayout row %d{row} holds %x{current}, which is no placeholder"
 
@@ -161,14 +161,14 @@ module TestFabricatedFieldLayoutOffset =
                        - 1)
                       * typeDefRowSize
 
-                let flags = BitConverter.ToUInt32 (bytes, at)
+                let flags = LittleEndianBytes.ToUInt32 (bytes, at)
                 flags |> shouldEqual (uint32 def.Attributes)
 
                 let flags =
                     (flags &&& ~~~(uint32 TypeAttributes.LayoutMask))
                     ||| uint32 spec.Kind.Attributes
 
-                BitConverter.GetBytes(flags).CopyTo (bytes, at)
+                LittleEndianBytes.GetBytes(flags).CopyTo (bytes, at)
 
         bytes
 
