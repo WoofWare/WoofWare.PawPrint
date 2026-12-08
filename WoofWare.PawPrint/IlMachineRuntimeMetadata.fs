@@ -1895,35 +1895,6 @@ module IlMachineRuntimeMetadata =
 
         state, List.rev interfaces
 
-    /// The interfaces in `pending` together with, transitively, every interface each of them
-    /// declares: the interface map CoreCLR builds from them (`ExpandApproxInterface` recurses;
-    /// Roslyn happens to list the closure on every type anyway, but ECMA-335 does not require it).
-    let private interfaceClosure
-        (loggerFactory : ILoggerFactory)
-        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
-        (state : IlMachineState)
-        (pending : RuntimeTypeHandleTarget list)
-        : IlMachineState * Set<RuntimeTypeHandleTarget>
-        =
-        let rec closeOver
-            (state : IlMachineState)
-            (seen : Set<RuntimeTypeHandleTarget>)
-            (pending : RuntimeTypeHandleTarget list)
-            : IlMachineState * Set<RuntimeTypeHandleTarget>
-            =
-            match pending with
-            | [] -> state, seen
-            | next :: rest ->
-                if Set.contains next seen then
-                    closeOver state seen rest
-                else
-                    let state, declared =
-                        declaredInterfaceTargets loggerFactory baseClassTypes state next
-
-                    closeOver state (Set.add next seen) (declared @ rest)
-
-        closeOver state Set.empty pending
-
     /// CoreCLR's `MayHaveOpenInterfacesInInterfaceMap` flag of `source`, a closed value type or
     /// closed interface. While the flag is clear, CoreCLR may store an interface instantiated
     /// wholly over `source`'s "special instantiation type" (`source` itself for a value type, its
@@ -1935,7 +1906,8 @@ module IlMachineRuntimeMetadata =
     /// CoreLib, the one retry that can happen is its "case 5": `source` declares an interface `D`
     /// instantiated wholly over the special instantiation type (at most eight arguments), which
     /// loads as `D`'s definition, and the interface map of that definition holds an entry that
-    /// mentions a type variable without being instantiated wholly over `D`'s first parameter. Every
+    /// mentions a type variable without being instantiated wholly over `D`'s first parameter
+    /// (`ConcreteInterfaceDispatch.holdsEntryUnmarkableOverFirstParameter`). Every
     /// other retry needs the type being loaded, or `D` as instantiated, to be open. CoreLib's value
     /// types and interfaces skip that pass altogether (`#SpecialCorelibInterfaceExpansionAlgorithm`).
     let private closedMayHaveOpenInterfacesInInterfaceMap
@@ -1996,32 +1968,25 @@ module IlMachineRuntimeMetadata =
             if found then
                 state, true
             else
-                let state, definitionDeclares =
-                    declaredInterfaceTargets
+                let typeSystem, definitionMap =
+                    ConcreteInterfaceDispatch.interfaceMapOfDefinition
                         loggerFactory
+                        state.DotnetRuntimeDirs
                         baseClassTypes
-                        state
-                        (RuntimeTypeHandleTarget.OpenGenericTypeDefinition definition)
+                        "closedMayHaveOpenInterfacesInInterfaceMap"
+                        state.TypeSystem
+                        definition
 
-                let state, definitionMap =
-                    interfaceClosure loggerFactory baseClassTypes state definitionDeclares
+                let state = state.WithTypeSystem typeSystem
 
-                let firstParameter = RuntimeTypeHandleTarget.GenericParameter (definition, 0)
-
-                let case5 =
-                    definitionMap
-                    |> Set.exists (fun entry ->
-                        match entry, nominalInstantiation state entry with
-                        // An entry with no type variable in it.
-                        | RuntimeTypeHandleTarget.Closed _, _ -> false
-                        | _, Some (_, (_ :: _ as instantiation)) ->
-                            not (eligibleForSpecialMarker instantiation firstParameter)
-                        | _, _ ->
-                            failwith
-                                $"logic error: the interface map of %O{definition} holds %O{entry}, which is neither closed nor a generic instantiation"
-                    )
-
-                state, case5
+                match definitionMap with
+                | Ok definitionMap ->
+                    state, ConcreteInterfaceDispatch.holdsEntryUnmarkableOverFirstParameter definition definitionMap
+                | Error failure ->
+                    // CoreCLR loads the definition before the closed `source` that declares it, so a
+                    // definition whose map does not load leaves no `source` to ask about.
+                    failwith
+                        $"TODO: closedMayHaveOpenInterfacesInInterfaceMap: %O{source} declares an instantiation of %O{definition}, whose interface map does not load (%O{failure}); which exception CoreCLR's load of %O{source} raises is not modelled"
         )
 
     /// CoreCLR's `TypeVarTypeDesc::ConstrainedAsObjRef` (typedesc.cpp:1006): whether the type
@@ -2517,8 +2482,26 @@ module IlMachineRuntimeMetadata =
 
             if targetInfo.IsInterface then
                 // CoreCLR's interface map: every interface of every type in the chain, closed
-                // under the interfaces' own interfaces. The source itself stays a candidate, for an
-                // interface source.
+                // under the interfaces' own interfaces (`ExpandApproxInterface` recurses; Roslyn
+                // happens to list the closure on every type anyway, but ECMA-335 does not require
+                // it). The source itself stays a candidate, for an interface source.
+                let rec closeOver
+                    (state : IlMachineState)
+                    (seen : Set<RuntimeTypeHandleTarget>)
+                    (pending : RuntimeTypeHandleTarget list)
+                    : IlMachineState * Set<RuntimeTypeHandleTarget>
+                    =
+                    match pending with
+                    | [] -> state, seen
+                    | next :: rest ->
+                        if Set.contains next seen then
+                            closeOver state seen rest
+                        else
+                            let state, declared =
+                                declaredInterfaceTargets loggerFactory baseClassTypes state next
+
+                            closeOver state (Set.add next seen) (declared @ rest)
+
                 let state, fromChain =
                     ((state, []), chain)
                     ||> List.fold (fun (state, acc) current ->
@@ -2539,9 +2522,7 @@ module IlMachineRuntimeMetadata =
                     | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ -> targetIsVariant
                     | _ -> false
 
-                let state, interfaceMap =
-                    interfaceClosure loggerFactory baseClassTypes state fromChain
-
+                let state, interfaceMap = closeOver state Set.empty fromChain
                 let state, scanMatches = anyMatch state (Set.toList interfaceMap)
 
                 if not scanMatches then

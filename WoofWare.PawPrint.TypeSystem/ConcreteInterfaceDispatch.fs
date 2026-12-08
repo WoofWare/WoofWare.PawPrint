@@ -777,6 +777,96 @@ module ConcreteInterfaceDispatch =
                     )
             }
 
+    /// Whether `map`, the interface map of the generic interface definition `definition`
+    /// (`interfaceMapOfDefinition`), holds an entry which CoreCLR's `LoadExactInterfaceMap`
+    /// (methodtablebuilder.cpp, its "case 5") cannot store as a special marker relative to
+    /// `definition`: a generic interface whose arguments mention a type variable, without being
+    /// `definition`'s first type variable throughout, at most eight of them
+    /// (`ClassLoader::EligibleForSpecialMarkerTypeUsage`).
+    let internal holdsEntryUnmarkableOverFirstParameter
+        (definition : ResolvedTypeIdentity)
+        (map : DefinitionInterfaceMap)
+        : bool
+        =
+        // Per context, whether each of its arguments mentions a type variable. Keyed on the array
+        // itself, which `ImmutableArray` compares by reference: a chain of interfaces nests one
+        // context inside the next, and reading each occurrence afresh would take time exponential in
+        // the chain's length.
+        let mentionsByContext =
+            Dictionary<ImmutableArray<TypeConcretization.SubstitutionArgument>, bool[]> ()
+
+        let rec argumentMentionsVariable (argument : TypeConcretization.SubstitutionArgument) : bool =
+            match argument with
+            | TypeConcretization.SubstitutionArgument.Closed _ -> false
+            | TypeConcretization.SubstitutionArgument.Formal _ -> true
+            | TypeConcretization.SubstitutionArgument.Spelled (_, spelling, context) ->
+                spellingMentionsVariable (contextMentions context) spelling
+
+        and contextMentions (context : ImmutableArray<TypeConcretization.SubstitutionArgument>) : bool[] =
+            match mentionsByContext.TryGetValue context with
+            | true, mentions -> mentions
+            | false, _ ->
+                let mentions = context |> Seq.map argumentMentionsVariable |> Array.ofSeq
+                mentionsByContext.[context] <- mentions
+                mentions
+
+        // A custom modifier is not part of the type loaded (`SigPointer::GetTypeHandleThrowing`
+        // skips it), so only the unmodified type counts.
+        and spellingMentionsVariable (contextMentions : bool[]) (spelling : TypeDefn) : bool =
+            match spelling with
+            | TypeDefn.GenericTypeParameter index ->
+                if index >= contextMentions.Length then
+                    failwith
+                        $"logic error: the interface map of %O{definition} holds a spelling of !%d{index}, outside its context of %d{contextMentions.Length}"
+                else
+                    contextMentions.[index]
+            | TypeDefn.GenericMethodParameter _ ->
+                failwith
+                    $"logic error: the interface map of %O{definition} holds a spelling of a method's type variable"
+            | TypeDefn.Array (element, _)
+            | TypeDefn.Pinned element
+            | TypeDefn.Pointer element
+            | TypeDefn.Byref element
+            | TypeDefn.OneDimensionalArrayLowerBoundZero element -> spellingMentionsVariable contextMentions element
+            | TypeDefn.Modified modified -> spellingMentionsVariable contextMentions modified.Unmodified
+            | TypeDefn.GenericInstantiation (generic, arguments) ->
+                spellingMentionsVariable contextMentions generic
+                || (arguments |> Seq.exists (spellingMentionsVariable contextMentions))
+            | TypeDefn.FunctionPointer signature ->
+                (match signature.ReturnType with
+                 | MethodReturnType.Void -> false
+                 | MethodReturnType.Returns ty -> spellingMentionsVariable contextMentions ty)
+                || (signature.ParameterTypes
+                    |> List.exists (spellingMentionsVariable contextMentions))
+            | TypeDefn.PrimitiveType _
+            | TypeDefn.FromDefinition _
+            | TypeDefn.FromReference _
+            | TypeDefn.Void -> false
+
+        // Whether `argument` denotes `definition`'s first type variable, seeing through a spelling
+        // that is a bare variable or a modified one.
+        let rec isFirstParameter (argument : TypeConcretization.SubstitutionArgument) : bool =
+            match argument with
+            | TypeConcretization.SubstitutionArgument.Formal (owner, index) -> owner = definition && index = 0
+            | TypeConcretization.SubstitutionArgument.Closed _ -> false
+            | TypeConcretization.SubstitutionArgument.Spelled (assembly, spelling, context) ->
+                match spelling with
+                | TypeDefn.GenericTypeParameter index when index < context.Length -> isFirstParameter context.[index]
+                | TypeDefn.Modified modified ->
+                    isFirstParameter (
+                        TypeConcretization.SubstitutionArgument.Spelled (assembly, modified.Unmodified, context)
+                    )
+                | _ -> false
+
+        map.Entries
+        |> List.exists (fun entry ->
+            let arguments = entry.Substitution.Arguments
+
+            not arguments.IsEmpty
+            && (arguments |> Seq.exists argumentMentionsVariable)
+            && not (arguments.Length <= 8 && Seq.forall isFirstParameter arguments)
+        )
+
     /// The interface map of a class, value type or interface, in CoreCLR's order: the parent's
     /// entries first, then each interface the type declares followed by its own parents,
     /// depth-first, each instantiation appearing once. This is the list `Type.GetInterfaces()`

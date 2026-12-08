@@ -1109,6 +1109,65 @@ public interface IR<P0> : I4<P0> { }
         finally
             context.Unload ()
 
+    /// Two chains of interfaces, each extending the next with an argument read in the previous one's
+    /// context, so each entry of the head's interface map is a spelling over a nested context.
+    /// `Doubling` declares `J8<Doubling>`, where `Jk<T>` extends `J(k-1)<Pair<T, T>>`: every entry
+    /// mentions `T` without being it, so `Doubling` has the `MayHaveOpenInterfacesInInterfaceMap`
+    /// flag, and the host scans it for `IIn<>` and finds `IIn<object>`. `Passing` declares
+    /// `K8<Passing>`, where `Kk<T>` extends `K(k-1)<T>`: every entry is over the head's first
+    /// parameter, so `Passing` has no flag, and the host refuses it.
+    [<Test>]
+    let ``Interface chains over nested contexts set the flag exactly when an entry is not over the first parameter``
+        ()
+        : unit
+        =
+        // Roslyn's own interface closure takes time exponential in the doubling chain's length.
+        let depth = 8
+
+        let source =
+            [
+                yield "public interface IIn<in P0> where P0 : class { }"
+                yield "public struct Pair<A, B> { }"
+                yield "public interface J0<T> { }"
+                yield "public interface K0<T> { }"
+                for k in 1..depth do
+                    yield $"public interface J%d{k}<T> : J%d{k - 1}<Pair<T, T>> {{ }}"
+                    yield $"public interface K%d{k}<T> : K%d{k - 1}<T> {{ }}"
+                yield $"public struct Doubling : J%d{depth}<Doubling>, IIn<object> {{ }}"
+                yield $"public struct Passing : K%d{depth}<Passing>, IIn<object> {{ }}"
+            ]
+            |> String.concat "\n"
+
+        let image =
+            Roslyn.compileAssembly "InterfaceVerificationChains" OutputKind.DynamicallyLinkedLibrary [] [ source ]
+
+        let dumped =
+            use stream = new MemoryStream (image)
+            AssemblyApi.read loggerFactory None stream
+
+        let context =
+            Runtime.Loader.AssemblyLoadContext ("interfaceVerificationChains", isCollectible = true)
+
+        try
+            let host =
+                use stream = new MemoryStream (image)
+                context.LoadFromStream stream
+
+            let images = [ hostCoreLib, corelib ; host, dumped ]
+            let iIn = selfType host "IIn`1"
+
+            for name, expected in
+                [
+                    "Doubling", IlMachineRuntimeMetadata.InterfaceVerification.Implemented
+                    "Passing", IlMachineRuntimeMetadata.InterfaceVerification.NotImplemented
+                ] do
+                let receiver = selfType host name
+                hostVerdict receiver iIn |> shouldEqual (messageOf expected)
+                let _, actual = verdict images (coreState.WithLoadedAssembly dumped) receiver iIn
+                actual |> shouldEqual expected
+        finally
+            context.Unload ()
+
     [<Test>]
     let ``Generated corpora: every pair's verdict agrees with the host's`` () : unit =
         let stopwatch = Stopwatch.StartNew ()
