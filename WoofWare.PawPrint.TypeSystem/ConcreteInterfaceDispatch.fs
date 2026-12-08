@@ -1087,26 +1087,73 @@ module ConcreteInterfaceDispatch =
             failwith
                 $"logic error: %s{operation}: %s{typeInfo.Namespace}.%s{typeInfo.Name} is neither a value type nor an interface, so carries the flag unconditionally"
 
-        // `TypeHandle::IsCanonicalSubtype`: `__Canon` itself, an array of a canonical subtype, or an
-        // instantiation over one, which CoreCLR loads as its shared canonical instantiation.
+        let isCanon (argumentTy : ConcreteType<ConcreteTypeHandle>) : bool =
+            argumentTy.Identity.AssemblyFullName = baseClassTypes.Corelib.DefinitionFullName
+            && argumentTy.Namespace = "System"
+            && argumentTy.Name = "__Canon"
+
+        // Per handle, as a chain of instantiations may name one argument many times over.
+        let canonicalSubtypes = Dictionary<ConcreteTypeHandle, bool> ()
+
+        // `TypeHandle::IsCanonicalSubtype`: `__Canon` itself, or a type shared by generic
+        // instantiations, which is an instantiation over a canonical subtype, or a byref, pointer or
+        // array whose element is one, or a function pointer one of whose types is one
+        // (`TypeDesc::IsSharedByGenericInstantiations`).
         let rec isCanonicalSubtype (handle : ConcreteTypeHandle) : bool =
+            match canonicalSubtypes.TryGetValue handle with
+            | true, known -> known
+            | false, _ ->
+                let result =
+                    match handle with
+                    | ConcreteTypeHandle.Concrete _ ->
+                        match TypeSystemState.tryGetConcreteTypeInfo state handle with
+                        | Some (argumentTy, _) ->
+                            isCanon argumentTy || Seq.exists isCanonicalSubtype argumentTy.Generics
+                        | None -> failwith $"%s{operation}: %O{handle} has no TypeDef row"
+                    | ConcreteTypeHandle.OneDimArrayZero element
+                    | ConcreteTypeHandle.Array (element, _)
+                    | ConcreteTypeHandle.Byref element
+                    | ConcreteTypeHandle.Pointer element -> isCanonicalSubtype element
+                    | ConcreteTypeHandle.FunctionPointer signature ->
+                        (match signature.ReturnType with
+                         | MethodReturnType.Void -> false
+                         | MethodReturnType.Returns returned -> isCanonicalSubtype returned)
+                        || List.exists isCanonicalSubtype signature.ParameterTypes
+                    | ConcreteTypeHandle.Continuation _ -> false
+
+                canonicalSubtypes.[handle] <- result
+                result
+
+        // Whether `handle`, as a generic argument, is its own canonical form
+        // (`ClassLoader::CanonicalizeGenericArg`): `__Canon` for a reference type, and for a value type
+        // the type over arguments each their own canonical form.
+        let rec isCanonicalForm (handle : ConcreteTypeHandle) : bool =
             match handle with
             | ConcreteTypeHandle.Concrete _ ->
                 match TypeSystemState.tryGetConcreteTypeInfo state handle with
-                | Some (argumentTy, argumentInfo) ->
-                    (argumentTy.Identity.AssemblyFullName = baseClassTypes.Corelib.DefinitionFullName
-                     && argumentInfo.Namespace = "System"
-                     && argumentInfo.Name = "__Canon")
-                    || Seq.exists isCanonicalSubtype argumentTy.Generics
+                | Some (argumentTy, _) ->
+                    if TypeSystemState.isReferenceTypeHandle baseClassTypes operation state handle then
+                        isCanon argumentTy
+                    else
+                        Seq.forall isCanonicalForm argumentTy.Generics
                 | None -> failwith $"%s{operation}: %O{handle} has no TypeDef row"
-            | ConcreteTypeHandle.OneDimArrayZero element
-            | ConcreteTypeHandle.Array (element, _) -> isCanonicalSubtype element
+            // An array is a reference type, so its canonical form is `__Canon`.
+            | ConcreteTypeHandle.OneDimArrayZero _
+            | ConcreteTypeHandle.Array _ -> false
             | ConcreteTypeHandle.Byref _
             | ConcreteTypeHandle.Pointer _
             | ConcreteTypeHandle.FunctionPointer _
-            | ConcreteTypeHandle.Continuation _ -> false
+            | ConcreteTypeHandle.Continuation _ ->
+                failwith $"logic error: %s{operation}: %O{handle} is a generic argument of %O{typeHandle}"
 
         if Seq.exists isCanonicalSubtype ty.Generics then
+            // CoreCLR loads any instantiation over a canonical subtype as its canonical instantiation
+            // (`ClassLoader::LoadGenericInstantiationThrowing`), whose interfaces are its own; only the
+            // canonical instantiation itself is the type PawPrint holds.
+            if not (Seq.forall isCanonicalForm ty.Generics) then
+                failwith
+                    $"TODO: %s{operation}: %s{typeInfo.Namespace}.%s{typeInfo.Name} is instantiated over a canonical subtype of System.__Canon, so CoreCLR loads it as its canonical instantiation, which PawPrint does not"
+
             match interfaceMapOf loggerFactory dotnetRuntimeDirs baseClassTypes operation state typeHandle with
             | state, Error failure -> state, Error failure
             | state, Ok map ->
