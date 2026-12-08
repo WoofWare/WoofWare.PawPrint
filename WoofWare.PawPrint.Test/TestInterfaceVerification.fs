@@ -1002,7 +1002,8 @@ public static class Holder { public static void M<U>() { } }
     /// special marker stands for, so has none, though `I9<>`'s map holds `I2<P8>`, which would set it
     /// were `I9<S9, ...>` a marker; `S5`'s `I5<>` holds `I9<P0, ..., P0>`, which for the same reason
     /// is not a marker, so `S5` has the flag. `IQ<int>` and `IR<int>` are the interface
-    /// counterparts of `S2` and `S4`.
+    /// counterparts of `S2` and `S4`. `D0<__Canon>` and `D2<__Canon>` are shared by generic
+    /// instantiations, so have the flag whatever they declare.
     let private selfSource : string =
         """
 public interface I0<in P0> where P0 : class { }
@@ -1022,6 +1023,13 @@ public struct S5 : I5<S5> { }
 public interface IQ<P0> : I3<P0, P0> { }
 public interface IR<P0> : I4<P0> { }
 """
+
+    /// `System.__Canon`, which reflection accepts as a generic argument: a type instantiated over it
+    /// is the one CoreCLR shares among its reference-type instantiations.
+    let private canon : Type =
+        match hostCoreLib.GetType "System.__Canon" with
+        | null -> failwith "System.__Canon not found in the host's CoreLib"
+        | t -> t
 
     let private selfType (host : Reflection.Assembly) (name : string) : Type =
         match host.GetType name with
@@ -1052,7 +1060,7 @@ public interface IR<P0> : I4<P0> { }
                 d2
                 d0.MakeGenericType typeof<int>
             ]
-            @ ([ typeof<obj> ; typeof<string> ]
+            @ ([ typeof<obj> ; typeof<string> ; canon ]
                |> List.collect (fun argument -> [ d0.MakeGenericType argument ; d2.MakeGenericType argument ]))
 
         checkSource ignore selfSource pool
