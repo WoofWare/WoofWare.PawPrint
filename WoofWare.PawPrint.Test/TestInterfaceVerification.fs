@@ -999,8 +999,9 @@ public static class Holder { public static void M<U>() { } }
     /// and the host refuses it. The rest pin the edges of that rule: `S2` is `D2` without generics;
     /// `S4`'s `I4<>` holds only `I2<P0>`, over its first parameter, and `I0<object>`, over none, so
     /// `S4` has no flag; `S9` declares an interface over itself alone with nine arguments, more than a
-    /// special marker stands for, so has none; `S5`'s `I5<>` holds `I9<P0, ..., P0>`, which for the
-    /// same reason is not a marker, so `S5` has the flag. `IQ<int>` and `IR<int>` are the interface
+    /// special marker stands for, so has none, though `I9<>`'s map holds `I2<P8>`, which would set it
+    /// were `I9<S9, ...>` a marker; `S5`'s `I5<>` holds `I9<P0, ..., P0>`, which for the same reason
+    /// is not a marker, so `S5` has the flag. `IQ<int>` and `IR<int>` are the interface
     /// counterparts of `S2` and `S4`.
     let private selfSource : string =
         """
@@ -1012,7 +1013,7 @@ public struct D0<T> : I2<int>, I0<object>, I3<T, int> { }
 public class D1 : I1<D1>, I1<object>, I1<string> { }
 public struct D2<T> : I3<D2<T>, D2<T>>, I0<object> where T : class { }
 public interface I4<P0> : I2<P0> { }
-public interface I9<P0, P1, P2, P3, P4, P5, P6, P7, P8> : I0<object> { }
+public interface I9<P0, P1, P2, P3, P4, P5, P6, P7, P8> : I2<P8> { }
 public interface I5<P0> : I9<P0, P0, P0, P0, P0, P0, P0, P0, P0> { }
 public struct S2 : I3<S2, S2> { }
 public struct S4 : I4<S4> { }

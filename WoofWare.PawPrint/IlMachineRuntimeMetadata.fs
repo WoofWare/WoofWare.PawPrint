@@ -1895,100 +1895,6 @@ module IlMachineRuntimeMetadata =
 
         state, List.rev interfaces
 
-    /// CoreCLR's `MayHaveOpenInterfacesInInterfaceMap` flag of `source`, a closed value type or
-    /// closed interface. While the flag is clear, CoreCLR may store an interface instantiated
-    /// wholly over `source`'s "special instantiation type" (`source` itself for a value type, its
-    /// first generic argument for a generic interface) as that interface's generic definition, and
-    /// so refuses to scan the map for a definition.
-    ///
-    /// `MethodTableBuilder::LoadExactInterfaceMap` (methodtablebuilder.cpp) sets the flag when its
-    /// compressed pass gives up and retries with exact interfaces. For a closed type outside
-    /// CoreLib, the one retry that can happen is its "case 5": `source` declares an interface `D`
-    /// instantiated wholly over the special instantiation type (at most eight arguments), which
-    /// loads as `D`'s definition, and the interface map of that definition holds an entry that
-    /// mentions a type variable without being instantiated wholly over `D`'s first parameter
-    /// (`ConcreteInterfaceDispatch.holdsEntryUnmarkableOverFirstParameter`). Every
-    /// other retry needs the type being loaded, or `D` as instantiated, to be open. CoreLib's value
-    /// types and interfaces skip that pass altogether (`#SpecialCorelibInterfaceExpansionAlgorithm`).
-    let private closedMayHaveOpenInterfacesInInterfaceMap
-        (loggerFactory : ILoggerFactory)
-        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
-        (state : IlMachineState)
-        (source : RuntimeTypeHandleTarget)
-        : IlMachineState * bool
-        =
-        let identity, arguments =
-            match source with
-            | RuntimeTypeHandleTarget.Closed _ ->
-                match nominalInstantiation state source with
-                | Some instantiation -> instantiation
-                | None ->
-                    failwith
-                        $"logic error: closedMayHaveOpenInterfacesInInterfaceMap reached with the non-nominal source %O{source}"
-            | _ ->
-                failwith
-                    $"logic error: closedMayHaveOpenInterfacesInInterfaceMap reached with the source %O{source}, which is not closed"
-
-        if identity.AssemblyFullName = baseClassTypes.Corelib.DefinitionFullName then
-            state, false
-        else
-
-        // `MethodTable::GetSpecialInstantiationType`.
-        let specialInstantiationType =
-            match arguments with
-            | first :: _ when (typeInfoOfIdentity state identity).IsInterface -> first
-            | _ -> source
-
-        // `ClassLoader::EligibleForSpecialMarkerTypeUsage`, for a generic interface's arguments.
-        let eligibleForSpecialMarker
-            (instantiation : RuntimeTypeHandleTarget list)
-            (special : RuntimeTypeHandleTarget)
-            : bool
-            =
-            instantiation.Length <= 8
-            && List.forall (fun argument -> argument = special) instantiation
-
-        let state, declared =
-            declaredInterfaceTargets loggerFactory baseClassTypes state source
-
-        let loadedAsMarker =
-            declared
-            |> List.choose (fun declaredInterface ->
-                match nominalInstantiation state declaredInterface with
-                | Some (definition, (_ :: _ as instantiation)) when
-                    eligibleForSpecialMarker instantiation specialInstantiationType
-                    ->
-                    Some definition
-                | _ -> None
-            )
-            |> List.distinct
-
-        ((state, false), loadedAsMarker)
-        ||> List.fold (fun (state, found) definition ->
-            if found then
-                state, true
-            else
-                let typeSystem, definitionMap =
-                    ConcreteInterfaceDispatch.interfaceMapOfDefinition
-                        loggerFactory
-                        state.DotnetRuntimeDirs
-                        baseClassTypes
-                        "closedMayHaveOpenInterfacesInInterfaceMap"
-                        state.TypeSystem
-                        definition
-
-                let state = state.WithTypeSystem typeSystem
-
-                match definitionMap with
-                | Ok definitionMap ->
-                    state, ConcreteInterfaceDispatch.holdsEntryUnmarkableOverFirstParameter definition definitionMap
-                | Error failure ->
-                    // CoreCLR loads the definition before the closed `source` that declares it, so a
-                    // definition whose map does not load leaves no `source` to ask about.
-                    failwith
-                        $"TODO: closedMayHaveOpenInterfacesInInterfaceMap: %O{source} declares an instantiation of %O{definition}, whose interface map does not load (%O{failure}); which exception CoreCLR's load of %O{source} raises is not modelled"
-        )
-
     /// CoreCLR's `TypeVarTypeDesc::ConstrainedAsObjRef` (typedesc.cpp:1006): whether the type
     /// variable `variable` is guaranteed to be instantiated at a reference type, by its `class`
     /// flag or by a declared constraint that is a class other than `Object`, `ValueType` and
@@ -2539,10 +2445,26 @@ module IlMachineRuntimeMetadata =
                     // `typeof(IIn<>).IsAssignableFrom` is true of a class implementing `IIn<object>`
                     // and false of a struct or interface doing the same.
                     match source with
-                    | RuntimeTypeHandleTarget.Closed _ ->
-                        // The scan found a match, so the flag alone answers. PawPrint has no type
-                        // shared by generic instantiations, which would always carry it.
-                        closedMayHaveOpenInterfacesInInterfaceMap loggerFactory baseClassTypes state source
+                    | RuntimeTypeHandleTarget.Closed handle ->
+                        // The scan found a match, so the flag alone answers.
+                        let typeSystem, flag =
+                            ConcreteInterfaceDispatch.closedMayHaveOpenInterfacesInInterfaceMap
+                                loggerFactory
+                                state.DotnetRuntimeDirs
+                                baseClassTypes
+                                "isRuntimeTypeHandleTargetAssignableTo"
+                                state.TypeSystem
+                                handle
+
+                        let state = state.WithTypeSystem typeSystem
+
+                        match flag with
+                        | Ok flag -> state, flag
+                        | Error failure ->
+                            // The scan above has already loaded every interface the type declares,
+                            // and CoreCLR loads each definition among them before the type.
+                            failwith
+                                $"logic error: isRuntimeTypeHandleTargetAssignableTo: the interface map of %O{source} loaded, but its MayHaveOpenInterfacesInInterfaceMap flag did not (%O{failure})"
                     | _ ->
                         // A scan that finds nothing answers false whatever the flag says; one that
                         // finds a match is answered by the flag alone.

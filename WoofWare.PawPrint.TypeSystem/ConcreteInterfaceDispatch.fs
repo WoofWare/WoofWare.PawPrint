@@ -783,7 +783,7 @@ module ConcreteInterfaceDispatch =
     /// `definition`: a generic interface whose arguments mention a type variable, without being
     /// `definition`'s first type variable throughout, at most eight of them
     /// (`ClassLoader::EligibleForSpecialMarkerTypeUsage`).
-    let internal holdsEntryUnmarkableOverFirstParameter
+    let private holdsEntryUnmarkableOverFirstParameter
         (definition : ResolvedTypeIdentity)
         (map : DefinitionInterfaceMap)
         : bool
@@ -865,6 +865,89 @@ module ConcreteInterfaceDispatch =
             not arguments.IsEmpty
             && (arguments |> Seq.exists argumentMentionsVariable)
             && not (arguments.Length <= 8 && Seq.forall isFirstParameter arguments)
+        )
+
+    /// CoreCLR's `MayHaveOpenInterfacesInInterfaceMap` flag of `typeHandle`, a closed value type or
+    /// closed interface. While the flag is clear, CoreCLR may store an interface instantiated wholly
+    /// over the type's "special instantiation type" (the type itself for a value type, its first
+    /// generic argument for a generic interface) as that interface's generic definition, and so
+    /// refuses to scan the type's interface map for a definition (`MethodTable::CanCastToInterface`).
+    ///
+    /// `MethodTableBuilder::LoadExactInterfaceMap` (methodtablebuilder.cpp) sets the flag when its
+    /// compressed pass gives up and retries with exact interfaces. For a closed type outside CoreLib,
+    /// the one retry that can happen is its "case 5": the type declares an interface `D` instantiated
+    /// wholly over the special instantiation type, with at most eight arguments, which loads as `D`'s
+    /// definition; and the interface map of that definition holds an entry that mentions a type
+    /// variable without being instantiated wholly over `D`'s first parameter. Every other retry needs
+    /// the type being loaded, or `D` as instantiated, to be open. CoreLib's value types and interfaces
+    /// skip that pass altogether (`#SpecialCorelibInterfaceExpansionAlgorithm`). PawPrint has no type
+    /// shared by generic instantiations, which would always carry the flag.
+    ///
+    /// The failure is the first declared interface, or the first such definition's map, that does
+    /// not load.
+    let internal closedMayHaveOpenInterfacesInInterfaceMap
+        (loggerFactory : ILoggerFactory)
+        (dotnetRuntimeDirs : AssemblySource)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (state : TypeSystemState)
+        (typeHandle : ConcreteTypeHandle)
+        : TypeSystemState * Result<bool, TypeBindingFailure>
+        =
+        let ty, typeInfo =
+            match TypeSystemState.tryGetConcreteTypeInfo state typeHandle with
+            | Some found -> found
+            | None -> failwith $"%s{operation}: %O{typeHandle} has no TypeDef row, so it has no interface map"
+
+        if
+            not typeInfo.IsInterface
+            && not (LoadedTypeInfo.isValueType baseClassTypes state._LoadedAssemblies typeInfo)
+        then
+            failwith
+                $"logic error: %s{operation}: %s{typeInfo.Namespace}.%s{typeInfo.Name} is neither a value type nor an interface, so carries the flag unconditionally"
+
+        if ty.Identity.AssemblyFullName = baseClassTypes.Corelib.DefinitionFullName then
+            state, Ok false
+        else
+
+        // `MethodTable::GetSpecialInstantiationType`.
+        let specialInstantiationType =
+            if typeInfo.IsInterface && not ty.Generics.IsEmpty then
+                ty.Generics.[0]
+            else
+                typeHandle
+
+        // `ClassLoader::EligibleForSpecialMarkerTypeUsage`, for a generic interface's arguments.
+        let loadsAsMarker (declared : ConcreteType<ConcreteTypeHandle>) : bool =
+            not declared.Generics.IsEmpty
+            && declared.Generics.Length <= 8
+            && Seq.forall (fun argument -> argument = specialInstantiationType) declared.Generics
+
+        match
+            (state, [], typeInfo.ImplementedInterfaces)
+            |||> StateResult.fold (fun state markers impl ->
+                match resolveImplementedInterface loggerFactory dotnetRuntimeDirs baseClassTypes ty impl state with
+                | state, Error failure -> state, Error failure
+                | state, Ok (_, declared, _) ->
+                    if loadsAsMarker declared && not (List.contains declared.Identity markers) then
+                        state, Ok (markers @ [ declared.Identity ])
+                    else
+                        state, Ok markers
+            )
+        with
+        | state, Error failure -> state, Error failure
+        | state, Ok markers ->
+
+        (state, false, markers)
+        |||> StateResult.fold (fun state found definition ->
+            if found then
+                state, Ok true
+            else
+                match
+                    interfaceMapOfDefinition loggerFactory dotnetRuntimeDirs baseClassTypes operation state definition
+                with
+                | state, Error failure -> state, Error failure
+                | state, Ok map -> state, Ok (holdsEntryUnmarkableOverFirstParameter definition map)
         )
 
     /// The interface map of a class, value type or interface, in CoreCLR's order: the parent's
