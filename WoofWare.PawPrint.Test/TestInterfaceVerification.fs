@@ -943,9 +943,14 @@ public static class Holder { public static void M<U>() { } }
             typeof<int>
         ]
 
-    let private checkCorpus (cover : Label -> unit) (corpus : Corpus) : unit =
-        let source = render corpus
-
+    /// Compile `source`, and compare PawPrint's verdict with the host's for every pair of the types
+    /// `pool` picks from it; fail naming each disagreement.
+    let private checkSource
+        (cover : Label -> unit)
+        (source : string)
+        (pool : Reflection.Assembly -> Type list)
+        : unit
+        =
         let image =
             Roslyn.compileAssembly "InterfaceVerificationGenerated" OutputKind.DynamicallyLinkedLibrary [] [ source ]
 
@@ -962,7 +967,7 @@ public static class Holder { public static void M<U>() { } }
                 context.LoadFromStream stream
 
             let images = [ hostCoreLib, corelib ; host, dumped ]
-            let members = pool corpus host
+            let members = pool host
             let caseState = coreState.WithLoadedAssembly dumped
             let disagreements = ResizeArray<string> ()
 
@@ -985,6 +990,41 @@ public static class Holder { public static void M<U>() { } }
                 )
         finally
             context.Unload ()
+
+    let private checkCorpus (cover : Label -> unit) (corpus : Corpus) : unit =
+        checkSource cover (render corpus) (pool corpus)
+
+    /// A struct declaring an interface instantiated over the struct alone (`I3<D2<T>, D2<T>>`, whose
+    /// definition's interface map holds `I2<P1>`, over a variable which is not its first) has the
+    /// `MayHaveOpenInterfacesInInterfaceMap` flag, so the host scans its map for the variant definition
+    /// `I0<>` and finds `I0<object>`. `D0` declares no such interface, and the host refuses it.
+    [<Test>]
+    let ``A struct declaring an interface over itself alone may be scanned for a variant definition`` () : unit =
+        let source =
+            """
+public interface I0<in P0> where P0 : class { }
+public interface I1<in P0> { }
+public interface I2<out P0> : I0<object> { }
+public interface I3<P0, P1> : I2<P1> { }
+public struct D0<T> : I2<int>, I0<object>, I3<T, int> { }
+public class D1 : I1<D1>, I1<object>, I1<string> { }
+public struct D2<T> : I3<D2<T>, D2<T>>, I0<object> where T : class { }
+"""
+
+        let pool (host : Reflection.Assembly) : Type list =
+            let t (name : string) : Type =
+                match host.GetType name with
+                | null -> failwith $"regression corpus type %s{name} not found"
+                | t -> t
+
+            let d0 = t "D0`1"
+            let d2 = t "D2`1"
+
+            [ t "I0`1" ; t "I1`1" ; t "I2`1" ; t "I3`2" ; t "D1" ; d0 ; d2 ; d0.MakeGenericType typeof<int> ]
+            @ ([ typeof<obj> ; typeof<string> ]
+               |> List.collect (fun argument -> [ d0.MakeGenericType argument ; d2.MakeGenericType argument ]))
+
+        checkSource ignore source pool
 
     [<Test>]
     let ``Generated corpora: every pair's verdict agrees with the host's`` () : unit =
