@@ -1061,8 +1061,8 @@ module ConcreteInterfaceDispatch =
     /// skip that pass altogether (`#SpecialCorelibInterfaceExpansionAlgorithm`).
     ///
     /// A type shared by generic instantiations, one instantiated over `System.__Canon` as reflection
-    /// can construct, takes the exact pass from the start, and so carries the flag whenever its map
-    /// holds a generic interface.
+    /// can construct, is refused: it carries the flag whenever its map holds a generic interface, but
+    /// its map is CoreCLR's canonical one, which PawPrint does not build.
     ///
     /// The failure is the first declared interface, or the first such definition's map, that does
     /// not load.
@@ -1124,40 +1124,13 @@ module ConcreteInterfaceDispatch =
                 canonicalSubtypes.[handle] <- result
                 result
 
-        // Whether `handle`, as a generic argument, is its own canonical form
-        // (`ClassLoader::CanonicalizeGenericArg`): `__Canon` for a reference type, and for a value type
-        // the type over arguments each their own canonical form.
-        let rec isCanonicalForm (handle : ConcreteTypeHandle) : bool =
-            match handle with
-            | ConcreteTypeHandle.Concrete _ ->
-                match TypeSystemState.tryGetConcreteTypeInfo state handle with
-                | Some (argumentTy, _) ->
-                    if TypeSystemState.isReferenceTypeHandle baseClassTypes operation state handle then
-                        isCanon argumentTy
-                    else
-                        Seq.forall isCanonicalForm argumentTy.Generics
-                | None -> failwith $"%s{operation}: %O{handle} has no TypeDef row"
-            // An array is a reference type, so its canonical form is `__Canon`.
-            | ConcreteTypeHandle.OneDimArrayZero _
-            | ConcreteTypeHandle.Array _ -> false
-            | ConcreteTypeHandle.Byref _
-            | ConcreteTypeHandle.Pointer _
-            | ConcreteTypeHandle.FunctionPointer _
-            | ConcreteTypeHandle.Continuation _ ->
-                failwith $"logic error: %s{operation}: %O{handle} is a generic argument of %O{typeHandle}"
-
         if Seq.exists isCanonicalSubtype ty.Generics then
-            // CoreCLR loads any instantiation over a canonical subtype as its canonical instantiation
-            // (`ClassLoader::LoadGenericInstantiationThrowing`), whose interfaces are its own; only the
-            // canonical instantiation itself is the type PawPrint holds.
-            if not (Seq.forall isCanonicalForm ty.Generics) then
-                failwith
-                    $"TODO: %s{operation}: %s{typeInfo.Namespace}.%s{typeInfo.Name} is instantiated over a canonical subtype of System.__Canon, so CoreCLR loads it as its canonical instantiation, which PawPrint does not"
-
-            match interfaceMapOf loggerFactory dotnetRuntimeDirs baseClassTypes operation state typeHandle with
-            | state, Error failure -> state, Error failure
-            | state, Ok map ->
-                state, Ok (map |> List.exists (fun entry -> not entry.Definition.TypeInfo.Generics.IsEmpty))
+            // Such a type takes the exact pass from the start, so carries the flag whenever its map
+            // holds a generic interface. But CoreCLR loads it, and each interface in its map, in
+            // canonical form (`ClassLoader::LoadGenericInstantiationThrowing`), which PawPrint does
+            // not; a match found among the interfaces PawPrint holds may be one CoreCLR's map lacks.
+            failwith
+                $"TODO: %s{operation}: %s{typeInfo.Namespace}.%s{typeInfo.Name} is shared by generic instantiations, so has MayHaveOpenInterfacesInInterfaceMap, but CoreCLR reads its interface map in canonical form, which PawPrint does not"
         elif ty.Identity.AssemblyFullName = baseClassTypes.Corelib.DefinitionFullName then
             state, Ok false
         else

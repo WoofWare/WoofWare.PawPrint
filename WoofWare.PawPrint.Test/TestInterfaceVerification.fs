@@ -22,10 +22,11 @@ open WoofWare.PawPrint
 /// host's handle and as the target PawPrint reflects for the same type of the same image.
 ///
 /// Two of the six verdicts raise one message, so no comparison with the host tells them apart; an
-/// example test pins them. The pairs whose receiver is an open value type and whose target is a variant
-/// interface definition are checked by a weaker property: PawPrint may refuse them, as
-/// `isRuntimeTypeHandleTargetAssignableTo` does when the answer depends on CoreCLR's
-/// `MayHaveOpenInterfacesInInterfaceMap` flag (#2295).
+/// example test pins them. The pairs whose receiver is an open value type, or a value type shared by
+/// generic instantiations, and whose target is a variant interface definition are checked by a weaker
+/// property: PawPrint may refuse them, as `isRuntimeTypeHandleTargetAssignableTo` does when the answer
+/// depends on CoreCLR's `MayHaveOpenInterfacesInInterfaceMap` flag of an open type (#2295), or on the
+/// canonical form of a shared type's interface map.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestInterfaceVerification =
@@ -131,6 +132,15 @@ module TestInterfaceVerification =
 
     // ----- The shape of decision 9 -----
 
+    let private isVariantDefinition (interfaceType : Type) : bool =
+        interfaceType.IsInterface
+        && interfaceType.IsGenericTypeDefinition
+        && interfaceType.GetGenericArguments ()
+           |> Array.exists (fun p ->
+               p.GenericParameterAttributes &&& GenericParameterAttributes.VarianceMask
+               <> GenericParameterAttributes.None
+           )
+
     /// A receiver which is an open value type, and a target which is a variant interface definition: the
     /// pairs whose answer may depend on CoreCLR's `MayHaveOpenInterfacesInInterfaceMap` flag, which
     /// PawPrint refuses rather than guess for an open value type.
@@ -139,13 +149,31 @@ module TestInterfaceVerification =
         && receiver.ContainsGenericParameters
         && not receiver.IsGenericParameter
         && not receiver.HasElementType
-        && interfaceType.IsInterface
-        && interfaceType.IsGenericTypeDefinition
-        && interfaceType.GetGenericArguments ()
-           |> Array.exists (fun p ->
-               p.GenericParameterAttributes &&& GenericParameterAttributes.VarianceMask
-               <> GenericParameterAttributes.None
-           )
+        && isVariantDefinition interfaceType
+
+    /// `System.__Canon`, which reflection accepts as a generic argument: a type instantiated over it
+    /// is the one CoreCLR shares among its reference-type instantiations.
+    let private canon : Type =
+        match hostCoreLib.GetType "System.__Canon" with
+        | null -> failwith "System.__Canon not found in the host's CoreLib"
+        | t -> t
+
+    /// CoreCLR's `TypeHandle::IsCanonicalSubtype`, of a closed host type.
+    let rec private isCanonicalSubtype (t : Type) : bool =
+        t = canon
+        || (t.HasElementType && isCanonicalSubtype (t.GetElementType ()))
+        || (t.IsConstructedGenericType
+            && t.GetGenericArguments () |> Array.exists isCanonicalSubtype)
+
+    /// A receiver which is a value type shared by generic instantiations, and a target which is a
+    /// variant interface definition: the pairs whose answer, once the receiver's map holds a match,
+    /// depends on the canonical form of that map, which PawPrint refuses rather than guess.
+    let private isSharedValueTypeOnVariantDefinition (receiver : Type) (interfaceType : Type) : bool =
+        receiver.IsValueType
+        && receiver.IsConstructedGenericType
+        && not receiver.ContainsGenericParameters
+        && isCanonicalSubtype receiver
+        && isVariantDefinition interfaceType
 
     let private isMayHaveOpenInterfacesRefusal (e : exn) : bool =
         e.Message.Contains "MayHaveOpenInterfacesInInterfaceMap"
@@ -166,6 +194,9 @@ module TestInterfaceVerification =
         | OpenValueTypeOnVariantDefinition
         /// A pair of that shape which PawPrint refused.
         | OpenValueTypeRefused
+        /// A pair whose receiver is a value type shared by generic instantiations, against a variant
+        /// interface definition, which PawPrint refused.
+        | SharedValueTypeRefused
 
     let private hostLabels (receiver : Type) (interfaceType : Type) (host : string option) : Label list =
         let shape =
@@ -216,7 +247,16 @@ module TestInterfaceVerification =
             else
                 Some $"%O{receiver} / %O{interfaceType}: host %A{host}, PawPrint %A{actual}"
 
-        if isOpenValueTypeOnVariantDefinition receiver interfaceType then
+        let refusedAs =
+            if isOpenValueTypeOnVariantDefinition receiver interfaceType then
+                Some Label.OpenValueTypeRefused
+            elif isSharedValueTypeOnVariantDefinition receiver interfaceType then
+                Some Label.SharedValueTypeRefused
+            else
+                None
+
+        match refusedAs with
+        | Some refusal ->
             match
                 (try
                     Ok (verdict images state receiver interfaceType)
@@ -225,9 +265,9 @@ module TestInterfaceVerification =
             with
             | Ok (state, actual) -> state, disagreement actual
             | Error _ ->
-                cover Label.OpenValueTypeRefused
+                cover refusal
                 state, None
-        else
+        | None ->
             let state, actual = verdict images state receiver interfaceType
             state, disagreement actual
 
@@ -1003,7 +1043,8 @@ public static class Holder { public static void M<U>() { } }
     /// were `I9<S9, ...>` a marker; `S5`'s `I5<>` holds `I9<P0, ..., P0>`, which for the same reason
     /// is not a marker, so `S5` has the flag. `IQ<int>` and `IR<int>` are the interface
     /// counterparts of `S2` and `S4`. `D0<__Canon>` and `D2<__Canon>` are shared by generic
-    /// instantiations, so have the flag whatever they declare.
+    /// instantiations, whose interface maps CoreCLR reads in canonical form, so PawPrint refuses them
+    /// once a scan finds a match.
     let private selfSource : string =
         """
 public interface I0<in P0> where P0 : class { }
@@ -1023,13 +1064,6 @@ public struct S5 : I5<S5> { }
 public interface IQ<P0> : I3<P0, P0> { }
 public interface IR<P0> : I4<P0> { }
 """
-
-    /// `System.__Canon`, which reflection accepts as a generic argument: a type instantiated over it
-    /// is the one CoreCLR shares among its reference-type instantiations.
-    let private canon : Type =
-        match hostCoreLib.GetType "System.__Canon" with
-        | null -> failwith "System.__Canon not found in the host's CoreLib"
-        | t -> t
 
     let private selfType (host : Reflection.Assembly) (name : string) : Type =
         match host.GetType name with
@@ -1063,7 +1097,15 @@ public interface IR<P0> : I4<P0> { }
             @ ([ typeof<obj> ; typeof<string> ; canon ]
                |> List.collect (fun argument -> [ d0.MakeGenericType argument ; d2.MakeGenericType argument ]))
 
-        checkSource ignore selfSource pool
+        let mutable sharedRefusals = 0
+
+        let cover (label : Label) : unit =
+            if label = Label.SharedValueTypeRefused then
+                sharedRefusals <- sharedRefusals + 1
+
+        checkSource cover selfSource pool
+        // `D0<__Canon>` and `D2<__Canon>` against `I0<>`, the one pair each whose scan finds a match.
+        sharedRefusals |> shouldEqual 2
 
     /// The QCall refuses an interface receiver before it asks about casting, so an interface source's
     /// flag is reached through `IsAssignableFrom` instead.
