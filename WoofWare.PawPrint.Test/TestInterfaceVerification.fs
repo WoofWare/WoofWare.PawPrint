@@ -175,8 +175,15 @@ module TestInterfaceVerification =
         && isCanonicalSubtype receiver
         && isVariantDefinition interfaceType
 
-    let private isMayHaveOpenInterfacesRefusal (e : exn) : bool =
-        e.Message.Contains "MayHaveOpenInterfacesInInterfaceMap"
+    /// PawPrint's refusal of an open value type's flag.
+    let private isOpenTypeFlagRefusal (e : exn) : bool =
+        e.Message.StartsWith "TODO: "
+        && e.Message.Contains "MayHaveOpenInterfacesInInterfaceMap flag, which PawPrint does not model for open types"
+
+    /// PawPrint's refusal of a shared type's canonical interface map.
+    let private isCanonicalMapRefusal (e : exn) : bool =
+        e.Message.StartsWith "TODO: "
+        && e.Message.Contains "reads its interface map in canonical form, which PawPrint does not"
 
     /// What a pair reached. Every case but `OpenValueTypeRefused` is read from the host's side alone.
     type private Label =
@@ -249,18 +256,18 @@ module TestInterfaceVerification =
 
         let refusedAs =
             if isOpenValueTypeOnVariantDefinition receiver interfaceType then
-                Some Label.OpenValueTypeRefused
+                Some (Label.OpenValueTypeRefused, isOpenTypeFlagRefusal)
             elif isSharedValueTypeOnVariantDefinition receiver interfaceType then
-                Some Label.SharedValueTypeRefused
+                Some (Label.SharedValueTypeRefused, isCanonicalMapRefusal)
             else
                 None
 
         match refusedAs with
-        | Some refusal ->
+        | Some (refusal, isRefusal) ->
             match
                 (try
                     Ok (verdict images state receiver interfaceType)
-                 with e when isMayHaveOpenInterfacesRefusal e ->
+                 with e when isRefusal e ->
                      Error e)
             with
             | Ok (state, actual) -> state, disagreement actual
@@ -395,7 +402,7 @@ public static class Holder { public static void M<U>() { } }
         let e =
             Assert.Throws<Exception> (fun () -> verdict fixedImages fixedState receiver interfaceType |> ignore)
 
-        Assert.That (isMayHaveOpenInterfacesRefusal e, Is.True, e.Message)
+        Assert.That (isOpenTypeFlagRefusal e, Is.True, e.Message)
 
     // ----- The generated property -----
 
