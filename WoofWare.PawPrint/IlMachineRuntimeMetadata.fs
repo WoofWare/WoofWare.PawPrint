@@ -2445,11 +2445,26 @@ module IlMachineRuntimeMetadata =
                     // `typeof(IIn<>).IsAssignableFrom` is true of a class implementing `IIn<object>`
                     // and false of a struct or interface doing the same.
                     match source with
-                    | RuntimeTypeHandleTarget.Closed _ ->
-                        // The flag is set on a value type or interface only when it is shared by
-                        // generic instantiations, which PawPrint's are not, or when a closed entry
-                        // of its map would itself be a marker, which no closed instantiation is.
-                        state, false
+                    | RuntimeTypeHandleTarget.Closed handle ->
+                        // The scan found a match, so the flag alone answers.
+                        let typeSystem, flag =
+                            ConcreteInterfaceDispatch.closedMayHaveOpenInterfacesInInterfaceMap
+                                loggerFactory
+                                state.DotnetRuntimeDirs
+                                baseClassTypes
+                                "isRuntimeTypeHandleTargetAssignableTo"
+                                state.TypeSystem
+                                handle
+
+                        let state = state.WithTypeSystem typeSystem
+
+                        match flag with
+                        | Ok flag -> state, flag
+                        | Error failure ->
+                            // The scan above has already loaded every interface the type declares,
+                            // and CoreCLR loads each definition among them before the type.
+                            failwith
+                                $"logic error: isRuntimeTypeHandleTargetAssignableTo: the interface map of %O{source} loaded, but its MayHaveOpenInterfacesInInterfaceMap flag did not (%O{failure})"
                     | _ ->
                         // A scan that finds nothing answers false whatever the flag says; one that
                         // finds a match is answered by the flag alone.

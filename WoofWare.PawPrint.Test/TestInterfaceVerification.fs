@@ -22,10 +22,11 @@ open WoofWare.PawPrint
 /// host's handle and as the target PawPrint reflects for the same type of the same image.
 ///
 /// Two of the six verdicts raise one message, so no comparison with the host tells them apart; an
-/// example test pins them. The pairs whose receiver is an open value type and whose target is a variant
-/// interface definition are checked by a weaker property: PawPrint may refuse them, as
-/// `isRuntimeTypeHandleTargetAssignableTo` does when the answer depends on CoreCLR's
-/// `MayHaveOpenInterfacesInInterfaceMap` flag (#2295).
+/// example test pins them. The pairs whose receiver is an open value type, or a value type shared by
+/// generic instantiations, and whose target is a variant interface definition are checked by a weaker
+/// property: PawPrint may refuse them, as `isRuntimeTypeHandleTargetAssignableTo` does when the answer
+/// depends on CoreCLR's `MayHaveOpenInterfacesInInterfaceMap` flag of an open type (#2295), or on the
+/// canonical form of a shared type's interface map.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestInterfaceVerification =
@@ -131,6 +132,15 @@ module TestInterfaceVerification =
 
     // ----- The shape of decision 9 -----
 
+    let private isVariantDefinition (interfaceType : Type) : bool =
+        interfaceType.IsInterface
+        && interfaceType.IsGenericTypeDefinition
+        && interfaceType.GetGenericArguments ()
+           |> Array.exists (fun p ->
+               p.GenericParameterAttributes &&& GenericParameterAttributes.VarianceMask
+               <> GenericParameterAttributes.None
+           )
+
     /// A receiver which is an open value type, and a target which is a variant interface definition: the
     /// pairs whose answer may depend on CoreCLR's `MayHaveOpenInterfacesInInterfaceMap` flag, which
     /// PawPrint refuses rather than guess for an open value type.
@@ -139,16 +149,41 @@ module TestInterfaceVerification =
         && receiver.ContainsGenericParameters
         && not receiver.IsGenericParameter
         && not receiver.HasElementType
-        && interfaceType.IsInterface
-        && interfaceType.IsGenericTypeDefinition
-        && interfaceType.GetGenericArguments ()
-           |> Array.exists (fun p ->
-               p.GenericParameterAttributes &&& GenericParameterAttributes.VarianceMask
-               <> GenericParameterAttributes.None
-           )
+        && isVariantDefinition interfaceType
 
-    let private isMayHaveOpenInterfacesRefusal (e : exn) : bool =
-        e.Message.Contains "MayHaveOpenInterfacesInInterfaceMap"
+    /// `System.__Canon`, which reflection accepts as a generic argument: a type instantiated over it
+    /// is the one CoreCLR shares among its reference-type instantiations.
+    let private canon : Type =
+        match hostCoreLib.GetType "System.__Canon" with
+        | null -> failwith "System.__Canon not found in the host's CoreLib"
+        | t -> t
+
+    /// CoreCLR's `TypeHandle::IsCanonicalSubtype`, of a closed host type.
+    let rec private isCanonicalSubtype (t : Type) : bool =
+        t = canon
+        || (t.HasElementType && isCanonicalSubtype (t.GetElementType ()))
+        || (t.IsConstructedGenericType
+            && t.GetGenericArguments () |> Array.exists isCanonicalSubtype)
+
+    /// A receiver which is a value type shared by generic instantiations, and a target which is a
+    /// variant interface definition: the pairs whose answer, once the receiver's map holds a match,
+    /// depends on the canonical form of that map, which PawPrint refuses rather than guess.
+    let private isSharedValueTypeOnVariantDefinition (receiver : Type) (interfaceType : Type) : bool =
+        receiver.IsValueType
+        && receiver.IsConstructedGenericType
+        && not receiver.ContainsGenericParameters
+        && isCanonicalSubtype receiver
+        && isVariantDefinition interfaceType
+
+    /// PawPrint's refusal of an open value type's flag.
+    let private isOpenTypeFlagRefusal (e : exn) : bool =
+        e.Message.StartsWith "TODO: "
+        && e.Message.Contains "MayHaveOpenInterfacesInInterfaceMap flag, which PawPrint does not model for open types"
+
+    /// PawPrint's refusal of a shared type's canonical interface map.
+    let private isCanonicalMapRefusal (e : exn) : bool =
+        e.Message.StartsWith "TODO: "
+        && e.Message.Contains "reads its interface map in canonical form, which PawPrint does not"
 
     /// What a pair reached. Every case but `OpenValueTypeRefused` is read from the host's side alone.
     type private Label =
@@ -166,6 +201,9 @@ module TestInterfaceVerification =
         | OpenValueTypeOnVariantDefinition
         /// A pair of that shape which PawPrint refused.
         | OpenValueTypeRefused
+        /// A pair whose receiver is a value type shared by generic instantiations, against a variant
+        /// interface definition, which PawPrint refused.
+        | SharedValueTypeRefused
 
     let private hostLabels (receiver : Type) (interfaceType : Type) (host : string option) : Label list =
         let shape =
@@ -216,18 +254,27 @@ module TestInterfaceVerification =
             else
                 Some $"%O{receiver} / %O{interfaceType}: host %A{host}, PawPrint %A{actual}"
 
-        if isOpenValueTypeOnVariantDefinition receiver interfaceType then
+        let refusedAs =
+            if isOpenValueTypeOnVariantDefinition receiver interfaceType then
+                Some (Label.OpenValueTypeRefused, isOpenTypeFlagRefusal)
+            elif isSharedValueTypeOnVariantDefinition receiver interfaceType then
+                Some (Label.SharedValueTypeRefused, isCanonicalMapRefusal)
+            else
+                None
+
+        match refusedAs with
+        | Some (refusal, isRefusal) ->
             match
                 (try
                     Ok (verdict images state receiver interfaceType)
-                 with e when isMayHaveOpenInterfacesRefusal e ->
+                 with e when isRefusal e ->
                      Error e)
             with
             | Ok (state, actual) -> state, disagreement actual
             | Error _ ->
-                cover Label.OpenValueTypeRefused
+                cover refusal
                 state, None
-        else
+        | None ->
             let state, actual = verdict images state receiver interfaceType
             state, disagreement actual
 
@@ -355,7 +402,7 @@ public static class Holder { public static void M<U>() { } }
         let e =
             Assert.Throws<Exception> (fun () -> verdict fixedImages fixedState receiver interfaceType |> ignore)
 
-        Assert.That (isMayHaveOpenInterfacesRefusal e, Is.True, e.Message)
+        Assert.That (isOpenTypeFlagRefusal e, Is.True, e.Message)
 
     // ----- The generated property -----
 
@@ -943,9 +990,9 @@ public static class Holder { public static void M<U>() { } }
             typeof<int>
         ]
 
-    let private checkCorpus (cover : Label -> unit) (corpus : Corpus) : unit =
-        let source = render corpus
-
+    /// Compile `source`, and compare PawPrint's verdict with the host's for every pair of the types
+    /// `pool` picks from it; fail naming each disagreement.
+    let private checkSource (cover : Label -> unit) (source : string) (pool : Reflection.Assembly -> Type list) : unit =
         let image =
             Roslyn.compileAssembly "InterfaceVerificationGenerated" OutputKind.DynamicallyLinkedLibrary [] [ source ]
 
@@ -962,7 +1009,7 @@ public static class Holder { public static void M<U>() { } }
                 context.LoadFromStream stream
 
             let images = [ hostCoreLib, corelib ; host, dumped ]
-            let members = pool corpus host
+            let members = pool host
             let caseState = coreState.WithLoadedAssembly dumped
             let disagreements = ResizeArray<string> ()
 
@@ -983,6 +1030,199 @@ public static class Holder { public static void M<U>() { } }
                     + String.concat "\n" disagreements
                     + $"\nin the corpus:\n%s{source}"
                 )
+        finally
+            context.Unload ()
+
+    let private checkCorpus (cover : Label -> unit) (corpus : Corpus) : unit =
+        checkSource cover (render corpus) (pool corpus)
+
+    /// Interfaces and value types instantiated over their own "special instantiation type" (a value
+    /// type itself, an interface's first argument), whose answers against the variant definition `I0<>`
+    /// depend on CoreCLR's `MayHaveOpenInterfacesInInterfaceMap` flag.
+    ///
+    /// A type declaring an interface instantiated wholly over that type (`I3<D2<T>, D2<T>>`, whose
+    /// definition's interface map holds `I2<P1>`, over a variable which is not its first) has the flag,
+    /// so the host scans its map for `I0<>` and finds `I0<object>`; `D0` declares no such interface,
+    /// and the host refuses it. The rest pin the edges of that rule: `S2` is `D2` without generics;
+    /// `S4`'s `I4<>` holds only `I2<P0>`, over its first parameter, and `I0<object>`, over none, so
+    /// `S4` has no flag; `S9` declares an interface over itself alone with nine arguments, more than a
+    /// special marker stands for, so has none, though `I9<>`'s map holds `I2<P8>`, which would set it
+    /// were `I9<S9, ...>` a marker; `S5`'s `I5<>` holds `I9<P0, ..., P0>`, which for the same reason
+    /// is not a marker, so `S5` has the flag. `IQ<int>` and `IR<int>` are the interface
+    /// counterparts of `S2` and `S4`. `D0<__Canon>` and `D2<__Canon>` are shared by generic
+    /// instantiations, whose interface maps CoreCLR reads in canonical form, so PawPrint refuses them
+    /// once a scan finds a match.
+    let private selfSource : string =
+        """
+public interface I0<in P0> where P0 : class { }
+public interface I1<in P0> { }
+public interface I2<out P0> : I0<object> { }
+public interface I3<P0, P1> : I2<P1> { }
+public struct D0<T> : I2<int>, I0<object>, I3<T, int> { }
+public class D1 : I1<D1>, I1<object>, I1<string> { }
+public struct D2<T> : I3<D2<T>, D2<T>>, I0<object> where T : class { }
+public interface I4<P0> : I2<P0> { }
+public interface I9<P0, P1, P2, P3, P4, P5, P6, P7, P8> : I2<P8> { }
+public interface I5<P0> : I9<P0, P0, P0, P0, P0, P0, P0, P0, P0> { }
+public struct S2 : I3<S2, S2> { }
+public struct S4 : I4<S4> { }
+public struct S9 : I9<S9, S9, S9, S9, S9, S9, S9, S9, S9> { }
+public struct S5 : I5<S5> { }
+public interface IQ<P0> : I3<P0, P0> { }
+public interface IR<P0> : I4<P0> { }
+"""
+
+    let private selfType (host : Reflection.Assembly) (name : string) : Type =
+        match host.GetType name with
+        | null -> failwith $"self-instantiation corpus type %s{name} not found"
+        | t -> t
+
+    [<Test>]
+    let ``A value type declaring an interface over itself alone may be scanned for a variant definition`` () : unit =
+        let pool (host : Reflection.Assembly) : Type list =
+            let t = selfType host
+            let d0 = t "D0`1"
+            let d2 = t "D2`1"
+
+            [
+                t "I0`1"
+                t "I1`1"
+                t "I2`1"
+                t "I3`2"
+                t "I4`1"
+                t "I5`1"
+                t "I9`9"
+                t "D1"
+                t "S2"
+                t "S4"
+                t "S9"
+                t "S5"
+                d0
+                d2
+                d0.MakeGenericType typeof<int>
+            ]
+            @ ([ typeof<obj> ; typeof<string> ; canon ]
+               |> List.collect (fun argument -> [ d0.MakeGenericType argument ; d2.MakeGenericType argument ]))
+
+        let mutable sharedRefusals = 0
+
+        let cover (label : Label) : unit =
+            if label = Label.SharedValueTypeRefused then
+                sharedRefusals <- sharedRefusals + 1
+
+        checkSource cover selfSource pool
+        // `D0<__Canon>` and `D2<__Canon>` against `I0<>`, the one pair each whose scan finds a match.
+        sharedRefusals |> shouldEqual 2
+
+    /// The QCall refuses an interface receiver before it asks about casting, so an interface source's
+    /// flag is reached through `IsAssignableFrom` instead.
+    [<Test>]
+    let ``An interface declaring an interface over its first argument alone may be scanned for a variant definition``
+        ()
+        : unit
+        =
+        let image =
+            Roslyn.compileAssembly "InterfaceVerificationSelf" OutputKind.DynamicallyLinkedLibrary [] [ selfSource ]
+
+        let dumped =
+            use stream = new MemoryStream (image)
+            AssemblyApi.read loggerFactory None stream
+
+        let context =
+            Runtime.Loader.AssemblyLoadContext ("interfaceVerificationSelf", isCollectible = true)
+
+        try
+            let host =
+                use stream = new MemoryStream (image)
+                context.LoadFromStream stream
+
+            let t = selfType host
+            let images = [ hostCoreLib, corelib ; host, dumped ]
+            let i0 = t "I0`1"
+            let iq = t "IQ`1"
+            let ir = t "IR`1"
+
+            let cases : (Type * bool) list =
+                [
+                    iq.MakeGenericType typeof<int>, true
+                    iq.MakeGenericType typeof<string>, true
+                    ir.MakeGenericType typeof<int>, false
+                    ir.MakeGenericType typeof<string>, false
+                ]
+
+            let mutable state = coreState.WithLoadedAssembly dumped
+
+            for source, expected in cases do
+                i0.IsAssignableFrom source |> shouldEqual expected
+                let state', sourceTarget = target images state source
+                let state', i0Target = target images state' i0
+
+                let state', actual =
+                    IlMachineState.isRuntimeTypeHandleTargetAssignableTo loggerFactory bct state' sourceTarget i0Target
+
+                state <- state'
+
+                if actual <> expected then
+                    failwith $"%O{source} / %O{i0}: host %b{expected}, PawPrint %b{actual}"
+        finally
+            context.Unload ()
+
+    /// Two chains of interfaces, each extending the next with an argument read in the previous one's
+    /// context, so each entry of the head's interface map is a spelling over a nested context.
+    /// `Doubling` declares `J8<Doubling>`, where `Jk<T>` extends `J(k-1)<Pair<T, T>>`: every entry
+    /// mentions `T` without being it, so `Doubling` has the `MayHaveOpenInterfacesInInterfaceMap`
+    /// flag, and the host scans it for `IIn<>` and finds `IIn<object>`. `Passing` declares
+    /// `K8<Passing>`, where `Kk<T>` extends `K(k-1)<T>`: every entry is over the head's first
+    /// parameter, so `Passing` has no flag, and the host refuses it.
+    [<Test>]
+    let ``Interface chains over nested contexts set the flag exactly when an entry is not over the first parameter``
+        ()
+        : unit
+        =
+        // Roslyn's own interface closure takes time exponential in the doubling chain's length.
+        let depth = 8
+
+        let source =
+            [
+                yield "public interface IIn<in P0> where P0 : class { }"
+                yield "public struct Pair<A, B> { }"
+                yield "public interface J0<T> { }"
+                yield "public interface K0<T> { }"
+                for k in 1..depth do
+                    yield $"public interface J%d{k}<T> : J%d{k - 1}<Pair<T, T>> {{ }}"
+                    yield $"public interface K%d{k}<T> : K%d{k - 1}<T> {{ }}"
+                yield $"public struct Doubling : J%d{depth}<Doubling>, IIn<object> {{ }}"
+                yield $"public struct Passing : K%d{depth}<Passing>, IIn<object> {{ }}"
+            ]
+            |> String.concat "\n"
+
+        let image =
+            Roslyn.compileAssembly "InterfaceVerificationChains" OutputKind.DynamicallyLinkedLibrary [] [ source ]
+
+        let dumped =
+            use stream = new MemoryStream (image)
+            AssemblyApi.read loggerFactory None stream
+
+        let context =
+            Runtime.Loader.AssemblyLoadContext ("interfaceVerificationChains", isCollectible = true)
+
+        try
+            let host =
+                use stream = new MemoryStream (image)
+                context.LoadFromStream stream
+
+            let images = [ hostCoreLib, corelib ; host, dumped ]
+            let iIn = selfType host "IIn`1"
+
+            for name, expected in
+                [
+                    "Doubling", IlMachineRuntimeMetadata.InterfaceVerification.Implemented
+                    "Passing", IlMachineRuntimeMetadata.InterfaceVerification.NotImplemented
+                ] do
+                let receiver = selfType host name
+                hostVerdict receiver iIn |> shouldEqual (messageOf expected)
+                let _, actual = verdict images (coreState.WithLoadedAssembly dumped) receiver iIn
+                actual |> shouldEqual expected
         finally
             context.Unload ()
 

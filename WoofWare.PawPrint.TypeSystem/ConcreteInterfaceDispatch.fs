@@ -777,6 +777,96 @@ module ConcreteInterfaceDispatch =
                     )
             }
 
+    /// Whether `map`, the interface map of the generic interface definition `definition`
+    /// (`interfaceMapOfDefinition`), holds an entry which CoreCLR's `LoadExactInterfaceMap`
+    /// (methodtablebuilder.cpp, its "case 5") cannot store as a special marker relative to
+    /// `definition`: a generic interface whose arguments mention a type variable, without being
+    /// `definition`'s first type variable throughout, at most eight of them
+    /// (`ClassLoader::EligibleForSpecialMarkerTypeUsage`).
+    let private holdsEntryUnmarkableOverFirstParameter
+        (definition : ResolvedTypeIdentity)
+        (map : DefinitionInterfaceMap)
+        : bool
+        =
+        // Per context, whether each of its arguments mentions a type variable. Keyed on the array
+        // itself, which `ImmutableArray` compares by reference: a chain of interfaces nests one
+        // context inside the next, and reading each occurrence afresh would take time exponential in
+        // the chain's length.
+        let mentionsByContext =
+            Dictionary<ImmutableArray<TypeConcretization.SubstitutionArgument>, bool[]> ()
+
+        let rec argumentMentionsVariable (argument : TypeConcretization.SubstitutionArgument) : bool =
+            match argument with
+            | TypeConcretization.SubstitutionArgument.Closed _ -> false
+            | TypeConcretization.SubstitutionArgument.Formal _ -> true
+            | TypeConcretization.SubstitutionArgument.Spelled (_, spelling, context) ->
+                spellingMentionsVariable (contextMentions context) spelling
+
+        and contextMentions (context : ImmutableArray<TypeConcretization.SubstitutionArgument>) : bool[] =
+            match mentionsByContext.TryGetValue context with
+            | true, mentions -> mentions
+            | false, _ ->
+                let mentions = context |> Seq.map argumentMentionsVariable |> Array.ofSeq
+                mentionsByContext.[context] <- mentions
+                mentions
+
+        // A custom modifier is not part of the type loaded (`SigPointer::GetTypeHandleThrowing`
+        // skips it), so only the unmodified type counts.
+        and spellingMentionsVariable (contextMentions : bool[]) (spelling : TypeDefn) : bool =
+            match spelling with
+            | TypeDefn.GenericTypeParameter index ->
+                if index >= contextMentions.Length then
+                    failwith
+                        $"logic error: the interface map of %O{definition} holds a spelling of !%d{index}, outside its context of %d{contextMentions.Length}"
+                else
+                    contextMentions.[index]
+            | TypeDefn.GenericMethodParameter _ ->
+                failwith
+                    $"logic error: the interface map of %O{definition} holds a spelling of a method's type variable"
+            | TypeDefn.Array (element, _)
+            | TypeDefn.Pinned element
+            | TypeDefn.Pointer element
+            | TypeDefn.Byref element
+            | TypeDefn.OneDimensionalArrayLowerBoundZero element -> spellingMentionsVariable contextMentions element
+            | TypeDefn.Modified modified -> spellingMentionsVariable contextMentions modified.Unmodified
+            | TypeDefn.GenericInstantiation (generic, arguments) ->
+                spellingMentionsVariable contextMentions generic
+                || (arguments |> Seq.exists (spellingMentionsVariable contextMentions))
+            | TypeDefn.FunctionPointer signature ->
+                (match signature.ReturnType with
+                 | MethodReturnType.Void -> false
+                 | MethodReturnType.Returns ty -> spellingMentionsVariable contextMentions ty)
+                || (signature.ParameterTypes
+                    |> List.exists (spellingMentionsVariable contextMentions))
+            | TypeDefn.PrimitiveType _
+            | TypeDefn.FromDefinition _
+            | TypeDefn.FromReference _
+            | TypeDefn.Void -> false
+
+        // Whether `argument` denotes `definition`'s first type variable, seeing through a spelling
+        // that is a bare variable or a modified one.
+        let rec isFirstParameter (argument : TypeConcretization.SubstitutionArgument) : bool =
+            match argument with
+            | TypeConcretization.SubstitutionArgument.Formal (owner, index) -> owner = definition && index = 0
+            | TypeConcretization.SubstitutionArgument.Closed _ -> false
+            | TypeConcretization.SubstitutionArgument.Spelled (assembly, spelling, context) ->
+                match spelling with
+                | TypeDefn.GenericTypeParameter index when index < context.Length -> isFirstParameter context.[index]
+                | TypeDefn.Modified modified ->
+                    isFirstParameter (
+                        TypeConcretization.SubstitutionArgument.Spelled (assembly, modified.Unmodified, context)
+                    )
+                | _ -> false
+
+        map.Entries
+        |> List.exists (fun entry ->
+            let arguments = entry.Substitution.Arguments
+
+            not arguments.IsEmpty
+            && (arguments |> Seq.exists argumentMentionsVariable)
+            && not (arguments.Length <= 8 && Seq.forall isFirstParameter arguments)
+        )
+
     /// The interface map of a class, value type or interface, in CoreCLR's order: the parent's
     /// entries first, then each interface the type declares followed by its own parents,
     /// depth-first, each instantiation appearing once. This is the list `Type.GetInterfaces()`
@@ -954,6 +1044,136 @@ module ConcreteInterfaceDispatch =
             |> List.ofArray
 
         state, Ok closed
+
+    /// CoreCLR's `MayHaveOpenInterfacesInInterfaceMap` flag of `typeHandle`, a closed value type or
+    /// closed interface. While the flag is clear, CoreCLR may store an interface instantiated wholly
+    /// over the type's "special instantiation type" (the type itself for a value type, its first
+    /// generic argument for a generic interface) as that interface's generic definition, and so
+    /// refuses to scan the type's interface map for a definition (`MethodTable::CanCastToInterface`).
+    ///
+    /// `MethodTableBuilder::LoadExactInterfaceMap` (methodtablebuilder.cpp) sets the flag when its
+    /// compressed pass gives up and retries with exact interfaces. For a closed type outside CoreLib,
+    /// the one retry that can happen is its "case 5": the type declares an interface `D` instantiated
+    /// wholly over the special instantiation type, with at most eight arguments, which loads as `D`'s
+    /// definition; and the interface map of that definition holds an entry that mentions a type
+    /// variable without being instantiated wholly over `D`'s first parameter. Every other retry needs
+    /// the type being loaded, or `D` as instantiated, to be open. CoreLib's value types and interfaces
+    /// skip that pass altogether (`#SpecialCorelibInterfaceExpansionAlgorithm`).
+    ///
+    /// A type shared by generic instantiations, one instantiated over `System.__Canon` as reflection
+    /// can construct, is refused: it carries the flag whenever its map holds a generic interface, but
+    /// its map is CoreCLR's canonical one, which PawPrint does not build.
+    ///
+    /// The failure is the first declared interface, or the first such definition's map, that does
+    /// not load.
+    let internal closedMayHaveOpenInterfacesInInterfaceMap
+        (loggerFactory : ILoggerFactory)
+        (dotnetRuntimeDirs : AssemblySource)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (state : TypeSystemState)
+        (typeHandle : ConcreteTypeHandle)
+        : TypeSystemState * Result<bool, TypeBindingFailure>
+        =
+        let ty, typeInfo =
+            match TypeSystemState.tryGetConcreteTypeInfo state typeHandle with
+            | Some found -> found
+            | None -> failwith $"%s{operation}: %O{typeHandle} has no TypeDef row, so it has no interface map"
+
+        if
+            not typeInfo.IsInterface
+            && not (LoadedTypeInfo.isValueType baseClassTypes state._LoadedAssemblies typeInfo)
+        then
+            failwith
+                $"logic error: %s{operation}: %s{typeInfo.Namespace}.%s{typeInfo.Name} is neither a value type nor an interface, so carries the flag unconditionally"
+
+        let isCanon (argumentTy : ConcreteType<ConcreteTypeHandle>) : bool =
+            argumentTy.Identity.AssemblyFullName = baseClassTypes.Corelib.DefinitionFullName
+            && argumentTy.Namespace = "System"
+            && argumentTy.Name = "__Canon"
+
+        // Per handle, as a chain of instantiations may name one argument many times over.
+        let canonicalSubtypes = Dictionary<ConcreteTypeHandle, bool> ()
+
+        // `TypeHandle::IsCanonicalSubtype`: `__Canon` itself, or a type shared by generic
+        // instantiations, which is an instantiation over a canonical subtype, or a byref, pointer or
+        // array whose element is one, or a function pointer one of whose types is one
+        // (`TypeDesc::IsSharedByGenericInstantiations`).
+        let rec isCanonicalSubtype (handle : ConcreteTypeHandle) : bool =
+            match canonicalSubtypes.TryGetValue handle with
+            | true, known -> known
+            | false, _ ->
+                let result =
+                    match handle with
+                    | ConcreteTypeHandle.Concrete _ ->
+                        match TypeSystemState.tryGetConcreteTypeInfo state handle with
+                        | Some (argumentTy, _) ->
+                            isCanon argumentTy || Seq.exists isCanonicalSubtype argumentTy.Generics
+                        | None -> failwith $"%s{operation}: %O{handle} has no TypeDef row"
+                    | ConcreteTypeHandle.OneDimArrayZero element
+                    | ConcreteTypeHandle.Array (element, _)
+                    | ConcreteTypeHandle.Byref element
+                    | ConcreteTypeHandle.Pointer element -> isCanonicalSubtype element
+                    | ConcreteTypeHandle.FunctionPointer signature ->
+                        (match signature.ReturnType with
+                         | MethodReturnType.Void -> false
+                         | MethodReturnType.Returns returned -> isCanonicalSubtype returned)
+                        || List.exists isCanonicalSubtype signature.ParameterTypes
+                    | ConcreteTypeHandle.Continuation _ -> false
+
+                canonicalSubtypes.[handle] <- result
+                result
+
+        if Seq.exists isCanonicalSubtype ty.Generics then
+            // Such a type takes the exact pass from the start, so carries the flag whenever its map
+            // holds a generic interface. But CoreCLR loads it, and each interface in its map, in
+            // canonical form (`ClassLoader::LoadGenericInstantiationThrowing`), which PawPrint does
+            // not; a match found among the interfaces PawPrint holds may be one CoreCLR's map lacks.
+            failwith
+                $"TODO: %s{operation}: %s{typeInfo.Namespace}.%s{typeInfo.Name} is shared by generic instantiations, so has MayHaveOpenInterfacesInInterfaceMap, but CoreCLR reads its interface map in canonical form, which PawPrint does not"
+        elif ty.Identity.AssemblyFullName = baseClassTypes.Corelib.DefinitionFullName then
+            state, Ok false
+        else
+
+        // `MethodTable::GetSpecialInstantiationType`.
+        let specialInstantiationType =
+            if typeInfo.IsInterface && not ty.Generics.IsEmpty then
+                ty.Generics.[0]
+            else
+                typeHandle
+
+        // `ClassLoader::EligibleForSpecialMarkerTypeUsage`, for a generic interface's arguments.
+        let loadsAsMarker (declared : ConcreteType<ConcreteTypeHandle>) : bool =
+            not declared.Generics.IsEmpty
+            && declared.Generics.Length <= 8
+            && Seq.forall (fun argument -> argument = specialInstantiationType) declared.Generics
+
+        match
+            (state, [], typeInfo.ImplementedInterfaces)
+            |||> StateResult.fold (fun state markers impl ->
+                match resolveImplementedInterface loggerFactory dotnetRuntimeDirs baseClassTypes ty impl state with
+                | state, Error failure -> state, Error failure
+                | state, Ok (_, declared, _) ->
+                    if loadsAsMarker declared && not (List.contains declared.Identity markers) then
+                        state, Ok (markers @ [ declared.Identity ])
+                    else
+                        state, Ok markers
+            )
+        with
+        | state, Error failure -> state, Error failure
+        | state, Ok markers ->
+
+        (state, false, markers)
+        |||> StateResult.fold (fun state found definition ->
+            if found then
+                state, Ok true
+            else
+                match
+                    interfaceMapOfDefinition loggerFactory dotnetRuntimeDirs baseClassTypes operation state definition
+                with
+                | state, Error failure -> state, Error failure
+                | state, Ok map -> state, Ok (holdsEntryUnmarkableOverFirstParameter definition map)
+        )
 
     /// The interface method a MethodImpl declaration names, together with the interface instantiation
     /// it names it on -- closed, and read in the vocabulary of the owner's generic definition, whose
