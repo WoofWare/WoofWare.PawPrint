@@ -169,7 +169,20 @@ module TestFrameworkUnderTest =
             e.Message |> shouldContainText pack
             e.Message |> shouldContainText "System.Private.CoreLib.dll"
 
-            File.WriteAllBytes (Path.Combine (pack, "System.Private.CoreLib.dll"), [||])
+            // A pack whose CoreLib is a link to a file that has gone, as a collected Nix store path
+            // leaves behind, binds no CoreLib either.
+            let coreLib = Path.Combine (pack, "System.Private.CoreLib.dll")
+
+            File.CreateSymbolicLink (coreLib, Path.Combine (pack, "gone.dll"))
+            |> ignore<FileSystemInfo>
+
+            Assert.Throws<Exception> (fun () ->
+                FrameworkUnderTest.withPinnedPack pack located |> ignore<ImmutableArray<string>>
+            )
+            |> ignore<exn>
+
+            File.Delete coreLib
+            File.WriteAllBytes (coreLib, [||])
 
             FrameworkUnderTest.withPinnedPack pack located
             |> List.ofSeq

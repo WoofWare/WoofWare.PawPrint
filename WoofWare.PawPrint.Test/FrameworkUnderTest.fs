@@ -398,7 +398,17 @@ module FrameworkUnderTest =
     let withPinnedPack (pack : string) (located : ImmutableArray<string>) : ImmutableArray<string> =
         let coreLib = Path.Combine (pack, "System.Private.CoreLib.dll")
 
-        if not (File.Exists coreLib) then
+        // Opened rather than tested with `File.Exists`, which is true of a dangling symbolic link
+        // that the binder, opening it, would pass over.
+        let opens =
+            try
+                use _ = File.OpenRead coreLib
+                true
+            with
+            | :? FileNotFoundException
+            | :? DirectoryNotFoundException -> false
+
+        if not opens then
             failwith
                 $"The pinned runtime pack %s{pack} holds no System.Private.CoreLib.dll, so a guest run along it would bind the CoreLib of a later directory, the host's flavour. The devshell names the pack; re-enter it (`nix develop`), which rebuilds a pack the Nix store has collected."
 
