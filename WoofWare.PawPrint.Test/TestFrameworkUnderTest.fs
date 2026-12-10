@@ -158,13 +158,9 @@ module TestFrameworkUnderTest =
 
     [<Test>]
     let ``A pinned pack that holds no CoreLib is refused rather than passed over`` () : unit =
-        let located = ImmutableArray.Create "/located"
-
         withTempDir (fun pack ->
             let e =
-                Assert.Throws<Exception> (fun () ->
-                    FrameworkUnderTest.withPinnedPack pack located |> ignore<ImmutableArray<string>>
-                )
+                Assert.Throws<Exception> (fun () -> FrameworkUnderTest.assertPackHoldsCoreLib pack)
 
             e.Message |> shouldContainText pack
             e.Message |> shouldContainText "System.Private.CoreLib.dll"
@@ -176,17 +172,13 @@ module TestFrameworkUnderTest =
             File.CreateSymbolicLink (coreLib, Path.Combine (pack, "gone.dll"))
             |> ignore<FileSystemInfo>
 
-            Assert.Throws<Exception> (fun () ->
-                FrameworkUnderTest.withPinnedPack pack located |> ignore<ImmutableArray<string>>
-            )
+            Assert.Throws<Exception> (fun () -> FrameworkUnderTest.assertPackHoldsCoreLib pack)
             |> ignore<exn>
 
             File.Delete coreLib
             File.WriteAllBytes (coreLib, [||])
 
-            FrameworkUnderTest.withPinnedPack pack located
-            |> List.ofSeq
-            |> shouldEqual [ pack ; "/located" ]
+            FrameworkUnderTest.assertPackHoldsCoreLib pack
         )
 
     [<TestCase 9us>]
