@@ -108,19 +108,21 @@ module CrossAssemblyHarness =
             File.WriteAllBytes (Path.Combine (tempDir, assemblyName + ".dll"), bytes)
         )
 
-    /// Run the entry assembly under PawPrint, binding its sibling assemblies from `entryPath`'s
-    /// directory ahead of the framework, and return the guest's exit code. Any other outcome
-    /// (an unhandled guest exception, an abort, a signal, or a host failure inside the
-    /// interpreter) is raised, with the guest's log on stderr.
+    /// Run the entry assembly under PawPrint, on the default kernel and the pinned pack of its
+    /// flavour, binding its sibling assemblies from `entryPath`'s directory ahead of the
+    /// framework, and return the guest's exit code. Any other outcome (an unhandled guest
+    /// exception, an abort, a signal, or a host failure inside the interpreter) is raised, with
+    /// the guest's log on stderr.
     let executeWithPawPrint (entryPath : string) (entryBytes : byte[]) : int =
         let messages, loggerFactory =
             LoggerFactory.makeTestWithProperties [ "entry_assembly", entryPath ]
 
         use _loggerFactoryResource = loggerFactory
 
+        // `HostConfig.Default` boots `KernelConfig.Default`, so this is its kernel's flavour.
         let dotnetRuntimeDirs =
             FrameworkUnderTest.assembliesFor
-                GuestFramework.Located
+                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
                 (GuestApplication.DirectoryWithoutDepsJson (Path.GetDirectoryName entryPath))
 
         use peImage = new MemoryStream (entryBytes)

@@ -102,7 +102,9 @@ module TestFSharpPureCases =
         let ending = (onRuntime (FrameworkUnderTest.runtime ())).Ending testCaseName
 
         let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor GuestFramework.Located (GuestApplication.Publish guest)
+            FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                (GuestApplication.Publish guest)
 
         use peImage = new MemoryStream (image)
 

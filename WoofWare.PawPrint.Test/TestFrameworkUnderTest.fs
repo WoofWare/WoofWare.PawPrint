@@ -309,7 +309,70 @@ module TestFrameworkUnderTest =
 
             e.Message |> shouldContainText "FrameworkUnderTest.assembliesFor"
 
-    /// Every `GuestFramework`: the framework as located, and the pinned pack of each platform's
+    /// A guest returning 3, run by `Program.run`, which unlike `BoundedRun` does not check the
+    /// framework before it starts, along `dirs` on a kernel of `platform`.
+    let private runTrivialUncheckedOn (platform : SimulatedUnixPlatform) (dirs : ImmutableArray<string>) : RunEnd =
+        let image =
+            Roslyn.compile [ "public static class Program { public static int Main() { return 3; } }" ]
+
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+        use peImage = new MemoryStream (image)
+
+        Program.run
+            loggerFactory
+            (Some "Trivial.cs")
+            peImage
+            { HostConfig.Default dirs with
+                Guest =
+                    { GuestConfig.Default dirs with
+                        Kernel =
+                            { KernelConfig.Default with
+                                UnixPlatform = platform
+                            }
+                    }
+            }
+
+    /// `assertOutcomeServes` reads the platform from the run's own kernel, so a caller that ran a
+    /// guest on the wrong pack cannot pass it by naming the wrong platform, or none.
+    [<TestCaseSource(nameof flavours)>]
+    let ``assertOutcomeServes holds a run to the pack of its own kernel's flavour``
+        (flavour : SimulatedUnixFlavour)
+        : unit
+        =
+        let other =
+            match flavour with
+            | SimulatedUnixFlavour.Linux -> SimulatedUnixFlavour.Darwin
+            | SimulatedUnixFlavour.Darwin -> SimulatedUnixFlavour.Linux
+
+        let platform = HostPlatform.platformOf flavour
+        // Outside the Nix devshell no pack is named, and nothing is refused.
+        FrameworkUnderTest.requireFrameworkPackDirectory flavour |> ignore<string>
+        FrameworkUnderTest.requireFrameworkPackDirectory other |> ignore<string>
+
+        let along (framework : GuestFramework) : RunEnd =
+            runTrivialUncheckedOn platform (FrameworkUnderTest.assembliesFor framework GuestApplication.InMemory)
+
+        along (GuestFramework.PinnedPackOf platform)
+        |> FrameworkUnderTest.assertOutcomeServes
+
+        for framework in
+            [
+                GuestFramework.Located
+                GuestFramework.PinnedPackOf (HostPlatform.platformOf other)
+            ] do
+            let outcome = along framework
+
+            match ExpectRun.ended outcome with
+            | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode |> shouldEqual 3
+            | ended -> failwith $"expected the guest to exit normally on %A{framework}, got %O{ended}"
+
+            let e =
+                Assert.Throws<Exception> (fun () -> FrameworkUnderTest.assertOutcomeServes outcome)
+
+            e.Message |> shouldContainText "FrameworkUnderTest.assembliesFor"
+
+    /// Every `GuestFramework`:the framework as located, and the pinned pack of each platform's
     /// flavour.
     let private guestFrameworks : GuestFramework list =
         GuestFramework.Located
