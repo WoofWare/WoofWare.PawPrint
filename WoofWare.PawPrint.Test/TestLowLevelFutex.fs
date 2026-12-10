@@ -141,7 +141,9 @@ static unsafe class Futex
                             journey
                                 name
                                 (HostConfig.Default (
-                                    FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                                    FrameworkUnderTest.assembliesFor
+                                        (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                                        GuestApplication.InMemory
                                 ))
                                 image
                         )
@@ -152,7 +154,9 @@ static unsafe class Futex
                 journey
                     name
                     (HostConfig.Default (
-                        FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                        FrameworkUnderTest.assembliesFor
+                            (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                            GuestApplication.InMemory
                     ))
                     image
 
@@ -307,7 +311,11 @@ unsafe class Program
         let journey =
             journey
                 name
-                (HostConfig.Default (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory))
+                (HostConfig.Default (
+                    FrameworkUnderTest.assembliesFor
+                        (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                        GuestApplication.InMemory
+                ))
                 (Roslyn.compile [ prelude + source ])
 
         exitCode name journey |> shouldEqual 0
@@ -451,7 +459,9 @@ unsafe class Program
                 journey
                     "LowLevelFutexManagedWord.cs"
                     (HostConfig.Default (
-                        FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                        FrameworkUnderTest.assembliesFor
+                            (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                            GuestApplication.InMemory
                     ))
                     image
                 |> ignore

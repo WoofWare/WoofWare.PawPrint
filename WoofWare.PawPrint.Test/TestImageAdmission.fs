@@ -749,7 +749,9 @@ class Program { static int Main() => 0; }
                     None
                     stream
                     (HostConfig.Default (
-                        FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                        FrameworkUnderTest.assembliesFor
+                            (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                            GuestApplication.InMemory
                     ))
                 |> ignore<RunEnd>
 

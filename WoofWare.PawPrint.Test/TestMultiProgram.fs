@@ -47,7 +47,8 @@ public static class Program
             {
                 Image = new MemoryStream (image)
                 OriginalPath = Some "MultiProgramRefusal.cs"
-                DotnetRuntimeDirs = FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                DotnetRuntimeDirs =
+                    FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
                 Process = config
                 Argv = []
                 AssemblyPath = None
@@ -129,7 +130,11 @@ public static class Program
                 loggerFactory
                 (Some sourceName)
                 peImage
-                (HostConfig.Default (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory))
+                (HostConfig.Default (
+                    FrameworkUnderTest.assembliesFor
+                        (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                        GuestApplication.InMemory
+                ))
         with
         | Program.ProgramStartResult.Ready prepared ->
 

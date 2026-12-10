@@ -86,7 +86,7 @@ class Program
         ignore<Microsoft.Extensions.Logging.ILogger> logger
 
         let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf seed.UnixPlatform) GuestApplication.InMemory
 
         use peImage = new MemoryStream (image)
 

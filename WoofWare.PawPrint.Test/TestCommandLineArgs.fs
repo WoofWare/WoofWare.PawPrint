@@ -112,7 +112,9 @@ class CommandLineArgsWithArguments
         realExitCode |> shouldEqual 0
 
         let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+            FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                GuestApplication.InMemory
 
         let _logs, loggerFactory = LoggerFactory.makeTest ()
         use loggerFactory = loggerFactory
@@ -154,7 +156,9 @@ class EchoArgv0
     /// what the guest wrote to stdout.
     let private argv0Reported (assemblyPath : string option) (image : byte[]) : string =
         let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+            FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                GuestApplication.InMemory
 
         let _, loggerFactory = LoggerFactory.makeTest ()
         use loggerFactory = loggerFactory
@@ -211,7 +215,9 @@ class EchoArgv0
     /// message it refused with. Fails the test if the run is *accepted*.
     let private refusalFor (assemblyPath : string option) (argv : string list) (image : byte[]) : string =
         let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+            FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                GuestApplication.InMemory
 
         let _, loggerFactory = LoggerFactory.makeTest ()
         use loggerFactory = loggerFactory

@@ -445,7 +445,9 @@ public static class StreamVersionLibrary
         : Program.PreparedProgram
         =
         let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+            FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                GuestApplication.InMemory
 
         use peImage = new MemoryStream (image)
 

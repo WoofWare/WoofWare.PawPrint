@@ -216,7 +216,9 @@ public class Program
         use peImage = new MemoryStream (image)
 
         let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+            FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                GuestApplication.InMemory
 
         match ExpectRun.ended (Program.run loggerFactory (Some name) peImage (HostConfig.Default dotnetRuntimes)) with
         | RunOutcome.NormalExit (terminalState, _, _) -> terminalState
