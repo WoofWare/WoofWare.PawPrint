@@ -2,6 +2,7 @@ namespace WoofWare.PawPrint.Test
 
 open System
 open System.IO
+open System.Globalization
 open System.Numerics
 open System.Reflection.PortableExecutable
 open FsUnitTyped
@@ -68,11 +69,14 @@ module TestConvertToIntegerNative =
 
     /// `value` as a C# expression of type `result`.
     let private literal (result : PrimitiveInteger) (value : BigInteger) : string =
+        // The host's culture may spell a minus sign as something C# does not lex as one.
+        let digits = value.ToString CultureInfo.InvariantCulture
+
         let number =
             if value > BigInteger Int64.MaxValue then
-                $"%O{value}UL"
+                $"%s{digits}UL"
             else
-                $"%O{value}L"
+                $"%s{digits}L"
 
         $"unchecked((%s{csharpName result})(%s{number}))"
 
@@ -162,10 +166,18 @@ public class Program
         | RealRuntimeResult.NormalExit exitCode -> exitCode |> shouldEqual 0
         | other -> failwith $"expected the guest to exit normally on real dotnet, got %A{other}"
 
-    let private exitCodeOf (outcome : RunOutcome) : int =
+    /// Fails unless the guest exited 0, naming the check it reports failing if it did not.
+    let private expectAllChecksPassed (outcome : RunOutcome) : unit =
         match outcome with
         | RunOutcome.NormalExit (state, _, _)
-        | RunOutcome.ProcessExit (state, _, _) -> state.LatchedExitCode
+        | RunOutcome.ProcessExit (state, _, _) ->
+            if state.LatchedExitCode <> 0 then
+                let stdout =
+                    OutputLogEntry.bytesFor FileDescriptorRole.StandardOutput state.Kernel.OutputLog
+                    |> Array.ofSeq
+                    |> Text.Encoding.UTF8.GetString
+
+                failwith $"the guest exited %d{state.LatchedExitCode}, writing: %s{stdout}"
         | other -> failwith $"expected the guest to terminate cleanly, got %O{other}"
 
     let private flavours : TestCaseData list =
@@ -217,5 +229,4 @@ public class Program
                     }
             }
         |> ExpectRun.ended
-        |> exitCodeOf
-        |> shouldEqual 0
+        |> expectAllChecksPassed
