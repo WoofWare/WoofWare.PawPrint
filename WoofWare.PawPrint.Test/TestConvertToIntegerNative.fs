@@ -121,6 +121,22 @@ public class Program
 }
 """
 
+    /// What `guest` returns when it gets `target`'s answers.
+    let private exitCodeFor (target : JitTarget) : int =
+        match target with
+        | JitTarget.X64 -> 1
+        | JitTarget.Arm64 -> 2
+
+    /// The guest's answers are those the test host's architecture states, on the framework under
+    /// test: `PAWPRINT_TEST_RUNTIME` selects the runtime whose JIT this holds to the rule, which the
+    /// host property in `TestFloatToInteger` cannot do because it runs on the test host's own.
+    [<Test>]
+    let ``real dotnet gives the guest its architecture's answers`` () : unit =
+        match RealRuntime.executeWithRealRuntime [||] (Roslyn.compile [ guest ]) with
+        | RealRuntimeResult.NormalExit exitCode ->
+            exitCode |> shouldEqual (exitCodeFor TestFloatToInteger.hostJitTarget)
+        | other -> failwith $"expected the guest to exit normally on real dotnet, got %A{other}"
+
     let private exitCodeOf (outcome : RunOutcome) : int =
         match outcome with
         | RunOutcome.NormalExit (state, _, _)
@@ -129,8 +145,10 @@ public class Program
 
     let private flavours : TestCaseData list =
         [
-            TestCaseData(SimulatedUnixPlatform.linuxX64, 1).SetArgDisplayNames ("linuxX64", "x64")
-            TestCaseData(SimulatedUnixPlatform.macOsArm64, 2).SetArgDisplayNames ("macOsArm64", "Arm64")
+            TestCaseData(SimulatedUnixPlatform.linuxX64, exitCodeFor JitTarget.X64)
+                .SetArgDisplayNames ("linuxX64", "x64")
+            TestCaseData(SimulatedUnixPlatform.macOsArm64, exitCodeFor JitTarget.Arm64)
+                .SetArgDisplayNames ("macOsArm64", "Arm64")
         ]
 
     /// A guest runs on its kernel flavour's pack, whose CoreLib names the JIT target whose

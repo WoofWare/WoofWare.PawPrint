@@ -49,7 +49,7 @@ module JitTarget =
     /// architecture its native runtime was built for, which is a fact of the runtime, not of the
     /// emulated kernel.
     let ofCoreLib (corelib : DumpedAssembly) : JitTarget =
-        let machine = corelib.PEImageHeaders.Machine
+        let machine = corelib.PeReader.PEHeaders.CoffHeader.Machine
 
         match ofCoreLibMachine machine with
         | Some target -> target
