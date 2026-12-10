@@ -13,6 +13,9 @@ namespace WoofWare.PawPrint
 /// * a narrower target: as the caller's `NarrowFloatConversion` says, which depends on the
 ///   runtime.
 ///
+/// `toInt32Native` is instead `ConvertToIntegerNative`'s conversion, which depends on the
+/// architecture.
+///
 /// A float32 source gives the same answer as its widening to double, which is exact, so
 /// only double sources are taken.
 [<RequireQualifiedAccess>]
@@ -59,6 +62,21 @@ module FloatToInteger =
         if System.Double.IsNaN x || x <= 0.0 then 0u
         elif x >= twoTo32 then System.UInt32.MaxValue
         else uint32 x
+
+    /// `double.ConvertToIntegerNative<int>` as CoreCLR's JIT compiles it for `target`. On x64 it
+    /// is `cvttsd2si` whatever the instruction sets (`impPrimitiveNamedIntrinsic`), which gives
+    /// the "integer indefinite" value `int.MinValue` for NaN and for any value whose truncation
+    /// int32 cannot hold; on Arm64 it is an ordinary cast, which saturates as `toInt32` does.
+    let toInt32Native (target : JitTarget) (x : float) : int32 =
+        match target with
+        | JitTarget.Arm64 -> toInt32 x
+        | JitTarget.X64 ->
+            // Every x at or below -2^31 truncates to int.MinValue or out of range, and both give
+            // int.MinValue.
+            if System.Double.IsNaN x || x <= -twoTo31 || x >= twoTo31 then
+                System.Int32.MinValue
+            else
+                int32 x
 
     // `LowBitsOfSaturatedInt32` is an integer narrowing of the int32 conversion, which F#
     // performs unchecked and which ECMA-335 defines as truncation to the low bits.

@@ -625,6 +625,48 @@ module Intrinsics =
         | EvalStackValue.ManagedPointer _ -> failwith "todo"
 
 
+    /// `double.ConvertToIntegerNative<T>(double)`, whose argument is on the evaluation stack, as
+    /// CoreCLR's JIT compiles it for the target the run's CoreLib was built for.
+    let private convertDoubleToIntegerNative
+        (site : CallSite)
+        (methodToCall : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
+        (state : IlMachineState)
+        : IntrinsicResult
+        =
+        let integer =
+            match methodToCall.Generics |> Seq.toList with
+            | [ integer ] -> integer
+            | generics ->
+                failwith $"bad generic arity for double.ConvertToIntegerNative: %d{generics.Length} generic arguments"
+
+        match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Double ], MethodReturnType.Returns returned when
+            returned = integer
+            ->
+            ()
+        | _ -> failwith $"bad signature double.ConvertToIntegerNative<T>: %A{methodToCall.Signature}"
+
+        match integer with
+        | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ->
+            let value, state = IlMachineState.popEvalStack site.Thread state
+
+            let value =
+                match value with
+                // A float32 widens exactly to the double parameter (`impImplicitR4orR8Cast`).
+                | EvalStackValue.Float f -> EvalStackFloat.toDouble f
+                | other -> failwith $"double.ConvertToIntegerNative<int>: expected a float argument, got %O{other}"
+
+            let result =
+                FloatToInteger.toInt32Native (JitTarget.ofCoreLib site.BaseClassTypes.Corelib) value
+
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim result)) site.Thread
+            |> site.AdvanceCaller
+            |> IntrinsicResult.Completed
+        | _ ->
+            failwith
+                $"TODO: double.ConvertToIntegerNative<T> is implemented only for T = int, not for %s{formatMethodKey (methodKey state methodToCall)}"
+
     /// The primitive CoreCLR's runtime implements `methodToCall` as, if it is one.
     let primitiveOf
         (state : IlMachineState)
@@ -682,11 +724,13 @@ module Intrinsics =
             | IntrinsicPrimitive.IsReferenceOrContainsReferences ->
                 isReferenceOrContainsReferences site methodToCall state
             | IntrinsicPrimitive.IsBitwiseEquatable -> isBitwiseEquatable site methodToCall state
+            | IntrinsicPrimitive.ConvertToIntegerNative FloatWidth.Double ->
+                convertDoubleToIntegerNative site methodToCall state
             | IntrinsicPrimitive.VolatileReadByref
             | IntrinsicPrimitive.ReciprocalEstimate _
             | IntrinsicPrimitive.ReciprocalSqrtEstimate _
             | IntrinsicPrimitive.MultiplyAddEstimate _
-            | IntrinsicPrimitive.ConvertToIntegerNative _ ->
+            | IntrinsicPrimitive.ConvertToIntegerNative FloatWidth.Single ->
                 failwith
                     $"TODO: implement the intrinsic primitive %A{primitive} in Intrinsics.performPrimitive, which %s{formatMethodKey (methodKey state methodToCall)} performs"
 

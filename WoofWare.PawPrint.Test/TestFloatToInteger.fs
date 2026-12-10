@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint.Test
 open System
 open System.IO
 open System.Numerics
+open System.Runtime.InteropServices
 open FsCheck
 open FsCheck.FSharp
 open FsUnitTyped
@@ -272,6 +273,84 @@ module TestFloatToInteger =
             true
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingle) property)
+
+    /// `double.ConvertToIntegerNative<int>` as CoreCLR's JIT compiles it for `target`, stated
+    /// directly: on x64, `cvttsd2si`, which truncates toward zero and gives the "integer
+    /// indefinite" value `int.MinValue` for NaN and for anything whose truncation int32 cannot
+    /// hold; on Arm64, the ordinary saturating conversion.
+    let private referenceNative32 (target : JitTarget) (x : float) : int32 =
+        match target with
+        | JitTarget.Arm64 -> reference32 x
+        | JitTarget.X64 ->
+            if Double.IsNaN x || Double.IsInfinity x then
+                Int32.MinValue
+            else
+                let truncated = BigInteger (Math.Truncate x)
+
+                if truncated < BigInteger Int32.MinValue || truncated > BigInteger Int32.MaxValue then
+                    Int32.MinValue
+                else
+                    int32 truncated
+
+    let jitTargets : TestCaseData list =
+        JitTarget.all
+        |> List.map (fun target -> TestCaseData(target).SetArgDisplayNames (string<JitTarget> target))
+
+    [<TestCaseSource(nameof jitTargets)>]
+    let ``the native int32 conversion matches the stated rule`` (target : JitTarget) : unit =
+        let check (x : float) : unit =
+            let actual = FloatToInteger.toInt32Native target x
+            let expected = referenceNative32 target x
+
+            if actual <> expected then
+                failwith $"%A{target} native int32 of %s{describe x}: got %d{actual}, expected %d{expected}"
+
+        for x in boundaryDoubles do
+            check x
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen genDouble)
+                (fun x ->
+                    check x
+                    true
+                )
+        )
+
+    /// The architecture the test host's JIT compiles for.
+    let private hostJitTarget : JitTarget =
+        match RuntimeInformation.ProcessArchitecture with
+        | Architecture.X64 -> JitTarget.X64
+        | Architecture.Arm64 -> JitTarget.Arm64
+        | other -> failwith $"the test host's architecture %O{other} is no JitTarget"
+
+    /// This checks the statement of the host architecture's rule, not the implementation: if it
+    /// fails, `referenceNative32` has misdescribed CoreCLR. Each host checks its own
+    /// architecture's rule, so the x64 rule is held to real .NET on a linux-x64 runner and the
+    /// Arm64 rule on an Apple Silicon one.
+    [<Test>]
+    let ``the stated native rule is the test host's own ConvertToIntegerNative`` () : unit =
+        let check (x : float) : unit =
+            let actual = Double.ConvertToIntegerNative<int32> x
+            let expected = referenceNative32 hostJitTarget x
+
+            if actual <> expected then
+                failwith
+                    $"host (%A{hostJitTarget}) double.ConvertToIntegerNative<int> of %s{describe x}: got %d{actual}, reference says %d{expected}"
+
+        for x in boundaryDoubles do
+            check x
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen genDouble)
+                (fun x ->
+                    check x
+                    true
+                )
+        )
 
     let everyRuntime : TestCaseData list = FrameworkUnderTest.everyRuntime
 
