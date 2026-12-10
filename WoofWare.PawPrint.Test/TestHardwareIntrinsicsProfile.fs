@@ -11,7 +11,9 @@ open WoofWare.PosixKernel
 /// carries placeholder IL for its own architecture's instruction sets and a `false`/throwing twin
 /// for every other architecture's, so each test runs on the pinned osx-arm64 CoreLib and on the
 /// pinned linux-x64 CoreLib, each under a kernel of its flavour: between them, both the
-/// placeholders and the twins of the X86 and Arm classes are exercised whatever the host.
+/// placeholders and the twins of the X86 and Arm classes are exercised whatever the host. Outside
+/// the Nix devshell, which alone names the packs, both cases run on the host's CoreLib, and so
+/// exercise only the host architecture's placeholders.
 ///
 /// These are not differential tests. The real runtime answers from the host's CPU, which is
 /// exactly the dependence the profile exists to remove.
@@ -37,18 +39,13 @@ module TestHardwareIntrinsicsProfile =
             TestCaseData("linux-x64").SetArgDisplayNames "pinned linux-x64 CoreLib"
         ]
 
-    /// A guest on `flavour`'s pinned CoreLib, under a kernel of that flavour. Outside the Nix
-    /// devshell, which alone names the packs, the calling test is ignored: both would be the
-    /// host's CoreLib, which exercises only one architecture's placeholders.
+    /// A guest on `flavour`'s pinned CoreLib, under a kernel of that flavour.
     let private hostConfig (flavour : string) : HostConfig =
         let platform =
             match flavour with
             | "osx-arm64" -> SimulatedUnixPlatform.macOsArm64
             | "linux-x64" -> SimulatedUnixPlatform.linuxX64
             | other -> failwith $"unknown flavour %s{other}"
-
-        FrameworkUnderTest.requireFrameworkPackDirectory (SimulatedUnixPlatform.flavour platform)
-        |> ignore<string>
 
         let config =
             HostConfig.Default (
@@ -263,6 +260,11 @@ unsafe class Program
 }
 """
 
+        // This is a claim about the linux-x64 CoreLib's IL, which outside the Nix devshell is not
+        // the CoreLib that runs.
+        FrameworkUnderTest.requireFrameworkPackDirectory SimulatedUnixFlavour.Linux
+        |> ignore<string>
+
         runSource "linux-x64" "GatherScaleCheck.cs" source |> shouldEqual 0
 
     /// CoreCLR's JIT compiles an instruction the CPU lacks to a call to
@@ -303,5 +305,10 @@ class Program
     }
 }
 """
+
+        // This is a claim about the linux-x64 CoreLib's IL, which outside the Nix devshell is not
+        // the CoreLib that runs.
+        FrameworkUnderTest.requireFrameworkPackDirectory SimulatedUnixFlavour.Linux
+        |> ignore<string>
 
         runSource "linux-x64" "PlatformNotSupportedFrames.cs" source |> shouldEqual 0
