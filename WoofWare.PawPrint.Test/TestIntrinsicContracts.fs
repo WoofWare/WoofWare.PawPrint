@@ -292,7 +292,6 @@ unsafe class Program
                 IntrinsicPrimitive.ReciprocalSqrtEstimate FloatWidth.Single
                 IntrinsicPrimitive.MultiplyAddEstimate FloatWidth.Double
                 IntrinsicPrimitive.MultiplyAddEstimate FloatWidth.Single
-                IntrinsicPrimitive.ConvertToIntegerNative FloatWidth.Single
             ]
 
     /// PawPrint's virtual CPU never requires alignment, so only the null faults are compared.

@@ -13,8 +13,8 @@ namespace WoofWare.PawPrint
 /// * a narrower target: as the caller's `NarrowFloatConversion` says, which depends on the
 ///   runtime.
 ///
-/// `toInt32Native` is instead `ConvertToIntegerNative`'s conversion, which depends on the
-/// architecture.
+/// `toIntegerNative` is instead `ConvertToIntegerNative`'s conversion, which depends on the
+/// architecture and the CPU.
 ///
 /// A float32 source gives the same answer as its widening to double, which is exact, so
 /// only double sources are taken.
@@ -63,17 +63,11 @@ module FloatToInteger =
         elif x >= twoTo32 then System.UInt32.MaxValue
         else uint32 x
 
-    /// `double.ConvertToIntegerNative<int>`, by `rule`.
-    let toInt32Native (rule : NativeFloatConversion) (x : float) : int32 =
-        match rule with
-        | NativeFloatConversion.Saturates -> toInt32 x
-        | NativeFloatConversion.IntegerIndefinite ->
-            // Every x at or below -2^31 truncates to int.MinValue or out of range, and both give
-            // int.MinValue.
-            if System.Double.IsNaN x || x <= -twoTo31 || x >= twoTo31 then
-                System.Int32.MinValue
-            else
-                int32 x
+    /// `ConvertToIntegerNative`'s conversion of `x`, by `rule`: the result's value, sign-extended to
+    /// 64 bits from a signed type and zero-extended from an unsigned one, so that a `UInt64` result
+    /// is its bits.
+    let toIntegerNative (rule : NativeFloatConversion) (x : float) : int64 =
+        failwith $"TODO: toIntegerNative %A{rule} %f{x}"
 
     // `LowBitsOfSaturatedInt32` is an integer narrowing of the int32 conversion, which F#
     // performs unchecked and which ECMA-335 defines as truncation to the low bits.

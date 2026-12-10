@@ -625,9 +625,11 @@ module Intrinsics =
         | EvalStackValue.ManagedPointer _ -> failwith "todo"
 
 
-    /// `double.ConvertToIntegerNative<T>(double)`, whose argument is on the evaluation stack, as
-    /// CoreCLR's JIT compiles it for the target the run's CoreLib was built for.
-    let private convertDoubleToIntegerNative
+    /// `double.ConvertToIntegerNative<T>(double)` or `float.ConvertToIntegerNative<T>(float)`, as
+    /// `width` says, whose argument is on the evaluation stack, as CoreCLR's JIT compiles it for the
+    /// target the run's CoreLib was built for, on the run's CPU.
+    let private convertToIntegerNative
+        (width : FloatWidth)
         (site : CallSite)
         (methodToCall : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
         (state : IlMachineState)
@@ -637,37 +639,73 @@ module Intrinsics =
             match methodToCall.Generics |> Seq.toList with
             | [ integer ] -> integer
             | generics ->
-                failwith $"bad generic arity for double.ConvertToIntegerNative: %d{generics.Length} generic arguments"
+                failwith
+                    $"bad generic arity for %A{width}.ConvertToIntegerNative: %d{generics.Length} generic arguments"
+
+        let source =
+            match width with
+            | FloatWidth.Double -> PrimitiveType.Double
+            | FloatWidth.Single -> PrimitiveType.Single
 
         match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
-        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Double ], MethodReturnType.Returns returned when
-            returned = integer
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes parameter ], MethodReturnType.Returns returned when
+            parameter = source && returned = integer
             ->
             ()
-        | _ -> failwith $"bad signature double.ConvertToIntegerNative<T>: %A{methodToCall.Signature}"
+        | _ -> failwith $"bad signature %A{width}.ConvertToIntegerNative<T>: %A{methodToCall.Signature}"
 
-        match integer with
-        | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ->
-            let value, state = IlMachineState.popEvalStack site.Thread state
+        // CoreLib's IL converts to any `T` that is not primitive without reaching this call.
+        let result =
+            match integer with
+            | ConcretePrimitive state.TypeSystem.ConcreteTypes primitive ->
+                match PrimitiveInteger.ofPrimitiveType primitive with
+                | Some result -> result
+                | None ->
+                    failwith
+                        $"%s{formatMethodKey (methodKey state methodToCall)}: ConvertToIntegerNative's IL reached its call to itself for %O{primitive}, which is no integer type"
+            | _ ->
+                failwith
+                    $"%s{formatMethodKey (methodKey state methodToCall)}: ConvertToIntegerNative's IL reached its call to itself for a type that is not primitive"
 
-            let value =
-                match value with
-                // A float32 widens exactly to the double parameter (`impImplicitR4orR8Cast`).
-                | EvalStackValue.Float f -> EvalStackFloat.toDouble f
-                | other -> failwith $"double.ConvertToIntegerNative<int>: expected a float argument, got %O{other}"
+        let value, state = IlMachineState.popEvalStack site.Thread state
 
-            let result =
-                FloatToInteger.toInt32Native
-                    (NativeFloatConversion.ofJitTargetForInt32 (JitTarget.ofCoreLib site.BaseClassTypes.Corelib))
-                    value
+        let value =
+            match value with
+            // A float32 widens exactly, so it converts as its widening does.
+            | EvalStackValue.Float f -> EvalStackFloat.toDouble f
+            | other -> failwith $"%A{width}.ConvertToIntegerNative: expected a float argument, got %O{other}"
 
-            state
-            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim result)) site.Thread
-            |> site.AdvanceCaller
-            |> IntrinsicResult.Completed
-        | _ ->
-            failwith
-                $"TODO: double.ConvertToIntegerNative<T> is implemented only for T = int, not for %s{formatMethodKey (methodKey state methodToCall)}"
+        let corelib = site.BaseClassTypes.Corelib
+
+        let rule =
+            NativeFloatConversion.ofJit
+                (EmulatedRuntime.ofCoreLib corelib)
+                (JitTarget.ofCoreLib corelib)
+                state.HardwareIntrinsics
+                result
+
+        let bits = FloatToInteger.toIntegerNative rule value
+
+        // A result narrower than 64 bits is extended to an int32 slot as its type's signedness
+        // says, which `toIntegerNative` has already done; its low 32 bits are that slot.
+        let pushed =
+            match result with
+            | PrimitiveInteger.SByte
+            | PrimitiveInteger.Byte
+            | PrimitiveInteger.Int16
+            | PrimitiveInteger.UInt16
+            | PrimitiveInteger.Char
+            | PrimitiveInteger.Int32
+            | PrimitiveInteger.UInt32 -> EvalStackValue.Int32 (Int32Source.Verbatim (int32 bits))
+            | PrimitiveInteger.Int64
+            | PrimitiveInteger.UInt64 -> EvalStackValue.Int64 (Int64Source.Verbatim bits)
+            | PrimitiveInteger.IntPtr
+            | PrimitiveInteger.UIntPtr -> EvalStackValue.NativeInt (NativeIntSource.Verbatim bits)
+
+        state
+        |> IlMachineState.pushToEvalStack' pushed site.Thread
+        |> site.AdvanceCaller
+        |> IntrinsicResult.Completed
 
     /// The primitive CoreCLR's runtime implements `methodToCall` as, if it is one.
     let primitiveOf
@@ -726,13 +764,11 @@ module Intrinsics =
             | IntrinsicPrimitive.IsReferenceOrContainsReferences ->
                 isReferenceOrContainsReferences site methodToCall state
             | IntrinsicPrimitive.IsBitwiseEquatable -> isBitwiseEquatable site methodToCall state
-            | IntrinsicPrimitive.ConvertToIntegerNative FloatWidth.Double ->
-                convertDoubleToIntegerNative site methodToCall state
+            | IntrinsicPrimitive.ConvertToIntegerNative width -> convertToIntegerNative width site methodToCall state
             | IntrinsicPrimitive.VolatileReadByref
             | IntrinsicPrimitive.ReciprocalEstimate _
             | IntrinsicPrimitive.ReciprocalSqrtEstimate _
-            | IntrinsicPrimitive.MultiplyAddEstimate _
-            | IntrinsicPrimitive.ConvertToIntegerNative FloatWidth.Single ->
+            | IntrinsicPrimitive.MultiplyAddEstimate _ ->
                 failwith
                     $"TODO: implement the intrinsic primitive %A{primitive} in Intrinsics.performPrimitive, which %s{formatMethodKey (methodKey state methodToCall)} performs"
 
