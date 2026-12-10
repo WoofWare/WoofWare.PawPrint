@@ -1,6 +1,5 @@
 namespace WoofWare.PawPrint.Test
 
-open System.Collections.Immutable
 open System.IO
 open FsUnitTyped
 open NUnit.Framework
@@ -464,14 +463,20 @@ unsafe class Program
         exn.Message |> shouldContainText "native-heap memory"
 
     /// A Darwin kernel has no `futex(2)`, so each entry point refuses there rather than answer as
-    /// some other call would. A Linux CoreLib run under a Darwin kernel makes these calls.
+    /// some other call would. Darwin's CoreLib never makes these calls, but a guest that
+    /// P/Invokes them itself, as these do, reaches them.
     [<Test>]
     let ``Under a Darwin kernel each call is refused, advising a Linux kernel`` () : unit =
-        let darwin (dotnetRuntimes : ImmutableArray<string>) : HostConfig =
-            let config = HostConfig.Default dotnetRuntimes
+        let darwin : HostConfig =
+            let platform = SimulatedUnixPlatform.macOsArm64
+
+            let config =
+                HostConfig.Default (
+                    FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
+                )
 
             { config with
-                Guest.Kernel.UnixPlatform = SimulatedUnixPlatform.macOsArm64
+                Guest.Kernel.UnixPlatform = platform
             }
 
         for entryPoint, call in
@@ -496,13 +501,7 @@ unsafe class Program
             let image = Roslyn.compile [ prelude + source ]
 
             let exn =
-                Assert.Catch (fun () ->
-                    journey
-                        $"LowLevelFutexDarwin.%s{entryPoint}.cs"
-                        (darwin (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory))
-                        image
-                    |> ignore
-                )
+                Assert.Catch (fun () -> journey $"LowLevelFutexDarwin.%s{entryPoint}.cs" darwin image |> ignore)
 
             exn.Message |> shouldContainText entryPoint
 

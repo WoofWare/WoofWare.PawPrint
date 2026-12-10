@@ -10,7 +10,6 @@ open Microsoft.Extensions.Logging
 open NUnit.Framework
 open WoofWare.PawPrint
 open WoofWare.PosixKernel
-open WoofWare.PawPrint.Test.LinuxCoreLibFlavour
 
 /// Several programs, each a process, on one machine (`MultiProgram`): their process IDs and
 /// output are their own, the clock is the machine's, a deadlock is the machine's, one program's
@@ -638,18 +637,28 @@ public static class Program
 }
 """
 
-    let private listenerAndConnector (runtimeDirs : ImmutableArray<string>) : unit =
+    /// A listener and a connector as two processes on one machine whose kernel is `platform`'s,
+    /// each on the pinned pack of that platform's flavour.
+    let private listenerAndConnector (platform : SimulatedUnixPlatform) : unit =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
+
+        let runtimeDirs =
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
 
         let ends =
             MultiProgram.run
                 loggerFactory
-                (machineConfig ProgramChoice.RoundRobin)
+                { machineConfig ProgramChoice.RoundRobin with
+                    UnixPlatform = platform
+                }
                 [
                     launchOn runtimeDirs "Listener.cs" (compile listenerSource)
                     launchOn runtimeDirs "Connector.cs" (compile connectorSource)
                 ]
+
+        for _, runEnd in ends do
+            FrameworkUnderTest.assertOutcomeServes runEnd
 
         match ends with
         | [ (_, listener) ; (_, connector) ] ->
@@ -661,12 +670,12 @@ public static class Program
         | other -> failwith $"expected two programs' ends, got %A{other}"
 
     [<Test>]
-    let ``a listener and a connector, as two processes on one machine, both exit 0`` () : unit =
-        listenerAndConnector (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory)
+    let ``a listener and a connector, as two processes on one Darwin machine, both exit 0`` () : unit =
+        listenerAndConnector SimulatedUnixPlatform.macOsArm64
 
     [<Test>]
-    let ``a listener and a connector on the linux-x64 CoreLib both exit 0`` () : unit =
-        listenerAndConnector (runtimeDirsPreferringLinux (FrameworkUnderTest.requireLinuxFrameworkDirectory ()))
+    let ``a listener and a connector, as two processes on one Linux machine, both exit 0`` () : unit =
+        listenerAndConnector SimulatedUnixPlatform.linuxX64
 
     /// Reads its processor from the shim five times, writing each answer.
     let private processorSource : string =
