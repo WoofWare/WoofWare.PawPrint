@@ -21,7 +21,9 @@ module TestRaces =
         Roslyn.compile [ source ]
 
     let private dotnetRuntimes : ImmutableArray<string> =
-        FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+        FrameworkUnderTest.assembliesFor
+            (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+            GuestApplication.InMemory
 
     /// Everything about the simulated process except which of its schedules we
     /// are exploring. Naming it separately from `HostConfig` is what lets the
@@ -217,14 +219,11 @@ module TestRaces =
         ()
         : unit
         =
-        // The CoreLib that runs is the host's, whatever kernel the guest is given, so a Linux
-        // host pairs this test's Darwin kernel with a Linux CoreLib, as no real machine does.
-        if HostPlatform.flavour () = Some SimulatedUnixFlavour.Linux then
-            match FrameworkUnderTest.runtime () with
-            | EmulatedRuntime.Net10 -> ()
-            | EmulatedRuntime.Net11 ->
-                Assert.Ignore
-                    "On a Linux host the guest runs .NET 11's Linux CoreLib, whose thread-pool workers block through `futex(2)`, which the Darwin kernel this test gives it has not got, so the kernel refuses the call (measured at PCT seed 6). This is not a gap in PawPrint: the test can run here only once the devshell provides a Darwin CoreLib on a Linux host."
+        // This needs a Darwin CoreLib, which outside the Nix devshell only a Darwin host has: a
+        // Linux CoreLib's thread pool waits on a futex, which a Darwin kernel has not got.
+        if HostPlatform.flavour () <> Some SimulatedUnixFlavour.Darwin then
+            FrameworkUnderTest.requireFrameworkPackDirectory SimulatedUnixFlavour.Darwin
+            |> ignore<string>
 
         // Under Darwin the signal beats the connection: the accept is interrupted, the handler
         // runs, and the accept restarts and takes the connection.
@@ -233,6 +232,10 @@ module TestRaces =
 
         let darwin =
             { guestConfig with
+                DotnetRuntimeDirs =
+                    FrameworkUnderTest.assembliesFor
+                        (GuestFramework.PinnedPackOf SimulatedUnixPlatform.macOsArm64)
+                        GuestApplication.InMemory
                 Kernel =
                     { guestConfig.Kernel with
                         UnixPlatform = SimulatedUnixPlatform.macOsArm64
