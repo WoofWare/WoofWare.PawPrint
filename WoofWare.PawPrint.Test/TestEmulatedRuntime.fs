@@ -28,15 +28,19 @@ public static class Program
 }
 """
 
-    /// The CoreLib PawPrint resolves when it starts a trivial guest along `runtimeDirs`.
+    /// The CoreLib PawPrint binds when it begins starting a trivial guest along `runtimeDirs`.
+    /// No guest code runs, so `runtimeDirs` need not be the pinned pack of the default kernel's
+    /// flavour.
     let private resolvedCoreLib (runtimeDirs : ImmutableArray<string>) : DumpedAssembly =
         let image = Roslyn.compile [ trivialGuest ]
         let _, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
         use peImage = new MemoryStream (image)
 
-        match Program.prepare loggerFactory (Some "TrivialGuest.cs") peImage (HostConfig.Default runtimeDirs) with
-        | Program.ProgramStartResult.Ready prepared -> prepared.BaseClassTypes.Corelib
+        let startup =
+            Program.beginStartup loggerFactory (Some "TrivialGuest.cs") peImage (HostConfig.Default runtimeDirs)
+
+        FrameworkUnderTest.loadedCoreLib startup.State
 
     /// The assembly-level `AssemblyInformationalVersionAttribute` value of `corelib`, verbatim.
     let private informationalVersion (corelib : DumpedAssembly) : string =

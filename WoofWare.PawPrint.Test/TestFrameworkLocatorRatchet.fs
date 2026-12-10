@@ -338,7 +338,7 @@ module TestFrameworkLocatorRatchet =
                 Locator = "GuestFramework.Located"
                 Count = 2
                 Reason =
-                    "checks the located framework's own CoreLib against its pin, and a startup that refuses the CoreLib in the guest's directory, which comes ahead of any framework's"
+                    "checks the located framework's own CoreLib against its pin, binding it without running startup, and a startup that refuses the CoreLib in the guest's directory, which comes ahead of any framework's"
             }
             {
                 File = "TestEscapeAnalysis.fs"
