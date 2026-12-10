@@ -156,6 +156,26 @@ module TestFrameworkUnderTest =
             | other -> failwith $"expected NoCoreLib, got %O{other}"
         )
 
+    [<Test>]
+    let ``A pinned pack that holds no CoreLib is refused rather than passed over`` () : unit =
+        let located = ImmutableArray.Create "/located"
+
+        withTempDir (fun pack ->
+            let e =
+                Assert.Throws<Exception> (fun () ->
+                    FrameworkUnderTest.withPinnedPack pack located |> ignore<ImmutableArray<string>>
+                )
+
+            e.Message |> shouldContainText pack
+            e.Message |> shouldContainText "System.Private.CoreLib.dll"
+
+            File.WriteAllBytes (Path.Combine (pack, "System.Private.CoreLib.dll"), [||])
+
+            FrameworkUnderTest.withPinnedPack pack located
+            |> List.ofSeq
+            |> shouldEqual [ pack ; "/located" ]
+        )
+
     [<TestCase 9us>]
     [<TestCase 12us>]
     let ``A CoreLib of another major ahead of the framework fails the selection`` (major : uint16) : unit =
