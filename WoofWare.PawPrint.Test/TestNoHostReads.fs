@@ -75,6 +75,7 @@ module TestNoHostReads =
             yield wholeType "System.IO.FileInfo"
             yield wholeType "System.IO.DirectoryInfo"
             yield wholeType "System.IO.FileStream"
+            yield wholeType "System.IO.RandomAccess"
             yield wholeType "System.IO.DriveInfo"
             yield! members "System.IO.Path" [ "GetFullPath" ; "GetTempPath" ; "GetTempFileName" ]
             // The host's byte order, and conversions between values and bytes in it.
