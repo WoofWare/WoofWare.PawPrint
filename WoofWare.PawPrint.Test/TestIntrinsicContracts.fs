@@ -292,7 +292,6 @@ unsafe class Program
                 IntrinsicPrimitive.ReciprocalSqrtEstimate FloatWidth.Single
                 IntrinsicPrimitive.MultiplyAddEstimate FloatWidth.Double
                 IntrinsicPrimitive.MultiplyAddEstimate FloatWidth.Single
-                IntrinsicPrimitive.ConvertToIntegerNative FloatWidth.Double
                 IntrinsicPrimitive.ConvertToIntegerNative FloatWidth.Single
             ]
 
