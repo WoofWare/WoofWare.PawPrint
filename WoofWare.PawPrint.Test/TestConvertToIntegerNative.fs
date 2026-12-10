@@ -127,14 +127,21 @@ public class Program
         | JitTarget.X64 -> 1
         | JitTarget.Arm64 -> 2
 
-    /// The guest's answers are those the test host's architecture states, on the framework under
-    /// test: `PAWPRINT_TEST_RUNTIME` selects the runtime whose JIT this holds to the rule, which the
-    /// host property in `TestFloatToInteger` cannot do because it runs on the test host's own.
+    /// Real dotnet, on the framework under test, gives the guest the answers of the architecture
+    /// its CoreLib names. `PAWPRINT_TEST_RUNTIME` selects the runtime whose JIT this holds to the
+    /// rule, which the host property in `TestFloatToInteger` cannot do because it runs on the test
+    /// host's own. The oracle's process runs that framework's native runtime, so that CoreLib's
+    /// machine, not the test host's architecture, names the JIT it gets.
     [<Test>]
-    let ``real dotnet gives the guest its architecture's answers`` () : unit =
+    let ``real dotnet gives the guest its CoreLib's architecture's answers`` () : unit =
+        let target =
+            match JitTarget.ofCoreLibMachine (coffMachine (FrameworkUnderTest.coreLibPath ())) with
+            | Some target -> target
+            | None ->
+                failwith $"the framework under test's CoreLib %s{FrameworkUnderTest.coreLibPath ()} names no JIT target"
+
         match RealRuntime.executeWithRealRuntime [||] (Roslyn.compile [ guest ]) with
-        | RealRuntimeResult.NormalExit exitCode ->
-            exitCode |> shouldEqual (exitCodeFor TestFloatToInteger.hostJitTarget)
+        | RealRuntimeResult.NormalExit exitCode -> exitCode |> shouldEqual (exitCodeFor target)
         | other -> failwith $"expected the guest to exit normally on real dotnet, got %A{other}"
 
     let private exitCodeOf (outcome : RunOutcome) : int =

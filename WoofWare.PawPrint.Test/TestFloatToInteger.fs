@@ -318,7 +318,7 @@ module TestFloatToInteger =
         )
 
     /// The architecture the test host's JIT compiles for.
-    let hostJitTarget : JitTarget =
+    let private hostJitTarget : JitTarget =
         match RuntimeInformation.ProcessArchitecture with
         | Architecture.X64 -> JitTarget.X64
         | Architecture.Arm64 -> JitTarget.Arm64
