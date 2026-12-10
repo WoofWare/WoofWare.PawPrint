@@ -350,19 +350,22 @@ module TestFrameworkUnderTest =
         FrameworkUnderTest.requireFrameworkPackDirectory flavour |> ignore<string>
         FrameworkUnderTest.requireFrameworkPackDirectory other |> ignore<string>
 
-        runTrivialUncheckedOn platform (FrameworkUnderTest.runtimeDirsFor platform)
+        let along (framework : GuestFramework) : RunEnd =
+            runTrivialUncheckedOn platform (FrameworkUnderTest.assembliesFor framework GuestApplication.InMemory)
+
+        along (GuestFramework.PinnedPackOf platform)
         |> FrameworkUnderTest.assertOutcomeServes
 
-        for dirs in
+        for framework in
             [
-                FrameworkUnderTest.runtimeDirs ()
-                FrameworkUnderTest.runtimeDirsFor (HostPlatform.platformOf other)
+                GuestFramework.Located
+                GuestFramework.PinnedPackOf (HostPlatform.platformOf other)
             ] do
-            let outcome = runTrivialUncheckedOn platform dirs
+            let outcome = along framework
 
             match ExpectRun.ended outcome with
             | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode |> shouldEqual 3
-            | ended -> failwith $"expected the guest to exit normally along %A{dirs}, got %O{ended}"
+            | ended -> failwith $"expected the guest to exit normally on %A{framework}, got %O{ended}"
 
             let e =
                 Assert.Throws<Exception> (fun () -> FrameworkUnderTest.assertOutcomeServes outcome)
