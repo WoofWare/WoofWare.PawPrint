@@ -67,7 +67,53 @@ module FloatToInteger =
     /// 64 bits from a signed type and zero-extended from an unsigned one, so that a `UInt64` result
     /// is its bits.
     let toIntegerNative (rule : NativeFloatConversion) (x : float) : int64 =
-        failwith $"TODO: toIntegerNative %A{rule} %f{x}"
+        // The integer indefinite value replaces every source whose truncation toward zero lies
+        // outside (lower - 1, upper + 1), the open interval of sources that truncate into range;
+        // within it, the host's conversion truncates, as ECMA-335 defines.
+        let wide (outOfRange : OutOfRangeConversion) (result : WideInteger) : int64 =
+            match outOfRange, result with
+            | OutOfRangeConversion.Saturates, WideInteger.Int32 -> int64 (toInt32 x)
+            | OutOfRangeConversion.Saturates, WideInteger.UInt32 -> int64 (toUInt32 x)
+            | OutOfRangeConversion.Saturates, WideInteger.Int64 -> toInt64 x
+            | OutOfRangeConversion.Saturates, WideInteger.UInt64 -> int64 (toUInt64 x)
+            | OutOfRangeConversion.IntegerIndefinite, WideInteger.Int32 ->
+                // Every x at or below -2^31 truncates to int.MinValue or out of range, and both
+                // give int.MinValue.
+                if System.Double.IsNaN x || x <= -twoTo31 || x >= twoTo31 then
+                    int64 System.Int32.MinValue
+                else
+                    int64 (int32 x)
+            | OutOfRangeConversion.IntegerIndefinite, WideInteger.UInt32 ->
+                if System.Double.IsNaN x || x <= -1.0 || x >= twoTo32 then
+                    int64 System.UInt32.MaxValue
+                elif x <= 0.0 then
+                    0L
+                else
+                    int64 (uint32 x)
+            | OutOfRangeConversion.IntegerIndefinite, WideInteger.Int64 ->
+                if System.Double.IsNaN x || x <= -twoTo63 || x >= twoTo63 then
+                    System.Int64.MinValue
+                else
+                    int64 x
+            | OutOfRangeConversion.IntegerIndefinite, WideInteger.UInt64 ->
+                if System.Double.IsNaN x || x <= -1.0 || x >= twoTo64 then
+                    int64 System.UInt64.MaxValue
+                elif x <= 0.0 then
+                    0L
+                else
+                    int64 (uint64 x)
+
+        match rule with
+        | NativeFloatConversion.Direct (outOfRange, result) -> wide outOfRange result
+        | NativeFloatConversion.ThroughInt32 (outOfRange, result) ->
+            // An unchecked integer narrowing, which F# and ECMA-335 define as keeping the low bits.
+            let asInt32 = int32 (wide outOfRange WideInteger.Int32)
+
+            match result with
+            | SmallInteger.SByte -> int64 (int8 asInt32)
+            | SmallInteger.Byte -> int64 (uint8 asInt32)
+            | SmallInteger.Int16 -> int64 (int16 asInt32)
+            | SmallInteger.UInt16 -> int64 (uint16 asInt32)
 
     // `LowBitsOfSaturatedInt32` is an integer narrowing of the int32 conversion, which F#
     // performs unchecked and which ECMA-335 defines as truncation to the low bits.
