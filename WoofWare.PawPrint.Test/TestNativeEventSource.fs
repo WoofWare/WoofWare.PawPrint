@@ -503,9 +503,8 @@ public static class Entry
     let ``LogEventSource: dispatch fires loud failwith (the gate that protects against silent event loss)`` () : unit =
         // Flip `DOTNET_EnableEventLog=1`, drive the dispatcher into the
         // `LogEventSource` arm, and observe that PawPrint raises rather
-        // than silently no-opping. Even on macOS where the host CoreLib
-        // omits `XplatEventLogger`, the synthetic context still exercises
-        // the dispatcher arm that a Linux guest would reach when
+        // than silently no-opping. The synthetic context exercises the
+        // dispatcher arm that a Linux guest reaches when
         // `DOTNET_EnableEventLog=1` causes `InitializePersistentListener`
         // to build the LTTng-forwarding listener.
         let _, loggerFactory = LoggerFactory.makeTest ()

@@ -207,9 +207,10 @@ public class Program
         exn.Message |> shouldContainText "CryptoNative_EvpMd5"
         exn.Message |> shouldContainText "MD5"
 
-    /// The host's own framework: the guest below declares every import itself, so it needs no
-    /// particular flavour of `System.Security.Cryptography`.
-    let private runOnHostFramework (name : string) (source : string) : IlMachineState =
+    /// Runs a guest on the default kernel, on the pinned pack of that kernel's flavour. The guests
+    /// that use this declare every import themselves, so they need no particular flavour of
+    /// `System.Security.Cryptography`.
+    let private runOnDefaultKernel (name : string) (source : string) : IlMachineState =
         let image = Roslyn.compile [ source ]
         let _, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
@@ -378,7 +379,7 @@ public unsafe class Program
 }
 """
 
-        let terminalState = runOnHostFramework "EvpDigestHandRolled.cs" source
+        let terminalState = runOnDefaultKernel "EvpDigestHandRolled.cs" source
         terminalState.LatchedExitCode |> shouldEqual 0
 
         EvpDigestRegistry.isLive (EvpMdCtxHandle 1L) terminalState.EvpDigests
@@ -417,7 +418,7 @@ public class Program
 """
 
         let exn =
-            Assert.Catch (fun () -> runOnHostFramework "EvpDigestForgedCtx.cs" source |> ignore<IlMachineState>)
+            Assert.Catch (fun () -> runOnDefaultKernel "EvpDigestForgedCtx.cs" source |> ignore<IlMachineState>)
 
         exn.Message |> shouldContainText "CryptoNative_EvpMdCtxDestroy"
 
@@ -445,6 +446,6 @@ public class Program
 """
 
         let exn =
-            Assert.Catch (fun () -> runOnHostFramework "EvpDigestForgedMd.cs" source |> ignore<IlMachineState>)
+            Assert.Catch (fun () -> runOnDefaultKernel "EvpDigestForgedMd.cs" source |> ignore<IlMachineState>)
 
         exn.Message |> shouldContainText "CryptoNative_EvpMdCtxCreate"
