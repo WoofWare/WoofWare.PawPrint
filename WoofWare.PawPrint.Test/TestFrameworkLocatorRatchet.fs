@@ -13,8 +13,10 @@ open NUnit.Framework
 /// linux-x64 pack, its framework) can read one runtime's pins while another is under test. A test
 /// that builds a guest's directory list from the framework's directories for itself hides that
 /// guest from the one helper which says what every guest binds (`FrameworkUnderTest.assembliesFor`).
-/// So the members that locate a framework, those variables, and the framework's own directory
-/// lists may be named only in `FrameworkUnderTest.fs`, the members that locate an assembly's file
+/// A guest run along `GuestFramework.Located` binds the host's flavour of CoreLib whatever its
+/// emulated kernel, and nothing checks a run that does not go through `BoundedRun`; a guest runs
+/// along `GuestFramework.PinnedPackOf` the platform its kernel names instead. So the members that locate a framework, those variables, and the framework's own directory
+/// lists, and `GuestFramework.Located`, may be named only in `FrameworkUnderTest.fs`, the members that locate an assembly's file
 /// only in `HostImage.fs`, and any of them elsewhere only where an allowance below says why the use
 /// there is not doing the owning module's job.
 ///
@@ -87,6 +89,16 @@ module TestFrameworkLocatorRatchet =
                 "read the runtime under test's pins through FrameworkUnderTest (runtimeSource, linuxFrameworkDirectory)"
         }
 
+    /// `GuestFramework.Located`, which a fixture that runs no guest may name, to bind or analyse
+    /// the framework's images.
+    let private locatedFramework : Locator =
+        {
+            Name = "GuestFramework.Located"
+            Pattern = Regex @"\bGuestFramework\.Located\b"
+            Owner = "FrameworkUnderTest.fs"
+            Remedy = "run a guest along GuestFramework.PinnedPackOf the platform its KernelConfig names"
+        }
+
     let private locators : Locator list =
         [
             frameworkLocator "SelectForDll"
@@ -99,6 +111,7 @@ module TestFrameworkLocatorRatchet =
             frameworkDirectories "runtimeDirs"
             frameworkDirectories "runtimeDirsFor"
             selectedFrameworkDirectories
+            locatedFramework
         ]
 
     type private Allowance =
@@ -313,6 +326,68 @@ module TestFrameworkLocatorRatchet =
                 Count = 1
                 Reason = "sweeps the images in the framework's directories, and runs no guest along them"
             }
+            {
+                File = "TestFrameworkUnderTest.fs"
+                Locator = "GuestFramework.Located"
+                Count = 4
+                Reason =
+                    "tests GuestFramework itself, including that BoundedRun refuses a run along the located framework"
+            }
+            {
+                File = "TestEmulatedRuntime.fs"
+                Locator = "GuestFramework.Located"
+                Count = 2
+                Reason =
+                    "checks the located framework's own CoreLib against its pin, and a startup that refuses the CoreLib in the guest's directory, which comes ahead of any framework's"
+            }
+            {
+                File = "TestEscapeAnalysis.fs"
+                Locator = "GuestFramework.Located"
+                Count = 30
+                Reason = "analyses methods without running them"
+            }
+            {
+                File = "TestEscapeAnalysisConstraintViolation.fs"
+                Locator = "GuestFramework.Located"
+                Count = 1
+                Reason = "analyses methods without running them"
+            }
+            {
+                File = "TestAmbiguousDefaultInterfaceDispatch.fs"
+                Locator = "GuestFramework.Located"
+                Count = 2
+                Reason = "resolves dispatch over bound images, and runs no guest"
+            }
+            {
+                File = "TestAsyncVariantDispatch.fs"
+                Locator = "GuestFramework.Located"
+                Count = 1
+                Reason = "resolves dispatch over bound images, and runs no guest"
+            }
+            {
+                File = "TestDispatchReadsNoBody.fs"
+                Locator = "GuestFramework.Located"
+                Count = 1
+                Reason = "resolves dispatch over bound images, and runs no guest"
+            }
+            {
+                File = "TestMemberReferenceParentLoad.fs"
+                Locator = "GuestFramework.Located"
+                Count = 2
+                Reason = "resolves member references over bound images, and runs no guest"
+            }
+            {
+                File = "TestMethodConcretisationLocals.fs"
+                Locator = "GuestFramework.Located"
+                Count = 1
+                Reason = "concretises a method over bound images, and runs no guest"
+            }
+            {
+                File = "TestHostExceptionSlot.fs"
+                Locator = "GuestFramework.Located"
+                Count = 1
+                Reason = "builds a machine state to write slots of, and runs no IL in it"
+            }
         ]
 
     /// Every way `sources` (file name, text) departs from the rule: a file other than a locator's
@@ -426,6 +501,9 @@ module TestFrameworkLocatorRatchet =
     [<TestCase("HostConfig.Default ((FrameworkUnderTest.selected ()).FrameworkDirectories)", "FrameworkDirectories")>]
     [<TestCase("// along FrameworkUnderTest.runtimeDirs () and FrameworkUnderTest.runtimeDirsFor",
                "runtimeDirs runtimeDirsFor")>]
+    [<TestCase("HostConfig.Default (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory)",
+               "GuestFramework.Located")>]
+    [<TestCase("match framework with GuestFramework.Located -> ()", "GuestFramework.Located")>]
     let ``a planted locator is caught`` (planted : string, expected : string) : unit =
         violations allowances (plantedIn "TestPureCases.fs" planted)
         |> reportedIn "TestPureCases.fs"
@@ -434,7 +512,7 @@ module TestFrameworkLocatorRatchet =
     [<Test>]
     let ``a name that only contains a locator is not caught`` () : unit =
         let planted =
-            "let a = StorageLocation.Heap\nlet b = x.Locations\nlet c = y.LocationOf\nlet d = HostImage.coreLibPath\nlet e = runtimeDirs tempDir\nlet f = FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory"
+            "let a = StorageLocation.Heap\nlet b = x.Locations\nlet c = y.LocationOf\nlet d = HostImage.coreLibPath\nlet e = runtimeDirs tempDir\nlet f = FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory\nlet g = GuestFramework.LocatedElsewhere"
 
         violations allowances (plantedIn "TestPureCases.fs" planted) |> shouldBeEmpty
 

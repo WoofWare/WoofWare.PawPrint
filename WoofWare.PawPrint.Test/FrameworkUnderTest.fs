@@ -68,7 +68,9 @@ type GuestFramework =
     /// alone, as `Located` is.
     | PinnedPackOf of platform : SimulatedUnixPlatform
     /// The framework under test as `FrameworkUnderTest` locates it. Its CoreLib is the host's
-    /// flavour, whatever the guest's kernel.
+    /// flavour, whatever the guest's kernel, so it is for a fixture that binds or analyses the
+    /// framework's images without running a guest; `TestFrameworkLocatorRatchet` holds every use
+    /// to an allowance saying why.
     | Located
 
 /// Where a guest's own assemblies are, beside the framework, for `FrameworkUnderTest.assembliesFor`.
