@@ -156,6 +156,31 @@ module TestFrameworkUnderTest =
             | other -> failwith $"expected NoCoreLib, got %O{other}"
         )
 
+    [<Test>]
+    let ``A pinned pack that holds no CoreLib is refused rather than passed over`` () : unit =
+        withTempDir (fun pack ->
+            let e =
+                Assert.Throws<Exception> (fun () -> FrameworkUnderTest.assertPackHoldsCoreLib pack)
+
+            e.Message |> shouldContainText pack
+            e.Message |> shouldContainText "System.Private.CoreLib.dll"
+
+            // A pack whose CoreLib is a link to a file that has gone, as a collected Nix store path
+            // leaves behind, binds no CoreLib either.
+            let coreLib = Path.Combine (pack, "System.Private.CoreLib.dll")
+
+            File.CreateSymbolicLink (coreLib, Path.Combine (pack, "gone.dll"))
+            |> ignore<FileSystemInfo>
+
+            Assert.Throws<Exception> (fun () -> FrameworkUnderTest.assertPackHoldsCoreLib pack)
+            |> ignore<exn>
+
+            File.Delete coreLib
+            File.WriteAllBytes (coreLib, [||])
+
+            FrameworkUnderTest.assertPackHoldsCoreLib pack
+        )
+
     [<TestCase 9us>]
     [<TestCase 12us>]
     let ``A CoreLib of another major ahead of the framework fails the selection`` (major : uint16) : unit =

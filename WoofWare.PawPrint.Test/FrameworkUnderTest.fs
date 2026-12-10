@@ -391,6 +391,27 @@ module FrameworkUnderTest =
     /// `assembliesFor GuestFramework.Located`, which is these behind the guest's own directory.
     let runtimeDirs () : ImmutableArray<string> = (selected ()).FrameworkDirectories
 
+    /// Fails unless the pinned runtime pack `pack` holds a CoreLib that can be opened, which every
+    /// pack does: binding takes the first directory holding an assembly, so without one a guest
+    /// run along the pack would run on a later directory's CoreLib while its framework names the
+    /// pack.
+    let assertPackHoldsCoreLib (pack : string) : unit =
+        let coreLib = Path.Combine (pack, "System.Private.CoreLib.dll")
+
+        // Opened rather than tested with `File.Exists`, which is true of a dangling symbolic link
+        // that the binder, opening it, would pass over.
+        let opens =
+            try
+                use _ = File.OpenRead coreLib
+                true
+            with
+            | :? FileNotFoundException
+            | :? DirectoryNotFoundException -> false
+
+        if not opens then
+            failwith
+                $"The pinned runtime pack %s{pack} holds no System.Private.CoreLib.dll, so a guest run along it would bind the CoreLib of a later directory, the host's flavour. The devshell names the pack; re-enter it (`nix develop`), which rebuilds a pack the Nix store has collected."
+
     /// The directories of the framework a guest whose emulated kernel is `platform` runs on: the
     /// runtime under test's pinned runtime pack of `platform`'s flavour, ahead of `runtimeDirs ()`.
     /// A guest runs along `assembliesFor (GuestFramework.PinnedPackOf platform)`, which is these
@@ -407,10 +428,14 @@ module FrameworkUnderTest =
     ///
     /// Outside the Nix devshell, which alone names the packs, this is `runtimeDirs ()`, and the
     /// guest runs on the host's framework whatever its kernel's flavour, unchecked: a non-Nix
-    /// checkout runs its guests as it always could, on the host's flavour of CoreLib.
+    /// checkout runs its guests as it always could, on the host's flavour of CoreLib. Inside it, a
+    /// named pack that holds no CoreLib fails rather than letting binding pass over it
+    /// (`assertPackHoldsCoreLib`).
     let runtimeDirsFor (platform : SimulatedUnixPlatform) : ImmutableArray<string> =
         match devshellDirectory (frameworkPackVariable (SimulatedUnixPlatform.flavour platform) (runtime ())) with
-        | Some pack -> (runtimeDirs ()).Insert (0, pack)
+        | Some pack ->
+            assertPackHoldsCoreLib pack
+            (runtimeDirs ()).Insert (0, pack)
         | None -> runtimeDirs ()
 
     /// The `DotnetRuntimeDirs` to run a guest of `application` along, on `framework`: the
