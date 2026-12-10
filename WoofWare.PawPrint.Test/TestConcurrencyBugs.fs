@@ -111,7 +111,9 @@ module TestConcurrencyBugs =
     let private assy = typeof<RunResult>.Assembly
 
     let private dotnetRuntimes : ImmutableArray<string> =
-        FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+        FrameworkUnderTest.assembliesFor
+            (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+            GuestApplication.InMemory
 
     /// Everything about the simulated process except which of its schedules
     /// we are exploring. `Program.runToFirstFork` takes this rather than a

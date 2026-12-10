@@ -52,7 +52,9 @@ public static class Program
                     (Some "InternalSignatureTypeResolutionGuest.cs")
                     peImage
                     (HostConfig.Default (
-                        FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                        FrameworkUnderTest.assembliesFor
+                            (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                            GuestApplication.InMemory
                     ))
             with
             | Program.ProgramStartResult.Ready prepared -> prepared

@@ -163,7 +163,7 @@ class LockAndPortWaiters
         let logger = loggerFactory.CreateLogger "TestSyscallPark"
 
         let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf seed.UnixPlatform) GuestApplication.InMemory
 
         use peImage = new MemoryStream (image)
 

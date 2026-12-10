@@ -242,7 +242,9 @@ class Program
         let tempDir, dllPath = compileToTempDllWith compile source
 
         let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+            FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                GuestApplication.InMemory
 
         let _, loggerFactory = LoggerFactory.makeTest ()
 

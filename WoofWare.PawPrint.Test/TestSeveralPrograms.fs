@@ -82,7 +82,12 @@ static class Out
         }
 
     let private launch (name : string) (image : byte[]) : ProgramLaunch =
-        launchOn (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory) name image
+        launchOn
+            (FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                GuestApplication.InMemory)
+            name
+            image
 
     let private compile (source : string) : byte[] = Roslyn.compile [ prelude ; source ]
 
@@ -486,7 +491,11 @@ public static class Program
                 loggerFactory
                 (Some "Trivial.cs")
                 stream
-                (HostConfig.Default (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory))
+                (HostConfig.Default (
+                    FrameworkUnderTest.assembliesFor
+                        (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                        GuestApplication.InMemory
+                ))
             |> outcomeOf
 
         let actual =

@@ -32,7 +32,7 @@ module TestSignalTermination =
         use _loggerFactoryResource = loggerFactory
 
         let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
 
         use peImage = new MemoryStream (image)
 
@@ -97,7 +97,7 @@ class Program
         use _loggerFactoryResource = loggerFactory
 
         let dotnetRuntimes =
-            FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
 
         use peImage = new MemoryStream (image)
         let host = HostConfig.Default dotnetRuntimes

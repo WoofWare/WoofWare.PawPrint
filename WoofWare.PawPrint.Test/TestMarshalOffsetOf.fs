@@ -575,7 +575,9 @@ public static class OffsetOfSweep
                                 (Some sourceName)
                                 peImage
                                 (HostConfig.Default (
-                                    FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                                    FrameworkUnderTest.assembliesFor
+                                        (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                                        GuestApplication.InMemory
                                 ))
                         with _ ->
                             for message in messages () do

@@ -40,7 +40,11 @@ public static class Entry
                 loggerFactory
                 (Some "ObjectHeaderTest.cs")
                 peImage
-                (HostConfig.Default (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory))
+                (HostConfig.Default (
+                    FrameworkUnderTest.assembliesFor
+                        (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                        GuestApplication.InMemory
+                ))
         with
         | Program.ProgramStartResult.Ready prepared -> prepared
 

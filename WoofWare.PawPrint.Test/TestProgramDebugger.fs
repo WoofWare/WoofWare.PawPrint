@@ -107,7 +107,9 @@ class Program
             let image = Roslyn.compile [ source ]
 
             let dotnetRuntimes =
-                FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory
+                FrameworkUnderTest.assembliesFor
+                    (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                    GuestApplication.InMemory
 
             let _, normalLoggerFactory = LoggerFactory.makeTest ()
             use _normalLoggerFactoryResource = normalLoggerFactory
