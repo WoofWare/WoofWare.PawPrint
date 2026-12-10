@@ -535,5 +535,11 @@ module FrameworkUnderTest =
             failwith
                 $"The run's kernel is %A{flavour}, so its CoreLib must be the pinned pack at %s{pack}, but it loaded %A{path}. Run the guest along `FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform)`, which puts that pack ahead of the rest of the framework, and check that the guest's own directory holds no System.Private.CoreLib.dll, since that directory comes ahead of the pack."
 
-    /// `assertServes` on the final state of `runEnd`.
-    let assertOutcomeServes (runEnd : RunEnd) : unit = assertServes (RunEnd.state runEnd)
+    /// `assertServes` and `assertFlavourServes` on the final state of `runEnd`, the latter for the
+    /// platform of the kernel the run booted: fails unless the run's CoreLib is the runtime under
+    /// test's pinned pack of its own kernel's flavour (outside the Nix devshell, unless it is the
+    /// runtime under test's).
+    let assertOutcomeServes (runEnd : RunEnd) : unit =
+        let state = RunEnd.state runEnd
+        assertServes state
+        assertFlavourServes state.Kernel.UnixPlatform state
