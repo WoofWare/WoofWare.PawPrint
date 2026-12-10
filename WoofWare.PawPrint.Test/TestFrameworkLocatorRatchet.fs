@@ -331,7 +331,7 @@ module TestFrameworkLocatorRatchet =
                 Locator = "GuestFramework.Located"
                 Count = 4
                 Reason =
-                    "tests GuestFramework itself, including that BoundedRun refuses a run along the located framework"
+                    "tests GuestFramework itself, including a deliberate run along the located framework that assertOutcomeServes must then refuse"
             }
             {
                 File = "TestEmulatedRuntime.fs"

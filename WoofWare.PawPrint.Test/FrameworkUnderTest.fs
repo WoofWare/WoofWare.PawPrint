@@ -69,8 +69,8 @@ type GuestFramework =
     | PinnedPackOf of platform : SimulatedUnixPlatform
     /// The framework under test as `FrameworkUnderTest` locates it. Its CoreLib is the host's
     /// flavour, whatever the guest's kernel, so it is for a fixture that binds or analyses the
-    /// framework's images without running a guest; `TestFrameworkLocatorRatchet` holds every use
-    /// to an allowance saying why.
+    /// framework's images without running a guest, or runs one only to check that the run is
+    /// refused; `TestFrameworkLocatorRatchet` holds every use to an allowance saying why.
     | Located
 
 /// Where a guest's own assemblies are, beside the framework, for `FrameworkUnderTest.assembliesFor`.
@@ -389,8 +389,8 @@ module FrameworkUnderTest =
             (runtimeSourceVariable runtime)
             $"check against %s{name runtime}'s pinned upstream sources"
 
-    /// The directories of the framework under test, as located. A guest runs along
-    /// `assembliesFor GuestFramework.Located`, which is these behind the guest's own directory.
+    /// The directories of the framework under test, as located. `assembliesFor GuestFramework.Located`
+    /// is these behind the guest's own directory.
     let runtimeDirs () : ImmutableArray<string> = (selected ()).FrameworkDirectories
 
     /// Fails unless the pinned runtime pack `pack` holds a CoreLib that can be opened, which every
