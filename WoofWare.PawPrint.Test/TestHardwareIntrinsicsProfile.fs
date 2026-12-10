@@ -67,9 +67,12 @@ module TestHardwareIntrinsicsProfile =
         use peImage = new MemoryStream (image)
 
         try
-            Program.run loggerFactory (Some sourceFileName) peImage (hostConfig flavour)
-            |> ExpectRun.ended
-            |> exitCodeOfRunOutcome
+            let runEnd =
+                Program.run loggerFactory (Some sourceFileName) peImage (hostConfig flavour)
+
+            // A named pack that lacks a CoreLib would let binding fall through to the host's.
+            FrameworkUnderTest.assertOutcomeServes runEnd
+            runEnd |> ExpectRun.ended |> exitCodeOfRunOutcome
         with _ ->
             for message in messages () do
                 System.Console.Error.WriteLine $"{message}"

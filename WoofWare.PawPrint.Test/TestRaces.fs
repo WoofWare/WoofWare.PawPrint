@@ -219,6 +219,12 @@ module TestRaces =
         ()
         : unit
         =
+        // This needs a Darwin CoreLib, which outside the Nix devshell only a Darwin host has: a
+        // Linux CoreLib's thread pool waits on a futex, which a Darwin kernel has not got.
+        if HostPlatform.flavour () <> Some SimulatedUnixFlavour.Darwin then
+            FrameworkUnderTest.requireFrameworkPackDirectory SimulatedUnixFlavour.Darwin
+            |> ignore<string>
+
         // Under Darwin the signal beats the connection: the accept is interrupted, the handler
         // runs, and the accept restarts and takes the connection.
         let image = compileImage acceptMeetsSigterm
