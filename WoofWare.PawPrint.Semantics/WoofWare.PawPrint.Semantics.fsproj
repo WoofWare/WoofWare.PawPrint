@@ -41,6 +41,7 @@
         <Compile Include="StringConstructor.fs" />
         <Compile Include="NewobjTarget.fs" />
         <Compile Include="HardwareInstruction.fs" />
+        <Compile Include="NativeFloatConversion.fs" />
         <Compile Include="UnmanagedCallingConvention.fs" />
         <Compile Include="NativeMethod.fs" />
         <Compile Include="UnmanagedTransition.fs" />

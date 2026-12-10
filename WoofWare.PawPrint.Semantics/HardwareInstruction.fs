@@ -30,7 +30,8 @@ module JitTarget =
     ///
     /// A ReadyToRun CoreLib carries CoreCLR's native-image machine, `IMAGE_FILE_MACHINE_NATIVE_NI`
     /// (pedecoder.h): the architecture's `IMAGE_FILE_MACHINE_*` XORed with an OS override, which
-    /// is `0` on an OS that has none, so an IL-only CoreLib's plain architecture is among these.
+    /// is `0` on an OS that has none. An IL-only CoreLib names no target: its project builds it
+    /// `AnyCPU`, so it carries `I386` whatever it was compiled for.
     let ofCoreLibMachine (machine : Machine) : JitTarget option =
         // `IMAGE_FILE_MACHINE_NATIVE_OS_OVERRIDE` for Apple, FreeBSD, OpenBSD, Linux, NetBSD,
         // SunOS, and every other OS.
@@ -56,7 +57,7 @@ module JitTarget =
             let path = corelib.OriginalPath |> Option.defaultValue "read from no file"
 
             failwith
-                $"CoreLib %s{corelib.DefinitionFullName} (%s{path}) carries COFF machine 0x%04X{uint16 machine}, which names neither x64 nor Arm64 under any OS override CoreCLR defines, so PawPrint cannot tell which architecture's JIT compiles its run"
+                $"CoreLib %s{corelib.DefinitionFullName} (%s{path}) carries COFF machine 0x%04X{uint16 machine}, which names neither x64 nor Arm64 under any OS override CoreCLR defines (an IL-only CoreLib, built AnyCPU, carries I386), so PawPrint cannot tell which architecture's JIT compiles its run; every shipped runtime pack's CoreLib is ReadyToRun-compiled for its target"
 
 /// One row of CoreCLR's JIT hardware-intrinsic tables, `HARDWARE_INTRINSIC(...)`: the columns that
 /// bear on what an instruction can raise, spelled as the table spells them.

@@ -657,7 +657,9 @@ module Intrinsics =
                 | other -> failwith $"double.ConvertToIntegerNative<int>: expected a float argument, got %O{other}"
 
             let result =
-                FloatToInteger.toInt32Native (JitTarget.ofCoreLib site.BaseClassTypes.Corelib) value
+                FloatToInteger.toInt32Native
+                    (NativeFloatConversion.ofJitTargetForInt32 (JitTarget.ofCoreLib site.BaseClassTypes.Corelib))
+                    value
 
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim result)) site.Thread
