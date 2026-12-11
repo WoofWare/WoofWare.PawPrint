@@ -3976,6 +3976,53 @@ module TestImpureCases =
                 )
         }
 
+    /// `SocketSendMessage.cs` under `platform`: `SystemNative_SendMessage` from
+    /// CoreLib's `Socket.Send` of a list of buffers and `Socket.SendTo`, and from
+    /// hand-rolled P/Invokes, including a blocking gather-send of 120000 bytes
+    /// that sleeps until a reader drains them. The TCP buffers are as small as
+    /// the flavour admits, so that those bytes outgrow them. Compared against the
+    /// real runtime on a host of the same flavour, whose buffers are the
+    /// defaults: it asserts counts, bytes and PAL errors, which no buffer size
+    /// changes.
+    let private socketSendMessageCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        let config =
+            match SimulatedUnixPlatform.flavour platform with
+            | SimulatedUnixFlavour.Linux ->
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    TcpSendSpaceMax = Some 30000
+                    TcpReceiveSpace = Some 10000
+                }
+            | SimulatedUnixFlavour.Darwin ->
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    TcpSendSpace = Some UnixMachineState.darwinLoopbackSendPipe
+                    TcpReceiveSpace = Some UnixMachineState.darwinLoopbackReceivePipe
+                }
+
+        {
+            FileName = "SocketSendMessage.cs"
+            ExpectedReturnCode = 0
+            KernelConfig = config
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            // The blocking gather-send has returned: no transfer is left asleep.
+            AssertTerminalState =
+                Some (fun state ->
+                    state.Kernel.Tasks
+                    |> Map.toList
+                    |> List.choose (fun (thread, task) ->
+                        match UnixThreadState.park task |> Option.map (fun park -> park.Syscall) with
+                        | Some (ParkedSyscall.ConnectionRead _ as parked)
+                        | Some (ParkedSyscall.ConnectionWrite _ as parked) -> Some (thread, parked)
+                        | Some _
+                        | None -> None
+                    )
+                    |> shouldEqual []
+                )
+        }
+
     /// `NetworkStreamAsync.cs` under `platform`: NetworkStream's `ReadAsync`
     /// and `WriteAsync` over a loopback connection, through the
     /// SocketAsyncEngine's epoll port or kqueue. The TCP buffers are as small
@@ -4438,6 +4485,8 @@ module TestImpureCases =
             socketAbortiveCloseCase SimulatedUnixPlatform.macOsArm64
             networkStreamAsyncCase SimulatedUnixPlatform.linuxX64
             networkStreamAsyncCase SimulatedUnixPlatform.macOsArm64
+            socketSendMessageCase SimulatedUnixPlatform.linuxX64
+            socketSendMessageCase SimulatedUnixPlatform.macOsArm64
             {
                 // Managed async connect, accept, send and receive over loopback on a
                 // Darwin kernel: SystemNative_Send and SystemNative_Receive, with
