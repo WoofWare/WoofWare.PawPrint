@@ -20,6 +20,26 @@ type FloatConversionReplacement =
     /// `ConvertToIntegerNative<T>`'s.
     | Native of NativeFloatConversion
 
+/// How the method making a direct call was compiled, as far as the JIT's replacement of the call
+/// goes.
+[<RequireQualifiedAccess>]
+type CallerCode =
+    /// Compiled by the JIT at run time, whose replacement is the same at every tier.
+    | Jitted
+    /// In an image carrying ReadyToRun code, which keeps a `ConvertToIntegerNative` call
+    /// (`BlockNonDeterministicIntrinsics`) until tiering rejits the caller, when the JIT replaces it.
+    | InReadyToRunImage
+
+[<RequireQualifiedAccess>]
+module CallerCode =
+
+    /// How a method of an image with these headers was compiled. A method of a ReadyToRun image
+    /// that has no precompiled code is JIT-compiled, but is classed with the image.
+    let ofImage (headers : PEImageHeaders) : CallerCode =
+        match headers.ReadyToRunHeader with
+        | Some _ -> CallerCode.InReadyToRunImage
+        | None -> CallerCode.Jitted
+
 /// `double` or `float`'s `ConvertToInteger<T>` or `ConvertToIntegerNative<T>`. At a primitive
 /// integer `T`, CoreCLR's JIT replaces a direct `call` to one with a conversion of its operand, at
 /// every optimisation level: `impIntrinsic` (importercalls.cpp) imports these primitive named
@@ -97,12 +117,11 @@ module FloatConversionCallSite =
         | FloatToIntegerConversion.Native ->
             FloatConversionReplacement.Native (NativeFloatConversion.ofJit runtime target profile result)
 
-    /// Whether `replacement`, in place of a call whose parameter is `parameter` wide, converts an
-    /// operand `operand` wide as the call does, which converts it to the parameter's width first.
-    /// An operand of the parameter's width does. A float64 for a float32 parameter does not: the
-    /// call rounds it to float32 and the replacement does not. A float32 for a float64 parameter
-    /// does, as its widening is exact, under every replacement but x64's conversion instruction.
-    let convertsAsCalled
+    /// Whether `replacement`, converting an operand `operand` wide as the stack holds it, gives what
+    /// a direct call from `caller` to a method whose parameter is `parameter` wide gives, on every
+    /// tier of the caller.
+    let expansionHolds
+        (caller : CallerCode)
         (parameter : FloatWidth)
         (replacement : FloatConversionReplacement)
         (operand : FloatWidth)

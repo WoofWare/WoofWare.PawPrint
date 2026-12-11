@@ -1,6 +1,7 @@
 namespace WoofWare.PawPrint.Test
 
 open System
+open System.Runtime.InteropServices
 open System.Reflection
 open System.Reflection.Emit
 open FsUnitTyped
@@ -100,8 +101,7 @@ public static class Driver
         FabricatedGuest.run "Float32Operand" (fabricate ()) "Float32OperandDriver" driver 0
 
     /// A float64 into `float`'s `ConvertToInteger`, which the JIT converts unrounded (2^24 + 1
-    /// stays 2^24 + 1) where the call would round it to float32 first, and which PawPrint does not
-    /// yet model: it refuses rather than give the call's answer.
+    /// stays 2^24 + 1) where the call would round it to float32 first.
     let private fabricateFloat64Operand () : byte[] =
         let builder =
             PersistedAssemblyBuilder (AssemblyName "Float64Operand", typeof<obj>.Assembly)
@@ -139,7 +139,7 @@ public static class Driver
         image.ToArray ()
 
     [<Test>]
-    let ``a float64 operand to float's ConvertToInteger is refused`` () : unit =
+    let ``a float64 operand to float's ConvertToInteger converts unrounded`` () : unit =
         let driver =
             """
 public static class Driver
@@ -148,14 +148,7 @@ public static class Driver
 }
 """
 
-        let onHost, onPawPrint =
-            FabricatedGuest.runOnBoth "Float64Operand" (fabricateFloat64Operand ()) "Float64OperandDriver" driver
-
-        onHost |> shouldEqual (RealRuntimeResult.NormalExit 0)
-
-        match onPawPrint with
-        | FabricatedOutcome.Failed e when e.ToString().Contains "converts an operand of the other float width" -> ()
-        | other -> failwith $"expected PawPrint to refuse the call, but it ended %O{other}"
+        FabricatedGuest.run "Float64Operand" (fabricateFloat64Operand ()) "Float64OperandDriver" driver 0
 
     /// `double.ConvertToIntegerNative<int>` of each of these float32s, unwidened.
     let private nativeOperands : (string * float32) list =
@@ -240,6 +233,110 @@ public static class Driver
 public static class Driver
 {
     public static int Main() => Float32NativeOperand.InRange() == 300 ? 0 : 1;
+}
+"""
+        with
+        | FabricatedOutcome.Failed e when e.ToString().Contains "converts an operand of the other float width" -> ()
+        | other -> failwith $"expected PawPrint to refuse the call, but it ended %O{other}"
+
+    /// `float.ConvertToIntegerNative<int>` of each of these float64s, unrounded.
+    let private float64NativeOperands : (string * float) list =
+        [ "InRange", 16777217.0 ; "TooLarge", 3e9 ; "NaN", nan ]
+
+    let private fabricateFloat64Native () : byte[] =
+        let builder =
+            PersistedAssemblyBuilder (AssemblyName "Float64NativeOperand", typeof<obj>.Assembly)
+
+        let modul = builder.DefineDynamicModule "Float64NativeOperand"
+
+        let owner =
+            modul.DefineType (
+                "Float64NativeOperand",
+                TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed
+            )
+
+        let convert =
+            typeof<float32>
+                .GetMethod("ConvertToIntegerNative", BindingFlags.Public ||| BindingFlags.Static)
+                .MakeGenericMethod
+                typeof<int>
+
+        for name, operand in float64NativeOperands do
+            let il =
+                owner
+                    .DefineMethod(
+                        name,
+                        MethodAttributes.Public ||| MethodAttributes.Static,
+                        typeof<int>,
+                        Type.EmptyTypes
+                    )
+                    .GetILGenerator ()
+
+            il.Emit (OpCodes.Ldc_R8, operand)
+            il.Emit (OpCodes.Call, convert)
+            il.Emit OpCodes.Ret
+
+        owner.CreateType () |> ignore<Type>
+        use image = new IO.MemoryStream ()
+        builder.Save image
+        image.ToArray ()
+
+    /// Arm64's replacement is the ordinary cast, which converts a float64 at its own width,
+    /// unrounded: it saturates, and NaN converts to 0.
+    let private float64NativeDriver =
+        """
+public static class Driver
+{
+    public static int Main()
+    {
+        if (Float64NativeOperand.InRange() != 16777217) return 1;
+        if (Float64NativeOperand.TooLarge() != int.MaxValue) return 2;
+        if (Float64NativeOperand.NaN() != 0) return 3;
+        return 0;
+    }
+}
+"""
+
+    [<Test>]
+    let ``on Arm64 a float64 operand to float's ConvertToIntegerNative converts unrounded`` () : unit =
+        FabricatedGuest.runOnPawPrintOn
+            SimulatedUnixPlatform.macOsArm64
+            "Float64NativeOperand"
+            (fabricateFloat64Native ())
+            "Float64NativeOperandDriver"
+            float64NativeDriver
+        |> shouldEqual (FabricatedOutcome.Exited 0)
+
+    /// The oracle for the test above, which only an Arm64 host can run.
+    [<Test>]
+    let ``real Arm64 dotnet converts a float64 operand to float's ConvertToIntegerNative unrounded`` () : unit =
+        if RuntimeInformation.ProcessArchitecture <> Architecture.Arm64 then
+            Assert.Ignore "the real runtime's answer here is Arm64's only on an Arm64 host"
+
+        let onHost, _ =
+            FabricatedGuest.runOnBoth
+                "Float64NativeOperand"
+                (fabricateFloat64Native ())
+                "Float64NativeOperandDriver"
+                float64NativeDriver
+
+        onHost |> shouldEqual (RealRuntimeResult.NormalExit 0)
+
+    /// x64's replacement for a signed `int` is the conversion instruction, given the parameter's
+    /// width, which PawPrint does not model for a float64 in the register. The driver makes one
+    /// call, an in-range one, so that a refusal can come from nowhere else.
+    [<Test>]
+    let ``on x64 a float64 operand to float's ConvertToIntegerNative<int> is refused`` () : unit =
+        match
+            FabricatedGuest.runOnPawPrintOn
+                SimulatedUnixPlatform.linuxX64
+                "Float64NativeOperand"
+                (fabricateFloat64Native ())
+                "Float64NativeOperandDriver"
+                """
+public static class Driver
+{
+    public static int Main() => Float64NativeOperand.InRange() == 16777217 ? 0 : 1;
 }
 """
         with

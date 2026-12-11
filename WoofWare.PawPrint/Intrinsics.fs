@@ -719,7 +719,7 @@ module Intrinsics =
     /// `Some` state with the call's operand popped and its result pushed, the program counter
     /// untouched; or `None`, with the state unchanged, for the call to run. That is a
     /// `FloatConversionCallSite` at a primitive integer `T`. Fails for an operand the replacement
-    /// converts otherwise than the call would (`FloatConversionCallSite.convertsAsCalled`), which is
+    /// converts otherwise than the call would (`FloatConversionCallSite.expansionHolds`), which is
     /// not yet modelled.
     let tryExpandDirectCall
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -764,11 +764,21 @@ module Intrinsics =
                         result
                         site
 
-                // A ReadyToRun caller keeps a `ConvertToIntegerNative` call, so converts as the call
-                // does, until tiering rejits it and the JIT replaces the call; an operand on which
-                // the two differ is refused here for that caller too, since its answer depends on the
-                // tier.
-                if not (FloatConversionCallSite.convertsAsCalled site.Parameter replacement width) then
+                // Decoding the caller's image headers is not cheap, and only an operand of the other
+                // width needs them.
+                let caller () =
+                    let callerMethod = state.ThreadState.[thread].MethodState.ExecutingMethod
+
+                    match state.LoadedAssembly callerMethod.DeclaringAssemblyFullName with
+                    | Some image -> CallerCode.ofImage image.PEImageHeaders
+                    | None ->
+                        failwith
+                            $"logic error: %O{callerMethod}, which is calling %O{methodToCall}, is of assembly %s{callerMethod.DeclaringAssemblyFullName}, which is not loaded"
+
+                if
+                    width <> site.Parameter
+                    && not (FloatConversionCallSite.expansionHolds (caller ()) site.Parameter replacement width)
+                then
                     failwith
                         $"TODO: %O{methodToCall} is called directly with a %A{width} operand, and CoreCLR's JIT converts an operand of the other float width as the stack holds it rather than as the call would; PawPrint does not yet model that conversion by %A{replacement}"
 
