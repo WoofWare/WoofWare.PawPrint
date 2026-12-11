@@ -240,6 +240,34 @@ module internal RunningProgram =
         | ThreadStatus.WaitingForForegroundThreads
         | ThreadStatus.Parked -> None
 
+    /// The deadline of `status`'s wait, where it has a finite one: what `waitDeadline` answers,
+    /// without the allocation of its answer, so that a pass over every thread at every tick
+    /// allocates nothing for the threads whose deadline has not come.
+    let private finiteDeadline (status : ThreadStatus) : int64 voption =
+        match status with
+        | ThreadStatus.BlockedOnWaitHandle (_, Some deadline, _)
+        | ThreadStatus.BlockedOnMonitorWait (_, Some deadline)
+        | ThreadStatus.BlockedOnSyncBlockWait (_, Some deadline)
+        | ThreadStatus.BlockedOnSyncBlockAcquire (_, Some deadline)
+        | ThreadStatus.BlockedOnJoin (_, Some deadline)
+        | ThreadStatus.BlockedOnSleep (Some deadline)
+        | ThreadStatus.BlockedOnWaitHandles (_, _, Some deadline) -> ValueSome deadline
+        | ThreadStatus.BlockedOnWaitHandles (_, _, None)
+        | ThreadStatus.BlockedOnWaitHandle (_, None, _)
+        | ThreadStatus.BlockedOnMonitorWait (_, None)
+        | ThreadStatus.BlockedOnSyncBlockWait (_, None)
+        | ThreadStatus.BlockedOnSyncBlockAcquire (_, None)
+        | ThreadStatus.BlockedOnJoin (_, None)
+        | ThreadStatus.BlockedOnSleep None
+        | ThreadStatus.BlockedInSyscall
+        | ThreadStatus.Runnable
+        | ThreadStatus.NotStarted _
+        | ThreadStatus.BlockedOnClassInit _
+        | ThreadStatus.BlockedOnMonitorAcquire _
+        | ThreadStatus.Terminated
+        | ThreadStatus.WaitingForForegroundThreads
+        | ThreadStatus.Parked -> ValueNone
+
     /// Fire a timeout wake for every blocked-with-deadline thread whose
     /// deadline is `<= now`, a reading of the virtual clock in its ticks.
     ///
@@ -272,9 +300,24 @@ module internal RunningProgram =
         let expired =
             (state.ThreadState, [])
             ||> Map.foldBack (fun tid ts acc ->
-                match waitDeadline ts.Status with
-                | Some (kind, deadline) when deadline <= now -> (tid, kind) :: acc
-                | _ -> acc
+#if DEBUG
+                if
+                    finiteDeadline ts.Status
+                    <> (waitDeadline ts.Status |> Option.map snd |> ValueOption.ofOption)
+                then
+                    failwith
+                        $"RunningProgram.fireExpiredDeadlines: finiteDeadline and waitDeadline disagree on %A{ts.Status} (this is a bug in PawPrint)."
+#endif
+
+                match finiteDeadline ts.Status with
+                | ValueSome deadline when deadline <= now ->
+                    match waitDeadline ts.Status with
+                    | Some (kind, _) -> (tid, kind) :: acc
+                    | None ->
+                        failwith
+                            $"RunningProgram.fireExpiredDeadlines: %A{ts.Status} has a finite deadline but no deadline kind (this is a bug in PawPrint)."
+                | ValueSome _
+                | ValueNone -> acc
             )
 
         let monitorQueuePosition (LowLevelMonitorId mid as monitorId : LowLevelMonitorId) (thread : ThreadId) : int =
