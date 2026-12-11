@@ -371,6 +371,7 @@
     <Compile Include="TestConvertToIntegerNative.fs" />
     <Compile Include="TestConvertToInteger.fs" />
     <Compile Include="TestFloatConversionCallSite.fs" />
+    <Compile Include="TestFabricatedConvertToIntegerOperand.fs" />
     <Compile Include="TestNativeRuntimeMachine.fs" />
     <Compile Include="TestMachineSpecificImages.fs" />
     <Compile Include="TestPrimitiveLikeStructRegistry.fs" />
