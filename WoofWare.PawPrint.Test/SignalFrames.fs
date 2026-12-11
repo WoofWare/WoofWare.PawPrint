@@ -17,11 +17,11 @@ module SignalFrames =
     /// handler whose `sa_mask` is `mask`, with `SA_NODEFER`, for `carrier`,
     /// whose disposition is put back as it was. Fails the test unless the
     /// return to user mode delivers the carrier alone.
-    let enterSystem<'Task when 'Task : comparison>
+    let enterSystem<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (task : 'Task)
         (mask : Set<Signal>)
-        (system : UnixSystem<'Task, NativeSignalHandler>)
-        : UnixSystem<'Task, NativeSignalHandler>
+        (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
+        : UnixSystem<'Task, NativeSignalHandler, 'Address>
         =
         let before = KernelSignals.disposition carrier system
 
@@ -60,10 +60,10 @@ module SignalFrames =
     /// handler has returned: `sigreturn(2)`, which puts back the mask in force
     /// before that frame was pushed. Delivers nothing; fails the test if `task`
     /// has no frame.
-    let leaveSystem<'Task when 'Task : comparison>
+    let leaveSystem<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (task : 'Task)
-        (system : UnixSystem<'Task, NativeSignalHandler>)
-        : UnixSystem<'Task, NativeSignalHandler>
+        (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
+        : UnixSystem<'Task, NativeSignalHandler, 'Address>
         =
         match SignalState.framesOf task (UnixSystem.signals (LoneProcess.pid system) system) with
         | innermost :: _ -> UnixSignal.sigreturn (LoneProcess.caller task system) innermost.Id system

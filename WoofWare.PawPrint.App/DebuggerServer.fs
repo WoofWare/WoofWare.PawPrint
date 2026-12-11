@@ -85,8 +85,8 @@ module DebuggerServer =
     /// poll registered (`ParkedKqueuePoll.Queue`).
     let private writeThreadStatus
         (writer : Utf8JsonWriter)
-        (system : UnixSystem<ThreadId, NativeSignalHandler>)
-        (task : UnixThreadState option)
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+        (task : UnixThreadState<KernelAddress> option)
         (status : ThreadStatus)
         : unit
         =
@@ -1864,7 +1864,7 @@ module DebuggerServer =
             Thread : ThreadState
             /// The kernel's record for the thread, which a `BlockedInSyscall` status is rendered
             /// from and which can change while the thread's own state does not.
-            Task : UnixThreadState option
+            Task : UnixThreadState<KernelAddress> option
             /// The kqueue of the thread's sleeping Darwin poll, if it is asleep in
             /// one, which its status is rendered from too: another task's call
             /// activates it without changing this thread's task.
@@ -1877,7 +1877,11 @@ module DebuggerServer =
             Values : TracedValues option
         }
 
-    let private sameTask (a : UnixThreadState option) (b : UnixThreadState option) : bool =
+    let private sameTask
+        (a : UnixThreadState<KernelAddress> option)
+        (b : UnixThreadState<KernelAddress> option)
+        : bool
+        =
         match a, b with
         | None, None -> true
         | Some a, Some b -> Object.ReferenceEquals (a, b)

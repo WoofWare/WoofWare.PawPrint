@@ -23,7 +23,7 @@ open WoofWare.PosixKernel
 module TestSystemTimeAsTicks =
 
     /// `ClockPal.systemTimeAsTicks`, read by the leader of `system`'s one process.
-    let private systemTimeAsTicks (system : UnixSystem<ThreadId, NativeSignalHandler>) : int64 =
+    let private systemTimeAsTicks (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) : int64 =
         ClockPal.systemTimeAsTicks (LoneProcess.leader system) system
 
     let private propertyConfig : Config = Config.QuickThrowOnFailure.WithMaxTest 500
@@ -33,7 +33,7 @@ module TestSystemTimeAsTicks =
     /// The machine a simulated process boots with, on Linux, whose realtime
     /// clock reports to the nanosecond. Darwin's reports whole microseconds, and
     /// has its own tests below.
-    let private initialMachine : UnixSystem<ThreadId, NativeSignalHandler> =
+    let private initialMachine : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress> =
         (EmulatedKernel.create SimulatedUnixPlatform.linuxX64 StandardStreamsConfig.piped).System
 
     /// Fold an arbitrary int64 into `[0, bound]`. Deliberately not `abs`, which
@@ -51,7 +51,7 @@ module TestSystemTimeAsTicks =
         (platform : SimulatedUnixPlatform)
         (epochMs : int64)
         (clockTicks : int64)
-        : UnixSystem<ThreadId, NativeSignalHandler>
+        : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
         =
         (EmulatedKernel.image platform StandardStreamsConfig.piped
          |> EmulatedKernel.withWallClockEpochMs epochMs
@@ -59,13 +59,17 @@ module TestSystemTimeAsTicks =
          |> EmulatedKernel.withVirtualClockTicks clockTicks)
             .System
 
-    let private machineWith (epochMs : int64) (clockTicks : int64) : UnixSystem<ThreadId, NativeSignalHandler> =
+    let private machineWith
+        (epochMs : int64)
+        (clockTicks : int64)
+        : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+        =
         machineOn SimulatedUnixPlatform.linuxX64 epochMs clockTicks
 
     /// The guest-visible instant, computed exactly as CoreLib does but through
     /// the range-*checking* `DateTime` ctor, so a reading the private ctor would
     /// have silently corrupted surfaces here as an exception instead.
-    let private guestUtcNow (machine : UnixSystem<ThreadId, NativeSignalHandler>) : DateTime =
+    let private guestUtcNow (machine : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) : DateTime =
         DateTime (DateTime.UnixEpoch.Ticks + systemTimeAsTicks machine, DateTimeKind.Utc)
 
     /// Draw an epoch (ms) and a virtual-clock reading (100 ns ticks) whose

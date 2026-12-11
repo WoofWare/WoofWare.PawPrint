@@ -252,7 +252,10 @@ module SignalDispatch =
         // there, and the kernel answers for whatever that is.
         let leader = state.Kernel.Leader
 
-        let describe (fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler>) : string =
+        let describe
+            (fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>)
+            : string
+            =
             match fate with
             | ProcessFate.Continues (WriteOutcome.Returns answer, _) -> $"%O{answer}"
             | ProcessFate.Continues (WriteOutcome.ReturnsRaising (answer, raised), _) ->
@@ -268,7 +271,12 @@ module SignalDispatch =
 
         let progress =
             try
-                UnixReadWrite.write (state.Kernel.Caller leader) pipe.WriteEnd UserBuffer.Mapped 1UL system
+                UnixReadWrite.write
+                    (state.Kernel.Caller leader)
+                    pipe.WriteEnd
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    1UL
+                    system
             with :? UnmodelledException as e ->
                 refused e
 
@@ -295,7 +303,11 @@ module SignalDispatch =
 
     /// Whether the leader owes a return to user mode in `system` (`UnixSignal.owesReturn`): a
     /// signal is deliverable to it, or one interrupted the call it is returning from.
-    let private leaderOwesReturn (system : UnixSystem<ThreadId, NativeSignalHandler>) (state : IlMachineState) : bool =
+    let private leaderOwesReturn
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+        (state : IlMachineState)
+        : bool
+        =
         UnixSignal.owesReturn (state.Kernel.Caller state.Kernel.Leader) system
 
     /// Fails loudly if a signal is deliverable to any of `threads`, none of which is the
@@ -367,7 +379,12 @@ module SignalDispatch =
 
         let returnToUser
             (state : IlMachineState)
-            : ProcessFate<ReturnToUserOutcome<ThreadId, NativeSignalHandler>, ThreadId, NativeSignalHandler>
+            : ProcessFate<
+                  ReturnToUserOutcome<ThreadId, NativeSignalHandler, KernelAddress>,
+                  ThreadId,
+                  NativeSignalHandler,
+                  KernelAddress
+               >
             =
             try
                 UnixSignal.onReturnToUser (state.Kernel.Caller leader) state.Kernel.System
@@ -378,7 +395,7 @@ module SignalDispatch =
         // receivable ignored signal is a state change with no delivery, and the
         // return itself is one, which settles what the leader owed.
         let persist
-            (systemAfter : UnixSystem<ThreadId, NativeSignalHandler>)
+            (systemAfter : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
             (state : IlMachineState)
             : IlMachineState
             =
@@ -703,7 +720,11 @@ module SignalDispatch =
                             (UnixSystem.fileDescriptors state.Kernel.ProcessId system)
                     with
                     | Some (named, _) when named = pipe.ReadDescription ->
-                        Some (UnixReadWrite.read caller pipe.ReadEnd UserBuffer.Mapped 1UL system), state, elsewhere
+                        Some (
+                            UnixReadWrite.read caller pipe.ReadEnd (UserBuffer.Mapped KernelAddress.ByValue) 1UL system
+                        ),
+                        state,
+                        elsewhere
                     | Some (_, description) ->
                         failwith
                             $"SignalDispatch.poll: System.Native's dispatcher reads descriptor %d{pipe.ReadEnd}, which it was given as its signal pipe's read end, but which no longer names that pipe's read end: the guest has put %s{describeTarget description.Target} at that number. The real SignalHandlerLoop would read from that instead and take what it read for signal numbers, which PawPrint does not model."
@@ -853,7 +874,7 @@ module SignalDispatch =
     /// it: the process's own shim made the pipe, and nothing passes a descriptor to another
     /// process, so only the process's own steps and polls write it, and the poll that follows
     /// each of those runs while the process is still the one checked out.
-    let mayAct (system : UnixSystem<ThreadId, NativeSignalHandler>) (state : IlMachineState) : bool =
+    let mayAct (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) (state : IlMachineState) : bool =
         UnixSystem.threads state.Kernel.ProcessId system
         |> Map.exists (fun thread _ -> UnixSignal.owesReturn (state.Kernel.Caller thread) system)
         || match idleDispatcher state with

@@ -127,8 +127,8 @@ module NativeLibcSignalMask =
             Caller<ThreadId>
                 -> int
                 -> SignalMask option
-                -> UnixSystem<ThreadId, NativeSignalHandler>
-                -> SignalMaskAnswer * UnixSystem<ThreadId, NativeSignalHandler>)
+                -> UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+                -> SignalMaskAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         : NativeHandlerResult
         =
         let state = ctx.State

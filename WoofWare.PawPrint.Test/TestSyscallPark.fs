@@ -111,7 +111,7 @@ class LockAndPortWaiters
 """
 
     /// Every thread parked in a syscall, with the kind of park its task records.
-    let private parked (state : IlMachineState) : (ThreadId * ParkedSyscall) list =
+    let private parked (state : IlMachineState) : (ThreadId * ParkedSyscall<KernelAddress>) list =
         state.ThreadState
         |> Map.toList
         |> List.choose (fun (tid, ts) ->
@@ -122,7 +122,7 @@ class LockAndPortWaiters
             | _ -> None
         )
 
-    let private isEventQueueWait (parked : ParkedSyscall) : bool =
+    let private isEventQueueWait (parked : ParkedSyscall<KernelAddress>) : bool =
         match parked with
         | ParkedSyscall.EpollWait _
         | ParkedSyscall.Kevent _ -> true

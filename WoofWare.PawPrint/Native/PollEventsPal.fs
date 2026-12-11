@@ -95,25 +95,36 @@ module PollEventsPal =
         )
 
     /// `Common_Poll` between its conversion and its copy-out: ask the kernel's
-    /// `poll(2)`, made by `task`, of `entries` (see `convert`).
+    /// `poll(2)`, made by `task`, of `entries` (see `convert`), which the shim
+    /// holds in its own array at `fds`.
     ///
     /// An answer carries the PAL `TriggeredEvents` for each entry, in order, and
     /// `poll(2)`'s own return value; a park is finished with `finish`.
-    let pollConverted<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
+    let pollConverted<'Task, 'Handler, 'Address when 'Task : comparison and 'Handler : equality and 'Address : equality>
         (task : Caller<'Task>)
+        (fds : UserBuffer<'Address>)
         (entries : PollEntry list)
         (milliseconds : int)
-        (system : UnixSystem<'Task, 'Handler>)
-        : PollOutcome * UnixSystem<'Task, 'Handler>
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
+        : PollOutcome * UnixSystem<'Task, 'Handler, 'Address>
         =
-        let outcome, system = UnixPoll.poll task entries milliseconds system
+        let outcome, system =
+            match UnixPoll.poll task fds (uint32 (List.length entries)) milliseconds system with
+            | CallProgress.Answered answered -> answered
+            | CallProgress.NeedsCopyIn paused ->
+                if PausedPoll.count paused <> List.length entries then
+                    failwith
+                        $"PollEventsPal.pollConverted: the kernel copies %d{PausedPoll.count paused} entries of a poll of %d{List.length entries} (this is a bug in the kernel library)."
+
+                UnixPoll.pollWithEntries entries paused
+
         ofKernel outcome, system
 
     /// Finish the `poll` `task` parked in, as `poll` answers one.
-    let finish<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
+    let finish<'Task, 'Handler, 'Address when 'Task : comparison and 'Handler : equality and 'Address : equality>
         (task : Caller<'Task>)
-        (system : UnixSystem<'Task, 'Handler>)
-        : PollOutcome * UnixSystem<'Task, 'Handler>
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
+        : PollOutcome * UnixSystem<'Task, 'Handler, 'Address>
         =
         let outcome, system = UnixPoll.finishPoll task system
         ofKernel outcome, system

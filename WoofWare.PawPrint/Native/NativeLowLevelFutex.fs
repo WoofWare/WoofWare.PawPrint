@@ -25,7 +25,7 @@ module NativeLowLevelFutex =
         (operation : string)
         (address : CliType)
         (state : IlMachineState)
-        : uint64 * UserBuffer * ManagedPointerSource option
+        : uint64 * UserBuffer<KernelAddress> * ManagedPointerSource option
         =
         let pointer = NativeSystemNative.bufferPointerArgument operation "address" address
 
@@ -54,7 +54,7 @@ module NativeLowLevelFutex =
                         $"%s{operation}: the futex word %O{source} names storage but resolves to none (this is an interpreter bug)"
 
             match NativeMemoryPool.tryAddressOf block offset (IlMachineState.getNativeMemoryPool state) with
-            | Some address -> address, UserBuffer.Mapped, Some source
+            | Some address -> address, BufferPointer.toUserBuffer pointer, Some source
             | None ->
                 failwith
                     $"%s{operation}: the futex word is %d{offset} bytes into %O{block}, which is freed or does not extend that far, so it has no address"
@@ -69,9 +69,9 @@ module NativeLowLevelFutex =
         (address : uint64)
         (op : int)
         (value : int)
-        (word : UserBuffer)
+        (word : UserBuffer<KernelAddress>)
         (timeout : TimespecArgument)
-        (system : UnixSystem<ThreadId, NativeSignalHandler>)
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         =
         try
             UnixFutex.futex caller address op value word timeout 0u system

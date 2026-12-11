@@ -142,7 +142,7 @@ module TestSocketCreation =
         match SocketArgumentsPal.socketArguments platform family kind protocol with
         | Error screen -> string<UnixError> (SocketArgumentScreen.error screen)
         | Ok (domain, socketType, protocol) ->
-            let system : UnixSystem<int, string> =
+            let system : UnixSystem<int, string, KernelAddress> =
                 UnixSystem.initial platform
                 |> Launched.boot UnixSystem.pipedStandardStreams 0 (CpuId 0)
 
@@ -315,7 +315,7 @@ module TestSocketCreation =
         =
         let platform = SimulatedUnixPlatform.linuxX64
 
-        let system : UnixSystem<int, string> =
+        let system : UnixSystem<int, string, KernelAddress> =
             UnixSystem.initial platform
             |> Launched.boot UnixSystem.pipedStandardStreams 0 (CpuId 0)
 
@@ -500,7 +500,7 @@ module TestSocketCreation =
                             // A triple the kernel will not answer has no row to
                             // compare with the host's.
                             try
-                                let system : UnixSystem<int, string> =
+                                let system : UnixSystem<int, string, KernelAddress> =
                                     UnixSystem.initial platform
                                     |> Launched.boot UnixSystem.pipedStandardStreams 0 (CpuId 0)
 

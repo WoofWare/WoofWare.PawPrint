@@ -52,9 +52,16 @@ module internal BufferPointer =
     /// refusal can name the value the guest passed; a kernel has no concept of
     /// either, and what it does have a concept of — mapped, unmapped, and the
     /// two shapes it cannot answer about — is what crosses.
-    let toUserBuffer (pointer : BufferPointer) : UserBuffer =
+    let toUserBuffer (pointer : BufferPointer) : UserBuffer<KernelAddress> =
         match pointer with
-        | BufferPointer.Storage _ -> UserBuffer.Mapped
+        | BufferPointer.Storage (root, projections) ->
+            UserBuffer.Mapped (
+                KernelAddress.Guest
+                    {
+                        Root = root
+                        Projections = projections
+                    }
+            )
         | BufferPointer.RawAddress address -> UserBuffer.Unmapped address
         | BufferPointer.Symbolic _ -> UserBuffer.Opaque
         | BufferPointer.Unstatable _ -> UserBuffer.Addressless
@@ -308,7 +315,7 @@ module NativeSystemNative =
     let internal withErrno
         (ctx : NativeCallContext)
         (error : UnixError)
-        (system : UnixSystem<ThreadId, NativeSignalHandler>)
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         (state : IlMachineState)
         : IlMachineState
         =
@@ -344,7 +351,7 @@ module NativeSystemNative =
     /// Write back the system a syscall answered from, having neither failed nor
     /// been refused. Errno is left alone, as a successful syscall leaves it.
     let internal withAnswered
-        (system : UnixSystem<ThreadId, NativeSignalHandler>)
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         (state : IlMachineState)
         : IlMachineState
         =
@@ -370,7 +377,7 @@ module NativeSystemNative =
         (ctx : NativeCallContext)
         (operation : string)
         (locals : NativeLocals option)
-        (system : UnixSystem<ThreadId, NativeSignalHandler>)
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         (state : IlMachineState)
         : NativeHandlerResult option
         =
@@ -588,7 +595,11 @@ module NativeSystemNative =
 
         let created =
             try
-                UnixPipe.pipe2 (state.Kernel.Caller thread) flags UserBuffer.Mapped state.Kernel.System
+                UnixPipe.pipe2
+                    (state.Kernel.Caller thread)
+                    flags
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    state.Kernel.System
             with :? UnmodelledException as e ->
                 KernelRefusal.fail $"%s{operation}: the kernel will not make System.Native's signal pipe" e
 
@@ -972,6 +983,37 @@ module NativeSystemNative =
 
         ManagedPointerByteView.addByteOffset state byteConcreteType offset buffer
 
+    /// The bytes `range` names of the storage `buffer` names, which a call the
+    /// kernel parked holding `buffer` asks for now.
+    ///
+    /// Fails loudly for any `buffer` but guest storage: the kernel copies only
+    /// from storage it was given as `UserBuffer.Mapped`, and no resumed call
+    /// copies from a `KernelAddress.ByValue`.
+    let internal readAtKernelAddress
+        (ctx : NativeCallContext)
+        (operation : string)
+        (buffer : UserBuffer<KernelAddress>)
+        (range : CopyRange)
+        (state : IlMachineState)
+        : ImmutableArray<byte>
+        =
+        match buffer with
+        | UserBuffer.Mapped (KernelAddress.Guest storage) ->
+            readBytesThrough
+                ctx
+                operation
+                (bufferFieldAt ctx operation (ManagedPointerSource.Byref storage) range.FirstByte state)
+                range.ByteCount
+                state
+        | UserBuffer.Mapped KernelAddress.ByValue ->
+            failwith
+                $"%s{operation}: the kernel asked for %d{range.ByteCount} bytes of memory PawPrint supplied by value after the call that named it, but no resumed call copies from such memory (this is an interpreter bug)."
+        | UserBuffer.Unmapped _
+        | UserBuffer.Opaque
+        | UserBuffer.Addressless ->
+            failwith
+                $"%s{operation}: the kernel asked for %d{range.ByteCount} bytes of %O{buffer}, which names no storage it copies from (this is a bug in the kernel library)."
+
     /// `IsInBounds(sockAddr, socketAddressLen, &sockAddr->sa_family,
     /// sizeof_member(sockaddr, sa_family))` (pal_networking.c:692), which every
     /// entry point below applies before it reads or writes a blob's family.
@@ -1352,8 +1394,8 @@ module NativeSystemNative =
         (advice : string)
         (call :
             PathArgumentBytes
-                -> UnixSystem<ThreadId, NativeSignalHandler>
-                -> SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler>)
+                -> UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+                -> SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         (state : IlMachineState)
         : NativeHandlerResult option
         =
@@ -1391,7 +1433,7 @@ module NativeSystemNative =
     let private renameSyscall (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult option =
         let operation = "SystemNative_Rename"
 
-        let answer (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler>) =
+        let answer (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
             match outcome with
             | SyscallAnswer.Failed error, system ->
                 withErrno ctx error system state
@@ -1433,7 +1475,7 @@ module NativeSystemNative =
     let private linkSyscall (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult option =
         let operation = "SystemNative_Link"
 
-        let answer (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler>) =
+        let answer (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
             match outcome with
             | SyscallAnswer.Failed error, system ->
                 withErrno ctx error system state
@@ -1463,7 +1505,7 @@ module NativeSystemNative =
     let private symlinkSyscall (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult option =
         let operation = "SystemNative_SymLink"
 
-        let answer (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler>) =
+        let answer (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
             match outcome with
             | SyscallAnswer.Failed error, system ->
                 withErrno ctx error system state
@@ -1698,7 +1740,7 @@ module NativeSystemNative =
                     UnixReadWrite.write
                         (state.Kernel.Caller ctx.Thread)
                         destination
-                        UserBuffer.Mapped
+                        (UserBuffer.Mapped KernelAddress.ByValue)
                         (uint64 bytes.Length)
                         (system state)
                 with
@@ -1740,7 +1782,12 @@ module NativeSystemNative =
             // As for the write: the source was opened by path, and only a
             // pipe's read sleeps.
             match
-                UnixReadWrite.read (state.Kernel.Caller ctx.Thread) source UserBuffer.Mapped bufferLength (system state)
+                UnixReadWrite.read
+                    (state.Kernel.Caller ctx.Thread)
+                    source
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    bufferLength
+                    (system state)
             with
             | ReadOutcome.WouldBlock condition, _ ->
                 failwith
@@ -1781,7 +1828,13 @@ module NativeSystemNative =
 
         // 6. The source's times onto the destination, ignoring EPERM: a
         // destination someone else owns keeps its own.
-        match UnixPathResolution.fstat (state.Kernel.Caller ctx.Thread) source (system state) with
+        match
+            UnixPathResolution.fstat
+                (state.Kernel.Caller ctx.Thread)
+                source
+                (UserBuffer.Mapped KernelAddress.ByValue)
+                (system state)
+        with
         | FileStatusAnswer.Failed error ->
             if error = UnixError.EPERM then
                 // The shim would go on to fchmod with a mode its failed fstat
@@ -1870,7 +1923,12 @@ module NativeSystemNative =
 
         let status =
             try
-                UnixPathResolution.stat (state.Kernel.Caller ctx.Thread) policy path state.Kernel.System
+                UnixPathResolution.stat
+                    (state.Kernel.Caller ctx.Thread)
+                    policy
+                    path
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    state.Kernel.System
             with :? UnmodelledException as e ->
                 KernelRefusal.failAdvising
                     operation
@@ -4069,7 +4127,13 @@ module NativeSystemNative =
             // always states. Deliberately no per-descriptor arms here: a
             // mutation swapping two rows would have somewhere to hide if the
             // classification were re-done in the handler.
-            match UnixPathResolution.fstatfs (state.Kernel.Caller ctx.Thread) fd state.Kernel.System with
+            match
+                UnixPathResolution.fstatfs
+                    (state.Kernel.Caller ctx.Thread)
+                    fd
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    state.Kernel.System
+            with
             | FileSystemStatisticsAnswer.Reported statistics ->
                 // errno untouched on success, as `fstatfs` leaves it.
                 let answer = FileSystemTypePal.ofFields (FileSystemStatistics.typeFields statistics)
@@ -4126,7 +4190,13 @@ module NativeSystemNative =
             else
                 // `fstatfs(2)` behind an EINTR retry, and every failure answers
                 // 0, as `SystemNative_GetFileSystemType`'s does.
-                match UnixPathResolution.fstatfs (state.Kernel.Caller ctx.Thread) fd state.Kernel.System with
+                match
+                    UnixPathResolution.fstatfs
+                        (state.Kernel.Caller ctx.Thread)
+                        fd
+                        (UserBuffer.Mapped KernelAddress.ByValue)
+                        state.Kernel.System
+                with
                 | FileSystemStatisticsAnswer.Reported statistics ->
                     let supported =
                         FileLockingPal.supportsLockingOn (FileSystemStatistics.typeFields statistics)
@@ -4307,7 +4377,11 @@ module NativeSystemNative =
 
             let status =
                 try
-                    UnixPathResolution.fstat (state.Kernel.Caller ctx.Thread) fd state.Kernel.System
+                    UnixPathResolution.fstat
+                        (state.Kernel.Caller ctx.Thread)
+                        fd
+                        (UserBuffer.Mapped KernelAddress.ByValue)
+                        state.Kernel.System
                 with :? UnmodelledException as e ->
                     KernelRefusal.failAdvising $"%s{operation}: fd %d{fd}" (fstatAdvice fd state.Kernel) e
 
@@ -4357,7 +4431,7 @@ module NativeSystemNative =
             // driver's syscall wakes (`MultiProgram.advance`) flipping this thread back
             // to Runnable once the lock could be granted — re-enters this handler
             // and finishes the acquisition from the caller's own frame.
-            let park (system : UnixSystem<ThreadId, NativeSignalHandler>) =
+            let park (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
                 // The library recorded the park in `system` when it answered
                 // `WouldBlock`; what is left to this handler is the thread's
                 // status, which is written from the same answer so the two
@@ -4367,7 +4441,7 @@ module NativeSystemNative =
                 |> NativeHandlerResult.blockedRetainingFrame
                 |> Some
 
-            let granted (system : UnixSystem<ThreadId, NativeSignalHandler>) =
+            let granted (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
                 withAnswered system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
@@ -4376,7 +4450,7 @@ module NativeSystemNative =
             // The library says which measured divergence it will not answer
             // across; PawPrint says what would lift it. Every divergence it
             // refuses is Darwin's, and a Linux refusal is a signal's.
-            let refusing (e : exn) : SyscallOutcome * UnixSystem<ThreadId, NativeSignalHandler> =
+            let refusing (e : exn) : SyscallOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress> =
                 let advice =
                     match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
                     | SimulatedUnixFlavour.Darwin -> "Configure a Linux platform, or model Darwin's flock (issue #956)."
@@ -4860,7 +4934,7 @@ module NativeSystemNative =
             // and a re-entry after a sleep reach alike.
             let settle
                 (buffer : BufferPointer)
-                (outcome : ReadOutcome * UnixSystem<ThreadId, NativeSignalHandler>)
+                (outcome : ReadOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
                 : NativeHandlerResult option
                 =
                 match outcome with
@@ -5750,7 +5824,7 @@ module NativeSystemNative =
                                 fd
                                 level
                                 optionName
-                                UserBuffer.Mapped
+                                (UserBuffer.Mapped KernelAddress.ByValue)
                                 sizeOfInt
                                 unix
                         with
@@ -5918,7 +5992,7 @@ module NativeSystemNative =
             let settle
                 (fd : int)
                 (declaredLength : int)
-                (outcome : AcceptOutcome * UnixSystem<ThreadId, NativeSignalHandler>)
+                (outcome : AcceptOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
                 : NativeHandlerResult option
                 =
                 // The C touches both of these only once `accept4` has returned,
@@ -6441,8 +6515,8 @@ module NativeSystemNative =
                             fd
                             level
                             optionName
-                            UserBuffer.Mapped
-                            UserBuffer.Mapped
+                            (UserBuffer.Mapped KernelAddress.ByValue)
+                            (UserBuffer.Mapped KernelAddress.ByValue)
                             unix
                     with
                     | CallProgress.Answered answer -> answer
@@ -6619,7 +6693,7 @@ module NativeSystemNative =
 
             // Answer the call from the library's outcome, which a first entry
             // and a re-entry after a sleep reach alike.
-            let settle (fd : int) (outcome : ReadOutcome * UnixSystem<ThreadId, NativeSignalHandler>) =
+            let settle (fd : int) (outcome : ReadOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
                 match outcome with
                 | ReadOutcome.WouldBlock _, system ->
                     // Park re-entrantly, as `SystemNative_Read` does: a wake
@@ -6764,8 +6838,14 @@ module NativeSystemNative =
 
             /// What `fate` leaves the guest with, as `SystemNative_Write`'s
             /// `finish` does, storing through `sent`.
-            let finish (fd : int) (fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler>) =
-                let answered (answer : WriteAnswer) (system : UnixSystem<ThreadId, NativeSignalHandler>) =
+            let finish
+                (fd : int)
+                (fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>)
+                =
+                let answered
+                    (answer : WriteAnswer)
+                    (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+                    =
                     match answer with
                     | WriteAnswer.Failed error ->
                         withErrno ctx error system state
@@ -6845,11 +6925,19 @@ module NativeSystemNative =
                 match progress with
                 | CallProgress.Answered fate -> finish fd fate
                 | CallProgress.NeedsCopyIn paused ->
-                    let range = PausedWrite.copyRange paused
+                    // From the storage the send slept holding, which the kernel
+                    // names.
+                    let bytes =
+                        readAtKernelAddress
+                            ctx
+                            operation
+                            (PausedWrite.buffer paused)
+                            (PausedWrite.copyRange paused)
+                            state
 
                     let fate =
                         try
-                            UnixReadWrite.writeWithBytes (extract fd range.FirstByte range.ByteCount) paused
+                            UnixReadWrite.writeWithBytes bytes paused
                         with :? UnmodelledException as e ->
                             refusing fd true e
 
@@ -6947,7 +7035,7 @@ module NativeSystemNative =
                     UnixDescriptor.bytesAvailable
                         (state.Kernel.Caller ctx.Thread)
                         fd
-                        UserBuffer.Mapped
+                        (UserBuffer.Mapped KernelAddress.ByValue)
                         state.Kernel.System
                 with :? UnmodelledException as e ->
                     KernelRefusal.failAdvising
@@ -7164,7 +7252,7 @@ module NativeSystemNative =
                             level
                             name
                             value
-                            UserBuffer.Mapped
+                            (UserBuffer.Mapped KernelAddress.ByValue)
                             unix
                     with
                     | CallProgress.Answered answer -> answer
@@ -7255,7 +7343,14 @@ module NativeSystemNative =
             let answer =
                 try
                     match
-                        UnixSocket.setsockopt (state.Kernel.Caller ctx.Thread) fd level name UserBuffer.Mapped 8u unix
+                        UnixSocket.setsockopt
+                            (state.Kernel.Caller ctx.Thread)
+                            fd
+                            level
+                            name
+                            (UserBuffer.Mapped KernelAddress.ByValue)
+                            8u
+                            unix
                     with
                     | CallProgress.Answered answer -> answer
                     | CallProgress.NeedsCopyIn paused ->
@@ -7323,8 +7418,8 @@ module NativeSystemNative =
                             fd
                             level
                             name
-                            UserBuffer.Mapped
-                            UserBuffer.Mapped
+                            (UserBuffer.Mapped KernelAddress.ByValue)
+                            (UserBuffer.Mapped KernelAddress.ByValue)
                             unix
                     with
                     | CallProgress.Answered answer -> answer
@@ -7982,7 +8077,7 @@ module NativeSystemNative =
 
             let settle
                 (outcome : EpollWaitOutcome)
-                (system : UnixSystem<ThreadId, NativeSignalHandler>)
+                (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
                 : NativeHandlerResult option
                 =
                 match outcome with
@@ -8002,7 +8097,7 @@ module NativeSystemNative =
             // What one `kevent` returning does, as `settle` is for `epoll_wait`.
             let settleKevent
                 (outcome : KeventOutcome)
-                (system : UnixSystem<ThreadId, NativeSignalHandler>)
+                (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
                 : NativeHandlerResult option
                 =
                 match outcome with
@@ -8364,8 +8459,8 @@ module NativeSystemNative =
             // tell from the entries and the timeout.
             let polling
                 (entries : PollEntry list)
-                (call : unit -> PollOutcome * UnixSystem<ThreadId, NativeSignalHandler>)
-                : PollOutcome * UnixSystem<ThreadId, NativeSignalHandler>
+                (call : unit -> PollOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+                : PollOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
                 =
                 try
                     call ()
@@ -8404,7 +8499,7 @@ module NativeSystemNative =
 
             let settle
                 (entries : PollEntry list)
-                (outcome : PollOutcome * UnixSystem<ThreadId, NativeSignalHandler>)
+                (outcome : PollOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
                 : NativeHandlerResult option
                 =
                 match outcome with
@@ -8518,7 +8613,12 @@ module NativeSystemNative =
                     (polling
                         entries
                         (fun () ->
-                            PollEventsPal.pollConverted (state.Kernel.Caller ctx.Thread) entries milliseconds system
+                            PollEventsPal.pollConverted
+                                (state.Kernel.Caller ctx.Thread)
+                                (UserBuffer.Mapped KernelAddress.ByValue)
+                                entries
+                                milliseconds
+                                system
                         ))
             | Some (NativeLocals.AcceptAddressLength _)
             | Some NativeLocals.SocketEventWaitLoop
@@ -8568,7 +8668,14 @@ module NativeSystemNative =
                 entries
                 (polling
                     entries
-                    (fun () -> PollEventsPal.pollConverted (state.Kernel.Caller ctx.Thread) entries milliseconds system))
+                    (fun () ->
+                        PollEventsPal.pollConverted
+                            (state.Kernel.Caller ctx.Thread)
+                            (UserBuffer.Mapped KernelAddress.ByValue)
+                            entries
+                            milliseconds
+                            system
+                    ))
         | Some "SystemNative_IsATty",
           [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -8652,7 +8759,7 @@ module NativeSystemNative =
 
             let answered
                 (answer : WriteAnswer)
-                (system : UnixSystem<ThreadId, NativeSignalHandler>)
+                (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
                 (state : IlMachineState)
                 =
                 match answer with
@@ -8664,7 +8771,7 @@ module NativeSystemNative =
             // `SignalDispatch`, which delivers only to the main thread.
             let screenRaised
                 (raised : PendingSignal<ThreadId>)
-                (after : UnixSystem<ThreadId, NativeSignalHandler>)
+                (after : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
                 : unit
                 =
                 match
@@ -8694,7 +8801,10 @@ module NativeSystemNative =
             /// from which the call never returns. `delivered` is what the
             /// write delivered out of the machine, to a pipe PawPrint drains.
             let finish
-                (fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler>, delivered : Delivery option)
+                (
+                    fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>,
+                    delivered : Delivery option
+                )
                 : NativeHandlerResult option
                 =
                 // The host's own view of what the guest printed, which is
@@ -8793,11 +8903,19 @@ module NativeSystemNative =
                 match progress with
                 | CallProgress.Answered fate -> finish (fate, None)
                 | CallProgress.NeedsCopyIn paused ->
-                    let range = PausedWrite.copyRange paused
+                    // From the storage the call slept holding, which the kernel
+                    // names.
+                    let bytes =
+                        readAtKernelAddress
+                            ctx
+                            operation
+                            (PausedWrite.buffer paused)
+                            (PausedWrite.copyRange paused)
+                            state
 
                     let written =
                         try
-                            UnixReadWrite.writeWithBytes (extract buffer range.FirstByte range.ByteCount) paused
+                            UnixReadWrite.writeWithBytes bytes paused
                         with :? UnmodelledException as e ->
                             refusing buffer e
 

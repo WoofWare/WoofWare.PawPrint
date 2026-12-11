@@ -85,11 +85,11 @@ module ClockPal =
 
     /// Read `clockId`, which the real shim reads for `entryPoint` and so must be a
     /// clock the kernel answers: the shim asserts rather than handle a failure.
-    let private read<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
+    let private read<'Task, 'Handler, 'Address when 'Task : comparison and 'Handler : equality and 'Address : equality>
         (entryPoint : string)
         (clockId : int)
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, 'Handler>)
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
         : UnixTimestamp
         =
         let answer =
@@ -115,9 +115,10 @@ module ClockPal =
     /// clock advance and the next are equal, so it is not a source of unique
     /// values. Real `clock_gettime(CLOCK_REALTIME)` makes no uniqueness guarantee
     /// either.
-    let systemTimeAsTicks<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
+    let systemTimeAsTicks<'Task, 'Handler, 'Address
+        when 'Task : comparison and 'Handler : equality and 'Address : equality>
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, 'Handler>)
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
         : int64
         =
         let reading = read "SystemNative_GetSystemTimeAsTicks" clockRealtime caller system
@@ -152,9 +153,10 @@ module ClockPal =
     ///
     /// Not offset by the boot instant: the monotonic clock counts from boot, and
     /// CoreLib only ever subtracts two readings of it.
-    let monotonicTimestampNanos<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
+    let monotonicTimestampNanos<'Task, 'Handler, 'Address
+        when 'Task : comparison and 'Handler : equality and 'Address : equality>
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, 'Handler>)
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
         : int64
         =
         let clockId =
@@ -175,9 +177,10 @@ module ClockPal =
     /// Always exactly `monotonicTimestampNanos` truncated to milliseconds, as
     /// upstream: a guest comparing `Environment.TickCount64` against a
     /// `Stopwatch` must not see them disagree about how much time has passed.
-    let lowResolutionTimestampMs<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
+    let lowResolutionTimestampMs<'Task, 'Handler, 'Address
+        when 'Task : comparison and 'Handler : equality and 'Address : equality>
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, 'Handler>)
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
         : int64
         =
         let entryPoint = "SystemNative_GetLowResolutionTimestamp"

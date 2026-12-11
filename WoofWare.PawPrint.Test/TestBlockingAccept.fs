@@ -206,13 +206,31 @@ class NeverConnected
                 | [ one ] -> one
                 | other -> failwith $"expected exactly one thread parked in a syscall, got %d{List.length other}"
 
+        let active = threadState.MethodStates.[threadState.ActiveMethodState]
+
+        // `SystemNative_Accept(socket, socketAddress, socketAddressLen, acceptedSocket)`:
+        // the destination is the guest's own `socketAddress` buffer, which the shim passes
+        // to accept(2) as it is. The length cell is guest storage too, so the comparison
+        // checks the two differ, to pin which of them parked.
+        let argumentBuffer (index : int) (name : string) : UserBuffer<KernelAddress> =
+            NativeSystemNative.bufferPointerArgument "test" name active.Arguments.[index]
+            |> BufferPointer.toUserBuffer
+
+        let destination = argumentBuffer 1 "socketAddress"
+
+        match destination with
+        | UserBuffer.Mapped (KernelAddress.Guest _) -> ()
+        | other -> failwith $"expected the socketAddress argument to name guest storage, got %O{other}"
+
+        destination |> shouldNotEqual (argumentBuffer 2 "socketAddressLen")
+
         UnixThreadState.parkedIn (EmulatedKernel.taskOf thread state.Kernel.Tasks)
         |> shouldEqual (
             Some (
                 ParkedSyscall.Accept
                     {
                         Listener = SleepTarget.Waiting (OpenFileDescriptionId 3L, 4)
-                        Destination = UserBuffer.Mapped
+                        Destination = destination
                         DeclaredLength = Some 16u
                         NewSocketNonBlocking = false
                         NewSocketCloseOnExec =
@@ -223,7 +241,6 @@ class NeverConnected
             )
         )
 
-        let active = threadState.MethodStates.[threadState.ActiveMethodState]
         active.ExecutingMethod.Name |> shouldEqual "Accept"
         active.EvaluationStack.Values |> shouldEqual []
 

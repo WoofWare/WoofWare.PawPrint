@@ -143,7 +143,7 @@ public static class Program
         UnixSystem.processIds prepared.State.Kernel.System
         |> shouldEqual (Set.singleton processId)
 
-        let rec go (driver : MultiProgram) (steps : int) : RunOutcome * UnixSystem<_, _> =
+        let rec go (driver : MultiProgram) (steps : int) : RunOutcome * UnixSystem<_, _, _> =
             if not driver.Idle.IsEmpty then
                 failwith $"the driver idled its one program at step %d{steps}"
 

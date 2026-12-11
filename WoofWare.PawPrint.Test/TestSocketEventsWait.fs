@@ -143,6 +143,24 @@ class WaitsOnADuplicatedPort
 
         threadState.Status |> shouldEqual ThreadStatus.BlockedInSyscall
 
+        let active = threadState.MethodStates.[threadState.ActiveMethodState]
+
+        // `SystemNative_WaitForSocketEvents(port, buffer, count)`: the event buffer is the
+        // guest's own, which the shim passes to epoll_wait(2) as it is. The count cell is
+        // guest storage too, so the comparison checks the two differ, to pin which of them
+        // parked.
+        let argumentBuffer (index : int) (name : string) : UserBuffer<KernelAddress> =
+            NativeSystemNative.bufferPointerArgument "test" name active.Arguments.[index]
+            |> BufferPointer.toUserBuffer
+
+        let buffer = argumentBuffer 1 "buffer"
+
+        match buffer with
+        | UserBuffer.Mapped (KernelAddress.Guest _) -> ()
+        | other -> failwith $"expected the buffer argument to name guest storage, got %O{other}"
+
+        buffer |> shouldNotEqual (argumentBuffer 2 "count")
+
         UnixThreadState.parkedIn (EmulatedKernel.taskOf thread state.Kernel.Tasks)
         |> shouldEqual (
             Some (
@@ -150,7 +168,7 @@ class WaitsOnADuplicatedPort
                     {
                         ParkedEpollWait.Epoll = OpenFileDescriptionId 3L
                         MaxEvents = 1
-                        Buffer = UserBuffer.Mapped
+                        Buffer = buffer
                         Deadline = None
                     }
             )
@@ -241,8 +259,8 @@ class WaitsOnADuplicatedPort
 
                     let setDisposition
                         (disposition : SignalDisposition<NativeSignalHandler>)
-                        (system : UnixSystem<ThreadId, NativeSignalHandler>)
-                        : UnixSystem<ThreadId, NativeSignalHandler>
+                        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+                        : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
                         =
                         match
                             UnixSignal.sigactionSyscall (kernel.Caller sleeper) sigusr1 (Some disposition) system

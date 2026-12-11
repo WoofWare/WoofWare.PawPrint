@@ -81,6 +81,7 @@
     <Compile Include="DebuggerState.fs" />
     <Compile Include="SignalHandler.fs" />
     <Compile Include="Native\NativeSignalHandler.fs" />
+    <Compile Include="Native\KernelAddress.fs" />
     <Compile Include="Native\StartupSignalDispositions.fs" />
     <Compile Include="Native\PosixSignalShim.fs" />
     <Compile Include="Native\ProcessRandom.fs" />
@@ -291,7 +292,7 @@
     <!-- The emulated POSIX kernel, developed at https://github.com/Smaug123/WoofWare.PosixKernel.
          A change to it lands there and arrives here by bumping this version. Projects that
          reference this one, such as WoofWare.PawPrint.Test, take it from here. -->
-    <PackageReference Include="WoofWare.PosixKernel" Version="0.1.424" />
+    <PackageReference Include="WoofWare.PosixKernel" Version="0.1.436" />
   </ItemGroup>
 
   <ItemGroup>

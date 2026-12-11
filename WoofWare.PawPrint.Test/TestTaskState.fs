@@ -236,7 +236,10 @@ module TestTaskState =
         |> shouldEqual [ EmulatedKernelDefect.ThreadWithoutTask thread ]
 
         let exn =
-            Assert.Throws<exn> (fun () -> EmulatedKernel.taskOf thread state.Kernel.Tasks |> ignore<UnixThreadState>)
+            Assert.Throws<exn> (fun () ->
+                EmulatedKernel.taskOf thread state.Kernel.Tasks
+                |> ignore<UnixThreadState<KernelAddress>>
+            )
 
         exn.Message |> shouldContainText "has no task"
 
@@ -257,15 +260,15 @@ module TestTaskState =
     let private parkThrough
         (syscall : ParkingSyscall)
         (thread : ThreadId)
-        (system : UnixSystem<ThreadId, NativeSignalHandler>)
-        : UnixSystem<ThreadId, NativeSignalHandler>
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
         =
         match syscall with
         | ParkingSyscall.Flock ->
             let lockExclusive = 2
 
             let (readEnd, writeEnd), system =
-                match UnixPipe.pipe2 (LoneProcess.leader system) 0 UserBuffer.Mapped system with
+                match UnixPipe.pipe2 (LoneProcess.leader system) 0 (UserBuffer.Mapped KernelAddress.ByValue) system with
                 | Pipe2Answer.Created (readEnd, writeEnd), system -> (readEnd, writeEnd), system
                 | other -> failwith $"pipe2 answered %A{other}"
 
@@ -283,7 +286,15 @@ module TestTaskState =
                 | DescriptorAnswer.Returned port, system -> port, system
                 | other -> failwith $"epoll_create1 answered %A{other}"
 
-            match UnixPoll.epollWait (LoneProcess.caller thread system) port 8 UserBuffer.Mapped -1 system with
+            match
+                UnixPoll.epollWait
+                    (LoneProcess.caller thread system)
+                    port
+                    8
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    -1
+                    system
+            with
             | EpollWaitOutcome.WouldBlock _, system -> system
             | other -> failwith $"expected %O{thread}'s epoll_wait to park, got %A{other}"
 
@@ -434,7 +445,7 @@ module TestTaskState =
         let exn =
             Assert.Throws<System.ArgumentException> (fun () ->
                 UnixThreadLifecycle.spawn (state.Kernel.Caller (ThreadId 0)) thread (CpuId 3) state.Kernel.System
-                |> ignore<SpawnAnswer * UnixSystem<ThreadId, NativeSignalHandler>>
+                |> ignore<SpawnAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>>
             )
 
         exn.Message |> shouldContainText "already names a thread"
@@ -479,7 +490,15 @@ module TestTaskState =
         // refuses either alone: a record on a thread that is not parked in a syscall is a state
         // no wait can have produced.
         let parked =
-            match UnixPoll.epollWait (state.Kernel.Caller thread) port 8 UserBuffer.Mapped 10 state.Kernel.System with
+            match
+                UnixPoll.epollWait
+                    (state.Kernel.Caller thread)
+                    port
+                    8
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    10
+                    state.Kernel.System
+            with
             | EpollWaitOutcome.WouldBlock _, system -> state.MapKernel (EmulatedKernel.withUnix system)
             | other -> failwith $"expected the epoll_wait to park, got %A{other}"
             |> Scheduler.parkInSyscall thread

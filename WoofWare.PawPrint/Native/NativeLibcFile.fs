@@ -33,7 +33,7 @@ module NativeLibcFile =
             |> Some
 
         let answered
-            (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler>)
+            (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
             : NativeHandlerResult option
             =
             match outcome with

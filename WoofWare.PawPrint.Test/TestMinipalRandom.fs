@@ -123,7 +123,13 @@ module TestMinipalRandom =
                 fd |> shouldEqual (List.max (openFds start) + 1)
                 openFds kernel |> shouldEqual (openFds start @ [ fd ])
 
-                match UnixPathResolution.fstat (kernel.Caller kernel.Leader) fd kernel.System with
+                match
+                    UnixPathResolution.fstat
+                        (kernel.Caller kernel.Leader)
+                        fd
+                        (UserBuffer.Mapped KernelAddress.ByValue)
+                        kernel.System
+                with
                 | FileStatusAnswer.Reported status ->
                     status.Mode |> shouldEqual 0o020666
                     status.SpecialFileDevice |> shouldEqual 265L
@@ -308,7 +314,7 @@ module TestMinipalRandom =
                 match
                     UnixEntropy.getRandom
                         (kernel.Caller thread)
-                        UserBuffer.Mapped
+                        (UserBuffer.Mapped KernelAddress.ByValue)
                         (uint64 length)
                         GetRandomFlags.Insecure
                         kernel.System
@@ -340,12 +346,14 @@ module TestMinipalRandom =
 
         // What `create` asked of the kernel: one getentropy(32), and nothing
         // else.
-        let seedBytes, booted: ImmutableArray<byte> * UnixSystem<ThreadId, NativeSignalHandler> =
+        let seedBytes, booted: ImmutableArray<byte> * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress> =
             let fresh =
                 UnixSystem.initial platform
                 |> Launched.boot UnixSystem.pipedStandardStreams (ThreadId 0) (CpuId 0)
 
-            match UnixEntropy.getEntropy (LoneProcess.leader fresh) UserBuffer.Mapped 32UL fresh with
+            match
+                UnixEntropy.getEntropy (LoneProcess.leader fresh) (UserBuffer.Mapped KernelAddress.ByValue) 32UL fresh
+            with
             | GetEntropyAnswer.Completed draw, system -> EntropyDraw.bytes draw, system
             | other -> failwith $"%A{other}"
 
@@ -407,7 +415,7 @@ module TestMinipalRandom =
             match
                 UnixEntropy.getRandom
                     (kernel.Caller thread)
-                    UserBuffer.Mapped
+                    (UserBuffer.Mapped KernelAddress.ByValue)
                     4097UL
                     GetRandomFlags.Insecure
                     kernel.System

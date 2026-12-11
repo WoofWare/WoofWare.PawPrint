@@ -339,7 +339,7 @@ module TestSignalDispatch =
             UnixReadWrite.read
                 (state.Kernel.Caller state.Kernel.Leader)
                 pipe.ReadEnd
-                UserBuffer.Mapped
+                (UserBuffer.Mapped KernelAddress.ByValue)
                 4096UL
                 state.Kernel.System
         with
@@ -1139,7 +1139,14 @@ module TestSignalDispatch =
                 UnixNamespace.openPath (LoneProcess.leader system) sinkBytes (flagWord OpenFlagsPal.ReadOnly) 0 system
             with
             | OpenOutcome.Answered (DescriptorAnswer.Returned fd), system ->
-                match UnixReadWrite.read (LoneProcess.leader system) fd UserBuffer.Mapped 16UL system with
+                match
+                    UnixReadWrite.read
+                        (LoneProcess.leader system)
+                        fd
+                        (UserBuffer.Mapped KernelAddress.ByValue)
+                        16UL
+                        system
+                with
                 | ReadOutcome.Answered (ReadAnswer.Completed bytes), _ -> List.ofSeq bytes
                 | other -> failwith $"reading the sink answered %O{other}"
             | other -> failwith $"reopening the sink answered %O{other}"
@@ -1169,7 +1176,7 @@ module TestSignalDispatch =
         exn.Message |> shouldContainText "EAGAIN"
 
     /// The read the dispatcher's task sleeps in, if it sleeps in one.
-    let private dispatcherRead (dispatcher : ThreadId) (state : IlMachineState) : ParkedPipeRead option =
+    let private dispatcherRead (dispatcher : ThreadId) (state : IlMachineState) : ParkedPipeRead<KernelAddress> option =
         match UnixThreadState.parkedIn (EmulatedKernel.taskOf dispatcher state.Kernel.Tasks) with
         | Some (ParkedSyscall.PipeRead read) -> Some read
         | None -> None
@@ -1219,7 +1226,7 @@ module TestSignalDispatch =
 
         let length = uint32 address.Length
 
-        let socket (system : UnixSystem<ThreadId, NativeSignalHandler>) =
+        let socket (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
             // SOCK_STREAM and IPPROTO_TCP are 1 and 6 under both flavours.
             match
                 UnixSocket.socket (LoneProcess.leader system) SimulatedUnixPlatform.internetAddressFamily 1 6 system
@@ -1231,7 +1238,14 @@ module TestSignalDispatch =
         let listener, system = socket system
 
         let system =
-            match UnixSocket.bind (LoneProcess.leader system) listener UserBuffer.Mapped length system with
+            match
+                UnixSocket.bind
+                    (LoneProcess.leader system)
+                    listener
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    length
+                    system
+            with
             | CallProgress.NeedsCopyIn paused ->
                 match UnixSocket.bindWithAddress address paused with
                 | BindAnswer.Bound _, system -> system
@@ -1250,7 +1264,7 @@ module TestSignalDispatch =
                 UnixConnection.connect
                     (LoneProcess.caller state.Kernel.Leader system)
                     client
-                    UserBuffer.Mapped
+                    (UserBuffer.Mapped KernelAddress.ByValue)
                     length
                     system
             with
@@ -1265,7 +1279,7 @@ module TestSignalDispatch =
                 UnixConnection.accept
                     (LoneProcess.caller state.Kernel.Leader system)
                     listener
-                    UserBuffer.Mapped
+                    (UserBuffer.Mapped KernelAddress.ByValue)
                     (Some 16u)
                     0
                     system
@@ -1278,7 +1292,13 @@ module TestSignalDispatch =
     /// `state` with a second blocking pipe, empty and open at both ends: its
     /// read end's descriptor.
     let private withAnotherPipe (state : IlMachineState) : IlMachineState * int =
-        match UnixPipe.pipe2 (state.Kernel.Caller state.Kernel.Leader) 0 UserBuffer.Mapped state.Kernel.System with
+        match
+            UnixPipe.pipe2
+                (state.Kernel.Caller state.Kernel.Leader)
+                0
+                (UserBuffer.Mapped KernelAddress.ByValue)
+                state.Kernel.System
+        with
         | Pipe2Answer.Created (readFd, _), system -> state.MapKernel (EmulatedKernel.withUnix system), readFd
         | other -> failwith $"pipe2 answered %A{other}"
 
@@ -1576,7 +1596,7 @@ module TestSignalDispatch =
             UnixReadWrite.read
                 (state.Kernel.Caller reader)
                 (pipeOf state).ReadEnd
-                UserBuffer.Mapped
+                (UserBuffer.Mapped KernelAddress.ByValue)
                 1UL
                 state.Kernel.System
         with
@@ -1748,8 +1768,15 @@ module TestSignalDispatch =
         let pipe = pipeOf state
 
         // Fill the pipe to capacity through its write end.
-        let rec fill (system : UnixSystem<ThreadId, NativeSignalHandler>) =
-            match UnixReadWrite.write (LoneProcess.leader system) pipe.WriteEnd UserBuffer.Mapped 4096UL system with
+        let rec fill (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
+            match
+                UnixReadWrite.write
+                    (LoneProcess.leader system)
+                    pipe.WriteEnd
+                    (UserBuffer.Mapped KernelAddress.ByValue)
+                    4096UL
+                    system
+            with
             | CallProgress.NeedsCopyIn paused ->
                 let count = (PausedWrite.copyRange paused).ByteCount
 
@@ -1786,7 +1813,14 @@ module TestSignalDispatch =
             state.MapKernel (fun kernel ->
                 let system = kernel.System
 
-                match UnixReadWrite.write (LoneProcess.leader system) pipe.WriteEnd UserBuffer.Mapped 1UL system with
+                match
+                    UnixReadWrite.write
+                        (LoneProcess.leader system)
+                        pipe.WriteEnd
+                        (UserBuffer.Mapped KernelAddress.ByValue)
+                        1UL
+                        system
+                with
                 | CallProgress.NeedsCopyIn paused ->
                     match UnixReadWrite.writeWithBytes (ImmutableArray.Create 0uy) paused with
                     | ProcessFate.Continues (WriteOutcome.Returns (WriteAnswer.Completed 1L), system), None ->

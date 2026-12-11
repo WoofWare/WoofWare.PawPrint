@@ -183,7 +183,7 @@ module TestOpenFlagsPal =
     [<Test>]
     let ``the kernel answers every word the shim can pass`` () : unit =
         for platform in platforms do
-            let system : UnixSystem<int, string> =
+            let system : UnixSystem<int, string, KernelAddress> =
                 UnixSystem.initial platform
                 |> (Launched.bootWith
                         (Launched.credentials (

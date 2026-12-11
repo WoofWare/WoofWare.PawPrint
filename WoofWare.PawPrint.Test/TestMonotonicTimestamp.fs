@@ -27,15 +27,15 @@ open WoofWare.PosixKernel
 module TestMonotonicTimestamp =
 
     /// `ClockPal.systemTimeAsTicks`, read by the leader of `system`'s one process.
-    let private systemTimeAsTicks (system : UnixSystem<ThreadId, NativeSignalHandler>) : int64 =
+    let private systemTimeAsTicks (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) : int64 =
         ClockPal.systemTimeAsTicks (LoneProcess.leader system) system
 
     /// `ClockPal.monotonicTimestampNanos`, read by the leader of `system`'s one process.
-    let private monotonicTimestampNanos (system : UnixSystem<ThreadId, NativeSignalHandler>) : int64 =
+    let private monotonicTimestampNanos (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) : int64 =
         ClockPal.monotonicTimestampNanos (LoneProcess.leader system) system
 
     /// `ClockPal.lowResolutionTimestampMs`, read by the leader of `system`'s one process.
-    let private lowResolutionTimestampMs (system : UnixSystem<ThreadId, NativeSignalHandler>) : int64 =
+    let private lowResolutionTimestampMs (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) : int64 =
         ClockPal.lowResolutionTimestampMs (LoneProcess.leader system) system
 
     let private propertyConfig : Config = Config.QuickThrowOnFailure.WithMaxTest 500
@@ -45,7 +45,7 @@ module TestMonotonicTimestamp =
     /// The machine a simulated process boots with. The two flavours read
     /// different clocks for these entry points, and every property here holds of
     /// both; see `flavours`.
-    let private initialMachine : UnixSystem<ThreadId, NativeSignalHandler> =
+    let private initialMachine : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress> =
         EmulatedKernel.initial.System
 
     /// Fold an arbitrary int64 into `[0, bound]`. Deliberately not `abs`, which
@@ -63,11 +63,11 @@ module TestMonotonicTimestamp =
     let private machineOn
         (platform : SimulatedUnixPlatform)
         (clockTicks : int64)
-        : UnixSystem<ThreadId, NativeSignalHandler>
+        : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
         =
         (kernelOn platform clockTicks).System
 
-    let private machineWith (clockTicks : int64) : UnixSystem<ThreadId, NativeSignalHandler> =
+    let private machineWith (clockTicks : int64) : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress> =
         machineOn SimulatedUnixPlatform.linuxX64 clockTicks
 
     /// Both flavours, which read different clocks for the same entry points:
