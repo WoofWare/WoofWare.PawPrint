@@ -59,12 +59,16 @@ module FabricatedGuest =
             | :? IOException
             | :? UnauthorizedAccessException -> ()
 
-    /// PawPrint's runtime directories for a driver laid out in `tempDir`: that directory first, so
-    /// the fabricated assembly resolves from it, then the framework under test.
-    let private runtimeDirs (tempDir : string) : ImmutableArray<string> =
+    /// PawPrint's runtime directories for a driver laid out in `tempDir`, on `platform`: that
+    /// directory first, so the fabricated assembly resolves from it, then the framework under test.
+    let private runtimeDirsOn (platform : SimulatedUnixPlatform) (tempDir : string) : ImmutableArray<string> =
         FrameworkUnderTest.assembliesFor
-            (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+            (GuestFramework.PinnedPackOf platform)
             (GuestApplication.DirectoryWithoutDepsJson tempDir)
+
+    /// PawPrint's runtime directories for a driver laid out in `tempDir`, on the default platform.
+    let private runtimeDirs (tempDir : string) : ImmutableArray<string> =
+        runtimeDirsOn KernelConfig.Default.UnixPlatform tempDir
 
     /// PawPrint's final state for a run that exited, or the failure of one that did not, with the
     /// captured log written to stderr when there is one.
@@ -155,6 +159,51 @@ module FabricatedGuest =
         : RealRuntimeResult * FabricatedOutcome
         =
         runOnBothUnder AppContextProperties.empty fabricatedName fabricated driverName driverSource
+
+    /// Run the driver on PawPrint alone, on `platform`'s kernel and the pack of its flavour, for a
+    /// guest whose answer depends on the CoreLib's architecture.
+    let runOnPawPrintOn
+        (platform : SimulatedUnixPlatform)
+        (fabricatedName : string)
+        (fabricated : byte[])
+        (driverName : string)
+        (driverSource : string)
+        : FabricatedOutcome
+        =
+        FrameworkUnderTest.requireFrameworkPackDirectory (SimulatedUnixPlatform.flavour platform)
+        |> ignore
+
+        laidOut
+            fabricatedName
+            fabricated
+            driverName
+            driverSource
+            (fun tempDir driverPath driver ->
+                let messages, loggerFactory =
+                    LoggerFactory.makeTestWithProperties [ "entry_assembly", driverPath ]
+
+                use _loggerFactoryResource = loggerFactory
+                use peImage = new MemoryStream (driver)
+                let dirs = runtimeDirsOn platform tempDir
+
+                onPawPrint
+                    messages
+                    (fun () ->
+                        Program.run
+                            loggerFactory
+                            (Some driverPath)
+                            peImage
+                            { HostConfig.Default dirs with
+                                Guest =
+                                    { GuestConfig.Default dirs with
+                                        Kernel =
+                                            { KernelConfig.Default with
+                                                UnixPlatform = platform
+                                            }
+                                    }
+                            }
+                    )
+            )
 
     /// Run the driver on PawPrint alone, giving up after `maxSteps` interpreted steps. For a guest
     /// the real runtime cannot usefully run, and which PawPrint might never finish.

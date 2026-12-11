@@ -6,6 +6,7 @@ open System.Reflection.Emit
 open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
+open WoofWare.PosixKernel
 
 /// A direct call to `double.ConvertToInteger<T>` whose operand is a float32, which only
 /// hand-written IL passes: C# and F# widen it first. The JIT converts the operand as the stack holds
@@ -153,5 +154,88 @@ public static class Driver
         onHost |> shouldEqual (RealRuntimeResult.NormalExit 0)
 
         match onPawPrint with
+        | FabricatedOutcome.Failed e when e.ToString().Contains "converts an operand of the other float width" -> ()
+        | other -> failwith $"expected PawPrint to refuse the call, but it ended %O{other}"
+
+    /// `double.ConvertToIntegerNative<int>` of each of these float32s, unwidened.
+    let private nativeOperands : (string * float32) list =
+        [ "InRange", 300.75f ; "TooLarge", 3e9f ; "NaN", nanf ]
+
+    let private fabricateNative () : byte[] =
+        let builder =
+            PersistedAssemblyBuilder (AssemblyName "Float32NativeOperand", typeof<obj>.Assembly)
+
+        let modul = builder.DefineDynamicModule "Float32NativeOperand"
+
+        let owner =
+            modul.DefineType (
+                "Float32NativeOperand",
+                TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed
+            )
+
+        let convert =
+            typeof<float>
+                .GetMethod("ConvertToIntegerNative", BindingFlags.Public ||| BindingFlags.Static)
+                .MakeGenericMethod
+                typeof<int>
+
+        for name, operand in nativeOperands do
+            let il =
+                owner
+                    .DefineMethod(
+                        name,
+                        MethodAttributes.Public ||| MethodAttributes.Static,
+                        typeof<int>,
+                        Type.EmptyTypes
+                    )
+                    .GetILGenerator ()
+
+            il.Emit (OpCodes.Ldc_R4, operand)
+            il.Emit (OpCodes.Call, convert)
+            il.Emit OpCodes.Ret
+
+        owner.CreateType () |> ignore<Type>
+        use image = new IO.MemoryStream ()
+        builder.Save image
+        image.ToArray ()
+
+    /// Arm64's replacement is the ordinary cast, which converts a float32 at its own width, so as
+    /// its widening: it saturates, and NaN converts to 0.
+    let private nativeDriver =
+        """
+public static class Driver
+{
+    public static int Main()
+    {
+        if (Float32NativeOperand.InRange() != 300) return 1;
+        if (Float32NativeOperand.TooLarge() != int.MaxValue) return 2;
+        if (Float32NativeOperand.NaN() != 0) return 3;
+        return 0;
+    }
+}
+"""
+
+    [<Test>]
+    let ``on Arm64 a float32 operand to double's ConvertToIntegerNative converts as its widening`` () : unit =
+        FabricatedGuest.runOnPawPrintOn
+            SimulatedUnixPlatform.macOsArm64
+            "Float32NativeOperand"
+            (fabricateNative ())
+            "Float32NativeOperandDriver"
+            nativeDriver
+        |> shouldEqual (FabricatedOutcome.Exited 0)
+
+    /// x64's replacement for a signed `int` is the conversion instruction, given the parameter's
+    /// width, which PawPrint does not model for a float32 in the register.
+    [<Test>]
+    let ``on x64 a float32 operand to double's ConvertToIntegerNative<int> is refused`` () : unit =
+        match
+            FabricatedGuest.runOnPawPrintOn
+                SimulatedUnixPlatform.linuxX64
+                "Float32NativeOperand"
+                (fabricateNative ())
+                "Float32NativeOperandDriver"
+                nativeDriver
+        with
         | FabricatedOutcome.Failed e when e.ToString().Contains "converts an operand of the other float width" -> ()
         | other -> failwith $"expected PawPrint to refuse the call, but it ended %O{other}"
