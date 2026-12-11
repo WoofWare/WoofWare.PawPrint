@@ -129,8 +129,6 @@ module IlMachineState =
 
     let allocateStringData = IlMachineThreadState.allocateStringData
 
-    let setStringData = IlMachineThreadState.setStringData
-
     let allocateManagedObject = IlMachineThreadState.allocateManagedObject
 
     let popFromStackToLocalVariable = IlMachineThreadState.popFromStackToLocalVariable

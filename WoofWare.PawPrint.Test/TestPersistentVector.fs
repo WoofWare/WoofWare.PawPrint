@@ -318,3 +318,166 @@ module TestPersistentVector =
             after.Shift |> shouldEqual before.Shift
 
         Check.One (Config.QuickThrowOnFailure.WithMaxTest 200, Prop.forAll (Arb.fromGen gen) property)
+
+    /// A vector built from `Source` and then extended by each of `Appends` in turn.
+    type private AppendScenario =
+        {
+            Regime : Regime
+            Source : int[]
+            Appends : int[] list
+        }
+
+    let private appendScenarioGen : Gen<AppendScenario> =
+        gen {
+            let! regime = regimeGen
+            let! length = lengthOf regime
+            let! source = Gen.arrayOfLength length (Gen.choose (-1000, 1000))
+
+            // Short chunks exercise filling the last leaf; long ones cross several leaves, and
+            // the root's growth by a level when a chunk crosses a power of 32.
+            let chunk =
+                gen {
+                    let! size = Gen.frequency [ 3, Gen.choose (0, 40) ; 1, Gen.choose (41, 2000) ]
+                    return! Gen.arrayOfLength size (Gen.choose (-1000, 1000))
+                }
+
+            let! appends = Gen.listOf chunk |> Gen.map (List.truncate 6)
+
+            return
+                {
+                    Regime = regime
+                    Source = source
+                    Appends = appends
+                }
+        }
+
+    [<Test>]
+    let ``Appending agrees with Array.append and leaves every earlier version as it was`` () =
+        let property (cover : Regime -> unit) (scenario : AppendScenario) : unit =
+            cover scenario.Regime
+
+            let versions =
+                (([ PersistentVector.ofArray scenario.Source, scenario.Source ]), scenario.Appends)
+                ||> List.fold (fun acc chunk ->
+                    let latest, contents = List.head acc
+                    (PersistentVector.append chunk latest, Array.append contents chunk) :: acc
+                )
+
+            for (vector, contents) in versions do
+                vector.Length |> shouldEqual contents.Length
+                PersistentVector.toArray vector |> shouldEqual contents
+                // The trie an append builds is the one `ofArray` builds for the same contents,
+                // so every operation that walks it addresses the same nodes.
+                vector.Shift |> shouldEqual (PersistentVector.ofArray contents).Shift
+
+                if contents.Length > 0 then
+                    vector.[contents.Length - 1] |> shouldEqual contents.[contents.Length - 1]
+                    let middle = contents.Length / 2
+                    let replaced = PersistentVector.set middle 7777 vector
+                    replaced.[middle] |> shouldEqual 7777
+                    PersistentVector.toArray vector |> shouldEqual contents
+
+        let config = Config.QuickThrowOnFailure.WithMaxTest 300
+
+        // Counted over a fixed sample: a run cannot fall short by chance.
+        CoverageSample.check config (Arb.fromGen appendScenarioGen) property
+        |> assertEveryRegimeSeen
+
+    /// What makes appending cheap: an append copies only the nodes on the vector's rightmost
+    /// path, and shares every node to the left of it by reference.
+    [<Test>]
+    let ``An append shares every node left of the rightmost path`` () =
+        let rec copiedNodes (before : PersistentVectorNode<int>) (after : PersistentVectorNode<int>) : int =
+            if obj.ReferenceEquals (before, after) then
+                0
+            else
+                match before, after with
+                | PersistentVectorNode.Leaf _, PersistentVectorNode.Leaf _ -> 1
+                | PersistentVectorNode.Branch b, PersistentVectorNode.Branch a ->
+                    // Every child but the last of the old node is shared.
+                    for i in 0 .. b.Length - 2 do
+                        if not (obj.ReferenceEquals (b.[i], a.[i])) then
+                            failwith $"child %d{i} of %d{b.Length} was copied, but only the last child may be"
+
+                    1 + copiedNodes b.[b.Length - 1] a.[b.Length - 1]
+                | _ -> failwith "an append changed the kind of a node it kept"
+
+        let gen =
+            gen {
+                let! regime = Gen.elements [ Regime.Leaf ; Regime.OneBranch ; Regime.TwoBranch ; Regime.ThreeBranch ]
+                let! length = lengthOf regime
+                let! extra = Gen.choose (1, 31)
+                return length, extra
+            }
+
+        let property (length : int, extra : int) : unit =
+            let before = PersistentVector.init length id
+            let after = PersistentVector.append (Array.init extra id) before
+
+            // Where the root grew a level, the new root's first child is the old root, with its
+            // last leaf filled if it had room.
+            let copied =
+                if after.Shift > before.Shift then
+                    after.Shift |> shouldEqual (before.Shift + 5)
+
+                    match after.Root with
+                    | PersistentVectorNode.Branch children -> copiedNodes before.Root children.[0]
+                    | PersistentVectorNode.Leaf _ -> failwith "a grown root is a leaf"
+                else
+                    copiedNodes before.Root after.Root
+
+            // At most the old rightmost path, one node per level.
+            copied |> shouldBeSmallerThan (before.Shift / 5 + 2)
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 200, Prop.forAll (Arb.fromGen gen) property)
+
+    /// Checked against arithmetic that cannot overflow, at every shift a vector of `Int32`
+    /// length can have, and at lengths either side of each level's capacity: the capacity at
+    /// the top shift is 2^35, past what a 32-bit shift can say.
+    [<Test>]
+    let ``isFull agrees with exact arithmetic at every shift`` () =
+        let gen =
+            gen {
+                let! level = Gen.choose (0, 6)
+                let shift = level * 5
+                let capacity = 1I <<< (shift + 5)
+
+                let! length =
+                    Gen.oneof
+                        [
+                            Gen.choose (0, Int32.MaxValue)
+                            Gen.choose (-40, 40)
+                            |> Gen.map (fun delta -> capacity + bigint delta)
+                            |> Gen.map (fun l -> int (min (bigint Int32.MaxValue) (max 0I l)))
+                        ]
+
+                return length, shift
+            }
+
+        let property (length : int, shift : int) : unit =
+            PersistentVectorNode.isFull length shift
+            |> shouldEqual (bigint length >= (1I <<< (shift + 5)))
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 1000, Prop.forAll (Arb.fromGen gen) property)
+
+    [<Test>]
+    let ``An append longer than Array.MaxLength in total raises ArgumentException`` () =
+        let gen =
+            gen {
+                let! existing = Gen.choose (Array.MaxLength - 64, Int32.MaxValue)
+                let! extra = Gen.choose (max 1 (Array.MaxLength - existing + 1), Array.MaxLength - existing + 64)
+                return existing, extra
+            }
+
+        let property (existing : int, extra : int) : unit =
+            // Only the length is read before the check, so a vector claiming `existing` elements
+            // stands in for one that holds them.
+            let vector = PersistentVector<int> (existing, 30, PersistentVectorNode.Leaf [||])
+
+            (fun () ->
+                PersistentVector.append (Array.zeroCreate extra) vector
+                |> ignore<PersistentVector<int>>
+            )
+            |> shouldFail<ArgumentException>
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 20, Prop.forAll (Arb.fromGen gen) property)

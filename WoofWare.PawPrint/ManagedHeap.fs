@@ -10,7 +10,7 @@ type ManagedHeap =
         FirstAvailableAddress : int
         /// Strings are special-cased in the runtime anyway and have a whole lot of unsafe code in them,
         /// so we'll have a special pool for their bytes.
-        StringArrayData : ImmutableArray<char>
+        StringArrayData : PersistentVector<char>
         /// Side-table mapping a String object's address to its full character content.
         /// The managed representation of a String only carries `_stringLength` as a
         /// regular field; the chars (including the metadata-level `_firstChar`) live
@@ -78,7 +78,7 @@ module ManagedHeap =
             NonArrayObjects = Map.empty
             FirstAvailableAddress = 1
             Arrays = Map.empty
-            StringArrayData = ImmutableArray.Empty
+            StringArrayData = PersistentVector.empty
             StringContents = ImmutableDictionary.Empty
             StringDataOffsets = ImmutableDictionary.Empty
             SyncBlocks = Map.empty
@@ -271,30 +271,19 @@ module ManagedHeap =
         | Some concreteType -> concreteType
         | None -> failwith $"Could not find managed heap object at address %O{alloc}"
 
-    let allocateString (len : int) (heap : ManagedHeap) : int * ManagedHeap =
+    let allocateString (contents : string) (heap : ManagedHeap) : int * ManagedHeap =
         let addr = heap.StringArrayData.Length
+        let data = Array.zeroCreate<char> (contents.Length + 1)
+        contents.CopyTo (0, data, 0, contents.Length)
 
         let heap =
             { heap with
-                // strings are also null-terminated
+                // strings are also null-terminated, and `data`'s last element is already zero
                 // https://github.com/dotnet/runtime/blob/ab105b51f8b50ec5567d7cfe9001ca54dd6f64c3/src/libraries/System.Private.CoreLib/src/System/String.cs#L56
-                StringArrayData = heap.StringArrayData.AddRange (Seq.replicate (len + 1) (char 0))
+                StringArrayData = PersistentVector.append data heap.StringArrayData
             }
 
         addr, heap
-
-    let setStringData (addr : int) (contents : string) (heap : ManagedHeap) : ManagedHeap =
-        let newArr = heap.StringArrayData.ToBuilder ()
-
-        for i = 0 to contents.Length - 1 do
-            newArr.[addr + i] <- contents.[i]
-
-        let heap =
-            { heap with
-                StringArrayData = newArr.ToImmutable ()
-            }
-
-        heap
 
     let allocateNonArray (ty : AllocatedNonArrayObject) (heap : ManagedHeap) : ManagedHeapAddress * ManagedHeap =
         let addr = heap.FirstAvailableAddress
@@ -376,15 +365,13 @@ module ManagedHeap =
             refuseInternedWrite addr contents $"write %A{value} into character %d{charIndex}"
 
         let dataOffset = getStringDataOffset addr heap
-        let newArr = heap.StringArrayData.ToBuilder ()
-        // The metadata-level `_firstChar` field is a synthetic projection over
-        // `StringArrayData[dataOffset]` (see `RuntimeFieldProjection`) and therefore
-        // requires no separate mirror.
-        newArr.[dataOffset + charIndex] <- value
 
         let heap =
             { heap with
-                StringArrayData = newArr.ToImmutable ()
+                // The metadata-level `_firstChar` field is a synthetic projection over
+                // `StringArrayData[dataOffset]` (see `RuntimeFieldProjection`) and therefore
+                // requires no separate mirror.
+                StringArrayData = PersistentVector.set (dataOffset + charIndex) value heap.StringArrayData
             }
 
         if charIndex < contents.Length then
