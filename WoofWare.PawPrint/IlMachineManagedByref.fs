@@ -3482,17 +3482,18 @@ module IlMachineManagedByref =
     /// before is not read.
     ///
     /// The cell is whichever one the range `[dest, dest + bytes.Length)` exactly covers, however
-    /// `dest` spells its way there: a local, an argument, a static, an array element, or a cell
-    /// installed in a `localloc` or native memory block; a field of any of those; reached
-    /// directly or through a byte view (a pointer into a pinned array has one, and so does a
-    /// pointer offset onto a field).
+    /// `dest` spells its way there: a local, an argument, a static, an array element, an object's
+    /// field, or a cell installed in a `localloc` or native memory block; a field of any of those,
+    /// or a sibling of that field reached from it; directly or through a byte view (a pointer
+    /// into a pinned array has one, and so does a pointer offset onto a field).
     ///
     /// A pointer cell (`T*`) stays one: zero bytes make it null, and any others an address.
     ///
     /// `ValueNone`, writing nothing, when the storage `dest` lands in has a byte image, which a
     /// byte-at-a-time walk serves as well; when the range is part of a cell, or spans two, since
-    /// the rest of a cell's bytes cannot be made up; when the cell holds an object reference,
-    /// because bytes cannot stand for a reference; and when it is a struct holding a pointer.
+    /// the rest of a cell's bytes cannot be made up; and when every cell of the range's extent
+    /// holds an object reference, because bytes cannot stand for a reference, or is a struct
+    /// holding a pointer.
     let tryWriteBytesOverWholeCell
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)
@@ -3583,6 +3584,29 @@ module IlMachineManagedByref =
                         inElement,
                         fun element -> IlMachineThreadState.setArrayValue arr element target state
                     )
+            | ByrefRoot.HeapObjectField (addr, field), prefix ->
+                // A field of an object is a view into the object, so the range may leave the field
+                // for a sibling (`Unsafe.Add(ref obj.X, 1)`); the object's contents are the cell
+                // to start from.
+                let obj = ManagedHeap.get addr state.ManagedHeap
+
+                let store (contents : CliType) : IlMachineState =
+                    match contents with
+                    | CliType.ValueType contents ->
+                        { state with
+                            ManagedHeap =
+                                ManagedHeap.set
+                                    addr
+                                    { obj with
+                                        Contents = contents
+                                    }
+                                    state.ManagedHeap
+                        }
+                    | other ->
+                        failwith
+                            $"interpreter bug: writing back the contents of the object at %O{addr} produced %O{other}, which is not the object's own value type"
+
+                ValueSome (CliType.ValueType obj.Contents, ByrefProjection.Field field :: prefix, viewByteOffset, store)
             | root, prefix ->
                 ValueSome (readRootValueFor state root prefix, prefix, viewByteOffset, writeRootValue state root)
 
@@ -3595,42 +3619,9 @@ module IlMachineManagedByref =
         | CliByteAddressability.SymbolicallyAddressable _
         | CliByteAddressability.Rejected _ ->
 
-        // The cell whose extent is exactly the range, as a path from the cell `prefix` names; when
-        // the range leaves that cell, lifted out through the trailing `Field` steps, as the walk
-        // lifts a byte write (`Unsafe.Add(ref pair.X, 1)` lands in `pair.Y`).
-        let rec named (prefix : ByrefProjection list) (offset : int) : (ByrefProjection list * FieldId list) option =
-            let container = readProjectedValue state outer prefix
-
-            let here =
-                if offset = 0 && CliType.sizeOf container = bytes.Length then
-                    Some []
-                else
-                    // Outermost first: the shallowest cell of the range's extent.
-                    CliType.CellPathsExactlyCovering offset bytes.Length container
-                    |> List.tryHead
-                    |> Option.map fst
-
-            match here, List.tryLast prefix with
-            | Some path, _ -> Some (prefix, path)
-            | None, Some (ByrefProjection.Field field) ->
-                let parentPrefix = List.take (List.length prefix - 1) prefix
-
-                let fieldOffset, _ =
-                    CliType.getFieldLayoutById field (readProjectedValue state outer parentPrefix)
-
-                named parentPrefix (offset + fieldOffset)
-            | None, Some (ByrefProjection.ReinterpretAs _)
-            | None, Some (ByrefProjection.ByteOffset _)
-            | None, None -> None
-
-        match named prefix offset with
-        | None -> ValueNone
-        | Some (prefix, path) ->
-
-        let container = readProjectedValue state outer prefix
-        let cell = CliType.getCellAtPath path container
-
-        let filled : CliType voption =
+        // `cell`, in its own type, with `bytes` for its contents; `ValueNone` for a cell bytes
+        // cannot fill.
+        let fill (cell : CliType) : CliType voption =
             match cell with
             | CliType.RuntimePointer _ ->
                 // A pointer slot stays a pointer slot: all-zero bytes are the null pointer, and
@@ -3648,10 +3639,51 @@ module IlMachineManagedByref =
             | CliByteAddressability.Rejected _ -> ValueNone
             | CliByteAddressability.ByteAddressable -> ValueSome (CliType.ofBytesLike blank (bytes.AsSpan().ToArray ()))
 
-        match filled with
-        | ValueNone -> ValueNone
-        | ValueSome filled ->
+        // The cell whose extent is exactly the range, as a path from the cell `prefix` names, with
+        // its contents filled. Cells of one extent nest (a struct of one pointer field, and the
+        // field), and the shallowest that bytes can fill is the one replaced. When no cell of the
+        // cell `prefix` names has the range's extent, the range has left it, and the search lifts
+        // out through the trailing `Field` steps, as the walk lifts a byte write
+        // (`Unsafe.Add(ref pair.X, 1)` lands in `pair.Y`).
+        let rec named
+            (prefix : ByrefProjection list)
+            (offset : int)
+            : (ByrefProjection list * FieldId list * CliType) option
+            =
+            let container = readProjectedValue state outer prefix
 
+            let candidates =
+                [
+                    if offset = 0 && CliType.sizeOf container = bytes.Length then
+                        yield []
+                    // Outermost first.
+                    yield! CliType.CellPathsExactlyCovering offset bytes.Length container |> List.map fst
+                ]
+
+            match candidates, List.tryLast prefix with
+            | _ :: _, _ ->
+                candidates
+                |> List.tryPick (fun path ->
+                    fill (CliType.getCellAtPath path container)
+                    |> ValueOption.map (fun filled -> prefix, path, filled)
+                    |> ValueOption.toOption
+                )
+            | [], Some (ByrefProjection.Field field) ->
+                let parentPrefix = List.take (List.length prefix - 1) prefix
+
+                let fieldOffset, _ =
+                    CliType.getFieldLayoutById field (readProjectedValue state outer parentPrefix)
+
+                named parentPrefix (offset + fieldOffset)
+            | [], Some (ByrefProjection.ReinterpretAs _)
+            | [], Some (ByrefProjection.ByteOffset _)
+            | [], None -> None
+
+        match named prefix offset with
+        | None -> ValueNone
+        | Some (prefix, path, filled) ->
+
+        let container = readProjectedValue state outer prefix
         let updatedContainer = CliType.withCellAtPathSet path filled container
 
         match applyProjectionsForWriteIfChanged state outer prefix updatedContainer with

@@ -8,8 +8,8 @@ using System.Runtime.InteropServices;
 // that slot after failing, on a descriptor nothing has open or on an argument it
 // refuses. The value the slot held must make no difference to the store.
 //
-// The slots are locals, `stackalloc`ed slots, an element of a pinned array, and
-// fields of structs, some reached by a byte offset or from a sibling rather than
+// The slots are locals, `stackalloc`ed slots, elements of pinned arrays, and
+// fields of structs and objects, some reached by a byte offset or from a sibling rather than
 // by name, pointer-typed slots, and slots of a different type from the C
 // parameter. They are all 64 bits wide: an `int`
 // cannot hold a pointer's value here, because PawPrint refuses to truncate a
@@ -43,6 +43,18 @@ class Program
     {
         public IntPtr X;
         public IntPtr Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    class Holder
+    {
+        public long X;
+        public long Y;
+    }
+
+    unsafe struct Slot
+    {
+        public byte* P;
     }
 
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_SendMessage")]
@@ -142,10 +154,30 @@ class Program
 
         if (pointers[0] != null || pointers[1] != (byte*)(-1)) return 21;
 
+        // 11. SendMessage again, over a field of an object reached from its
+        // sibling.
+        var holder = new Holder { X = 31, Y = (long)&header };
+        fixed (long* x = &holder.X)
+        {
+            if (SendMessage(Closed, &header, 0, x + 1) != PalEBADF) return 22;
+        }
+
+        if (holder.X != 31 || holder.Y != 0) return 23;
+
+        // 12. SendMessage again, over the one pointer field of a struct in a
+        // pinned array: the field and the struct are the same eight bytes.
+        var slotArray = new Slot[] { new Slot { P = (byte*)&vector }, new Slot { P = (byte*)&header } };
+        fixed (Slot* slotPointer = slotArray)
+        {
+            if (SendMessage(Closed, &header, 0, (long*)&slotPointer[1].P) != PalEBADF) return 24;
+        }
+
+        if (slotArray[0].P != (byte*)&vector || slotArray[1].P != null) return 25;
+
         // The payload the failed send was given is untouched.
         for (int i = 0; i < 4; i++)
         {
-            if (payload[i] != 40 + i) return 22;
+            if (payload[i] != 40 + i) return 26;
         }
 
         return 0;
