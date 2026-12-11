@@ -97,7 +97,10 @@ module NativeCryptoNative =
 
     let private withRegistry (registry : EvpDigestRegistry) (state : IlMachineState) : IlMachineState =
         { state with
-            EvpDigests = registry
+            Handles =
+                { state.Handles with
+                    EvpDigests = registry
+                }
         }
 
     /// `*md = digest; *s = digest.Length`, as `EVP_DigestFinal_ex` leaves its two

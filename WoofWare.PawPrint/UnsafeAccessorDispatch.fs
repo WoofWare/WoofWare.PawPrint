@@ -1816,7 +1816,10 @@ module internal UnsafeAccessorDispatch =
 
         let state =
             { state with
-                MethodHandles = methodHandles
+                Handles =
+                    { state.Handles with
+                        MethodHandles = methodHandles
+                    }
             }
             |> IlMachineState.pushToEvalStack (CliType.ValueType span) thread
             |> IlMachineState.pushToEvalStack (CliType.ObjectRef (Some requestingAssembly)) thread

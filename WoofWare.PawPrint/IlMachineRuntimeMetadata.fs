@@ -42,7 +42,10 @@ module IlMachineRuntimeMetadata =
 
         let state =
             { state with
-                TypeHandles = reg
+                Handles =
+                    { state.Handles with
+                        TypeHandles = reg
+                    }
             }
 
         result, state
@@ -92,7 +95,10 @@ module IlMachineRuntimeMetadata =
 
         let state =
             { state with
-                FieldHandles = reg
+                Handles =
+                    { state.Handles with
+                        FieldHandles = reg
+                    }
             }
 
         result, state
@@ -131,7 +137,10 @@ module IlMachineRuntimeMetadata =
 
         let state =
             { state with
-                MethodHandles = reg
+                Handles =
+                    { state.Handles with
+                        MethodHandles = reg
+                    }
             }
 
         result, state
@@ -978,7 +987,10 @@ module IlMachineRuntimeMetadata =
 
             let state =
                 { state with
-                    FrozenStackTraces = state.FrozenStackTraces |> Map.add tokenAddr stackTrace
+                    Handles =
+                        { state.Handles with
+                            FrozenStackTraces = state.FrozenStackTraces |> Map.add tokenAddr stackTrace
+                        }
                 }
 
             let state =
@@ -1057,7 +1069,10 @@ module IlMachineRuntimeMetadata =
 
                 id,
                 { state with
-                    NextManagedThreadId = id + 1
+                    Threading =
+                        { state.Threading with
+                            NextManagedThreadId = id + 1
+                        }
                 }
 
         let threadPriorityNormal = 2
@@ -1090,7 +1105,10 @@ module IlMachineRuntimeMetadata =
         let state =
             { state with
                 ManagedHeap = ManagedHeap.set addr updatedObj state.ManagedHeap
-                ManagedThreadObjects = state.ManagedThreadObjects |> Map.add threadId addr
+                Threading =
+                    { state.Threading with
+                        ManagedThreadObjects = state.ManagedThreadObjects |> Map.add threadId addr
+                    }
             }
 
         addr, state

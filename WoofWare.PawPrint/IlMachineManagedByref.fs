@@ -445,7 +445,10 @@ module IlMachineManagedByref =
         : IlMachineState
         =
         { this with
-            Statics = StaticStorage.set owner ty field value this.Statics
+            Globals =
+                { this.Globals with
+                    Statics = StaticStorage.set owner ty field value this.Statics
+                }
         }
 
     let getStatic

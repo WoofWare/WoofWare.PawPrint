@@ -247,7 +247,10 @@ public static class Entry
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         // The minted id is only reported through the `RuntimeMethodInfoStub` the registry

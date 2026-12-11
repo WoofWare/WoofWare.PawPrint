@@ -237,7 +237,10 @@ public sealed class MethodSignatureHost
 
         let state =
             { state with
-                FieldHandles = fieldHandles
+                Handles =
+                    { state.Handles with
+                        FieldHandles = fieldHandles
+                    }
             }
 
         let stubAddress = runtimeFieldInfoStubAddress runtimeFieldHandle
@@ -530,7 +533,10 @@ public sealed class MethodSignatureHost
 
         CliType.ValueType handle,
         { state with
-            MethodHandles = methodHandles
+            Handles =
+                { state.Handles with
+                    MethodHandles = methodHandles
+                }
         }
 
     /// A `RuntimeMethodHandleInternal` naming a generic method *definition* -- the shape
@@ -559,7 +565,10 @@ public sealed class MethodSignatureHost
 
         CliType.ValueType handle,
         { state with
-            MethodHandles = methodHandles
+            Handles =
+                { state.Handles with
+                    MethodHandles = methodHandles
+                }
         }
 
     /// Every spelling of a null `RuntimeFieldHandleInternal` that the QCall's classifier accepts. A

@@ -1013,7 +1013,10 @@ module NativeRuntimeTypeFCall =
 
                     value,
                     { state with
-                        MethodHandles = reg
+                        Handles =
+                            { state.Handles with
+                                MethodHandles = reg
+                            }
                     }
                 | IntroducedMethods.Synthesised (arrayType, first :: _) ->
                     let value, reg =
@@ -1026,7 +1029,10 @@ module NativeRuntimeTypeFCall =
 
                     value,
                     { state with
-                        MethodHandles = reg
+                        Handles =
+                            { state.Handles with
+                                MethodHandles = reg
+                            }
                     }
 
             let state =
@@ -1125,7 +1131,10 @@ module NativeRuntimeTypeFCall =
 
                         value,
                         { state with
-                            MethodHandles = reg
+                            Handles =
+                                { state.Handles with
+                                    MethodHandles = reg
+                                }
                         }
                 | Some (MethodHandle.FromArray arrayMethod) ->
                     let arrayType = arrayMethod.GetArrayType ()
@@ -1160,7 +1169,10 @@ module NativeRuntimeTypeFCall =
 
                         value,
                         { state with
-                            MethodHandles = reg
+                            Handles =
+                                { state.Handles with
+                                    MethodHandles = reg
+                                }
                         }
                 | Some (MethodHandle.FromDynamic dynamicHandle) ->
                     failwith

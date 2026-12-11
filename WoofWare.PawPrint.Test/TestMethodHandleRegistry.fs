@@ -249,7 +249,10 @@ public static class HasMethod
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         assertRuntimeMethodInfoStub baseClassTypes state stubAddr
@@ -271,7 +274,10 @@ public static class HasMethod
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         // Asking again does not mint a second stub, in either direction.
@@ -288,7 +294,10 @@ public static class HasMethod
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         let methodHandle, _state =
@@ -795,7 +804,10 @@ public static class GenericMethodHolder
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         invokeIsConstructor loggerFactory baseClassTypes (CliType.ValueType internalHandle) state
@@ -858,7 +870,10 @@ public class HasConstructors
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         // PawPrint has no Reflection.Emit, so nothing it can mint is a no-metadata method.
@@ -907,7 +922,10 @@ public class HasConstructors
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         invokeGetMethodTable loggerFactory baseClassTypes (CliType.ValueType internalHandle) state
@@ -979,7 +997,10 @@ public class GenericHolder<T>
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         invokeGetMethodTable loggerFactory baseClassTypes (CliType.ValueType internalHandle) state
@@ -1031,7 +1052,10 @@ public static class GenericMethodHolder
 
             internalHandle,
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         let intHandle, state =
@@ -1126,7 +1150,10 @@ public static class InstantiationHolder
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         invokeHasMethodInstantiation loggerFactory baseClassTypes (CliType.ValueType internalHandle) state
@@ -1166,7 +1193,10 @@ public static class InstantiationHolder
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         invokeHasMethodInstantiation loggerFactory baseClassTypes (CliType.ValueType internalHandle) state
@@ -1201,7 +1231,10 @@ public static class InstantiationHolder
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         invokeHasMethodInstantiation loggerFactory baseClassTypes (CliType.ValueType internalHandle) state
@@ -1382,7 +1415,10 @@ public static class InstantiationHolder
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         let expected =
@@ -1901,7 +1937,10 @@ public class HasNestedGeneric<TKey, TValue>
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         invokeGetMethodTable loggerFactory baseClassTypes (CliType.ValueType internalHandle) state
@@ -2026,7 +2065,10 @@ public sealed class Plain
 
         let state =
             { state with
-                MethodHandles = reg
+                Handles =
+                    { state.Handles with
+                        MethodHandles = reg
+                    }
             }
 
         let runtimeType, state =
@@ -2077,7 +2119,10 @@ public sealed class Plain
 
         let state =
             { state with
-                MethodHandles = reg
+                Handles =
+                    { state.Handles with
+                        MethodHandles = reg
+                    }
             }
 
         let unrelated =
@@ -2125,7 +2170,10 @@ public sealed class Plain
 
         let state =
             { state with
-                MethodHandles = reg
+                Handles =
+                    { state.Handles with
+                        MethodHandles = reg
+                    }
             }
 
         let objectArray =
@@ -2248,7 +2296,10 @@ public static class TypicalHolder<T>
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
             |> IlMachineState.setOwnInstanceField addr "m_value" (CliType.ValueType internalHandle)
 
@@ -2285,7 +2336,10 @@ public static class TypicalHolder<T>
                 seed
                 internalHandle
                 { state with
-                    MethodHandles = registry
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = registry
+                        }
                 }
 
         invokeIsTypicalMethodDefinition loggerFactory baseClassTypes (CliType.ObjectRef (Some stubAddr)) state
@@ -2327,7 +2381,10 @@ public static class TypicalHolder<T>
                 seed
                 internalHandle
                 { state with
-                    MethodHandles = registry
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = registry
+                        }
                 }
 
         invokeIsTypicalMethodDefinition loggerFactory baseClassTypes (CliType.ObjectRef (Some stubAddr)) state
@@ -2366,7 +2423,10 @@ public static class TypicalHolder<T>
                 seed
                 internalHandle
                 { state with
-                    MethodHandles = registry
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = registry
+                        }
                 }
 
         invokeIsTypicalMethodDefinition loggerFactory baseClassTypes (CliType.ObjectRef (Some stubAddr)) state
@@ -2423,7 +2483,10 @@ public static class TypicalHolder<T>
                 seed
                 internalHandle
                 { state with
-                    MethodHandles = registry
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = registry
+                        }
                 }
 
         invokeIsTypicalMethodDefinition loggerFactory baseClassTypes (CliType.ObjectRef (Some stubAddr)) state
@@ -2454,7 +2517,10 @@ public static class TypicalHolder<T>
                 seed
                 internalHandle
                 { state with
-                    MethodHandles = registry
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = registry
+                        }
                 }
 
         invokeIsTypicalMethodDefinition loggerFactory baseClassTypes (CliType.ObjectRef (Some stubAddr)) state
@@ -2496,7 +2562,10 @@ public static class TypicalHolder<T>
                 seed
                 internalHandle
                 { state with
-                    MethodHandles = registry
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = registry
+                        }
                 }
 
         invokeIsTypicalMethodDefinition loggerFactory baseClassTypes (CliType.ObjectRef (Some stubAddr)) state
@@ -2548,7 +2617,10 @@ public static class TypicalHolder<T>
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         invokeIsTypicalMethodDefinition loggerFactory baseClassTypes (CliType.ObjectRef (Some stubAddr)) state
@@ -2675,7 +2747,10 @@ public static class TypicalHolder<T>
 
             state <-
                 { state' with
-                    MethodHandles = registry
+                    Handles =
+                        { state'.Handles with
+                            MethodHandles = registry
+                        }
                 }
 
             ids.Add (description, id)
@@ -2697,7 +2772,10 @@ public static class TypicalHolder<T>
 
             state <-
                 { state with
-                    MethodHandles = registry
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = registry
+                        }
                 }
 
             ids.Add (description, id)

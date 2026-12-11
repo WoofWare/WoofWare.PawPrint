@@ -1186,7 +1186,10 @@ module internal NativeReflectionInvocation =
                     state.MethodHandles
 
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
             |> IlMachineState.pushToEvalStack (CliType.ValueType handle) ctx.Thread
             |> NativeHandlerResult.completed

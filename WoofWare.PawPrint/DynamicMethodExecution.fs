@@ -177,7 +177,10 @@ module internal DynamicMethodExecution =
 
             let state =
                 { state with
-                    MethodHandles = methodHandles
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = methodHandles
+                        }
                 }
 
             state, Ok prepared

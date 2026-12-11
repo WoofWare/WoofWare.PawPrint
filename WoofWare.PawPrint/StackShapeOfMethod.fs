@@ -620,7 +620,10 @@ module StackShapeOfMethod =
 
                 shape,
                 { state with
-                    StackShapes = Map.add key shape state.StackShapes
+                    Globals =
+                        { state.Globals with
+                            StackShapes = Map.add key shape state.StackShapes
+                        }
                 }
 
         // An untyped offset that execution carries on through, unless a float32 enters a block

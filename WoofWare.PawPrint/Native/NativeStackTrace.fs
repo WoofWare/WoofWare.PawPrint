@@ -163,7 +163,10 @@ module NativeStackTrace =
                     state.MethodHandles
 
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             },
             id
         | Some (SynthesisedMethod.DynamicMethod handle) -> state, handle.GetRegistryId ()

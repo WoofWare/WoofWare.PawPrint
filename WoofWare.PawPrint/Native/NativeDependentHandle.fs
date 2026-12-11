@@ -37,7 +37,10 @@ module NativeDependentHandle =
 
             let state =
                 { state with
-                    GcHandles = gcHandles
+                    Handles =
+                        { state.Handles with
+                            GcHandles = gcHandles
+                        }
                 }
 
             let state = NativeCall.pushGcHandleAddress handle ctx.Thread state
@@ -151,7 +154,10 @@ module NativeDependentHandle =
 
             let state =
                 { state with
-                    GcHandles = state.GcHandles |> GcHandleRegistry.setDependent handle dependent
+                    Handles =
+                        { state.Handles with
+                            GcHandles = state.GcHandles |> GcHandleRegistry.setDependent handle dependent
+                        }
                 }
 
             NativeHandlerResult.completed state |> Some
@@ -168,7 +174,10 @@ module NativeDependentHandle =
 
             let state =
                 { state with
-                    GcHandles = state.GcHandles |> GcHandleRegistry.setTarget handle None
+                    Handles =
+                        { state.Handles with
+                            GcHandles = state.GcHandles |> GcHandleRegistry.setTarget handle None
+                        }
                 }
 
             NativeHandlerResult.completed state |> Some
@@ -185,7 +194,10 @@ module NativeDependentHandle =
 
             let state =
                 { state with
-                    GcHandles = state.GcHandles |> GcHandleRegistry.free handle
+                    Handles =
+                        { state.Handles with
+                            GcHandles = state.GcHandles |> GcHandleRegistry.free handle
+                        }
                 }
 
             // CoreCLR returns false if the handle could not be freed without a GC transition.

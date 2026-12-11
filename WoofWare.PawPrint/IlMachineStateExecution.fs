@@ -2067,16 +2067,19 @@ module IlMachineStateExecution =
 
         let state =
             { state with
-                SuspendedAsyncFrames =
-                    SuspendedFrames.suspend
-                        suspension.Continuation
-                        {
-                            Frame = frame
-                            Layout = suspension.Layout
-                            ResumeInfo = suspension.ResumeInfo
-                            CallSite = suspension.CallSite
-                        }
-                        state.SuspendedAsyncFrames
+                Threading =
+                    { state.Threading with
+                        SuspendedAsyncFrames =
+                            SuspendedFrames.suspend
+                                suspension.Continuation
+                                {
+                                    Frame = frame
+                                    Layout = suspension.Layout
+                                    ResumeInfo = suspension.ResumeInfo
+                                    CallSite = suspension.CallSite
+                                }
+                                state.SuspendedAsyncFrames
+                    }
             }
 
         leaveBySuspension loggerFactory baseClassTypes thread suspension.Continuation state
@@ -2418,7 +2421,10 @@ module IlMachineStateExecution =
         // constructor raises teaches the runtime which type to unwrap.
         let state =
             { state with
-                HasWrappedNonException = true
+                Globals =
+                    { state.Globals with
+                        HasWrappedNonException = true
+                    }
             }
 
         match EmulatedRuntime.ofCoreLib baseClassTypes.Corelib with

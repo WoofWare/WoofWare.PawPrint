@@ -2094,7 +2094,10 @@ module NativeRuntimeTypeHelpers =
             let state =
                 { state with
                     ManagedHeap = ManagedHeap.set addr updatedObj state.ManagedHeap
-                    RuntimeAssemblyObjects = state.RuntimeAssemblyObjects.Add (assemblyFullName, addr)
+                    Handles =
+                        { state.Handles with
+                            RuntimeAssemblyObjects = state.RuntimeAssemblyObjects.Add (assemblyFullName, addr)
+                        }
                 }
 
             addr, state
@@ -2196,7 +2199,10 @@ module NativeRuntimeTypeHelpers =
             let state =
                 { state with
                     ManagedHeap = ManagedHeap.set addr updatedObj state.ManagedHeap
-                    RuntimeModuleObjects = state.RuntimeModuleObjects.Add (assemblyFullName, addr)
+                    Handles =
+                        { state.Handles with
+                            RuntimeModuleObjects = state.RuntimeModuleObjects.Add (assemblyFullName, addr)
+                        }
                 }
 
             addr, state

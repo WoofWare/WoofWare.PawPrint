@@ -349,7 +349,10 @@ module NativeModuleHandle =
 
             let state =
                 { state with
-                    MethodHandles = registry
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = registry
+                        }
                 }
 
             let state =

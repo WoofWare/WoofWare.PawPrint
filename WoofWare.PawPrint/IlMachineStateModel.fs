@@ -25,12 +25,11 @@ module SyscallSleepers =
             Waiters = Set.empty
         }
 
-type IlMachineState =
+/// What a run was launched with, fixed from `IlMachineThreadState.initial` on: the host's
+/// logging, where the framework lives, the entry assembly, and the deterministic hardware and
+/// debugger profile the guest sees.
+type RuntimeSetup =
     {
-        /// The type system over the assemblies this run has loaded: the assemblies themselves, the
-        /// concrete types instantiated so far, and the memos of method-table walks, member
-        /// resolution and method concretisation.
-        TypeSystem : TypeSystemState
         Logger : ILogger
         /// The factory `Logger` came from, kept so that the layers which need an `IAssemblyLoad`
         /// but are not handed one can build the production loader:
@@ -39,6 +38,76 @@ type IlMachineState =
         /// logging sink only — nothing about a run's behaviour may depend on it, on pain of
         /// making replays depend on how the host configured logging.
         LoggerFactory : ILoggerFactory
+        /// The definition identity of the assembly whose entry point this run was started from:
+        /// CoreCLR's "root assembly" for the AppDomain, which is what `Assembly.GetEntryAssembly`
+        /// reports. Recorded at `IlMachineState.initial` rather than derived, because neither
+        /// candidate derivation is truthful: `TypeSystem._LoadedAssemblies` has no ordering (and even if it
+        /// did, registration order is an accident of type resolution), and the bottom stack frame
+        /// of the entry thread is a CoreLib method while startup runs, and absent entirely once
+        /// `Main` has returned.
+        EntryAssembly : AssemblyName
+        DotnetRuntimeDirs : string ImmutableArray
+        /// Deterministic virtual hardware capability profile. This is deliberately
+        /// not derived from the host CPU running PawPrint.
+        HardwareIntrinsics : HardwareIntrinsicsProfile
+        /// Deterministic guest debugger attachment state. This is deliberately not
+        /// derived from whether a debugger is attached to the PawPrint host process.
+        Debugger : DebuggerState
+    }
+
+/// The runtime's tables behind what it hands the guest by handle or by identity: the type,
+/// field, method, GC and digest handles, the synthesised pointer hash bits, the reflection
+/// objects reused for one assembly or module, and the frames behind a thrown exception's
+/// stack-trace token.
+type RuntimeHandles =
+    {
+        TypeHandles : TypeHandleRegistry
+        GcHandles : GcHandleRegistry
+        /// Every live `EVP_MD_CTX` the OpenSSL digest natives have handed out to the guest.
+        EvpDigests : EvpDigestRegistry
+        FieldHandles : FieldHandleRegistry
+        MethodHandles : MethodHandleRegistry
+        /// Cache of RuntimeAssembly heap objects keyed by assembly full name, so that
+        /// two types from the same assembly return the same Assembly object (reference identity).
+        RuntimeAssemblyObjects : ImmutableDictionary<string, ManagedHeapAddress>
+        /// Cache of RuntimeModule heap objects keyed by assembly full name. PawPrint currently
+        /// models one loaded PE module per DumpedAssembly.
+        RuntimeModuleObjects : ImmutableDictionary<string, ManagedHeapAddress>
+        /// Deterministic counter-assignment state for synthesised pointer
+        /// hash bits. Each canonical pointer key gets a stable bit pattern
+        /// derived from its registration order; distinct keys produce
+        /// distinct bits with no collisions. See `PointerHashSynthesis`.
+        PointerHashState : PointerHashState
+        /// The frames behind each `System.Exception._stackTrace` value, keyed by the address of
+        /// the token object that field holds.
+        ///
+        /// CoreCLR stores a `StackTraceArray` there: a native-laid-out `sbyte[]` of
+        /// `MethodDesc*`/offset pairs (`object.h:1926`). PawPrint has no `MethodDesc*` to put in
+        /// such a blob, and does not need one: *no managed code ever decodes this field*. CoreLib
+        /// only null-checks it (`Exception.HasBeenThrown`, `CanSetRemoteStackTrace`), shuttles it
+        /// through `Exception.DispatchState`, and hands it back to runtime natives. So the guest
+        /// object is an opaque token — a zero-length `sbyte[]`, matching CoreCLR's element type
+        /// should anything ever look — and the frames it stands for live here, in the
+        /// interpreter's own typed form.
+        ///
+        /// Keyed by the *token*, not by the exception: each dispatch mints a fresh token, so an
+        /// exception thrown twice has two independent entries and a frozen capture of the first
+        /// cannot be rewritten by the second. That is what gives CoreCLR's copy-on-write
+        /// `MarkAsFrozen` semantics (`object.h:2015`) for free, the values here being immutable
+        /// lists. Entries are written exactly once; see `recordThrownStackTrace`.
+        ///
+        /// Safe to key by address because the managed heap never frees: `FirstAvailableAddress`
+        /// only increments and there is no removal API, so an address is never reused. A future
+        /// collecting GC must make this table weak-keyed.
+        FrozenStackTraces :
+            Map<ManagedHeapAddress, ExceptionTrace<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>>
+    }
+
+/// The process's thread bookkeeping beyond each thread's own state: the counters that
+/// number and place new threads, the managed `Thread` objects, the threads parked in a
+/// syscall, and the runtime-async frames that belong to no thread while suspended.
+type ThreadingState =
+    {
         /// The `ThreadId` the next thread created from a running one gets. Starts
         /// at 1: `ThreadId 0` is the kernel's leader, which `addThread` gives its
         /// first frame.
@@ -66,15 +135,30 @@ type IlMachineState =
         /// and never calls `Start` still consumes a rotation slot, mirroring real
         /// .NET's eager `ManagedThreadId` assignment in the constructor.
         NextCpuRotation : int
-        // CallStack : StackFrame list
-        /// Multiple managed heaps are allowed, but we hopefully only need one.
-        ManagedHeap : ManagedHeap
-        ThreadState : Map<ThreadId, ThreadState>
         /// The threads parked in a syscall in the kernel, kept as they park and wake. Change it
         /// only through `Scheduler.parkInSyscall` and `Scheduler.wakeFromSyscall`, never by
         /// assignment; `Scheduler.checkSyscallSleepers` says whether it agrees with what the
         /// thread states and the kernel's parks show.
         _SyscallSleepers : SyscallSleepers
+        /// Cache of managed `System.Threading.Thread` heap objects, one per ThreadId, so that
+        /// `Thread.CurrentThread` returns a reference-identical object on repeated access from
+        /// the same guest thread.
+        ManagedThreadObjects : Map<ThreadId, ManagedHeapAddress>
+        /// Next managed thread ID to assign. Consumed by `Thread.Initialize()` (user-created
+        /// threads) and by `getOrAllocateManagedThreadObject` for non-main scheduler-created
+        /// threads.  Starts at 2 because ID 0 is the CLR's "no managed thread" sentinel and
+        /// ID 1 is reserved for the main thread (ThreadId 0).
+        NextManagedThreadId : int
+        /// The runtime-async frames that suspended and have not resumed, keyed by their
+        /// continuations: a suspended frame belongs to no thread until CoreLib's dispatcher resumes
+        /// it, on whichever thread that is.
+        SuspendedAsyncFrames : SuspendedFrames
+    }
+
+/// Process-wide runtime state of the CIL layer: static fields, type initialisation, the
+/// latched exit code, and the memos of each IL body's stack shape and each type's zero.
+type RuntimeGlobals =
+    {
         /// Memo of `IlMachineTypeResolution.cliTypeZeroOfHandle`: the zero value of each
         /// concrete type, which is what every parameter, local, `initobj` and `newarr` cell of
         /// that type starts as. A value type's zero is built by walking its fields, and the walk
@@ -86,14 +170,6 @@ type IlMachineState =
         ///
         /// Add through `WithZeroValue`, never by assignment.
         _ZeroValues : Map<ConcreteTypeHandle, CliType>
-        /// The definition identity of the assembly whose entry point this run was started from:
-        /// CoreCLR's "root assembly" for the AppDomain, which is what `Assembly.GetEntryAssembly`
-        /// reports. Recorded at `IlMachineState.initial` rather than derived, because neither
-        /// candidate derivation is truthful: `TypeSystem._LoadedAssemblies` has no ordering (and even if it
-        /// did, registration order is an accident of type resolution), and the bottom stack frame
-        /// of the entry thread is a CoreLib method while startup runs, and absent entirely once
-        /// `Main` has returned.
-        EntryAssembly : AssemblyName
         /// CoreCLR's latched exit code (`LatchedExitCode`, ceemain.cpp): the exit code the host
         /// reports for a clean exit, `RunOutcome.NormalExit` and `ProcessExit` alike.
         /// `Environment.ExitCode` reads and writes it (the `get_ExitCode` / `set_ExitCode`
@@ -119,68 +195,6 @@ type IlMachineState =
         /// why the representation is sealed. Go through `IlMachineState.getStatic` /
         /// `setStatic` rather than unpicking this field directly.
         Statics : StaticStorage
-        DotnetRuntimeDirs : string ImmutableArray
-        TypeHandles : TypeHandleRegistry
-        GcHandles : GcHandleRegistry
-        /// Every live `EVP_MD_CTX` the OpenSSL digest natives have handed out to the guest.
-        EvpDigests : EvpDigestRegistry
-        FieldHandles : FieldHandleRegistry
-        MethodHandles : MethodHandleRegistry
-        /// Deterministic virtual hardware capability profile. This is deliberately
-        /// not derived from the host CPU running PawPrint.
-        HardwareIntrinsics : HardwareIntrinsicsProfile
-        /// Deterministic guest debugger attachment state. This is deliberately not
-        /// derived from whether a debugger is attached to the PawPrint host process.
-        Debugger : DebuggerState
-        /// Cache of RuntimeAssembly heap objects keyed by assembly full name, so that
-        /// two types from the same assembly return the same Assembly object (reference identity).
-        RuntimeAssemblyObjects : ImmutableDictionary<string, ManagedHeapAddress>
-        /// Cache of RuntimeModule heap objects keyed by assembly full name. PawPrint currently
-        /// models one loaded PE module per DumpedAssembly.
-        RuntimeModuleObjects : ImmutableDictionary<string, ManagedHeapAddress>
-        /// Cache of managed `System.Threading.Thread` heap objects, one per ThreadId, so that
-        /// `Thread.CurrentThread` returns a reference-identical object on repeated access from
-        /// the same guest thread.
-        ManagedThreadObjects : Map<ThreadId, ManagedHeapAddress>
-        /// Next managed thread ID to assign. Consumed by `Thread.Initialize()` (user-created
-        /// threads) and by `getOrAllocateManagedThreadObject` for non-main scheduler-created
-        /// threads.  Starts at 2 because ID 0 is the CLR's "no managed thread" sentinel and
-        /// ID 1 is reserved for the main thread (ThreadId 0).
-        NextManagedThreadId : int
-        /// Deterministic counter-assignment state for synthesised pointer
-        /// hash bits. Each canonical pointer key gets a stable bit pattern
-        /// derived from its registration order; distinct keys produce
-        /// distinct bits with no collisions. See `PointerHashSynthesis`.
-        PointerHashState : PointerHashState
-        /// Host-kernel / syscall-emulation state: last-error registers, native
-        /// heap pool, file-descriptor table, `LowLevelMonitor` registry, and
-        /// monotonic ID counters for opaque kernel handles. Bundled into a
-        /// sub-record because the rest of `IlMachineState` models the CIL
-        /// execution layer, not the kernel surface PawPrint refuses to use.
-        Kernel : EmulatedKernel
-        /// The frames behind each `System.Exception._stackTrace` value, keyed by the address of
-        /// the token object that field holds.
-        ///
-        /// CoreCLR stores a `StackTraceArray` there: a native-laid-out `sbyte[]` of
-        /// `MethodDesc*`/offset pairs (`object.h:1926`). PawPrint has no `MethodDesc*` to put in
-        /// such a blob, and does not need one: *no managed code ever decodes this field*. CoreLib
-        /// only null-checks it (`Exception.HasBeenThrown`, `CanSetRemoteStackTrace`), shuttles it
-        /// through `Exception.DispatchState`, and hands it back to runtime natives. So the guest
-        /// object is an opaque token — a zero-length `sbyte[]`, matching CoreCLR's element type
-        /// should anything ever look — and the frames it stands for live here, in the
-        /// interpreter's own typed form.
-        ///
-        /// Keyed by the *token*, not by the exception: each dispatch mints a fresh token, so an
-        /// exception thrown twice has two independent entries and a frozen capture of the first
-        /// cannot be rewritten by the second. That is what gives CoreCLR's copy-on-write
-        /// `MarkAsFrozen` semantics (`object.h:2015`) for free, the values here being immutable
-        /// lists. Entries are written exactly once; see `recordThrownStackTrace`.
-        ///
-        /// Safe to key by address because the managed heap never frees: `FirstAvailableAddress`
-        /// only increments and there is no removal API, so an address is never reused. A future
-        /// collecting GC must make this table weak-keyed.
-        FrozenStackTraces :
-            Map<ManagedHeapAddress, ExceptionTrace<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>>
         /// Whether the runtime has yet wrapped a thrown object that is not an exception in a
         /// `RuntimeWrappedException`. CoreCLR learns that type's method table the first time it
         /// wraps (`pMT_RuntimeWrappedException` in `WrapNonCompliantException`, excep.cpp), and only
@@ -192,6 +206,29 @@ type IlMachineState =
         /// The stack shape of every IL body that has executed, keyed by definition, computed on
         /// the body's first execution. See `StackShapeOfMethod`.
         StackShapes : Map<StackShapeKey, StackShape>
+    }
+
+/// The complete state of one process's abstract machine. A step writes `ThreadState` and
+/// `Kernel`, and often `TypeSystem`, `ManagedHeap` and (under PCT) `Scheduling`; every other
+/// fact lives in one of the sub-records `Setup`, `Handles`, `Threading` and `Globals`, which
+/// a step that does not write them shares with the state before it. A new field that a step
+/// writes rarely belongs in the sub-record of its theme, so that copying the state stays cheap.
+type IlMachineState =
+    {
+        /// The type system over the assemblies this run has loaded: the assemblies themselves, the
+        /// concrete types instantiated so far, and the memos of method-table walks, member
+        /// resolution and method concretisation.
+        TypeSystem : TypeSystemState
+        // CallStack : StackFrame list
+        /// Multiple managed heaps are allowed, but we hopefully only need one.
+        ManagedHeap : ManagedHeap
+        ThreadState : Map<ThreadId, ThreadState>
+        /// Host-kernel / syscall-emulation state: last-error registers, native
+        /// heap pool, file-descriptor table, `LowLevelMonitor` registry, and
+        /// monotonic ID counters for opaque kernel handles. Bundled into a
+        /// sub-record because the rest of `IlMachineState` models the CIL
+        /// execution layer, not the kernel surface PawPrint refuses to use.
+        Kernel : EmulatedKernel
         /// Scheduling policy state. `RoundRobin` reproduces the legacy
         /// deterministic ordering and is the default for runs that don't
         /// request fuzzing; `Pct _` carries the live priority assignment
@@ -200,11 +237,60 @@ type IlMachineState =
         /// is an interpreter-level concern — it isn't a syscall the guest
         /// can observe or perturb.
         Scheduling : SchedulerState
-        /// The runtime-async frames that suspended and have not resumed, keyed by their
-        /// continuations: a suspended frame belongs to no thread until CoreLib's dispatcher resumes
-        /// it, on whichever thread that is.
-        SuspendedAsyncFrames : SuspendedFrames
+        Setup : RuntimeSetup
+        Handles : RuntimeHandles
+        Threading : ThreadingState
+        Globals : RuntimeGlobals
     }
+
+    // The sub-records' fields, read as though they were the state's own. Write one through its
+    // sub-record: `{ state with Globals = { state.Globals with Statics = statics } }`.
+    member this.Logger : ILogger = this.Setup.Logger
+    member this.LoggerFactory : ILoggerFactory = this.Setup.LoggerFactory
+    member this.EntryAssembly : AssemblyName = this.Setup.EntryAssembly
+    member this.DotnetRuntimeDirs : string ImmutableArray = this.Setup.DotnetRuntimeDirs
+
+    member this.HardwareIntrinsics : HardwareIntrinsicsProfile =
+        this.Setup.HardwareIntrinsics
+
+    member this.Debugger : DebuggerState = this.Setup.Debugger
+
+    member this.TypeHandles : TypeHandleRegistry = this.Handles.TypeHandles
+    member this.GcHandles : GcHandleRegistry = this.Handles.GcHandles
+    member this.EvpDigests : EvpDigestRegistry = this.Handles.EvpDigests
+    member this.FieldHandles : FieldHandleRegistry = this.Handles.FieldHandles
+    member this.MethodHandles : MethodHandleRegistry = this.Handles.MethodHandles
+
+    member this.RuntimeAssemblyObjects : ImmutableDictionary<string, ManagedHeapAddress> =
+        this.Handles.RuntimeAssemblyObjects
+
+    member this.RuntimeModuleObjects : ImmutableDictionary<string, ManagedHeapAddress> =
+        this.Handles.RuntimeModuleObjects
+
+    member this.PointerHashState : PointerHashState = this.Handles.PointerHashState
+
+    member this.FrozenStackTraces
+        : Map<ManagedHeapAddress, ExceptionTrace<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>> =
+        this.Handles.FrozenStackTraces
+
+    member this.NextThreadId : int = this.Threading.NextThreadId
+    member this.NextCpuRotation : int = this.Threading.NextCpuRotation
+    member this._SyscallSleepers : SyscallSleepers = this.Threading._SyscallSleepers
+
+    member this.ManagedThreadObjects : Map<ThreadId, ManagedHeapAddress> =
+        this.Threading.ManagedThreadObjects
+
+    member this.NextManagedThreadId : int = this.Threading.NextManagedThreadId
+
+    member this.SuspendedAsyncFrames : SuspendedFrames =
+        this.Threading.SuspendedAsyncFrames
+
+    member this._ZeroValues : Map<ConcreteTypeHandle, CliType> = this.Globals._ZeroValues
+    member this.LatchedExitCode : int = this.Globals.LatchedExitCode
+    member this.TypeInitTable : TypeInitTable = this.Globals.TypeInitTable
+    member this.Statics : StaticStorage = this.Globals.Statics
+    member this.HasWrappedNonException : bool = this.Globals.HasWrappedNonException
+    member this.StackShapes : Map<StackShapeKey, StackShape> = this.Globals.StackShapes
 
     member this.WithKernel (kernel : EmulatedKernel) : IlMachineState =
         { this with
@@ -236,7 +322,10 @@ type IlMachineState =
         let typeInitTable = this.TypeInitTable |> TypeInitTable.beginInitialising thread ty
 
         { this with
-            TypeInitTable = typeInitTable
+            Globals =
+                { this.Globals with
+                    TypeInitTable = typeInitTable
+                }
         }
 
     member this.WithTypeEndInit (thread : ThreadId) (ty : ConcreteTypeHandle) =
@@ -245,7 +334,10 @@ type IlMachineState =
         let typeInitTable = this.TypeInitTable |> TypeInitTable.markInitialised thread ty
 
         { this with
-            TypeInitTable = typeInitTable
+            Globals =
+                { this.Globals with
+                    TypeInitTable = typeInitTable
+                }
         }
 
     member this.WithTypeFailedInit
@@ -260,7 +352,10 @@ type IlMachineState =
             this.TypeInitTable |> TypeInitTable.markFailed thread ty tieAddress tieType
 
         { this with
-            TypeInitTable = typeInitTable
+            Globals =
+                { this.Globals with
+                    TypeInitTable = typeInitTable
+                }
         }
 
     /// Replace the whole type system, as an operation over `TypeSystemState` hands it back.
@@ -283,7 +378,10 @@ type IlMachineState =
 
     member this.WithZeroValue (handle : ConcreteTypeHandle) (zero : CliType) =
         { this with
-            _ZeroValues = this._ZeroValues |> Map.add handle zero
+            Globals =
+                { this.Globals with
+                    _ZeroValues = this.Globals._ZeroValues |> Map.add handle zero
+                }
         }
 
     /// Register an assembly under its own definition identity. Idempotent: if an assembly with

@@ -1965,7 +1965,10 @@ module NullaryIlOp =
 
                     EvalStackValue.Int64 r,
                     { state with
-                        PointerHashState = counters
+                        Handles =
+                            { state.Handles with
+                                PointerHashState = counters
+                            }
                     }
                 | EvalStackValue.NativeInt (NativeIntSource.Verbatim i) ->
                     (i >>> shift) |> NativeIntSource.Verbatim |> EvalStackValue.NativeInt, state
@@ -2005,7 +2008,10 @@ module NullaryIlOp =
 
                     EvalStackValue.Int64 r,
                     { state with
-                        PointerHashState = counters
+                        Handles =
+                            { state.Handles with
+                                PointerHashState = counters
+                            }
                     }
                 | EvalStackValue.NativeInt (NativeIntSource.Verbatim i) ->
                     (uint64<int64> i >>> shift |> int64<uint64>)
@@ -2043,7 +2049,10 @@ module NullaryIlOp =
 
                     EvalStackValue.Int64 r,
                     { state with
-                        PointerHashState = counters
+                        Handles =
+                            { state.Handles with
+                                PointerHashState = counters
+                            }
                     }
                 | EvalStackValue.NativeInt (NativeIntSource.Verbatim i) ->
                     (i <<< shift) |> NativeIntSource.Verbatim |> EvalStackValue.NativeInt, state
@@ -2106,7 +2115,10 @@ module NullaryIlOp =
 
                     EvalStackValue.Int64 r,
                     { state with
-                        PointerHashState = counters
+                        Handles =
+                            { state.Handles with
+                                PointerHashState = counters
+                            }
                     }
                 // A byref in a pointer-shaped slot against an int64 mask. Only a
                 // constant mask is answerable; anything else is asking about an
@@ -2190,7 +2202,10 @@ module NullaryIlOp =
 
                     EvalStackValue.Int64 r,
                     { state with
-                        PointerHashState = counters
+                        Handles =
+                            { state.Handles with
+                                PointerHashState = counters
+                            }
                     }
                 | EvalStackValue.NativeInt (NativeIntSource.Verbatim v1), EvalStackValue.Int32 (Int32Source.Verbatim v2) ->
                     v1 ||| int64<int32> v2 |> NativeIntSource.Verbatim |> EvalStackValue.NativeInt, state
@@ -2228,7 +2243,10 @@ module NullaryIlOp =
 
                     EvalStackValue.Int64 r,
                     { state with
-                        PointerHashState = counters
+                        Handles =
+                            { state.Handles with
+                                PointerHashState = counters
+                            }
                     }
                 | EvalStackValue.NativeInt (NativeIntSource.Verbatim v1), EvalStackValue.Int32 (Int32Source.Verbatim v2) ->
                     v1 ^^^ int64<int32> v2 |> NativeIntSource.Verbatim |> EvalStackValue.NativeInt, state
@@ -2239,7 +2257,10 @@ module NullaryIlOp =
 
                     EvalStackValue.NativeInt r,
                     { state with
-                        PointerHashState = counters
+                        Handles =
+                            { state.Handles with
+                                PointerHashState = counters
+                            }
                     }
                 | _, _ -> failwith $"refusing to do binary operation on {v1} and {v2}"
 
@@ -2284,7 +2305,10 @@ module NullaryIlOp =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim conv)) currentThread
 
@@ -2299,7 +2323,10 @@ module NullaryIlOp =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim conv)) currentThread
 
@@ -2313,7 +2340,10 @@ module NullaryIlOp =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
                 |> IlMachineState.pushToEvalStack' converted currentThread
                 |> IlMachineState.advanceProgramCounter currentThread
@@ -2368,7 +2398,10 @@ module NullaryIlOp =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim conv)) currentThread
 
@@ -2383,7 +2416,10 @@ module NullaryIlOp =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim conv)) currentThread
 
@@ -2397,7 +2433,10 @@ module NullaryIlOp =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
                 |> IlMachineState.pushToEvalStack' converted currentThread
                 |> IlMachineState.advanceProgramCounter currentThread
@@ -3023,7 +3062,10 @@ module NullaryIlOp =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
 
             state
@@ -3044,7 +3086,10 @@ module NullaryIlOp =
 
                     EvalStackValue.Int64 r,
                     { state with
-                        PointerHashState = counters
+                        Handles =
+                            { state.Handles with
+                                PointerHashState = counters
+                            }
                     }
                 | EvalStackValue.NativeInt src ->
                     // ECMA-335 III.3.35: `not` is defined on native ints. The BCL reaches
@@ -3054,7 +3099,10 @@ module NullaryIlOp =
 
                     EvalStackValue.NativeInt r,
                     { state with
-                        PointerHashState = counters
+                        Handles =
+                            { state.Handles with
+                                PointerHashState = counters
+                            }
                     }
                 | EvalStackValue.ManagedPointer _
                 | EvalStackValue.NullObjectRef

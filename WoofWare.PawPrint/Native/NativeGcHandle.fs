@@ -42,7 +42,10 @@ module NativeGcHandle =
 
             let state =
                 { state with
-                    GcHandles = gcHandles
+                    Handles =
+                        { state.Handles with
+                            GcHandles = gcHandles
+                        }
                 }
 
             let state = NativeCall.pushGcHandleAddress handle ctx.Thread state
@@ -72,7 +75,10 @@ module NativeGcHandle =
 
             let state =
                 { state with
-                    GcHandles = state.GcHandles |> GcHandleRegistry.free handle
+                    Handles =
+                        { state.Handles with
+                            GcHandles = state.GcHandles |> GcHandleRegistry.free handle
+                        }
                 }
 
             match returnType with
@@ -124,7 +130,10 @@ module NativeGcHandle =
 
             let state =
                 { state with
-                    GcHandles = gcHandles
+                    Handles =
+                        { state.Handles with
+                            GcHandles = gcHandles
+                        }
                 }
 
             let state = NativeCall.pushGcHandleAddress handle ctx.Thread state
@@ -143,7 +152,10 @@ module NativeGcHandle =
 
             let state =
                 { state with
-                    GcHandles = state.GcHandles |> GcHandleRegistry.free handle
+                    Handles =
+                        { state.Handles with
+                            GcHandles = state.GcHandles |> GcHandleRegistry.free handle
+                        }
                 }
 
             let state = IlMachineState.pushToEvalStack (CliType.ofBool true) ctx.Thread state
@@ -162,7 +174,10 @@ module NativeGcHandle =
 
             let state =
                 { state with
-                    GcHandles = state.GcHandles |> GcHandleRegistry.free handle
+                    Handles =
+                        { state.Handles with
+                            GcHandles = state.GcHandles |> GcHandleRegistry.free handle
+                        }
                 }
 
             NativeHandlerResult.completed state |> Some
@@ -185,7 +200,10 @@ module NativeGcHandle =
 
             let state =
                 { state with
-                    GcHandles = state.GcHandles |> GcHandleRegistry.setTarget handle target
+                    Handles =
+                        { state.Handles with
+                            GcHandles = state.GcHandles |> GcHandleRegistry.setTarget handle target
+                        }
                 }
 
             NativeHandlerResult.completed state |> Some
@@ -217,7 +235,10 @@ module NativeGcHandle =
 
             let state =
                 { state with
-                    GcHandles = gcHandles
+                    Handles =
+                        { state.Handles with
+                            GcHandles = gcHandles
+                        }
                 }
 
             let state = NativeCall.pushObjectTarget oldTarget ctx.Thread state
