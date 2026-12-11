@@ -20,6 +20,42 @@ type FloatConversionReplacement =
     /// `ConvertToIntegerNative<T>`'s.
     | Native of NativeFloatConversion
 
+/// How the method making a direct call was compiled, as far as the JIT's replacement of the call
+/// goes.
+[<RequireQualifiedAccess>]
+type CallerCode =
+    /// Compiled by the JIT at run time, whose replacement is the same at every tier.
+    | Jitted
+    /// Possibly precompiled ReadyToRun code, which keeps a `ConvertToIntegerNative` call
+    /// (`BlockNonDeterministicIntrinsics`) until tiering rejits the caller, when the JIT replaces it.
+    | MayRunReadyToRunCode
+
+[<RequireQualifiedAccess>]
+module CallerCode =
+
+    /// How `method` was compiled, as far as can be established, where `inDynamicAssembly` says
+    /// whether the assembly it belongs to was defined at run time (`AssemblyBuilder`). Only a method
+    /// minted by Reflection.Emit is certainly JIT-compiled, since nothing compiled ahead of time can
+    /// contain it.
+    let ofMethod
+        (inDynamicAssembly : bool)
+        (method : MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars>)
+        : CallerCode
+        =
+        match method.SynthesisedKind with
+        | Some (SynthesisedMethod.DynamicMethod _) -> CallerCode.Jitted
+        // Any other method may run as ReadyToRun code: its own image's; another image's, for a
+        // generic instantiation (`MethodDesc::GetPrecompiledR2RCode`); or another image's that
+        // inlined it (crossgen2's `--opt-cross-module`), whatever its own image carries. An IL stub
+        // may be precompiled too.
+        | Some SynthesisedMethod.StructMarshalStub
+        | Some SynthesisedMethod.MulticastDelegateInvokeStub -> CallerCode.MayRunReadyToRunCode
+        | None ->
+            if inDynamicAssembly then
+                CallerCode.Jitted
+            else
+                CallerCode.MayRunReadyToRunCode
+
 /// `double` or `float`'s `ConvertToInteger<T>` or `ConvertToIntegerNative<T>`. At a primitive
 /// integer `T`, CoreCLR's JIT replaces a direct `call` to one with a conversion of its operand, at
 /// every optimisation level: `impIntrinsic` (importercalls.cpp) imports these primitive named
@@ -97,26 +133,21 @@ module FloatConversionCallSite =
         | FloatToIntegerConversion.Native ->
             FloatConversionReplacement.Native (NativeFloatConversion.ofJit runtime target profile result)
 
-    /// Whether `replacement`, in place of a call whose parameter is `parameter` wide, converts an
-    /// operand `operand` wide as the call does, which converts it to the parameter's width first.
-    /// An operand of the parameter's width does. A float64 for a float32 parameter does not: the
-    /// call rounds it to float32 and the replacement does not. A float32 for a float64 parameter
-    /// does, as its widening is exact, under every replacement but x64's conversion instruction.
-    let convertsAsCalled
+    /// Whether `replacement`, converting an operand `operand` wide as the stack holds it, gives what
+    /// a direct call from `caller` to a method whose parameter is `parameter` wide gives, on every
+    /// tier of the caller.
+    let expansionHolds
+        (caller : CallerCode)
         (parameter : FloatWidth)
         (replacement : FloatConversionReplacement)
         (operand : FloatWidth)
         : bool
         =
-        match parameter, operand with
-        | FloatWidth.Single, FloatWidth.Single
-        | FloatWidth.Double, FloatWidth.Double -> true
-        | FloatWidth.Single, FloatWidth.Double -> false
-        | FloatWidth.Double, FloatWidth.Single ->
-            // The ordinary cast, which every saturating conversion here is, converts the operand at
-            // its own width. x64's conversion instruction, the only conversion here whose
-            // out-of-range answer is the integer indefinite, is given the parameter's width, and
-            // what it makes of a float32 in the register is not modelled.
+        // The ordinary cast, which every saturating conversion here is, converts the operand at its
+        // own width. x64's conversion instruction, the only conversion here whose out-of-range
+        // answer is the integer indefinite, is given the parameter's width, and what it makes of the
+        // other width in the register is not modelled.
+        let castsAtOperandWidth =
             match replacement with
             | FloatConversionReplacement.Saturating _ -> true
             | FloatConversionReplacement.Native (NativeFloatConversion.Direct (OutOfRangeConversion.Saturates, _))
@@ -125,3 +156,17 @@ module FloatConversionCallSite =
             | FloatConversionReplacement.Native (NativeFloatConversion.Direct (OutOfRangeConversion.IntegerIndefinite, _))
             | FloatConversionReplacement.Native (NativeFloatConversion.ThroughInt32 (OutOfRangeConversion.IntegerIndefinite,
                                                                                      _)) -> false
+
+        match parameter, operand with
+        | FloatWidth.Single, FloatWidth.Single
+        | FloatWidth.Double, FloatWidth.Double -> true
+        // The call widens a float32 exactly, so where the replacement casts at the operand's width
+        // the two agree, and a ReadyToRun caller's call agrees with its rejitted replacement.
+        | FloatWidth.Double, FloatWidth.Single -> castsAtOperandWidth
+        // The call rounds a float64 to float32, and the replacement does not, so a ReadyToRun
+        // caller's `ConvertToIntegerNative` answers by the tier it runs at.
+        | FloatWidth.Single, FloatWidth.Double ->
+            match replacement, caller with
+            | FloatConversionReplacement.Native _, CallerCode.MayRunReadyToRunCode -> false
+            | FloatConversionReplacement.Saturating _, _
+            | FloatConversionReplacement.Native _, CallerCode.Jitted -> castsAtOperandWidth
