@@ -143,19 +143,25 @@ class WaitsOnADuplicatedPort
 
         threadState.Status |> shouldEqual ThreadStatus.BlockedInSyscall
 
-        let parked =
-            UnixThreadState.parkedIn (EmulatedKernel.taskOf thread state.Kernel.Tasks)
+        let active = threadState.MethodStates.[threadState.ActiveMethodState]
 
-        // The event buffer is the guest's own, which the shim passes to
-        // epoll_wait(2) as it is.
-        let buffer =
-            match parked with
-            | Some (ParkedSyscall.EpollWait {
-                                                Buffer = UserBuffer.Mapped (KernelAddress.Guest _) as buffer
-                                            }) -> buffer
-            | other -> failwith $"expected an epoll_wait parked with guest storage as its buffer, got %A{other}"
+        // `SystemNative_WaitForSocketEvents(port, buffer, count)`: the event buffer is the
+        // guest's own, which the shim passes to epoll_wait(2) as it is. The count cell is
+        // guest storage too, so the comparison checks the two differ, to pin which of them
+        // parked.
+        let argumentBuffer (index : int) (name : string) : UserBuffer<KernelAddress> =
+            NativeSystemNative.bufferPointerArgument "test" name active.Arguments.[index]
+            |> BufferPointer.toUserBuffer
 
-        parked
+        let buffer = argumentBuffer 1 "buffer"
+
+        match buffer with
+        | UserBuffer.Mapped (KernelAddress.Guest _) -> ()
+        | other -> failwith $"expected the buffer argument to name guest storage, got %O{other}"
+
+        buffer |> shouldNotEqual (argumentBuffer 2 "count")
+
+        UnixThreadState.parkedIn (EmulatedKernel.taskOf thread state.Kernel.Tasks)
         |> shouldEqual (
             Some (
                 ParkedSyscall.EpollWait

@@ -987,8 +987,8 @@ module NativeSystemNative =
     /// kernel parked holding `buffer` asks for now.
     ///
     /// Fails loudly for any `buffer` but guest storage: the kernel copies only
-    /// from storage it was given as `UserBuffer.Mapped`, and no call holding a
-    /// `KernelAddress.ByValue` sleeps.
+    /// from storage it was given as `UserBuffer.Mapped`, and no resumed call
+    /// copies from a `KernelAddress.ByValue`.
     let internal readAtKernelAddress
         (ctx : NativeCallContext)
         (operation : string)
@@ -1007,7 +1007,7 @@ module NativeSystemNative =
                 state
         | UserBuffer.Mapped KernelAddress.ByValue ->
             failwith
-                $"%s{operation}: the kernel asked for %d{range.ByteCount} bytes of memory PawPrint supplied by value after the call that named it, but no call holding such memory sleeps (this is an interpreter bug)."
+                $"%s{operation}: the kernel asked for %d{range.ByteCount} bytes of memory PawPrint supplied by value after the call that named it, but no resumed call copies from such memory (this is an interpreter bug)."
         | UserBuffer.Unmapped _
         | UserBuffer.Opaque
         | UserBuffer.Addressless ->

@@ -206,19 +206,25 @@ class NeverConnected
                 | [ one ] -> one
                 | other -> failwith $"expected exactly one thread parked in a syscall, got %d{List.length other}"
 
-        let parked =
-            UnixThreadState.parkedIn (EmulatedKernel.taskOf thread state.Kernel.Tasks)
+        let active = threadState.MethodStates.[threadState.ActiveMethodState]
 
-        // The destination is the guest's own `socketAddress` buffer, which the
-        // shim passes to accept(2) as it is.
-        let destination =
-            match parked with
-            | Some (ParkedSyscall.Accept {
-                                             Destination = UserBuffer.Mapped (KernelAddress.Guest _) as destination
-                                         }) -> destination
-            | other -> failwith $"expected an accept parked with guest storage as its destination, got %A{other}"
+        // `SystemNative_Accept(socket, socketAddress, socketAddressLen, acceptedSocket)`:
+        // the destination is the guest's own `socketAddress` buffer, which the shim passes
+        // to accept(2) as it is. The length cell is guest storage too, so the comparison
+        // checks the two differ, to pin which of them parked.
+        let argumentBuffer (index : int) (name : string) : UserBuffer<KernelAddress> =
+            NativeSystemNative.bufferPointerArgument "test" name active.Arguments.[index]
+            |> BufferPointer.toUserBuffer
 
-        parked
+        let destination = argumentBuffer 1 "socketAddress"
+
+        match destination with
+        | UserBuffer.Mapped (KernelAddress.Guest _) -> ()
+        | other -> failwith $"expected the socketAddress argument to name guest storage, got %O{other}"
+
+        destination |> shouldNotEqual (argumentBuffer 2 "socketAddressLen")
+
+        UnixThreadState.parkedIn (EmulatedKernel.taskOf thread state.Kernel.Tasks)
         |> shouldEqual (
             Some (
                 ParkedSyscall.Accept
@@ -235,7 +241,6 @@ class NeverConnected
             )
         )
 
-        let active = threadState.MethodStates.[threadState.ActiveMethodState]
         active.ExecutingMethod.Name |> shouldEqual "Accept"
         active.EvaluationStack.Values |> shouldEqual []
 
