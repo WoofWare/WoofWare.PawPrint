@@ -328,11 +328,9 @@ module SignalDispatch =
     let private refuseOwedByNonLeaders (state : IlMachineState) : unit =
         let leader = state.Kernel.Leader
 
-        state.Kernel.Tasks
-        |> Map.iter (fun thread _ ->
-            if thread <> leader then
-                refuseOwedBy thread state
-        )
+        UnixSignal.owingReturn state.Kernel.ProcessId state.Kernel.System
+        |> Seq.tryFind (fun thread -> thread <> leader)
+        |> Option.iter (fun thread -> refuseOwed thread state)
 
     /// The leader's return to user mode: whatever the kernel delivers to it now,
     /// each through its disposition. A handler frame's handler runs, innermost
@@ -895,8 +893,7 @@ module SignalDispatch =
     /// process, so only the process's own steps and polls write it, and the poll that follows
     /// each of those runs while the process is still the one checked out.
     let mayAct (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) (state : IlMachineState) : bool =
-        UnixSystem.threads state.Kernel.ProcessId system
-        |> Map.exists (fun thread _ -> UnixSignal.owesReturn (state.Kernel.Caller thread) system)
+        not (Set.isEmpty (UnixSignal.owingReturn state.Kernel.ProcessId system))
         || match idleDispatcher state with
            | None -> false
            | Some (dispatcher, _) ->
