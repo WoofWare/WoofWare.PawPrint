@@ -324,7 +324,7 @@ module TestWholeCellBytesWrite =
                 Gen.oneof
                     [
                         Gen.constant (Spelling.Plain field)
-                        Gen.choose (0, 7) |> Gen.map (fun n -> Spelling.ByteView (field, n))
+                        Gen.choose (0, 15) |> Gen.map (fun n -> Spelling.ByteView (field, n))
                         Gen.constant (Spelling.ByteView (None, cellOffset + nudge))
                         Gen.choose (0, 2)
                         |> Gen.map (fun root -> Spelling.FromElement (root, cellOffset + nudge))
