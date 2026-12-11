@@ -43,6 +43,34 @@ module TestImageAdmission =
         finally
             context.Unload ()
 
+    /// What the test host's own CoreCLR made of loading an image from a file into a fresh
+    /// non-collectible `AssemblyLoadContext`, as a load for execution is: CoreCLR creates its
+    /// module, so its ReadyToRun code is initialised too (`ReadyToRunInfo::Initialize`), which a
+    /// collectible context skips. The context is never unloaded, so use this sparingly.
+    let private hostLoadForExecution (image : byte[]) : HostLoad =
+        // With ReadyToRun disabled, CoreCLR never initialises ReadyToRun code, and so never
+        // refuses it.
+        for variable in [ "DOTNET_ReadyToRun" ; "COMPlus_ReadyToRun" ] do
+            if Environment.GetEnvironmentVariable variable = "0" then
+                failwith $"%s{variable}=0 disables the ReadyToRun checks this oracle measures; unset it"
+
+        let dir = Directory.CreateTempSubdirectory "pawprint-image-admission"
+
+        try
+            let path = Path.Combine (dir.FullName, "Image.dll")
+            File.WriteAllBytes (path, image)
+
+            let context =
+                AssemblyLoadContext ("image-admission-for-execution", isCollectible = false)
+
+            try
+                context.LoadFromAssemblyPath path |> ignore<System.Reflection.Assembly>
+                HostLoad.Loaded
+            with e ->
+                HostLoad.Refused (e.GetType().FullName, e.HResult)
+        finally
+            dir.Delete true
+
     let private corEBadImageFormat = 0x8007000B
     let private fusionEInvalidName = 0x80131047
     let private corELoadingReferenceAssembly = 0x80131058
@@ -642,6 +670,49 @@ namespace Elsewhere
     /// so every process admits it. With the flag cleared, an image of each pinned pack carries its
     /// pack's `IMAGE_FILE_MACHINE_NATIVE_NI`, which CoreCLR reads as the architecture of the native
     /// runtime whose machine it is, and any other as no architecture at all.
+    let private platformSpecificMachines : TestCaseData list =
+        [
+            for flavour, flavourName in [ SimulatedUnixFlavour.Linux, "Linux" ; SimulatedUnixFlavour.Darwin, "Darwin" ] do
+                for machine, machineName in
+                    [ None, "its pack's machine" ; Some 0x8664us, "AMD64" ; Some 0xAA64us, "ARM64" ] do
+                    TestCaseData(flavour, machine).SetArgDisplayNames (flavourName, machineName)
+        ]
+
+    /// ReadyToRun code compiled from platform-specific IL runs only on the native runtime it was
+    /// compiled for: CoreCLR's binder admits it when its machine names the process's architecture,
+    /// and creating its module refuses it unless the machine is the process's
+    /// `IMAGE_FILE_MACHINE_NATIVE_NI` (`IsNativeMachineFormat`). A plain `AMD64` or `ARM64` machine
+    /// is what such code compiled for Windows carries.
+    [<TestCaseSource(nameof platformSpecificMachines)>]
+    let ``platform-specific ReadyToRun code is loaded only for the native runtime it was compiled for``
+        (flavour : SimulatedUnixFlavour)
+        (machine : uint16 option)
+        : unit
+        =
+        let image =
+            Path.Combine (FrameworkUnderTest.requireFrameworkPackDirectory flavour, "System.ComponentModel.dll")
+            |> File.ReadAllBytes
+            |> Array.copy
+
+        let flagsOffset = readyToRunFlagsOffset image
+        writeUInt32 image flagsOffset (readUInt32 image flagsOffset &&& ~~~1u)
+
+        match machine with
+        | None -> ()
+        | Some machine ->
+            let coffOffset =
+                use stream = new MemoryStream (image)
+                use peReader = new PEReader (stream)
+                peReader.PEHeaders.CoffHeaderStartOffset
+
+            writeUInt16 image coffOffset machine
+
+        let refusal = refusalOf image
+        let host = hostLoadForExecution image
+
+        if not (hostAgrees refusal host) then
+            failwith $"PawPrint's verdict %A{refusal} disagrees with the host's %A{host}"
+
     [<TestCaseSource(nameof flavours)>]
     let ``a ReadyToRun image is machine-specific unless its source was platform-neutral``
         (flavour : SimulatedUnixFlavour)
