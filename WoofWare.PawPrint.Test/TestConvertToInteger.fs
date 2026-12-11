@@ -18,7 +18,7 @@ module TestConvertToInteger =
     /// float32, to every `PrimitiveInteger`, both by a direct call and through a delegate, and
     /// returns 0 if every direct call gives what `narrow` says and every delegate call saturates,
     /// or 1 after naming the first that does not.
-    let private guest (narrow : NarrowFloatConversion) : string =
+    let guest (narrow : NarrowFloatConversion) : string =
         let inputs = TestConvertToIntegerNative.guestInputs
 
         let doubles =
@@ -111,6 +111,13 @@ public class Program
         | RealRuntimeResult.NormalExit exitCode -> exitCode |> shouldEqual 0
         | other -> failwith $"expected the guest to exit normally on real dotnet, got %A{other}"
 
+/// `TestConvertToInteger`'s guest under PawPrint, on each kernel flavour's pack.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+[<Category("Guest")>]
+[<Explicit "Runs a guest end-to-end under the interpreter">]
+module TestConvertToIntegerGuests =
+
     let flavours : TestCaseData list = TestConvertToIntegerNative.flavours
 
     [<TestCaseSource(nameof flavours)>]
@@ -125,7 +132,7 @@ public class Program
         let narrow = NarrowFloatConversion.ofRuntime (FrameworkUnderTest.runtime ())
 
         let name = "ConvertToInteger.cs"
-        let image = Roslyn.compile [ guest narrow ]
+        let image = Roslyn.compile [ TestConvertToInteger.guest narrow ]
 
         let _messages, loggerFactory =
             LoggerFactory.makeTestWithProperties [ "source_file", name ]

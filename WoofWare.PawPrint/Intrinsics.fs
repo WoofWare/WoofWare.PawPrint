@@ -625,9 +625,6 @@ module Intrinsics =
         | EvalStackValue.ManagedPointer _ -> failwith "todo"
 
 
-    /// `double.ConvertToIntegerNative<T>(double)` or `float.ConvertToIntegerNative<T>(float)`, as
-    /// `width` says, whose argument is on the evaluation stack, as CoreCLR's JIT compiles it for the
-    /// target the run's CoreLib was built for, on the run's CPU.
     /// `bits`, a `result` sign- or zero-extended to 64 bits as its signedness says, as the
     /// evaluation-stack value of a `result`.
     let private integerSlot (result : PrimitiveInteger) (bits : int64) : EvalStackValue =
@@ -660,6 +657,9 @@ module Intrinsics =
             state.HardwareIntrinsics
             result
 
+    /// `double.ConvertToIntegerNative<T>(double)` or `float.ConvertToIntegerNative<T>(float)`, as
+    /// `width` says, whose argument is on the evaluation stack, as CoreCLR's JIT compiles it for the
+    /// target the run's CoreLib was built for, on the run's CPU.
     let private convertToIntegerNative
         (width : FloatWidth)
         (site : CallSite)
@@ -718,8 +718,8 @@ module Intrinsics =
     /// What CoreCLR's JIT puts in place of a direct `call` to `methodToCall`, when it puts anything:
     /// `Some` state with the call's operand popped and its result pushed, the program counter
     /// untouched; or `None`, with the state unchanged, for the call to run. That is a
-    /// `FloatConversionCallSite` at a primitive integer `T`, whose operand is a float of the
-    /// parameter's width.
+    /// `FloatConversionCallSite` at a primitive integer `T`, whose operand it converts as the call
+    /// does (`FloatConversionCallSite.convertsAsCalled`).
     let tryExpandDirectCall
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (methodToCall : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
@@ -753,10 +753,9 @@ module Intrinsics =
                     | EvalStackFloat.Single _ -> FloatWidth.Single
                     | EvalStackFloat.Double _ -> FloatWidth.Double
 
-                // TODO: the JIT converts an operand of the other width as the stack holds it,
-                // without the conversion to the parameter's width that the call makes; that
-                // operand runs the call instead.
-                if width <> site.Parameter then
+                // TODO: an operand the replacement converts otherwise than the call does runs the
+                // call instead.
+                if not (FloatConversionCallSite.convertsAsCalled site width) then
                     None
                 else
 

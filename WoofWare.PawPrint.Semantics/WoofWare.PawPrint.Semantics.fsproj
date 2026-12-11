@@ -42,7 +42,6 @@
         <Compile Include="NewobjTarget.fs" />
         <Compile Include="HardwareInstruction.fs" />
         <Compile Include="NativeFloatConversion.fs" />
-        <Compile Include="FloatConversionCallSite.fs" />
         <Compile Include="UnmanagedCallingConvention.fs" />
         <Compile Include="NativeMethod.fs" />
         <Compile Include="UnmanagedTransition.fs" />
@@ -50,6 +49,7 @@
         <Compile Include="SignatureRefusal.fs" />
         <Compile Include="UnboundTypeVariableParameter.fs" />
         <Compile Include="IntrinsicBody.fs" />
+        <Compile Include="FloatConversionCallSite.fs" />
         <EmbeddedResource Include="HardwareIntrinsicTable.Net10.tsv" LogicalName="WoofWare.PawPrint.Semantics.HardwareIntrinsicTable.Net10.tsv" />
         <EmbeddedResource Include="HardwareIntrinsicTable.Net11.tsv" LogicalName="WoofWare.PawPrint.Semantics.HardwareIntrinsicTable.Net11.tsv" />
         <EmbeddedResource Include="NativeContractTable.Net10.tsv" LogicalName="WoofWare.PawPrint.Semantics.NativeContractTable.Net10.tsv" />

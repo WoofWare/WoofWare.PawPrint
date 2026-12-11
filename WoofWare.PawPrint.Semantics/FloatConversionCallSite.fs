@@ -29,8 +29,8 @@ type FloatConversionCallSite =
 module FloatConversionCallSite =
 
     /// The conversion `method` is, when it is one of `System.Double`'s or `System.Single`'s in
-    /// `assembly`, a CoreLib. Recognition is by class, name and signature, so it holds for any
-    /// CoreLib that keeps them.
+    /// `assembly`, a CoreLib, and carries `[Intrinsic]`. Recognition is by class, name and
+    /// signature, so it holds for any CoreLib that keeps them.
     let recognise (assembly : DumpedAssembly) (method : MethodDefinitionHandle) : FloatConversionCallSite option =
         let definition = assembly.Methods.[method]
 
@@ -43,6 +43,9 @@ module FloatConversionCallSite =
             || declaringType.Namespace <> "System"
             || not definition.IsStatic
             || definition.Signature.GenericParameterCount <> 1
+            || definition.Signature.ReturnType
+               <> MethodReturnType.Returns (TypeDefn.GenericMethodParameter 0)
+            || not (IntrinsicBody.hasOwnIntrinsicAttribute assembly method)
         then
             None
         else
@@ -67,3 +70,16 @@ module FloatConversionCallSite =
                     Conversion = conversion
                 }
         | _ -> None
+
+    /// Whether the JIT's replacement of a direct call to `site` converts an operand of width
+    /// `operand` as the call does, which converts it to the parameter's width first: an operand of
+    /// that width does, and so does a float32 into `double`'s `ConvertToInteger`, whose replacement
+    /// converts the float32 itself, which is exactly its widening. (x64's replacement of `double`'s
+    /// `ConvertToIntegerNative` may read a float32 as a double's register, so that is not one.)
+    let convertsAsCalled (site : FloatConversionCallSite) (operand : FloatWidth) : bool =
+        match site.Parameter, operand, site.Conversion with
+        | FloatWidth.Single, FloatWidth.Single, _
+        | FloatWidth.Double, FloatWidth.Double, _ -> true
+        | FloatWidth.Double, FloatWidth.Single, FloatToIntegerConversion.Saturating -> true
+        | FloatWidth.Double, FloatWidth.Single, FloatToIntegerConversion.Native
+        | FloatWidth.Single, FloatWidth.Double, _ -> false

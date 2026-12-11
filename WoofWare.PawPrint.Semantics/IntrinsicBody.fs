@@ -139,6 +139,11 @@ module IntrinsicBody =
         MethodInfo.isJITIntrinsic (getMemberRefParentType assembly) assembly.Methods definition
         || MethodInfo.hasIntrinsicAttribute (getMemberRefParentType assembly) assembly.Methods declaringType.Attributes
 
+    /// Whether `method` itself carries `[Intrinsic]`, which is what CoreCLR's VM requires before its
+    /// JIT will treat a method outside the hardware-intrinsic classes as a named intrinsic.
+    let hasOwnIntrinsicAttribute (assembly : DumpedAssembly) (method : MethodDefinitionHandle) : bool =
+        MethodInfo.isJITIntrinsic (getMemberRefParentType assembly) assembly.Methods assembly.Methods.[method]
+
     /// Whether CoreCLR's JIT replaces a call of the async variant of `method`, a CoreLib intrinsic,
     /// with the value the variant returns, so that nothing of it runs: `Task.FromResult`,
     /// `ValueTask.FromResult`, and the `CompletedTask` getters of `Task` and `ValueTask`
