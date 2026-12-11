@@ -110,16 +110,16 @@ module EmulatedRuntime =
             // `sync-dotnet-runtime` process establishes them.
             {
                 TargetFramework = "net10.0"
-                Build = RuntimeBuild.OfInformationalVersion "10.0.14-servicing.26522.126"
-                SourceRef = "v10.0.14"
-                SourceCommit = "6aa72daa24f66c01c3d7b6a32519e9d21396deec"
+                Build = RuntimeBuild.OfInformationalVersion "10.0.15-servicing.26529.108"
+                SourceRef = "v10.0.15"
+                SourceCommit = "a3788b71495457354b64ca8040b6ded5ff6ca4f9"
             }
         | EmulatedRuntime.Net11 ->
             {
                 TargetFramework = "net11.0"
-                Build = RuntimeBuild.OfInformationalVersion "11.0.0-rc.3.26522.148"
-                SourceRef = "v11.0.0-rc.3.26522.148"
-                SourceCommit = "474ed963699fc29809015392738a15231aaae2de"
+                Build = RuntimeBuild.OfInformationalVersion "11.0.0-rtm.26529.118"
+                SourceRef = "v11.0.0"
+                SourceCommit = "deae2e32bf0e018e09d64597b7c59b62b73bb3ce"
             }
 
     /// The supported runtime whose CoreLib states `coreLibMajor` as its `AssemblyVersion` major,

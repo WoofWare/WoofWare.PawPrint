@@ -55,22 +55,22 @@
         net10 = {
           runtime = pkgs.dotnetCorePackages.runtime_10_0;
           sdk = pkgs.dotnetCorePackages.sdk_10_0;
-          expectedRuntimeVersion = "10.0.14";
-          sourceRev = "6aa72daa24f66c01c3d7b6a32519e9d21396deec"; # v10.0.14
-          sourceHash = "sha256-LrCB4OS2gt1o1vs8VAQ4F6vlcY4Ki5Q5tLqGIFTV8IQ=";
+          expectedRuntimeVersion = "10.0.15";
+          sourceRev = "a3788b71495457354b64ca8040b6ded5ff6ca4f9"; # v10.0.15
+          sourceHash = "sha256-3AgPwILtQYRYWWV/i6Shaz4vARYNgnhkQ5P+SGWV5Q4=";
           frameworkPackTfm = "net10.0";
-          linuxFrameworkHash = "sha256-vNQNixJZ3HuIqItjiv8foVsVY9LPI3fqn3ZQ68QAXUA=";
-          osxFrameworkHash = "sha256-nBUUbXD+sj3httJwdFOTgPh3Bs8pOqwXMZAQWlW9ruc=";
+          linuxFrameworkHash = "sha256-T0gFGriVdZmfQmNAZl8foPdUWCmzMZAqnZk9UT/kozg=";
+          osxFrameworkHash = "sha256-5GTo7TgSTBxVw7YKHF5oIBU+I2ZEBhcSJfui9gCkbO4=";
         };
         net11 = {
           runtime = pkgs.dotnetCorePackages.runtime_11_0;
           sdk = pkgs.dotnetCorePackages.sdk_11_0;
-          expectedRuntimeVersion = "11.0.0-rc.3.26522.148";
-          sourceRev = "474ed963699fc29809015392738a15231aaae2de"; # v11.0.0-rc.3.26522.148
-          sourceHash = "sha256-FtLE/u+rAIDEngpvBlYvE6ya7c5sqBvbqsZ9AxKZazY=";
+          expectedRuntimeVersion = "11.0.0";
+          sourceRev = "deae2e32bf0e018e09d64597b7c59b62b73bb3ce"; # v11.0.0
+          sourceHash = "sha256-ip3m0SAZxtkaqaJ9nE5PucsITKpvYx6lcfKcOF6kTis=";
           frameworkPackTfm = "net11.0";
-          linuxFrameworkHash = "sha256-bL4R72Q5zdk/z66LIxtQWfV13EoQxzn8V2Y/AjlACb0=";
-          osxFrameworkHash = "sha256-d2Yp46+6PhdAzXalW6YGTalQBFWdajcx7ZiZ2A4AioA=";
+          linuxFrameworkHash = "sha256-RY8Kfg3hB+TAiz83W5IM2UJ7u1RjhwGHtfiv/w64Zk8=";
+          osxFrameworkHash = "sha256-uik93ADpwsDFAAXBTeHHQg3CCxt3DQzQGJyncvIHvlI=";
         };
       };
       # Every runtime's SDK, newest first: `combinePackages` takes its `dotnet` muxer and so its
