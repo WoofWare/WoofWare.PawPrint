@@ -3450,13 +3450,24 @@ module IlMachineManagedByref =
             | ValueNone ->
                 let rootValue = readRootValueFor state outerRoot outerProjs
                 let cell = readProjectedValue state rootValue outerProjs
-                let cellSize = byteAddressableCellSize $"plain byref %O{src}" cell
 
-                if bytes.Length > cellSize then
-                    failwith
-                        $"TODO: byte-view write of %d{bytes.Length} bytes does not fit in plain primitive cell of size %d{cellSize}: %O{src}"
+                // A cell with no byte image is named rather than scattered over, as on the
+                // byte-view route above: a store of the cell's own width and kind replaces it
+                // without reading what it held, which is all `*out = value` does to an `int64_t`
+                // slot whose last value was a pointer.
+                let updatedCell =
+                    match tryNameCellForByteAccess 0 cell newValue with
+                    | Some path -> writeIntoCellNamedForByteAccess path cell newValue
+                    | None ->
+                        let cellSize = byteAddressableCellSize $"plain byref %O{src}" cell
 
-                match withByteAddressableCellBytesAtIfChanged $"plain byref %O{src}" 0 bytes cell with
+                        if bytes.Length > cellSize then
+                            failwith
+                                $"TODO: byte-view write of %d{bytes.Length} bytes does not fit in plain primitive cell of size %d{cellSize}: %O{src}"
+
+                        withByteAddressableCellBytesAtIfChanged $"plain byref %O{src}" 0 bytes cell
+
+                match updatedCell with
                 | None -> state
                 | Some updatedCell ->
                     match applyProjectionsForWriteIfChanged state rootValue outerProjs updatedCell with
@@ -3476,6 +3487,72 @@ module IlMachineManagedByref =
         // `[ReinterpretAs T; ByteOffset n]` flow through `writeManagedByrefCore` with `None`
         // without forcing BCT lookups.
         writeManagedByrefBytesOrTypedCellCore (Some baseClassTypes) state src newValue
+
+    /// Copy `bytes` over the whole of the cell `dest` names, as a C store or `memcpy` of exactly
+    /// that cell's width does: the cell keeps its type and takes the bytes, and what it held
+    /// before is not read.
+    ///
+    /// `ValueNone`, writing nothing, unless `dest` is a byref straight to a typed cell (a local,
+    /// an argument, a static, a field or an array element, with no byte view) exactly
+    /// `bytes.Length` wide whose current value has no byte image. Every other write is one a
+    /// byte-at-a-time walk serves as well: a cell with a byte image takes the same bytes either
+    /// way, and a write over part of a cell needs the rest of the cell's bytes. A cell holding an
+    /// object reference is still `ValueNone`, because bytes cannot stand for a reference.
+    let tryWriteBytesOverWholeCell
+        (state : IlMachineState)
+        (dest : AddressedByref)
+        (bytes : byte[])
+        : IlMachineState voption
+        =
+        let dest = anchorRawRootFieldPrefix state dest
+
+        match dest.Root with
+        // Raw byte storage holds no typed cell at the root to replace, and a PE range is read-only;
+        // the byte walk serves (or refuses) all of these.
+        | ByrefRoot.PeByteRange _
+        | ByrefRoot.StackMemoryByte _
+        | ByrefRoot.NativeMemoryByte _
+        | ByrefRoot.StringCharAt _ -> ValueNone
+        | _ ->
+
+        let isByteView =
+            dest.Projections
+            |> List.exists (fun proj ->
+                match proj with
+                | ByrefProjection.ReinterpretAs _
+                | ByrefProjection.ByteOffset _ -> true
+                | ByrefProjection.Field _ -> false
+            )
+
+        if isByteView then
+            ValueNone
+        else
+
+        let rootValue = readRootValueFor state dest.Root dest.Projections
+        let cell = readProjectedValue state rootValue dest.Projections
+
+        if CliType.sizeOf cell <> bytes.Length then
+            ValueNone
+        else
+
+        match CliType.ByteAddressability cell with
+        | CliByteAddressability.ByteAddressable -> ValueNone
+        | CliByteAddressability.SymbolicallyAddressable _
+        | CliByteAddressability.Rejected _ ->
+
+        // The cell's shape with every provenance dropped: what is left to fill is its type.
+        let blank = CliType.ZeroLike cell
+
+        match CliType.ByteAddressability blank with
+        | CliByteAddressability.SymbolicallyAddressable _
+        | CliByteAddressability.Rejected _ -> ValueNone
+        | CliByteAddressability.ByteAddressable ->
+
+        let updatedCell = CliType.ofBytesLike blank bytes
+
+        match applyProjectionsForWriteIfChanged state rootValue dest.Projections updatedCell with
+        | None -> ValueSome state
+        | Some updatedRoot -> ValueSome (writeRootValue state dest.Root updatedRoot)
 
     /// Set the `count` bytes at `dest` to `value` in one step, where `dest` is a byte of a
     /// `localloc` or native memory block, viewed as raw bytes: see `StackMemoryPool.fill`, which

@@ -854,7 +854,19 @@ module NativeSystemNative =
         =
         requireBufferRoom ctx operation BufferTransfer.Into buffer bytes.Length state
 
-        // One cell at a time: the simulated address space is a graph of typed
+        // An out-parameter exactly one cell wide is overwritten whole, without
+        // reading it, as the C's `*out = value` does: a slot whose last value
+        // came from a pointer has no bytes for the walk below to write into.
+        match
+            IlMachineState.tryWriteBytesOverWholeCell
+                state
+                (ManagedPointerSource.requireAddressed buffer)
+                (Seq.toArray bytes)
+        with
+        | ValueSome state -> state
+        | ValueNone ->
+
+        // One byte at a time: the simulated address space is a graph of typed
         // cells rather than a flat byte array, so "memcpy into the caller's
         // buffer" is necessarily this per-byte walk;
         // `ManagedPointerByteView.addByteOffset` is what resolves each offset
