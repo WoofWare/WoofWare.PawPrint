@@ -107,12 +107,14 @@ module TestImageAdmission =
         | Some (ImageRefusal.ReadyToRunForOtherRuntime _), HostLoad.Refused (exceptionType, hresult) ->
             exceptionType = "System.BadImageFormatException" && hresult = corEBadImageFormat
 
-    let private refusalOf (image : byte[]) : ImageRefusal option =
+    let private refusalOn (native : NativeRuntimeMachine) (image : byte[]) : ImageRefusal option =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
         use stream = new MemoryStream (image)
 
-        Assembly.read loggerFactory None stream
-        |> ImageAdmission.refusal HostImage.nativeRuntime
+        Assembly.read loggerFactory None stream |> ImageAdmission.refusal native
+
+    /// PawPrint's verdict on `image` in a process of the test host's native runtime.
+    let private refusalOf (image : byte[]) : ImageRefusal option = refusalOn HostImage.nativeRuntime image
 
     let private compile (platform : Platform) (source : string) : byte[] =
         let compilation =
@@ -462,8 +464,9 @@ namespace Elsewhere
             if not (hostAgrees refusal (hostLoad bytes)) then
                 failwith $"%s{name}: PawPrint's verdict %A{refusal} disagrees with the host's %A{hostLoad bytes}"
 
-    /// Every image in `dir`, with whether PawPrint refuses it.
-    let private refusalsIn (dir : string) : (string * ImageRefusal option) list =
+    /// Every image in `dir`, with whether PawPrint refuses it in a process whose native runtime is
+    /// `native`.
+    let private refusalsOn (native : NativeRuntimeMachine) (dir : string) : (string * ImageRefusal option) list =
         Directory.EnumerateFiles (dir, "*.dll")
         |> Seq.sort
         |> Seq.choose (fun path ->
@@ -474,7 +477,7 @@ namespace Elsewhere
             if isNull peReader.PEHeaders.CorHeader then
                 None
             else
-                Some (Path.GetFileName path, refusalOf (File.ReadAllBytes path))
+                Some (Path.GetFileName path, refusalOn native (File.ReadAllBytes path))
         )
         |> List.ofSeq
 
@@ -489,16 +492,32 @@ namespace Elsewhere
         dirs |> shouldNotEqual []
 
         for dir in dirs do
-            let images = refusalsIn dir
+            let images = refusalsOn HostImage.nativeRuntime dir
             List.length images |> shouldBeGreaterThan 100
 
             images
             |> List.filter (fun (_, refusal) -> Option.isSome refusal)
             |> shouldEqual []
 
-    [<Test>]
-    let ``every image of the linux-x64 framework is admitted`` () : unit =
-        let images = refusalsIn (FrameworkUnderTest.requireLinuxFrameworkDirectory ())
+    let private flavours : TestCaseData list =
+        [
+            TestCaseData(SimulatedUnixFlavour.Linux).SetArgDisplayNames "Linux"
+            TestCaseData(SimulatedUnixFlavour.Darwin).SetArgDisplayNames "Darwin"
+        ]
+
+    [<TestCaseSource(nameof flavours)>]
+    let ``every image of a pinned pack is admitted in a process of its native runtime``
+        (flavour : SimulatedUnixFlavour)
+        : unit
+        =
+        let dir = FrameworkUnderTest.requireFrameworkPackDirectory flavour
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+
+        let native =
+            Assembly.readFile loggerFactory (Path.Combine (dir, "System.Private.CoreLib.dll"))
+            |> NativeRuntimeMachine.ofCoreLib
+
+        let images = refusalsOn native dir
         List.length images |> shouldBeGreaterThan 100
 
         images
@@ -663,16 +682,51 @@ namespace Elsewhere
         + (directory.RelativeVirtualAddress - section.VirtualAddress)
         + 8
 
-    let private flavours : TestCaseData list =
-        [
-            TestCaseData(SimulatedUnixFlavour.Linux).SetArgDisplayNames "Linux"
-            TestCaseData(SimulatedUnixFlavour.Darwin).SetArgDisplayNames "Darwin"
-        ]
-
     /// Every ReadyToRun image of a shipped framework sets `READYTORUN_FLAG_PLATFORM_NEUTRAL_SOURCE`,
-    /// so every process admits it. With the flag cleared, an image of each pinned pack carries its
-    /// pack's `IMAGE_FILE_MACHINE_NATIVE_NI`, which CoreCLR reads as the architecture of the native
-    /// runtime whose machine it is, and any other as no architecture at all.
+    /// so CoreCLR's binder reads it as the IL it was compiled from (`GetPEKindAndMachine`: IL-only,
+    /// I386) and admits it in every process. Only the native runtime it was compiled for runs it:
+    /// creating the module of one compiled for another (`ReadyToRunInfo::Initialize`) refuses it.
+    [<TestCaseSource(nameof flavours)>]
+    let ``platform-neutral ReadyToRun code is loaded only for the native runtime it was compiled for``
+        (flavour : SimulatedUnixFlavour)
+        : unit
+        =
+        let dir = FrameworkUnderTest.requireFrameworkPackDirectory flavour
+        let image = Path.Combine (dir, "System.ComponentModel.dll") |> File.ReadAllBytes
+
+        let flagsOffset = readyToRunFlagsOffset image
+        readUInt32 image flagsOffset &&& 1u |> shouldEqual 1u
+
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+
+        let headers =
+            use stream = new MemoryStream (image)
+            (Assembly.read loggerFactory None stream).PEImageHeaders
+
+        PEKindAndMachine.ofHeaders headers
+        |> shouldEqual (
+            PEKindReport.Reported
+                {
+                    PEKind = 0x1
+                    Machine = int Machine.I386
+                }
+        )
+
+        let packRuntime =
+            Assembly.readFile loggerFactory (Path.Combine (dir, "System.Private.CoreLib.dll"))
+            |> NativeRuntimeMachine.ofCoreLib
+
+        if packRuntime <> HostImage.nativeRuntime then
+            ParkedOn.check
+                [ EmulatedRuntime.Net10 ; EmulatedRuntime.Net11 ]
+                "PawPrint admits platform-neutral ReadyToRun code compiled for another native runtime, which CoreCLR refuses when it creates the module. Un-park when ImageRefusal.ReadyToRunForOtherRuntime covers platform-neutral code too, which first needs the guests that run a foreign pack's CoreLib to take every framework assembly from that pack."
+
+        let refusal = refusalOf image
+        let host = hostLoadForExecution image
+
+        if not (hostAgrees refusal host) then
+            failwith $"PawPrint's verdict %A{refusal} disagrees with the host's %A{host}"
+
     let private platformSpecificMachines : TestCaseData list =
         [
             for flavour, flavourName in [ SimulatedUnixFlavour.Linux, "Linux" ; SimulatedUnixFlavour.Darwin, "Darwin" ] do
@@ -712,31 +766,6 @@ namespace Elsewhere
 
         let refusal = refusalOf image
         let host = hostLoadForExecution image
-
-        if not (hostAgrees refusal host) then
-            failwith $"PawPrint's verdict %A{refusal} disagrees with the host's %A{host}"
-
-    [<TestCaseSource(nameof flavours)>]
-    let ``a ReadyToRun image is machine-specific unless its source was platform-neutral``
-        (flavour : SimulatedUnixFlavour)
-        : unit
-        =
-        let image =
-            Path.Combine (FrameworkUnderTest.requireFrameworkPackDirectory flavour, "System.ComponentModel.dll")
-            |> File.ReadAllBytes
-
-        let flagsOffset = readyToRunFlagsOffset image
-        let flags = readUInt32 image flagsOffset
-        flags &&& 1u |> shouldEqual 1u
-
-        refusalOf image |> shouldEqual None
-        hostAgrees None (hostLoad image) |> shouldEqual true
-
-        let specific = Array.copy image
-        writeUInt32 specific flagsOffset (flags &&& ~~~1u)
-
-        let refusal = refusalOf specific
-        let host = hostLoad specific
 
         if not (hostAgrees refusal host) then
             failwith $"PawPrint's verdict %A{refusal} disagrees with the host's %A{host}"
