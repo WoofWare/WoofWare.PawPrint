@@ -226,7 +226,8 @@ public static class Driver
         |> shouldEqual (FabricatedOutcome.Exited 0)
 
     /// x64's replacement for a signed `int` is the conversion instruction, given the parameter's
-    /// width, which PawPrint does not model for a float32 in the register.
+    /// width, which PawPrint does not model for a float32 in the register. The driver makes one
+    /// call, an in-range one, so that a refusal can come from nowhere else.
     [<Test>]
     let ``on x64 a float32 operand to double's ConvertToIntegerNative<int> is refused`` () : unit =
         match
@@ -235,7 +236,12 @@ public static class Driver
                 "Float32NativeOperand"
                 (fabricateNative ())
                 "Float32NativeOperandDriver"
-                nativeDriver
+                """
+public static class Driver
+{
+    public static int Main() => Float32NativeOperand.InRange() == 300 ? 0 : 1;
+}
+"""
         with
         | FabricatedOutcome.Failed e when e.ToString().Contains "converts an operand of the other float width" -> ()
         | other -> failwith $"expected PawPrint to refuse the call, but it ended %O{other}"
