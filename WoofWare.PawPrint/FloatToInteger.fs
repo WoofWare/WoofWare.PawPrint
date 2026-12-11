@@ -151,3 +151,11 @@ module FloatToInteger =
         match rule with
         | NarrowFloatConversion.LowBitsOfSaturatedInt32 -> uint8 (toInt32 x)
         | NarrowFloatConversion.Saturates -> uint8 (toInt32 (clamp 0.0 255.0 x))
+
+    /// `ConvertToInteger<result>` of `x` as CoreCLR's JIT expands a direct call to it: the unchecked
+    /// conversion to `result` (`conv.i1` … `conv.u8`, and `conv.i` or `conv.u` for a native integer,
+    /// which is 64 bits wide), with `narrow` the runtime's rule for a target narrower than 32 bits.
+    /// The result is sign- or zero-extended to 64 bits as `result`'s signedness says, so a `UInt64`
+    /// result is its bits.
+    let toIntegerSaturating (narrow : NarrowFloatConversion) (result : PrimitiveInteger) (x : float) : int64 =
+        failwith $"TODO: toIntegerSaturating %A{narrow} %A{result} %f{x}"
