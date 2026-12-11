@@ -718,8 +718,9 @@ module Intrinsics =
     /// What CoreCLR's JIT puts in place of a direct `call` to `methodToCall`, when it puts anything:
     /// `Some` state with the call's operand popped and its result pushed, the program counter
     /// untouched; or `None`, with the state unchanged, for the call to run. That is a
-    /// `FloatConversionCallSite` at a primitive integer `T`, whose operand it converts as the call
-    /// does (`FloatConversionCallSite.convertsAsCalled`).
+    /// `FloatConversionCallSite` at a primitive integer `T`. Fails for an operand the replacement
+    /// converts otherwise than the call would (`FloatConversionCallSite.convertsAsCalled`), which is
+    /// not yet modelled.
     let tryExpandDirectCall
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (methodToCall : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
@@ -753,11 +754,9 @@ module Intrinsics =
                     | EvalStackFloat.Single _ -> FloatWidth.Single
                     | EvalStackFloat.Double _ -> FloatWidth.Double
 
-                // TODO: an operand the replacement converts otherwise than the call does runs the
-                // call instead.
                 if not (FloatConversionCallSite.convertsAsCalled site width) then
-                    None
-                else
+                    failwith
+                        $"TODO: %O{methodToCall} is called directly with a %A{width} operand, and CoreCLR's JIT converts an operand of the other float width as the stack holds it rather than as the call would; PawPrint does not yet model that conversion"
 
                 let _, state = IlMachineState.popEvalStack thread state
                 let x = EvalStackFloat.toDouble operand
