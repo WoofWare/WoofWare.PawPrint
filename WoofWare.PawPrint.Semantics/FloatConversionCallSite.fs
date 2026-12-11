@@ -127,15 +127,11 @@ module FloatConversionCallSite =
         (operand : FloatWidth)
         : bool
         =
-        match parameter, operand with
-        | FloatWidth.Single, FloatWidth.Single
-        | FloatWidth.Double, FloatWidth.Double -> true
-        | FloatWidth.Single, FloatWidth.Double -> false
-        | FloatWidth.Double, FloatWidth.Single ->
-            // The ordinary cast, which every saturating conversion here is, converts the operand at
-            // its own width. x64's conversion instruction, the only conversion here whose
-            // out-of-range answer is the integer indefinite, is given the parameter's width, and
-            // what it makes of a float32 in the register is not modelled.
+        // The ordinary cast, which every saturating conversion here is, converts the operand at its
+        // own width. x64's conversion instruction, the only conversion here whose out-of-range
+        // answer is the integer indefinite, is given the parameter's width, and what it makes of the
+        // other width in the register is not modelled.
+        let castsAtOperandWidth =
             match replacement with
             | FloatConversionReplacement.Saturating _ -> true
             | FloatConversionReplacement.Native (NativeFloatConversion.Direct (OutOfRangeConversion.Saturates, _))
@@ -144,3 +140,17 @@ module FloatConversionCallSite =
             | FloatConversionReplacement.Native (NativeFloatConversion.Direct (OutOfRangeConversion.IntegerIndefinite, _))
             | FloatConversionReplacement.Native (NativeFloatConversion.ThroughInt32 (OutOfRangeConversion.IntegerIndefinite,
                                                                                      _)) -> false
+
+        match parameter, operand with
+        | FloatWidth.Single, FloatWidth.Single
+        | FloatWidth.Double, FloatWidth.Double -> true
+        // The call widens a float32 exactly, so where the replacement casts at the operand's width
+        // the two agree, and a ReadyToRun caller's call agrees with its rejitted replacement.
+        | FloatWidth.Double, FloatWidth.Single -> castsAtOperandWidth
+        // The call rounds a float64 to float32, and the replacement does not, so a ReadyToRun
+        // caller's `ConvertToIntegerNative` answers by the tier it runs at.
+        | FloatWidth.Single, FloatWidth.Double ->
+            match replacement, caller with
+            | FloatConversionReplacement.Native _, CallerCode.InReadyToRunImage -> false
+            | FloatConversionReplacement.Saturating _, _
+            | FloatConversionReplacement.Native _, CallerCode.Jitted -> castsAtOperandWidth
