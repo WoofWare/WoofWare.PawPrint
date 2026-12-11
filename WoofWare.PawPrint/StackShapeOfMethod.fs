@@ -7,28 +7,6 @@ open System.Reflection.Metadata.Ecma335
 [<RequireQualifiedAccess>]
 module StackShapeOfMethod =
 
-    /// The analysis's key for a method, or `None` for a body the interpreter synthesises itself:
-    /// the marshal stub keeps conversion results on its stack between re-entries, and the entry
-    /// placeholder is not a guest body at all.
-    let keyOf (method : MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>) : StackShapeKey option =
-        match method with
-        | MethodInfo.Metadata (_, facts, variant) ->
-            let row =
-                MetadataTokens.GetRowNumber (MethodDefinitionHandle.op_Implicit facts.Handle : EntityHandle)
-
-            Some (
-                StackShapeKey.Metadata (
-                    method.DeclaringAssemblyFullName,
-                    row,
-                    variant,
-                    List.ofSeq method.DeclaringTypeGenerics,
-                    List.ofSeq method.Generics
-                )
-            )
-        | MethodInfo.Synthesised (_, SynthesisedMethod.DynamicMethod handle) -> Some (StackShapeKey.Dynamic handle)
-        | MethodInfo.Synthesised (_, SynthesisedMethod.StructMarshalStub)
-        | MethodInfo.Synthesised (_, SynthesisedMethod.MulticastDelegateInvokeStub) -> None
-
     let private shapeOfConcreteType (state : IlMachineState) (handle : ConcreteTypeHandle) : SlotShape =
         match handle with
         | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Single -> SlotShape.Float FloatWidth.Single
@@ -593,7 +571,7 @@ module StackShapeOfMethod =
         =
         let frame = state.ThreadState.[thread].MethodState
 
-        match keyOf frame.ExecutingMethod with
+        match StackShapeKey.ofMethod frame.ExecutingMethod with
         | None -> state
         | Some key ->
 
@@ -616,7 +594,7 @@ module StackShapeOfMethod =
                         analyseDynamic baseClassTypes state handle
                     | None, MethodInfo.Synthesised (_, SynthesisedMethod.StructMarshalStub)
                     | None, MethodInfo.Synthesised (_, SynthesisedMethod.MulticastDelegateInvokeStub) ->
-                        failwith "BUG: keyOf gave a synthesised non-dynamic body a stack-shape key"
+                        failwith "BUG: StackShapeKey.ofMethod gave a synthesised non-dynamic body a stack-shape key"
 
                 shape,
                 { state with
