@@ -754,21 +754,27 @@ module Intrinsics =
                     | EvalStackFloat.Single _ -> FloatWidth.Single
                     | EvalStackFloat.Double _ -> FloatWidth.Double
 
-                if not (FloatConversionCallSite.convertsAsCalled site width) then
+                let corelib = baseClassTypes.Corelib
+
+                let replacement =
+                    FloatConversionCallSite.replacement
+                        (EmulatedRuntime.ofCoreLib corelib)
+                        (JitTarget.ofCoreLib corelib)
+                        state.HardwareIntrinsics
+                        result
+                        site
+
+                if not (FloatConversionCallSite.convertsAsCalled site.Parameter replacement width) then
                     failwith
-                        $"TODO: %O{methodToCall} is called directly with a %A{width} operand, and CoreCLR's JIT converts an operand of the other float width as the stack holds it rather than as the call would; PawPrint does not yet model that conversion"
+                        $"TODO: %O{methodToCall} is called directly with a %A{width} operand, and CoreCLR's JIT converts an operand of the other float width as the stack holds it rather than as the call would; PawPrint does not yet model that conversion by %A{replacement}"
 
                 let _, state = IlMachineState.popEvalStack thread state
                 let x = EvalStackFloat.toDouble operand
-                let corelib = baseClassTypes.Corelib
 
                 let bits =
-                    match site.Conversion with
-                    | FloatToIntegerConversion.Saturating ->
-                        let narrow = NarrowFloatConversion.ofRuntime (EmulatedRuntime.ofCoreLib corelib)
-                        FloatToInteger.toIntegerSaturating narrow result x
-                    | FloatToIntegerConversion.Native ->
-                        FloatToInteger.toIntegerNative (nativeRule corelib state result) x
+                    match replacement with
+                    | FloatConversionReplacement.Saturating narrow -> FloatToInteger.toIntegerSaturating narrow result x
+                    | FloatConversionReplacement.Native rule -> FloatToInteger.toIntegerNative rule x
 
                 Some (IlMachineState.pushToEvalStack' (integerSlot result bits) thread state)
             | _ -> None

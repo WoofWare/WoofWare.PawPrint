@@ -10,6 +10,16 @@ type FloatToIntegerConversion =
     /// `ConvertToIntegerNative<T>`, which gives the architecture's answer.
     | Native
 
+/// What CoreCLR's JIT puts in place of a direct call to a `FloatConversionCallSite` at a primitive
+/// integer `T`.
+[<RequireQualifiedAccess>]
+type FloatConversionReplacement =
+    /// `ConvertToInteger<T>`'s: the runtime's unchecked conversion to `T`, which converts to a narrow
+    /// `T` by this rule.
+    | Saturating of NarrowFloatConversion
+    /// `ConvertToIntegerNative<T>`'s.
+    | Native of NativeFloatConversion
+
 /// `double` or `float`'s `ConvertToInteger<T>` or `ConvertToIntegerNative<T>`. At a primitive
 /// integer `T`, CoreCLR's JIT replaces a direct `call` to one with a conversion of its operand, at
 /// every optimisation level: `impIntrinsic` (importercalls.cpp) imports these primitive named
@@ -71,15 +81,47 @@ module FloatConversionCallSite =
                 }
         | _ -> None
 
-    /// Whether the JIT's replacement of a direct call to `site` converts an operand of width
-    /// `operand` as the call does, which converts it to the parameter's width first: an operand of
-    /// that width does, and so does a float32 into `double`'s `ConvertToInteger`, whose replacement
-    /// converts the float32 itself, which is exactly its widening. (x64's replacement of `double`'s
-    /// `ConvertToIntegerNative` may read a float32 as a double's register, so that is not one.)
-    let convertsAsCalled (site : FloatConversionCallSite) (operand : FloatWidth) : bool =
-        match site.Parameter, operand, site.Conversion with
-        | FloatWidth.Single, FloatWidth.Single, _
-        | FloatWidth.Double, FloatWidth.Double, _ -> true
-        | FloatWidth.Double, FloatWidth.Single, FloatToIntegerConversion.Saturating -> true
-        | FloatWidth.Double, FloatWidth.Single, FloatToIntegerConversion.Native
-        | FloatWidth.Single, FloatWidth.Double, _ -> false
+    /// What `runtime`'s JIT puts in place of a direct call to `site` at `result`, compiling for
+    /// `target` on a CPU `profile` describes.
+    let replacement
+        (runtime : EmulatedRuntime)
+        (target : JitTarget)
+        (profile : HardwareIntrinsicsProfile)
+        (result : PrimitiveInteger)
+        (site : FloatConversionCallSite)
+        : FloatConversionReplacement
+        =
+        match site.Conversion with
+        | FloatToIntegerConversion.Saturating ->
+            FloatConversionReplacement.Saturating (NarrowFloatConversion.ofRuntime runtime)
+        | FloatToIntegerConversion.Native ->
+            FloatConversionReplacement.Native (NativeFloatConversion.ofJit runtime target profile result)
+
+    /// Whether `replacement`, in place of a call whose parameter is `parameter` wide, converts an
+    /// operand `operand` wide as the call does, which converts it to the parameter's width first.
+    /// An operand of the parameter's width does. A float64 for a float32 parameter does not: the
+    /// call rounds it to float32 and the replacement does not. A float32 for a float64 parameter
+    /// does, as its widening is exact, under every replacement but x64's conversion instruction.
+    let convertsAsCalled
+        (parameter : FloatWidth)
+        (replacement : FloatConversionReplacement)
+        (operand : FloatWidth)
+        : bool
+        =
+        match parameter, operand with
+        | FloatWidth.Single, FloatWidth.Single
+        | FloatWidth.Double, FloatWidth.Double -> true
+        | FloatWidth.Single, FloatWidth.Double -> false
+        | FloatWidth.Double, FloatWidth.Single ->
+            // The ordinary cast, which every saturating conversion here is, converts the operand at
+            // its own width. x64's conversion instruction, the only conversion here whose
+            // out-of-range answer is the integer indefinite, is given the parameter's width, and
+            // what it makes of a float32 in the register is not modelled.
+            match replacement with
+            | FloatConversionReplacement.Saturating _ -> true
+            | FloatConversionReplacement.Native (NativeFloatConversion.Direct (OutOfRangeConversion.Saturates, _))
+            | FloatConversionReplacement.Native (NativeFloatConversion.ThroughInt32 (OutOfRangeConversion.Saturates, _)) ->
+                true
+            | FloatConversionReplacement.Native (NativeFloatConversion.Direct (OutOfRangeConversion.IntegerIndefinite, _))
+            | FloatConversionReplacement.Native (NativeFloatConversion.ThroughInt32 (OutOfRangeConversion.IntegerIndefinite,
+                                                                                     _)) -> false
