@@ -36,6 +36,7 @@
     <Compile Include="SchedulerState.fs" />
     <Compile Include="FieldId.fs" />
     <Compile Include="ManagedPointerSource.fs" />
+    <Compile Include="KernelAddress.fs" />
     <Compile Include="NativeIntSource.fs" />
     <Compile Include="PointerHashSynthesis.fs" />
     <Compile Include="NativeIntSourceComparison.fs" />
@@ -81,7 +82,6 @@
     <Compile Include="DebuggerState.fs" />
     <Compile Include="SignalHandler.fs" />
     <Compile Include="Native\NativeSignalHandler.fs" />
-    <Compile Include="Native\KernelAddress.fs" />
     <Compile Include="Native\StartupSignalDispositions.fs" />
     <Compile Include="Native\PosixSignalShim.fs" />
     <Compile Include="Native\ProcessRandom.fs" />
