@@ -585,7 +585,7 @@ module TestAssemblyBinding =
             let _messages, loggerFactory = LoggerFactory.makeTest ()
 
             expectRefusal
-                "built for one machine"
+                "an image built for X86"
                 (fun () ->
                     AssemblyBinding.tryBind
                         loggerFactory
