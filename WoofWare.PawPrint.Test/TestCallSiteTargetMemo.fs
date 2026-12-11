@@ -157,6 +157,137 @@ static class Program
 
             reraise ()
 
+    /// `Caller.CallDef<D>`'s `constrained.` call, where `D` is a type Reflection.Emit defines. A
+    /// dynamic module's metadata grows as more is defined into it, so binding that call again later
+    /// can see rows the first binding did not; the memo must not record it.
+    let private dynamicSource =
+        """
+using System;
+using System.Reflection;
+using System.Reflection.Emit;
+
+public interface IDef { static virtual int M() => 3; }
+
+public static class Caller
+{
+    public static int CallDef<T>() where T : IDef => T.M();
+    public static int Plain() => 4;
+}
+
+public static class Program
+{
+    public static int Main()
+    {
+        ModuleBuilder module =
+            AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("CallSiteMemoDynamic"), AssemblyBuilderAccess.Run)
+                .DefineDynamicModule("CallSiteMemoDynamic");
+        TypeBuilder builder = module.DefineType("D", TypeAttributes.Public);
+        builder.AddInterfaceImplementation(typeof(IDef));
+        Type d = builder.CreateType();
+        MethodInfo callDef = typeof(Caller).GetMethod("CallDef").MakeGenericMethod(d);
+        int total = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            total += (int)callDef.Invoke(null, null);
+            total += Caller.Plain();
+        }
+        return total;
+    }
+}
+"""
+
+    /// Whether `handle` is, or is built from, a type of a dynamic assembly.
+    let rec private namesDynamicType (state : IlMachineState) (handle : ConcreteTypeHandle) : bool =
+        match handle with
+        | ConcreteTypeHandle.Concrete _ ->
+            match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
+            | None -> failwith $"concrete handle %O{handle} is not registered"
+            | Some ty ->
+                state.TypeSystem._LoadedAssemblies.IsDynamic ty.AssemblyFullName
+                || ty.Generics |> Seq.exists (namesDynamicType state)
+        | ConcreteTypeHandle.Byref element
+        | ConcreteTypeHandle.Pointer element
+        | ConcreteTypeHandle.OneDimArrayZero element
+        | ConcreteTypeHandle.Array (element, _) -> namesDynamicType state element
+        | ConcreteTypeHandle.FunctionPointer _
+        | ConcreteTypeHandle.Continuation _ -> false
+
+    [<Test>]
+    let ``No call site whose binding reads a dynamic module's metadata is memoised`` () =
+        let messages, loggerFactory =
+            LoggerFactory.makeTestWithProperties [ "source_file", "CallSiteMemoDynamic.cs" ]
+
+        use _loggerFactoryResource = loggerFactory
+
+        let dotnetRuntimes =
+            FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                GuestApplication.InMemory
+
+        let hostConfig = HostConfig.Default dotnetRuntimes
+
+        let hostConfig =
+            { hostConfig with
+                Guest =
+                    { hostConfig.Guest with
+                        AppContext =
+                            AppContextProperties.ofMap (
+                                Map.ofList
+                                    [
+                                        "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                                    ]
+                            )
+                    }
+            }
+
+        use peImage = new MemoryStream (Roslyn.compile [ dynamicSource ])
+
+        withMessagesOnFailure
+            messages
+            (fun () ->
+                let (Program.ProgramStartResult.Ready prepared) =
+                    Program.prepare loggerFactory (Some "CallSiteMemoDynamic.cs") peImage hostConfig
+
+                let state = prepared.State
+
+                let prepared =
+                    prepared.WithState
+                        { state with
+                            Setup =
+                                { state.Setup with
+                                    CheckCallSiteTargetHits = true
+                                }
+                        }
+
+                let runEnd =
+                    Program.pumpPrepared loggerFactory (loggerFactory.CreateLogger "TestCallSiteTargetMemo") prepared
+
+                exitCodeOf runEnd |> shouldEqual 21
+
+                let state = finalState runEnd
+                let entries = state._CallSiteTargets |> Map.toList
+
+                let namesDynamic (key : CallSiteKey) : bool =
+                    match key.Method with
+                    | StackShapeKey.Metadata (assembly, _, _, typeGenerics, methodGenerics) ->
+                        state.TypeSystem._LoadedAssemblies.IsDynamic assembly
+                        || typeGenerics |> List.exists (namesDynamicType state)
+                        || methodGenerics |> List.exists (namesDynamicType state)
+                        || key.Constrained |> Option.exists (namesDynamicType state)
+                    | StackShapeKey.Dynamic _ -> true
+
+                // The run must have memoised something, `Plain`'s site among it, or finding nothing
+                // dynamic below would show nothing.
+                entries
+                |> List.exists (fun (_, target) -> target.Name = "Plain")
+                |> shouldEqual true
+
+                entries
+                |> List.filter (fun (key, _) -> namesDynamic key)
+                |> List.map (fun (key, target) -> $"%O{key} -> %O{target}")
+                |> shouldEqual []
+            )
+
     [<Test>]
     let ``Every call site target hit agrees with binding the call afresh`` () =
         let prepared, messages, loggerFactory = prepare true
