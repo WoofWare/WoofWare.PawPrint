@@ -1,6 +1,5 @@
 namespace WoofWare.PawPrint.Test
 
-open System.IO
 open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
@@ -116,23 +115,3 @@ module TestFloatConversionCallSite =
             holds caller saturating |> shouldEqual true
             holds caller arm64Int |> shouldEqual true
             holds caller x64Int |> shouldEqual false
-
-    [<TestCaseSource(nameof everyRuntime)>]
-    let ``a method of CoreLib is classed as a ReadyToRun caller`` (runtime : EmulatedRuntime) : unit =
-        let _, loggerFactory = LoggerFactory.makeTest ()
-
-        let corelib =
-            Assembly.readFile loggerFactory (FrameworkUnderTest.requireCoreLibPathOf runtime)
-
-        CallerCode.ofImage corelib.PEImageHeaders
-        |> shouldEqual CallerCode.MayRunReadyToRunCode
-
-    [<Test>]
-    let ``a method of a compiler's image is classed as JIT-compiled`` () : unit =
-        let _, loggerFactory = LoggerFactory.makeTest ()
-
-        let image =
-            Roslyn.compile [ "public static class C { public static int Main() => 0; }" ]
-
-        let dumped = Assembly.read loggerFactory None (new MemoryStream (image))
-        CallerCode.ofImage dumped.PEImageHeaders |> shouldEqual CallerCode.Jitted

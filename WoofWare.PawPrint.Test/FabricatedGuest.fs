@@ -160,22 +160,6 @@ module FabricatedGuest =
         =
         runOnBothUnder AppContextProperties.empty fabricatedName fabricated driverName driverSource
 
-    /// Lay `fabricated` and a driver compiled against it side by side on disk, and run the driver
-    /// on the real runtime alone.
-    let runOnHost
-        (fabricatedName : string)
-        (fabricated : byte[])
-        (driverName : string)
-        (driverSource : string)
-        : RealRuntimeResult
-        =
-        laidOut
-            fabricatedName
-            fabricated
-            driverName
-            driverSource
-            (fun _ driverPath _ -> RealRuntime.executeAssemblyInPlace [||] driverPath)
-
     /// Run the driver on PawPrint alone, on `platform`'s kernel and the pack of its flavour, for a
     /// guest whose answer depends on the CoreLib's architecture.
     let runOnPawPrintOn
