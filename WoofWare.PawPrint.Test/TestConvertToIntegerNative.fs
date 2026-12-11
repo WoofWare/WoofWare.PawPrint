@@ -80,11 +80,24 @@ module TestConvertToIntegerNative =
 
         $"unchecked((%s{csharpName result})(%s{number}))"
 
+    /// A CPU on which the JIT may use AVX-512: `Avx512F.IsSupported` is true.
+    let private avx512Profile : HardwareIntrinsicsProfile =
+        {
+            IsSupported =
+                Set.singleton
+                    {
+                        Namespace = "System.Runtime.Intrinsics.X86"
+                        Path = [ "Avx512F" ]
+                    }
+            IsHardwareAccelerated = Set.empty
+        }
+
     /// A guest that converts each of `guestInputs`, and its narrowing to float32, to every
-    /// `PrimitiveInteger`, and returns 0 if every result is what `ruleFor` says, or 1 after naming
-    /// the first that is not. The inputs are read from arrays, so no compiler sees a constant
-    /// argument to fold.
-    let private guest (ruleFor : PrimitiveInteger -> NativeFloatConversion) : string =
+    /// `PrimitiveInteger`, and returns 0 if every result is what `ruleFor` says for the CPU it runs
+    /// on, or 1 after naming the first that is not. It asks `Avx512F.IsSupported` which CPU that is,
+    /// as the JIT's choice of instruction does. The inputs are read from arrays, so no compiler sees
+    /// a constant argument to fold.
+    let private guest (ruleFor : HardwareIntrinsicsProfile -> PrimitiveInteger -> NativeFloatConversion) : string =
         let doubles =
             guestInputs
             |> List.map (fun x -> $"BitConverter.Int64BitsToDouble(%d{BitConverter.DoubleToInt64Bits x}L)")
@@ -95,34 +108,44 @@ module TestConvertToIntegerNative =
             |> List.map (fun x -> $"BitConverter.Int32BitsToSingle(%d{BitConverter.SingleToInt32Bits (float32 x)})")
             |> String.concat ", "
 
-        let checksOf (result : PrimitiveInteger) : string =
-            let rule = ruleFor result
+        let checksOf (cpu : string) (profile : HardwareIntrinsicsProfile) (result : PrimitiveInteger) : string =
+            let rule = ruleFor profile result
             let name = csharpName result
 
             [
                 for i, x in List.indexed guestInputs do
                     let expected = literal result (TestFloatToInteger.referenceNative rule x)
 
-                    $"        if (double.ConvertToIntegerNative<%s{name}>(D[%d{i}]) != %s{expected}) return Fail(\"double %s{name} D[%d{i}]\");"
+                    $"        if (double.ConvertToIntegerNative<%s{name}>(D[%d{i}]) != %s{expected}) return Fail(\"%s{cpu} double %s{name} D[%d{i}]\");"
 
                     let expected =
                         literal result (TestFloatToInteger.referenceNative rule (float (float32 x)))
 
-                    $"        if (float.ConvertToIntegerNative<%s{name}>(F[%d{i}]) != %s{expected}) return Fail(\"float %s{name} F[%d{i}]\");"
+                    $"        if (float.ConvertToIntegerNative<%s{name}>(F[%d{i}]) != %s{expected}) return Fail(\"%s{cpu} float %s{name} F[%d{i}]\");"
             ]
             |> String.concat "\n"
 
+        let cpus =
+            [ "Scalar", HardwareIntrinsicsProfile.ScalarOnly ; "Avx512", avx512Profile ]
+
         let methods =
-            PrimitiveInteger.all
-            |> List.map (fun result ->
-                $"    static int Check%A{result}()\n    {{\n%s{checksOf result}\n        return 0;\n    }}"
-            )
+            [
+                for cpu, profile in cpus do
+                    for result in PrimitiveInteger.all do
+                        $"    static int Check%s{cpu}%A{result}()\n    {{\n%s{checksOf cpu profile result}\n        return 0;\n    }}"
+            ]
             |> String.concat "\n\n"
 
-        let calls =
+        let callsFor (cpu : string) : string =
             PrimitiveInteger.all
-            |> List.map (fun result -> $"        if (Check%A{result}() != 0) return 1;")
+            |> List.map (fun result -> $"            if (Check%s{cpu}%A{result}() != 0) return 1;")
             |> String.concat "\n"
+
+        let avx512Calls = callsFor "Avx512"
+        let scalarCalls = callsFor "Scalar"
+
+        let calls =
+            $"        if (System.Runtime.Intrinsics.X86.Avx512F.IsSupported)\n        {{\n%s{avx512Calls}\n        }}\n        else\n        {{\n%s{scalarCalls}\n        }}"
 
         $"""using System;
 
@@ -148,19 +171,18 @@ public class Program
 """
 
     /// Real dotnet, on the framework under test, converts as `NativeFloatConversion.ofJit` says for
-    /// the architecture its CoreLib names and the test host's CPU, which the oracle's process shares.
-    /// `PAWPRINT_TEST_RUNTIME` selects the runtime whose JIT this holds to the rule, which the host
-    /// properties in `TestFloatToInteger` cannot do because they run on the test host's own.
+    /// the architecture its CoreLib names and the CPU its own process reports. `PAWPRINT_TEST_RUNTIME`
+    /// selects the runtime whose JIT this holds to the rule, which the host properties in
+    /// `TestFloatToInteger` cannot do because they run on the test host's own.
     [<Test>]
-    let ``real dotnet converts as its CoreLib's architecture and the host's CPU say`` () : unit =
+    let ``real dotnet converts as its CoreLib's architecture and its CPU say`` () : unit =
         let target =
             match NativeRuntimeMachine.ofCoreLibMachine (coffMachine (FrameworkUnderTest.coreLibPath ())) with
             | Some native -> JitTarget.ofNativeRuntime native
             | None ->
                 failwith $"the framework under test's CoreLib %s{FrameworkUnderTest.coreLibPath ()} names no JIT target"
 
-        let ruleFor =
-            NativeFloatConversion.ofJit (FrameworkUnderTest.runtime ()) target TestFloatToInteger.hostProfile
+        let ruleFor = NativeFloatConversion.ofJit (FrameworkUnderTest.runtime ()) target
 
         match RealRuntime.executeWithRealRuntime [||] (Roslyn.compile [ guest ruleFor ]) with
         | RealRuntimeResult.NormalExit exitCode -> exitCode |> shouldEqual 0
@@ -187,8 +209,8 @@ public class Program
         ]
 
     /// A guest runs on its kernel flavour's pack, whose CoreLib names the JIT target whose
-    /// conversions it gets, on any host. PawPrint's CPU is `HardwareIntrinsicsProfile.ScalarOnly`,
-    /// which has no AVX-512.
+    /// conversions it gets, on any host, and on the CPU its run's `HardwareIntrinsicsProfile`
+    /// describes.
     [<TestCaseSource(nameof flavours)>]
     let ``a guest converts as its CoreLib's architecture says``
         (platform : SimulatedUnixPlatform)
@@ -198,8 +220,7 @@ public class Program
         FrameworkUnderTest.requireFrameworkPackDirectory (SimulatedUnixPlatform.flavour platform)
         |> ignore
 
-        let ruleFor =
-            NativeFloatConversion.ofJit (FrameworkUnderTest.runtime ()) target HardwareIntrinsicsProfile.ScalarOnly
+        let ruleFor = NativeFloatConversion.ofJit (FrameworkUnderTest.runtime ()) target
 
         let name = "ConvertToIntegerNative.cs"
         let image = Roslyn.compile [ guest ruleFor ]
@@ -230,3 +251,93 @@ public class Program
             }
         |> ExpectRun.ended
         |> expectAllChecksPassed
+
+    /// Conversions that tell the rules apart, each written out by hand from the JIT's import
+    /// (`impPrimitiveNamedIntrinsic`) and the definitions of the instructions it emits, rather than
+    /// derived as `NativeFloatConversion.ofJit` derives them. The guests above take their
+    /// expectations from `ofJit`, and no host runs the real runtime for a foreign target, so these
+    /// are what hold `ofJit` to each target and CPU on every host.
+    let private independentCases : TestCaseData list =
+        let case
+            (target : JitTarget)
+            (cpu : string)
+            (profile : HardwareIntrinsicsProfile)
+            (result : PrimitiveInteger)
+            (source : float)
+            (expected : BigInteger)
+            : TestCaseData
+            =
+            TestCaseData(target, profile, result, source, expected)
+                .SetArgDisplayNames (
+                    $"%A{target}",
+                    cpu,
+                    $"%A{result}",
+                    source.ToString ("R", CultureInfo.InvariantCulture),
+                    expected.ToString CultureInfo.InvariantCulture
+                )
+
+        let scalar = HardwareIntrinsicsProfile.ScalarOnly
+        let nan = Double.NaN
+
+        [
+            // x64 without AVX-512: cvttsd2si for signed and small results; the saturating cast for
+            // unsigned 32- and 64-bit ones.
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.Int32 nan (BigInteger Int32.MinValue)
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.Int32 1e10 (BigInteger Int32.MinValue)
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.Int64 nan (BigInteger Int64.MinValue)
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.IntPtr 1e30 (BigInteger Int64.MinValue)
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.UInt32 nan BigInteger.Zero
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.UInt32 1e10 (BigInteger UInt32.MaxValue)
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.UInt32 (-1.0) BigInteger.Zero
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.UInt64 nan BigInteger.Zero
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.UIntPtr 1e30 (BigInteger UInt64.MaxValue)
+            // int.MinValue's low bits are all zero.
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.Byte nan BigInteger.Zero
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.SByte 1e10 BigInteger.Zero
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.Byte 300.7 (BigInteger 44)
+            case JitTarget.X64 "scalar" scalar PrimitiveInteger.Char (-1.0) (BigInteger 65535)
+            // x64 with AVX-512: vcvttsd2usi for unsigned 32- and 64-bit results, whose integer
+            // indefinite is the maximum.
+            case JitTarget.X64 "AVX-512" avx512Profile PrimitiveInteger.UInt32 nan (BigInteger UInt32.MaxValue)
+            case JitTarget.X64 "AVX-512" avx512Profile PrimitiveInteger.UInt32 (-1.0) (BigInteger UInt32.MaxValue)
+            case JitTarget.X64 "AVX-512" avx512Profile PrimitiveInteger.UInt32 (-0.5) BigInteger.Zero
+            case JitTarget.X64 "AVX-512" avx512Profile PrimitiveInteger.UInt64 nan (BigInteger UInt64.MaxValue)
+            case JitTarget.X64 "AVX-512" avx512Profile PrimitiveInteger.UIntPtr (-1.0) (BigInteger UInt64.MaxValue)
+            case JitTarget.X64 "AVX-512" avx512Profile PrimitiveInteger.Int32 nan (BigInteger Int32.MinValue)
+            case JitTarget.X64 "AVX-512" avx512Profile PrimitiveInteger.Byte nan BigInteger.Zero
+            // Arm64: the saturating cast, to int first for a small result, whatever the CPU claims.
+            case JitTarget.Arm64 "scalar" scalar PrimitiveInteger.Int32 nan BigInteger.Zero
+            case JitTarget.Arm64 "scalar" scalar PrimitiveInteger.Int32 1e10 (BigInteger Int32.MaxValue)
+            case JitTarget.Arm64 "scalar" scalar PrimitiveInteger.Int64 (-1e30) (BigInteger Int64.MinValue)
+            case JitTarget.Arm64 "scalar" scalar PrimitiveInteger.IntPtr nan BigInteger.Zero
+            case JitTarget.Arm64 "scalar" scalar PrimitiveInteger.UInt32 (-1.0) BigInteger.Zero
+            case JitTarget.Arm64 "scalar" scalar PrimitiveInteger.UInt64 1e30 (BigInteger UInt64.MaxValue)
+            // int.MaxValue's low bits are all ones; int.MinValue's are all zero.
+            case JitTarget.Arm64 "scalar" scalar PrimitiveInteger.Byte 1e10 (BigInteger 255)
+            case JitTarget.Arm64 "scalar" scalar PrimitiveInteger.SByte 1e10 BigInteger.MinusOne
+            case JitTarget.Arm64 "scalar" scalar PrimitiveInteger.Int16 (-1e10) BigInteger.Zero
+            case JitTarget.Arm64 "scalar" scalar PrimitiveInteger.Byte 300.7 (BigInteger 44)
+            case JitTarget.Arm64 "AVX-512" avx512Profile PrimitiveInteger.UInt32 nan BigInteger.Zero
+        ]
+
+    [<TestCaseSource(nameof independentCases)>]
+    let ``each target and CPU converts as written out by hand``
+        (target : JitTarget)
+        (profile : HardwareIntrinsicsProfile)
+        (result : PrimitiveInteger)
+        (source : float)
+        (expected : BigInteger)
+        : unit
+        =
+        for runtime in EmulatedRuntime.supported do
+            let rule = NativeFloatConversion.ofJit runtime target profile result
+            let bits = FloatToInteger.toIntegerNative rule source
+
+            let actual =
+                match result with
+                | PrimitiveInteger.UInt64
+                | PrimitiveInteger.UIntPtr -> BigInteger (uint64 bits)
+                | _ -> BigInteger bits
+
+            if actual <> expected then
+                failwith $"%s{FrameworkUnderTest.name runtime}: %A{rule} gave %O{actual}, expected %O{expected}"
