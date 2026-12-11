@@ -155,11 +155,12 @@ class Program
         if (pointers[0] != null || pointers[1] != (byte*)(-1)) return 21;
 
         // 11. SendMessage again, over a field of an object reached from its
-        // sibling.
+        // sibling by `Unsafe.Add`, with the object pinned.
         var holder = new Holder { X = 31, Y = (long)&header };
         fixed (long* x = &holder.X)
         {
-            if (SendMessage(Closed, &header, 0, x + 1) != PalEBADF) return 22;
+            var y = (long*)Unsafe.AsPointer(ref Unsafe.Add(ref holder.X, 1));
+            if (SendMessage(Closed, &header, 0, y) != PalEBADF) return 22;
         }
 
         if (holder.X != 31 || holder.Y != 0) return 23;
