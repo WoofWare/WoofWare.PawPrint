@@ -50,9 +50,15 @@ class Program
     const int PalSuccess = 0;
     const int PalEBADF = 0x10008;
     const int PalEFAULT = 0x10015;
+    const int PalEMSGSIZE = 0x10023;
     const int PalENOTSUP = 0x1003D;
 
-    static byte Pattern(int i) => (byte)(i * 7 + 3);
+    // The payload of the blocking send is zeros but for a marker every
+    // `Stride` bytes, each naming its place, so that interpreting it stays
+    // cheap.
+    const int Stride = 499;
+
+    static byte Marker(int i) => (byte)(i / Stride % 251 + 1);
 
     static unsafe bool ReceiveExactly(IntPtr socket, byte[] into, int count)
     {
@@ -145,10 +151,13 @@ class Program
             if (SendMessage((IntPtr)9999, &header, 0, &sent) != PalEBADF) return 13;
             if (sent != 0) return 14;
 
-            // 5. No iovecs at all: nothing sent, and no error.
+            // 5. No iovecs at all: Linux sends nothing, and Darwin refuses an
+            // empty iovec array with EMSGSIZE. The guest runs on the CoreLib of
+            // its kernel's flavour, so CoreLib's platform names the kernel's.
             sent = -7;
             header.IOVectorCount = 0;
-            if (SendMessage(client.Handle, &header, 0, &sent) != PalSuccess) return 15;
+            int noVectors = SendMessage(client.Handle, &header, 0, &sent);
+            if (noVectors != (OperatingSystem.IsMacOS() ? PalEMSGSIZE : PalSuccess)) return 15;
             if (sent != 0) return 16;
 
             // 6. Two iovecs of one buffer, out of order.
@@ -173,11 +182,15 @@ class Program
         bulkClient.Connect((IPEndPoint)listener.LocalEndPoint!);
         using var bulkServer = listener.Accept();
 
-        const int Total = 120_000;
-        var head = new byte[50_000];
-        var tail = new byte[Total - head.Length + 1];
-        for (int i = 0; i < head.Length; i++) head[i] = Pattern(i);
-        for (int i = 0; i < tail.Length - 1; i++) tail[i + 1] = Pattern(head.Length + i);
+        // More than the connection's buffers hold, on either flavour: under the
+        // registration's buffers, about 40000 bytes on Linux and 392000 on
+        // Darwin, whose loopback buffers cannot be made smaller.
+        int total = OperatingSystem.IsMacOS() ? 640_000 : 120_000;
+        var head = new byte[total * 2 / 5];
+        var tail = new byte[total - head.Length + 1];
+        for (int i = 0; i < head.Length; i += Stride) head[i] = Marker(i);
+        for (int i = (Stride - head.Length % Stride) % Stride; i < tail.Length - 1; i += Stride)
+            tail[i + 1] = Marker(head.Length + i);
 
         int bigError = -1;
         long bigSent = -1;
@@ -203,15 +216,18 @@ class Program
         started.Wait();
         Thread.Sleep(50);
 
-        var drained = new byte[Total];
-        if (!ReceiveExactly(bulkServer.Handle, drained, Total)) return 21;
+        var drained = new byte[total];
+        if (!ReceiveExactly(bulkServer.Handle, drained, total)) return 21;
         worker.Join();
 
         if (bigError != PalSuccess) return 22;
-        if (bigSent != Total) return 23;
-        for (int i = 0; i < Total; i++)
+        if (bigSent != total) return 23;
+        // Every byte between the markers is 0, so a gather that misplaced
+        // bytes moves a marker off its place.
+        for (int i = 0; i < total; i += Stride)
         {
-            if (drained[i] != Pattern(i)) return 24;
+            if (drained[i] != Marker(i)) return 24;
+            if (i + 1 < total && drained[i + 1] != 0) return 25;
         }
 
         return 0;

@@ -401,6 +401,10 @@ type NativeLocals =
     /// `Common_Poll`'s `struct pollfd` array, converted from the caller's `PollEvent`s
     /// before its `poll` loop.
     | PollEntries of WoofWare.PosixKernel.PollEntry list
+    /// `SystemNative_SendMessage`'s `struct msghdr`, converted from the caller's
+    /// `MessageHeader` before its `sendmsg` loop. The kernel reads the iovec array and
+    /// the name it points to again on each call; the shim does not.
+    | SendMessageHeader of WoofWare.PosixKernel.MessageHeader<KernelAddress>
     /// `SystemNative_WaitForSocketEvents` is inside `WaitForSocketEventsInner`'s loop,
     /// past the wrapper's screens, which a call made again does not run: `*count` is
     /// read again, by the syscall alone.

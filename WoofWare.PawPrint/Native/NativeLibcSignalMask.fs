@@ -222,6 +222,7 @@ module NativeLibcSignalMask =
                     $"%s{operation}: thread %O{ctx.Thread} re-entered its interrupted call before it returned to user mode, which ends the call (this is an interpreter bug)."
             | Some (NativeLocals.AcceptAddressLength _)
             | Some (NativeLocals.PollEntries _)
+            | Some (NativeLocals.SendMessageHeader _)
             | Some NativeLocals.SocketEventWaitLoop ->
                 failwith
                     $"%s{operation}: thread %O{ctx.Thread}'s sigsuspend frame keeps another call's locals (this is an interpreter bug)."

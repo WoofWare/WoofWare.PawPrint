@@ -3978,9 +3978,9 @@ module TestImpureCases =
 
     /// `SocketSendMessage.cs` under `platform`: `SystemNative_SendMessage` from
     /// CoreLib's `Socket.Send` of a list of buffers and `Socket.SendTo`, and from
-    /// hand-rolled P/Invokes, including a blocking gather-send of 120000 bytes
-    /// that sleeps until a reader drains them. The TCP buffers are as small as
-    /// the flavour admits, so that those bytes outgrow them. Compared against the
+    /// hand-rolled P/Invokes, including a blocking gather-send that sleeps until
+    /// a reader drains it. The TCP buffers are as small as the flavour admits, so
+    /// that the guest's bytes outgrow them. Compared against the
     /// real runtime on a host of the same flavour, whose buffers are the
     /// defaults: it asserts counts, bytes and PAL errors, which no buffer size
     /// changes.
