@@ -325,7 +325,8 @@ public static class Driver
         | other -> failwith $"expected PawPrint to refuse the call, but it ended %O{other}"
 
     /// A `DynamicMethod` is JIT-compiled whatever module it is scoped to, here CoreLib's, which
-    /// carries ReadyToRun code, and no ReadyToRun image can have inlined it. On Arm64 its
+    /// carries ReadyToRun code, and no ReadyToRun image can have inlined it; so is a method of a
+    /// run-only dynamic assembly. On Arm64 its
     /// replacement is the ordinary cast, which converts a float64 unrounded: it saturates, and NaN
     /// converts to 0.
     let private dynamicMethodGuest =
@@ -341,15 +342,18 @@ public static class Program
         if (Converted(16777217.0) != 16777217) return 1;
         if (Converted(3e9) != int.MaxValue) return 2;
         if (Converted(double.NaN) != 0) return 3;
+        if (ConvertedByTypeBuilder(16777217.0) != 16777217) return 4;
         return 0;
     }
+
+    static MethodInfo Convert() =>
+        typeof(float).GetMethod("ConvertToIntegerNative", BindingFlags.Public | BindingFlags.Static)
+            .MakeGenericMethod(typeof(int));
 
     // A dynamic method passing `operand`, a float64, straight to float.ConvertToIntegerNative<int>.
     static int Converted(double operand)
     {
-        MethodInfo convert =
-            typeof(float).GetMethod("ConvertToIntegerNative", BindingFlags.Public | BindingFlags.Static)
-                .MakeGenericMethod(typeof(int));
+        MethodInfo convert = Convert();
         DynamicMethod method = new DynamicMethod("Convert", typeof(int), Type.EmptyTypes, typeof(object).Module);
         ILGenerator il = method.GetILGenerator();
         il.Emit(OpCodes.Ldc_R8, operand);
@@ -357,11 +361,29 @@ public static class Program
         il.Emit(OpCodes.Ret);
         return ((Func<int>)method.CreateDelegate(typeof(Func<int>)))();
     }
+
+    // The same, from a method of a type of a run-only dynamic assembly.
+    static int ConvertedByTypeBuilder(double operand)
+    {
+        AssemblyBuilder assembly =
+            AssemblyBuilder.DefineDynamicAssembly(new AssemblyName("Emitted"), AssemblyBuilderAccess.Run);
+        ModuleBuilder module = assembly.DefineDynamicModule("Emitted");
+        TypeBuilder type =
+            module.DefineType("Emitted", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed);
+        MethodBuilder method =
+            type.DefineMethod("Convert", MethodAttributes.Public | MethodAttributes.Static, typeof(int), Type.EmptyTypes);
+        ILGenerator il = method.GetILGenerator();
+        il.Emit(OpCodes.Ldc_R8, operand);
+        il.Emit(OpCodes.Call, Convert());
+        il.Emit(OpCodes.Ret);
+        Type created = type.CreateType();
+        return ((Func<int>)created.GetMethod("Convert").CreateDelegate(typeof(Func<int>)))();
+    }
 }
 """
 
     [<Test>]
-    let ``on Arm64 a CoreLib-scoped dynamic method's float64 operand to float's ConvertToIntegerNative converts unrounded``
+    let ``on Arm64 a Reflection.Emit caller's float64 operand to float's ConvertToIntegerNative converts unrounded``
         ()
         : unit
         =
@@ -415,7 +437,7 @@ public static class Program
 
     /// The oracle for the test above, which only an Arm64 host can run.
     [<Test>]
-    let ``real Arm64 dotnet converts a CoreLib-scoped dynamic method's float64 operand unrounded`` () : unit =
+    let ``real Arm64 dotnet converts a Reflection.Emit caller's float64 operand unrounded`` () : unit =
         if RuntimeInformation.ProcessArchitecture <> Architecture.Arm64 then
             Assert.Ignore "the real runtime's answer here is Arm64's only on an Arm64 host"
 
