@@ -274,35 +274,97 @@ module TestFloatToInteger =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingle) property)
 
-    /// `double.ConvertToIntegerNative<int>` by `rule`, stated directly: `IntegerIndefinite`
-    /// truncates toward zero and gives `int.MinValue` for NaN and for anything whose truncation
-    /// int32 cannot hold; `Saturates` is the ordinary saturating conversion.
-    let private referenceNative32 (rule : NativeFloatConversion) (x : float) : int32 =
-        match rule with
-        | NativeFloatConversion.Saturates -> reference32 x
-        | NativeFloatConversion.IntegerIndefinite ->
+    let private wideBounds (result : WideInteger) : BigInteger * BigInteger =
+        match result with
+        | WideInteger.Int32 -> BigInteger Int32.MinValue, BigInteger Int32.MaxValue
+        | WideInteger.UInt32 -> BigInteger.Zero, BigInteger UInt32.MaxValue
+        | WideInteger.Int64 -> BigInteger Int64.MinValue, BigInteger Int64.MaxValue
+        | WideInteger.UInt64 -> BigInteger.Zero, BigInteger UInt64.MaxValue
+
+    /// The value `x` converts to as `result`, stated directly: the truncation toward zero where
+    /// `result` holds it; otherwise, under `IntegerIndefinite`, the minimum of a signed `result`
+    /// and the maximum of an unsigned one, and under `Saturates` the ordinary saturating cast.
+    let private referenceWide (outOfRange : OutOfRangeConversion) (result : WideInteger) (x : float) : BigInteger =
+        let lower, upper = wideBounds result
+
+        match outOfRange with
+        | OutOfRangeConversion.Saturates -> saturate lower upper x
+        | OutOfRangeConversion.IntegerIndefinite ->
+            let indefinite = if lower.IsZero then upper else lower
+
             if Double.IsNaN x || Double.IsInfinity x then
-                Int32.MinValue
+                indefinite
             else
                 let truncated = BigInteger (Math.Truncate x)
 
-                if truncated < BigInteger Int32.MinValue || truncated > BigInteger Int32.MaxValue then
-                    Int32.MinValue
+                if truncated < lower || truncated > upper then
+                    indefinite
                 else
-                    int32 truncated
+                    truncated
+
+    /// The value `n` has as `bits` bits of two's complement, read as signed or not.
+    let private twosComplementLowBits (bits : int) (signed : bool) (n : BigInteger) : BigInteger =
+        let modulus = BigInteger.Pow (BigInteger 2, bits)
+        let unsigned = ((n % modulus) + modulus) % modulus
+
+        if signed && unsigned >= modulus / BigInteger 2 then
+            unsigned - modulus
+        else
+            unsigned
+
+    /// The value `ConvertToIntegerNative` gives for `x` by `rule`, stated directly.
+    let referenceNative (rule : NativeFloatConversion) (x : float) : BigInteger =
+        match rule with
+        | NativeFloatConversion.Direct (outOfRange, result) -> referenceWide outOfRange result x
+        | NativeFloatConversion.ThroughInt32 (outOfRange, result) ->
+            let asInt32 = referenceWide outOfRange WideInteger.Int32 x
+
+            match result with
+            | SmallInteger.SByte -> twosComplementLowBits 8 true asInt32
+            | SmallInteger.Byte -> twosComplementLowBits 8 false asInt32
+            | SmallInteger.Int16 -> twosComplementLowBits 16 true asInt32
+            | SmallInteger.UInt16 -> twosComplementLowBits 16 false asInt32
+
+    /// The value `FloatToInteger.toIntegerNative` reports by its 64 bits.
+    let private valueOfNative (rule : NativeFloatConversion) (bits : int64) : BigInteger =
+        match rule with
+        | NativeFloatConversion.Direct (_, WideInteger.UInt64) -> BigInteger (uint64 bits)
+        | _ -> BigInteger bits
+
+    let private everyNativeRule : NativeFloatConversion list =
+        [
+            for outOfRange in [ OutOfRangeConversion.IntegerIndefinite ; OutOfRangeConversion.Saturates ] do
+                for result in
+                    [
+                        WideInteger.Int32
+                        WideInteger.UInt32
+                        WideInteger.Int64
+                        WideInteger.UInt64
+                    ] do
+                    NativeFloatConversion.Direct (outOfRange, result)
+
+                for result in
+                    [
+                        SmallInteger.SByte
+                        SmallInteger.Byte
+                        SmallInteger.Int16
+                        SmallInteger.UInt16
+                    ] do
+                    NativeFloatConversion.ThroughInt32 (outOfRange, result)
+        ]
 
     let nativeRules : TestCaseData list =
-        [ NativeFloatConversion.IntegerIndefinite ; NativeFloatConversion.Saturates ]
-        |> List.map (fun rule -> TestCaseData(rule).SetArgDisplayNames (string<NativeFloatConversion> rule))
+        everyNativeRule
+        |> List.map (fun rule -> TestCaseData(rule).SetArgDisplayNames $"%A{rule}")
 
     [<TestCaseSource(nameof nativeRules)>]
-    let ``the native int32 conversion matches the stated rule`` (rule : NativeFloatConversion) : unit =
+    let ``the native conversion matches the stated rule`` (rule : NativeFloatConversion) : unit =
         let check (x : float) : unit =
-            let actual = FloatToInteger.toInt32Native rule x
-            let expected = referenceNative32 rule x
+            let actual = FloatToInteger.toIntegerNative rule x |> valueOfNative rule
+            let expected = referenceNative rule x
 
             if actual <> expected then
-                failwith $"%A{rule} native int32 of %s{describe x}: got %d{actual}, expected %d{expected}"
+                failwith $"%A{rule} native conversion of %s{describe x}: got %O{actual}, expected %O{expected}"
 
         for x in boundaryDoubles do
             check x
@@ -324,21 +386,80 @@ module TestFloatToInteger =
         | Architecture.Arm64 -> JitTarget.Arm64
         | other -> failwith $"the test host's architecture %O{other} is no JitTarget"
 
-    /// This checks the statement of the host architecture's rule, not the implementation: if it
-    /// fails, `referenceNative32` or `NativeFloatConversion.ofJitTargetForInt32` has misdescribed
-    /// CoreCLR. Each host checks its own architecture's rule, so the x64 rule is held to real .NET
-    /// on a linux-x64 runner and the Arm64 rule on an Apple Silicon one.
-    [<Test>]
-    let ``the stated native rule is the test host's own ConvertToIntegerNative`` () : unit =
-        let check (x : float) : unit =
-            let actual = Double.ConvertToIntegerNative<int32> x
+    /// The test host's CPU, as far as `NativeFloatConversion.ofJit` asks about it.
+    let hostProfile : HardwareIntrinsicsProfile =
+        {
+            IsSupported =
+                if System.Runtime.Intrinsics.X86.Avx512F.IsSupported then
+                    Set.singleton
+                        {
+                            Namespace = "System.Runtime.Intrinsics.X86"
+                            Path = [ "Avx512F" ]
+                        }
+                else
+                    Set.empty
+            IsHardwareAccelerated = Set.empty
+        }
 
-            let expected =
-                referenceNative32 (NativeFloatConversion.ofJitTargetForInt32 hostJitTarget) x
+    /// The test host's runtime.
+    let private hostRuntime : EmulatedRuntime =
+        match EmulatedRuntime.ofCoreLibMajor (typeof<obj>.Assembly.GetName().Version.Major) with
+        | Some runtime -> runtime
+        | None -> failwith $"the test host's CoreLib %O{typeof<obj>.Assembly.GetName ()} is no EmulatedRuntime's"
+
+    /// The test host's own `double.ConvertToIntegerNative<result>` of `x`.
+    let private hostDoubleNative (result : PrimitiveInteger) (x : float) : BigInteger =
+        match result with
+        | PrimitiveInteger.SByte -> BigInteger (int (Double.ConvertToIntegerNative<sbyte> x))
+        | PrimitiveInteger.Byte -> BigInteger (int (Double.ConvertToIntegerNative<byte> x))
+        | PrimitiveInteger.Int16 -> BigInteger (int (Double.ConvertToIntegerNative<int16> x))
+        | PrimitiveInteger.UInt16 -> BigInteger (int (Double.ConvertToIntegerNative<uint16> x))
+        | PrimitiveInteger.Char -> BigInteger (int (Double.ConvertToIntegerNative<char> x))
+        | PrimitiveInteger.Int32 -> BigInteger (Double.ConvertToIntegerNative<int32> x)
+        | PrimitiveInteger.UInt32 -> BigInteger (Double.ConvertToIntegerNative<uint32> x)
+        | PrimitiveInteger.Int64 -> BigInteger (Double.ConvertToIntegerNative<int64> x)
+        | PrimitiveInteger.UInt64 -> BigInteger (Double.ConvertToIntegerNative<uint64> x)
+        | PrimitiveInteger.IntPtr -> BigInteger (int64 (Double.ConvertToIntegerNative<nativeint> x))
+        | PrimitiveInteger.UIntPtr -> BigInteger (uint64 (Double.ConvertToIntegerNative<unativeint> x))
+
+    /// The test host's own `float.ConvertToIntegerNative<result>` of `x`.
+    let private hostSingleNative (result : PrimitiveInteger) (x : float32) : BigInteger =
+        match result with
+        | PrimitiveInteger.SByte -> BigInteger (int (Single.ConvertToIntegerNative<sbyte> x))
+        | PrimitiveInteger.Byte -> BigInteger (int (Single.ConvertToIntegerNative<byte> x))
+        | PrimitiveInteger.Int16 -> BigInteger (int (Single.ConvertToIntegerNative<int16> x))
+        | PrimitiveInteger.UInt16 -> BigInteger (int (Single.ConvertToIntegerNative<uint16> x))
+        | PrimitiveInteger.Char -> BigInteger (int (Single.ConvertToIntegerNative<char> x))
+        | PrimitiveInteger.Int32 -> BigInteger (Single.ConvertToIntegerNative<int32> x)
+        | PrimitiveInteger.UInt32 -> BigInteger (Single.ConvertToIntegerNative<uint32> x)
+        | PrimitiveInteger.Int64 -> BigInteger (Single.ConvertToIntegerNative<int64> x)
+        | PrimitiveInteger.UInt64 -> BigInteger (Single.ConvertToIntegerNative<uint64> x)
+        | PrimitiveInteger.IntPtr -> BigInteger (int64 (Single.ConvertToIntegerNative<nativeint> x))
+        | PrimitiveInteger.UIntPtr -> BigInteger (uint64 (Single.ConvertToIntegerNative<unativeint> x))
+
+    let private primitiveIntegers : TestCaseData list =
+        PrimitiveInteger.all
+        |> List.map (fun result -> TestCaseData(result).SetArgDisplayNames $"%A{result}")
+
+    /// This checks the statement of the host's rule, not the implementation: if it fails,
+    /// `referenceNative` or `NativeFloatConversion.ofJit` has misdescribed CoreCLR. Each host checks
+    /// its own architecture's rule, and its own CPU's: the x64 rule is held to real .NET on a
+    /// linux-x64 runner (with or without AVX-512, as it has it), and the Arm64 rule on an Apple
+    /// Silicon one.
+    [<TestCaseSource(nameof primitiveIntegers)>]
+    let ``the stated native rule is the test host's own double ConvertToIntegerNative``
+        (result : PrimitiveInteger)
+        : unit
+        =
+        let rule = NativeFloatConversion.ofJit hostRuntime hostJitTarget hostProfile result
+
+        let check (x : float) : unit =
+            let actual = hostDoubleNative result x
+            let expected = referenceNative rule x
 
             if actual <> expected then
                 failwith
-                    $"host (%A{hostJitTarget}) double.ConvertToIntegerNative<int> of %s{describe x}: got %d{actual}, reference says %d{expected}"
+                    $"host (%A{hostJitTarget}) double.ConvertToIntegerNative<%A{result}> of %s{describe x}: got %O{actual}, reference (%A{rule}) says %O{expected}"
 
         for x in boundaryDoubles do
             check x
@@ -347,6 +468,36 @@ module TestFloatToInteger =
             propertyConfig,
             Prop.forAll
                 (Arb.fromGen genDouble)
+                (fun x ->
+                    check x
+                    true
+                )
+        )
+
+    /// As for `double`: the interpreter converts a float32 by its widening to double, which is exact,
+    /// and this checks that the host's own float32 conversion agrees.
+    [<TestCaseSource(nameof primitiveIntegers)>]
+    let ``the stated native rule is the test host's own float ConvertToIntegerNative``
+        (result : PrimitiveInteger)
+        : unit
+        =
+        let rule = NativeFloatConversion.ofJit hostRuntime hostJitTarget hostProfile result
+
+        let check (x : float32) : unit =
+            let actual = hostSingleNative result x
+            let expected = referenceNative rule (float x)
+
+            if actual <> expected then
+                failwith
+                    $"host (%A{hostJitTarget}) float.ConvertToIntegerNative<%A{result}> of float32 %.9g{x} (0x%08x{BitConverter.SingleToUInt32Bits x}): got %O{actual}, reference (%A{rule}) says %O{expected}"
+
+        for x in boundaryDoubles do
+            check (float32 x)
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen genSingle)
                 (fun x ->
                     check x
                     true
