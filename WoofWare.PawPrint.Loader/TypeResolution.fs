@@ -183,7 +183,11 @@ module TypeResolution =
         | Some v -> Some (assemblies, v, v.Name)
         | None ->
             let assy =
-                AssemblyProbe.tryReadFromRuntimeDirs loggerFactory dotnetRuntimeDirs assemblyRef.Name.Name
+                AssemblyProbe.tryReadFromRuntimeDirs
+                    loggerFactory
+                    assemblies.NativeRuntime
+                    dotnetRuntimeDirs
+                    assemblyRef.Name.Name
 
             match assy with
             | None -> None

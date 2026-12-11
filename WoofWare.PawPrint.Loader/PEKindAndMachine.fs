@@ -26,8 +26,8 @@ type PEKindReport =
     /// is executing. It rewrites an <c>IMAGE_FILE_MACHINE_NATIVE_NI</c> machine (that runtime's
     /// own architecture XORed with an OS discriminator) back to <c>IMAGE_FILE_MACHINE_NATIVE</c>,
     /// and leaves any other as it is. Both are fixed when that native runtime is compiled: they are
-    /// the process's <see cref="NativeRuntimeMachine"/>, which this report is
-    /// not given.
+    /// the process's <see cref="NativeRuntimeMachine"/>, with which
+    /// <see cref="PEKindAndMachine.onNativeRuntime"/> resolves this report.
     /// </summary>
     /// <remarks>
     /// <c>SimulatedUnixPlatform</c> is not that identity, though two of its three cases do name
@@ -38,7 +38,7 @@ type PEKindReport =
     /// architecture at all. Every ReadyToRun assembly in a shipped shared framework sets the
     /// flag.
     /// </remarks>
-    | MachineOfNativeRuntime of peKind : int * readyToRun : ReadyToRunHeader
+    | MachineOfNativeRuntime of peKind : int * machine : Machine * readyToRun : ReadyToRunHeader
 
 [<RequireQualifiedAccess>]
 module PEKindAndMachine =
@@ -97,7 +97,8 @@ module PEKindAndMachine =
             kind <- pe32BitRequired
 
         match headers.ReadyToRunHeader with
-        | Some readyToRun when readyToRun.Flags &&& 0x1u = 0u -> PEKindReport.MachineOfNativeRuntime (kind, readyToRun)
+        | Some readyToRun when readyToRun.Flags &&& 0x1u = 0u ->
+            PEKindReport.MachineOfNativeRuntime (kind, headers.Machine, readyToRun)
         | Some _ ->
             // READYTORUN_FLAG_PLATFORM_NEUTRAL_SOURCE: the IL this image was compiled from
             // was platform-neutral, so report what that IL would have reported and the
@@ -113,3 +114,20 @@ module PEKindAndMachine =
                     PEKind = kind
                     Machine = machine
                 }
+
+    /// <summary>
+    /// What <c>PEDecoder::GetPEKindAndMachine</c> reports of an image in a process whose native
+    /// runtime is <paramref name="native"/>.
+    /// </summary>
+    let onNativeRuntime (native : NativeRuntimeMachine) (report : PEKindReport) : PEKindAndMachine =
+        match report with
+        | PEKindReport.Reported reported -> reported
+        | PEKindReport.MachineOfNativeRuntime (kind, machine, _) ->
+            {
+                PEKind = kind
+                Machine =
+                    if machine = native.NativeImage then
+                        int native.Native
+                    else
+                        int machine
+            }

@@ -210,7 +210,11 @@ module TestNativeRuntimeMachine =
             |> shouldEqual (architectureOf first)
 
             let bound =
-                AssemblyProbe.tryReadFromRuntimeDirs loggerFactory dirs "System.Private.CoreLib"
+                AssemblyProbe.tryReadFromRuntimeDirs
+                    loggerFactory
+                    (NativeRuntimeMachine.ofCoreLib ahead)
+                    dirs
+                    "System.Private.CoreLib"
                 |> Option.defaultWith (fun () -> failwith "the runtime dirs bind no CoreLib")
 
             ahead.OriginalPath |> shouldEqual bound.OriginalPath
