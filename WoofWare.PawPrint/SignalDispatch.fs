@@ -326,11 +326,15 @@ module SignalDispatch =
     /// `refuseOwed` of the first thread of the process but its leader that owes a return to
     /// user mode, if any does.
     let private refuseOwedByNonLeaders (state : IlMachineState) : unit =
-        let leader = state.Kernel.Leader
+        let owing = UnixSignal.owingReturn state.Kernel.ProcessId state.Kernel.System
 
-        UnixSignal.owingReturn state.Kernel.ProcessId state.Kernel.System
-        |> Seq.tryFind (fun thread -> thread <> leader)
-        |> Option.iter (fun thread -> refuseOwed thread state)
+        // Almost every poll finds nobody owing; skip the enumerator that `Seq.tryFind` allocates.
+        if not (Set.isEmpty owing) then
+            let leader = state.Kernel.Leader
+
+            owing
+            |> Seq.tryFind (fun thread -> thread <> leader)
+            |> Option.iter (fun thread -> refuseOwed thread state)
 
     /// The leader's return to user mode: whatever the kernel delivers to it now,
     /// each through its disposition. A handler frame's handler runs, innermost
