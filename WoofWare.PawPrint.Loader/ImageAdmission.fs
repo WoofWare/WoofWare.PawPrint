@@ -21,9 +21,10 @@ type ImageArchitecture =
 /// <summary>
 /// Why CoreCLR will not load an image for execution. After the first, the cases are in the order
 /// CoreCLR checks them: three when its binder takes up the image
-/// (<c>BINDER_SPACE::Assembly::Init</c>), and two when the runtime creates the assembly
-/// (<c>PEAssembly::ValidateForExecution</c>). Both run for every image CoreCLR loads: the entry
-/// assembly, an assembly a reference binds to, and one loaded by name or from a stream.
+/// (<c>BINDER_SPACE::Assembly::Init</c>), two when the runtime creates the assembly
+/// (<c>PEAssembly::ValidateForExecution</c>), and one when it creates the assembly's module. All
+/// run for every image CoreCLR loads for execution: the entry assembly, an assembly a reference
+/// binds to, and one loaded by name or from a stream.
 /// </summary>
 [<RequireQualifiedAccess>]
 type ImageRefusal =
@@ -57,7 +58,10 @@ type ImageRefusal =
     /// arose: loading the image from a stream raises <c>FileLoadException</c>
     /// (<c>CLR_E_BIND_ARCHITECTURE_MISMATCH</c>).
     /// </summary>
-    | MachineSpecific of architecture : ImageArchitecture * headers : PEImageHeaders * processRuntime : NativeRuntimeMachine
+    | MachineSpecific of
+        architecture : ImageArchitecture *
+        headers : PEImageHeaders *
+        processRuntime : NativeRuntimeMachine
     /// <summary>
     /// The manifest carries an attribute whose type is named
     /// <c>System.Runtime.CompilerServices.ReferenceAssemblyAttribute</c>, found as CoreCLR's
@@ -73,6 +77,21 @@ type ImageRefusal =
     /// (<c>COR_E_BADIMAGEFORMAT</c>).
     /// </summary>
     | NoPlatform of manifestFlags : int
+    /// <summary>
+    /// The image is ReadyToRun code compiled from platform-specific IL, and its COFF machine is not
+    /// the process's <c>IMAGE_FILE_MACHINE_NATIVE_NI</c>, as code compiled for Windows is not on
+    /// Unix even when its architecture is the process's. Creating the module initialises that code
+    /// (<c>ReadyToRunInfo::Initialize</c>), and CoreCLR raises <c>BadImageFormatException</c>
+    /// (<c>COR_E_BADIMAGEFORMAT</c>) rather than run native code it cannot use.
+    /// </summary>
+    /// <remarks>
+    /// CoreCLR refuses ReadyToRun code compiled from platform-neutral IL for another native
+    /// runtime there too, which PawPrint does not yet refuse. CoreCLR skips the check for a module
+    /// in a collectible context and when ReadyToRun is disabled (<c>DOTNET_ReadyToRun=0</c>, an
+    /// exclusion list, or a profiler that disables native images); PawPrint models neither, and
+    /// refuses.
+    /// </remarks>
+    | ReadyToRunForOtherRuntime of headers : PEImageHeaders * processRuntime : NativeRuntimeMachine
 
     override this.ToString () : string =
         match this with
@@ -86,6 +105,8 @@ type ImageRefusal =
             $"an image built for %O{architecture} (machine %O{headers.Machine}, PE32+ %b{headers.IsPE32Plus}, COR flags %O{headers.CorFlags}, ReadyToRun %O{headers.ReadyToRunHeader}), which CoreCLR does not load in a process whose native runtime is %O{processRuntime}"
         | ImageRefusal.ReferenceAssembly ->
             "a reference assembly, which CoreCLR refuses to load for execution with BadImageFormatException (COR_E_LOADING_REFERENCE_ASSEMBLY)"
+        | ImageRefusal.ReadyToRunForOtherRuntime (headers, processRuntime) ->
+            $"an image whose platform-specific ReadyToRun code is compiled for machine %O{headers.Machine}, not for the process's native runtime %O{processRuntime}, which CoreCLR refuses to load for execution with BadImageFormatException (COR_E_BADIMAGEFORMAT)"
         | ImageRefusal.NoPlatform flags ->
             $"an image whose manifest flags 0x%08X{flags} mark it NoPlatform, which CoreCLR refuses to load for execution with BadImageFormatException (COR_E_BADIMAGEFORMAT)"
 
@@ -191,7 +212,13 @@ module ImageAdmission =
             elif manifestFlags &&& 0xF0 = 0x70 then
                 Some (ImageRefusal.NoPlatform manifestFlags)
             else
-                None
+
+            match headers.ReadyToRunHeader with
+            // `READYTORUN_FLAG_PLATFORM_NEUTRAL_SOURCE` clear, and `PEDecoder::IsNativeMachineFormat`
+            // false.
+            | Some readyToRun when readyToRun.Flags &&& 1u = 0u && headers.Machine <> native.NativeImage ->
+                Some (ImageRefusal.ReadyToRunForOtherRuntime (headers, native))
+            | _ -> None
 
     /// <summary>
     /// Fail unless CoreCLR would load <paramref name="assembly"/> for execution in a process whose

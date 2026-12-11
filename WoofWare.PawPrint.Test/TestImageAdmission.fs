@@ -103,6 +103,9 @@ module TestImageAdmission =
             && hresult = corELoadingReferenceAssembly
         | Some (ImageRefusal.NoPlatform _), HostLoad.Refused (exceptionType, hresult) ->
             exceptionType = "System.BadImageFormatException" && hresult = corEBadImageFormat
+        // Only a load for execution (`hostLoadForExecution`) initialises ReadyToRun code.
+        | Some (ImageRefusal.ReadyToRunForOtherRuntime _), HostLoad.Refused (exceptionType, hresult) ->
+            exceptionType = "System.BadImageFormatException" && hresult = corEBadImageFormat
 
     let private refusalOf (image : byte[]) : ImageRefusal option =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
