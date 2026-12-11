@@ -101,14 +101,10 @@ module ManagedHeap =
     /// `alloc` is not live.
     val getObjectConcreteType : alloc : ManagedHeapAddress -> heap : ManagedHeap -> ConcreteTypeHandle
 
-    /// Reserve `len + 1` characters of string storage — the trailing slot is the null
-    /// terminator CoreCLR's string layout requires — and return the index at which it
-    /// starts.
-    val allocateString : len : int -> heap : ManagedHeap -> int * ManagedHeap
-
-    /// Blit `contents` into string storage starting at index `addr`. Does not touch the
-    /// null terminator, and does not update any `StringContents` registration.
-    val setStringData : addr : int -> contents : string -> heap : ManagedHeap -> ManagedHeap
+    /// Add `contents` to string storage, followed by the null terminator CoreCLR's string
+    /// layout requires, and return the index at which they start. Does not register any
+    /// `StringContents`.
+    val allocateString : contents : string -> heap : ManagedHeap -> int * ManagedHeap
 
     /// Record the full character content of the string object at `addr`, so that
     /// string-level operations (equality, hashing) can read it back.

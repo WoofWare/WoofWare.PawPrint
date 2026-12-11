@@ -168,7 +168,7 @@ module TestManagedHeap =
     let ``getStringChar and setStringChar require recorded contents`` () : unit =
         let addr = ManagedHeapAddress.ManagedHeapAddress 42
 
-        let dataOffset, heap = ManagedHeap.allocateString 1 ManagedHeap.empty
+        let dataOffset, heap = ManagedHeap.allocateString "a" ManagedHeap.empty
         let heap = ManagedHeap.recordStringDataOffset addr dataOffset heap
 
         Assert.Throws<System.Exception> (fun () -> ManagedHeap.getStringChar addr 0 heap |> ignore)

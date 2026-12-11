@@ -75,6 +75,47 @@ module internal PersistentVectorNode =
             children.[child] <- set index value (shift - bits) children.[child]
             PersistentVectorNode.Branch children
 
+    /// The leaf whose first element is at `leafStart`, a multiple of `width` known to lie
+    /// within the vector.
+    let rec leafAt (leafStart : int) (shift : int) (node : PersistentVectorNode<'T>) : 'T[] =
+        match node with
+        | PersistentVectorNode.Leaf cells -> cells
+        | PersistentVectorNode.Branch children ->
+            leafAt leafStart (shift - bits) children.[(leafStart >>> shift) &&& mask]
+
+    /// A chain of single-child branches `shift` deep ending in `leaf`.
+    let rec pathTo (shift : int) (leaf : PersistentVectorNode<'T>) : PersistentVectorNode<'T> =
+        if shift = 0 then
+            leaf
+        else
+            PersistentVectorNode.Branch [| pathTo (shift - bits) leaf |]
+
+    /// `node` with `leaf` as the leaf whose first element is at `leafStart`, a multiple of
+    /// `width`: replacing the leaf there, or, where `leafStart` is the first index past every
+    /// leaf of `node`, added after them. `leafStart` must lie within what `node` can address at
+    /// `shift`. Copies only the path to `leafStart`.
+    let rec placeLeaf
+        (leafStart : int)
+        (leaf : PersistentVectorNode<'T>)
+        (shift : int)
+        (node : PersistentVectorNode<'T>)
+        : PersistentVectorNode<'T>
+        =
+        match node with
+        | PersistentVectorNode.Leaf _ -> leaf
+        | PersistentVectorNode.Branch children ->
+            let child = (leafStart >>> shift) &&& mask
+
+            if child < children.Length then
+                let children = Array.copy children
+                children.[child] <- placeLeaf leafStart leaf (shift - bits) children.[child]
+                PersistentVectorNode.Branch children
+            elif child = children.Length then
+                PersistentVectorNode.Branch (Array.append children [| pathTo (shift - bits) leaf |])
+            else
+                failwith
+                    $"PersistentVector: a leaf at %d{leafStart} would leave a gap after the node's %d{children.Length} children (this is a bug in PersistentVector)"
+
     /// Writes every element, in index order, into `target` starting at `position`; returns
     /// the position after the last element written.
     let rec copyTo (target : 'T[]) (position : int) (node : PersistentVectorNode<'T>) : int =
@@ -84,11 +125,12 @@ module internal PersistentVectorNode =
             position + cells.Length
         | PersistentVectorNode.Branch children -> children |> Array.fold (copyTo target) position
 
-/// An immutable fixed-length vector with O(log32 n) element read and element replacement,
-/// where replacement shares all but the replaced element's root-to-leaf path with the
-/// original. That is what a guest array's backing store needs: the heap is a value, so every
-/// store into an array produces a new array, and a guest loop that stores into each cell of a
-/// 65536-element array must not pay for the whole array on each store.
+/// An immutable vector with O(log32 n) element read and element replacement, where
+/// replacement shares all but the replaced element's root-to-leaf path with the original, and
+/// an append that shares all but the rightmost path. That is what a guest array's backing
+/// store needs: the heap is a value, so every store into an array produces a new array, and a
+/// guest loop that stores into each cell of a 65536-element array must not pay for the whole
+/// array on each store. The heap's string storage, which only grows, needs the append too.
 ///
 /// Equality and hashing are structural over the elements, in index order.
 [<Sealed>]
@@ -112,6 +154,49 @@ type PersistentVector<'T> internal (length : int, shift : int, root : Persistent
     member this.Set (index : int, value : 'T) : PersistentVector<'T> =
         this.CheckIndex index
         PersistentVector (length, shift, PersistentVectorNode.set index value shift root)
+
+    /// A vector holding this one's elements followed by `values`'s. Copies only the
+    /// rightmost path once per leaf it fills or adds, sharing every other node; does not
+    /// retain `values`.
+    member this.Append (values : 'T[]) : PersistentVector<'T> =
+        let width = PersistentVectorNode.width
+        let mutable length = length
+        let mutable shift = shift
+        let mutable root = root
+        let mutable taken = 0
+
+        // Fill the last leaf, if it has room, so that every leaf but the last stays full,
+        // which is what `item`'s bit arithmetic needs.
+        let partial = length &&& PersistentVectorNode.mask
+
+        if partial <> 0 && values.Length > 0 then
+            let leafStart = length - partial
+            let existing = PersistentVectorNode.leafAt leafStart shift root
+            taken <- min (width - partial) values.Length
+
+            let leaf =
+                PersistentVectorNode.Leaf (Array.append existing (Array.sub values 0 taken))
+
+            root <- PersistentVectorNode.placeLeaf leafStart leaf shift root
+            length <- length + taken
+
+        while taken < values.Length do
+            let count = min width (values.Length - taken)
+            let leaf = PersistentVectorNode.Leaf (Array.sub values taken count)
+
+            if length = 0 then
+                root <- leaf
+            elif length >= (1 <<< (shift + PersistentVectorNode.bits)) then
+                // The root is full: it becomes the first child of a root one level higher.
+                root <- PersistentVectorNode.Branch [| root ; PersistentVectorNode.pathTo shift leaf |]
+                shift <- shift + PersistentVectorNode.bits
+            else
+                root <- PersistentVectorNode.placeLeaf length leaf shift root
+
+            length <- length + count
+            taken <- taken + count
+
+        PersistentVector (length, shift, root)
 
     member _.ToArray () : 'T[] =
         let target = Array.zeroCreate length
@@ -176,6 +261,9 @@ module PersistentVector =
     /// A vector with `value` at `index` and every other element as in `v`. Raises
     /// `IndexOutOfRangeException` when `index` is not within the vector.
     let set (index : int) (value : 'T) (v : PersistentVector<'T>) : PersistentVector<'T> = v.Set (index, value)
+
+    /// The vector holding `v`'s elements followed by `values`'s; see `PersistentVector.Append`.
+    let append (values : 'T[]) (v : PersistentVector<'T>) : PersistentVector<'T> = v.Append values
 
     let toArray (v : PersistentVector<'T>) : 'T[] = v.ToArray ()
 

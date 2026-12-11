@@ -919,8 +919,8 @@ module IlMachineThreadState =
         | false ->
             failwith $"cloneObject: address %O{source} is not allocated on the managed heap, so has nothing to clone"
 
-    let allocateStringData (len : int) (state : IlMachineState) : int * IlMachineState =
-        let addr, heap = state.ManagedHeap |> ManagedHeap.allocateString len
+    let allocateStringData (contents : string) (state : IlMachineState) : int * IlMachineState =
+        let addr, heap = state.ManagedHeap |> ManagedHeap.allocateString contents
 
         let state =
             { state with
@@ -928,13 +928,6 @@ module IlMachineThreadState =
             }
 
         addr, state
-
-    let setStringData (addr : int) (contents : string) (state : IlMachineState) : IlMachineState =
-        let heap = ManagedHeap.setStringData addr contents state.ManagedHeap
-
-        { state with
-            ManagedHeap = heap
-        }
 
     let allocateManagedObject
         (ty : ConcreteTypeHandle)

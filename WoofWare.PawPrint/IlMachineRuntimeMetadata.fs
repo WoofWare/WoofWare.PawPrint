@@ -602,8 +602,7 @@ module IlMachineRuntimeMetadata =
         then
             failwith $"unexpectedly don't know how to initialise a string: got fields %O{stringInstanceFields}"
 
-        let dataAddr, state = IlMachineThreadState.allocateStringData contents.Length state
-        let state = IlMachineThreadState.setStringData dataAddr contents state
+        let dataAddr, state = IlMachineThreadState.allocateStringData contents state
 
         let state, stringType =
             LoadedTypeInfo.typeInfoToTypeDefn' baseClassTypes state.TypeSystem._LoadedAssemblies baseClassTypes.String
