@@ -410,6 +410,13 @@ module IlMachineThreadState =
                 state |> pushToEvalStack toPush currentThread
             |> ReturnFrameResult.NormalReturn
 
+    let private isDebugBuild : bool =
+#if DEBUG
+        true
+#else
+        false
+#endif
+
     let initial
         (lf : ILoggerFactory)
         (dotnetRuntimeDirs : ImmutableArray<string>)
@@ -435,6 +442,7 @@ module IlMachineThreadState =
                         DotnetRuntimeDirs = dotnetRuntimeDirs
                         HardwareIntrinsics = HardwareIntrinsicsProfile.ScalarOnly
                         Debugger = DebuggerState.Detached
+                        CheckCallSiteTargetHits = isDebugBuild
                     }
                 Handles =
                     {
@@ -466,6 +474,7 @@ module IlMachineThreadState =
                         Statics = StaticStorage.empty
                         HasWrappedNonException = false
                         StackShapes = Map.empty
+                        _CallSiteTargets = Map.empty
                     }
             }
 

@@ -54,6 +54,11 @@ type RuntimeSetup =
         /// Deterministic guest debugger attachment state. This is deliberately not
         /// derived from whether a debugger is attached to the PawPrint host process.
         Debugger : DebuggerState
+        /// Whether a `call` that finds its binding in `RuntimeGlobals._CallSiteTargets` binds its
+        /// token afresh as well, and fails the run unless the two agree. Nothing a guest can see
+        /// depends on it: a hit answers what a miss would have, which is what this checks. On in a
+        /// Debug build, so that every Debug run of the suite checks every hit.
+        CheckCallSiteTargetHits : bool
     }
 
 /// The runtime's tables behind what it hands the guest by handle or by identity: the type,
@@ -207,6 +212,21 @@ type RuntimeGlobals =
         /// The stack shape of every IL body that has executed, keyed by definition, computed on
         /// the body's first execution. See `StackShapeOfMethod`.
         StackShapes : Map<StackShapeKey, StackShape>
+        /// Memo of `CallSiteBinding.bindCall` for each `call` site that bound to a method: a call
+        /// site binds its token the same way every time it executes, so it binds it once.
+        ///
+        /// A hit and a miss agree for the reason `TypeSystemState._VirtualSlotTables` gives: the
+        /// binding is a function of the site (what the calling frame's method, instruction and
+        /// prefix are, which the key names) and of metadata, and a miss's side effects on the
+        /// state (assemblies loaded, concrete types registered) are idempotent and persist, so a
+        /// hit that skips them changes nothing. Nothing invalidates an entry: no unloading, no
+        /// EnC. Only a binding to a method is recorded; a site whose binding raises, or that
+        /// PawPrint cannot bind, binds again each time.
+        ///
+        /// `RuntimeSetup.CheckCallSiteTargetHits` checks the claim at every hit.
+        ///
+        /// Add through `WithCallSiteTarget`, never by assignment.
+        _CallSiteTargets : Map<CallSiteKey, MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>>
     }
 
 /// The complete state of one process's abstract machine. A step writes `ThreadState` and
@@ -292,6 +312,10 @@ type IlMachineState =
     member this.Statics : StaticStorage = this.Globals.Statics
     member this.HasWrappedNonException : bool = this.Globals.HasWrappedNonException
     member this.StackShapes : Map<StackShapeKey, StackShape> = this.Globals.StackShapes
+
+    member this._CallSiteTargets
+        : Map<CallSiteKey, MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>> =
+        this.Globals._CallSiteTargets
 
     member this.WithKernel (kernel : EmulatedKernel) : IlMachineState =
         { this with
@@ -386,6 +410,19 @@ type IlMachineState =
             Globals =
                 { this.Globals with
                     _ZeroValues = this.Globals._ZeroValues |> Map.add handle zero
+                }
+        }
+
+    /// Record that the `call` at `site` binds to `target`; see `RuntimeGlobals._CallSiteTargets`.
+    member this.WithCallSiteTarget
+        (site : CallSiteKey)
+        (target : MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
+        : IlMachineState
+        =
+        { this with
+            Globals =
+                { this.Globals with
+                    _CallSiteTargets = this.Globals._CallSiteTargets |> Map.add site target
                 }
         }
 
