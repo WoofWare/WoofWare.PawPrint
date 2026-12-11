@@ -902,23 +902,34 @@ module internal CallSiteBinding =
                 token
                 state
 
-    /// Whether `handle` may be, or be built from, a type of a dynamic assembly: one whose metadata
-    /// grows as Reflection.Emit defines more into it. A function pointer or continuation type is
-    /// answered `true` without looking inside it.
-    let rec private mayNameDynamicType (state : IlMachineState) (handle : ConcreteTypeHandle) : bool =
-        match handle with
-        | ConcreteTypeHandle.Concrete _ ->
-            match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
-            | None -> true
-            | Some ty ->
-                state.TypeSystem._LoadedAssemblies.IsDynamic ty.AssemblyFullName
-                || ty.Generics |> Seq.exists (mayNameDynamicType state)
-        | ConcreteTypeHandle.Byref element
-        | ConcreteTypeHandle.Pointer element
-        | ConcreteTypeHandle.OneDimArrayZero element
-        | ConcreteTypeHandle.Array (element, _) -> mayNameDynamicType state element
-        | ConcreteTypeHandle.FunctionPointer _
-        | ConcreteTypeHandle.Continuation _ -> true
+    /// Whether any of `handles` may be, or be built from, a type of a dynamic assembly: one whose
+    /// metadata grows as Reflection.Emit defines more into it. A function pointer or continuation
+    /// type is answered `true` without looking inside it.
+    let private mayNameDynamicType (state : IlMachineState) (handles : ConcreteTypeHandle list) : bool =
+        // Each distinct handle is visited once: generic arguments can share a handle at every
+        // level (`Pair<Pair<T, T>, Pair<T, T>>`), and walking each occurrence is exponential.
+        let rec go (seen : Set<ConcreteTypeHandle>) (pending : ConcreteTypeHandle list) : bool =
+            match pending with
+            | [] -> false
+            | handle :: rest when seen.Contains handle -> go seen rest
+            | handle :: rest ->
+                let seen = seen.Add handle
+
+                match handle with
+                | ConcreteTypeHandle.Concrete _ ->
+                    match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
+                    | None -> true
+                    | Some ty ->
+                        state.TypeSystem._LoadedAssemblies.IsDynamic ty.AssemblyFullName
+                        || go seen (List.ofSeq ty.Generics @ rest)
+                | ConcreteTypeHandle.Byref element
+                | ConcreteTypeHandle.Pointer element
+                | ConcreteTypeHandle.OneDimArrayZero element
+                | ConcreteTypeHandle.Array (element, _) -> go seen (element :: rest)
+                | ConcreteTypeHandle.FunctionPointer _
+                | ConcreteTypeHandle.Continuation _ -> true
+
+        go Set.empty handles
 
     /// Whether binding the `call` at `site` may read a dynamic assembly's metadata, which can change
     /// between two bindings of it. An image read from disk references no dynamic assembly, so a
@@ -928,9 +939,7 @@ module internal CallSiteBinding =
         match site.Method with
         | StackShapeKey.Metadata (assembly, _, _, typeGenerics, methodGenerics) ->
             state.TypeSystem._LoadedAssemblies.IsDynamic assembly
-            || typeGenerics |> List.exists (mayNameDynamicType state)
-            || methodGenerics |> List.exists (mayNameDynamicType state)
-            || site.Constrained |> Option.exists (mayNameDynamicType state)
+            || mayNameDynamicType state (typeGenerics @ methodGenerics @ Option.toList site.Constrained)
         | StackShapeKey.Dynamic _ -> true
 
     /// The `call` the active frame of `thread` is executing, as `RuntimeGlobals._CallSiteTargets`
