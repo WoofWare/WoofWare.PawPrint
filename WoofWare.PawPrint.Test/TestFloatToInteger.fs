@@ -143,6 +143,28 @@ module TestFloatToInteger =
             else
                 saturate BigInteger.Zero ((BigInteger.One <<< bits) - BigInteger.One) x
 
+    /// `ConvertToInteger<result>` of `x` as the JIT expands a direct call on a runtime whose narrow
+    /// conversions follow `narrow`: its unchecked conversion to `result`, where the native integers
+    /// are 64 bits wide.
+    let referenceConvertToInteger
+        (narrow : NarrowFloatConversion)
+        (result : PrimitiveInteger)
+        (x : float)
+        : BigInteger
+        =
+        match result with
+        | PrimitiveInteger.SByte -> referenceNarrow narrow 8 true x
+        | PrimitiveInteger.Byte -> referenceNarrow narrow 8 false x
+        | PrimitiveInteger.Int16 -> referenceNarrow narrow 16 true x
+        | PrimitiveInteger.UInt16
+        | PrimitiveInteger.Char -> referenceNarrow narrow 16 false x
+        | PrimitiveInteger.Int32 -> BigInteger (reference32 x)
+        | PrimitiveInteger.UInt32 -> BigInteger (referenceU32 x)
+        | PrimitiveInteger.Int64
+        | PrimitiveInteger.IntPtr -> BigInteger (reference64 x)
+        | PrimitiveInteger.UInt64
+        | PrimitiveInteger.UIntPtr -> BigInteger (referenceU64 x)
+
     /// Both rules, for a fixture that checks each.
     let rules : TestCaseData list =
         [
@@ -490,6 +512,133 @@ module TestFloatToInteger =
             if actual <> expected then
                 failwith
                     $"host (%A{hostJitTarget}) float.ConvertToIntegerNative<%A{result}> of float32 %.9g{x} (0x%08x{BitConverter.SingleToUInt32Bits x}): got %O{actual}, reference (%A{rule}) says %O{expected}"
+
+        for x in boundaryDoubles do
+            check (float32 x)
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen genSingle)
+                (fun x ->
+                    check x
+                    true
+                )
+        )
+
+    /// `toIntegerSaturating`'s result as the integer it is: a `UInt64` result's bits are unsigned.
+    let private valueOfSaturating (result : PrimitiveInteger) (bits : int64) : BigInteger =
+        match result with
+        | PrimitiveInteger.UInt64
+        | PrimitiveInteger.UIntPtr -> BigInteger (uint64 bits)
+        | _ -> BigInteger bits
+
+    let private saturatingRules : TestCaseData list =
+        [
+            for rule in
+                [
+                    NarrowFloatConversion.LowBitsOfSaturatedInt32
+                    NarrowFloatConversion.Saturates
+                ] do
+                for result in PrimitiveInteger.all do
+                    TestCaseData(rule, result).SetArgDisplayNames ($"%A{rule}", $"%A{result}")
+        ]
+
+    [<TestCaseSource(nameof saturatingRules)>]
+    let ``ConvertToInteger's expansion matches the stated rule``
+        (rule : NarrowFloatConversion)
+        (result : PrimitiveInteger)
+        : unit
+        =
+        let check (x : float) : unit =
+            let actual =
+                valueOfSaturating result (FloatToInteger.toIntegerSaturating rule result x)
+
+            let expected = referenceConvertToInteger rule result x
+
+            if actual <> expected then
+                failwith
+                    $"ConvertToInteger<%A{result}> by %A{rule} of %s{describe x}: got %O{actual}, reference says %O{expected}"
+
+        for x in boundaryDoubles do
+            check x
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen genDouble)
+                (fun x ->
+                    check x
+                    true
+                )
+        )
+
+    /// The test host's own direct `double.ConvertToInteger<result>` of `x`, which its JIT expands.
+    let private hostDoubleSaturating (result : PrimitiveInteger) (x : float) : BigInteger =
+        match result with
+        | PrimitiveInteger.SByte -> BigInteger (int (Double.ConvertToInteger<sbyte> x))
+        | PrimitiveInteger.Byte -> BigInteger (int (Double.ConvertToInteger<byte> x))
+        | PrimitiveInteger.Int16 -> BigInteger (int (Double.ConvertToInteger<int16> x))
+        | PrimitiveInteger.UInt16 -> BigInteger (int (Double.ConvertToInteger<uint16> x))
+        | PrimitiveInteger.Char -> BigInteger (int (Double.ConvertToInteger<char> x))
+        | PrimitiveInteger.Int32 -> BigInteger (Double.ConvertToInteger<int32> x)
+        | PrimitiveInteger.UInt32 -> BigInteger (Double.ConvertToInteger<uint32> x)
+        | PrimitiveInteger.Int64 -> BigInteger (Double.ConvertToInteger<int64> x)
+        | PrimitiveInteger.UInt64 -> BigInteger (Double.ConvertToInteger<uint64> x)
+        | PrimitiveInteger.IntPtr -> BigInteger (int64 (Double.ConvertToInteger<nativeint> x))
+        | PrimitiveInteger.UIntPtr -> BigInteger (uint64 (Double.ConvertToInteger<unativeint> x))
+
+    /// The test host's own direct `float.ConvertToInteger<result>` of `x`, which its JIT expands.
+    let private hostSingleSaturating (result : PrimitiveInteger) (x : float32) : BigInteger =
+        match result with
+        | PrimitiveInteger.SByte -> BigInteger (int (Single.ConvertToInteger<sbyte> x))
+        | PrimitiveInteger.Byte -> BigInteger (int (Single.ConvertToInteger<byte> x))
+        | PrimitiveInteger.Int16 -> BigInteger (int (Single.ConvertToInteger<int16> x))
+        | PrimitiveInteger.UInt16 -> BigInteger (int (Single.ConvertToInteger<uint16> x))
+        | PrimitiveInteger.Char -> BigInteger (int (Single.ConvertToInteger<char> x))
+        | PrimitiveInteger.Int32 -> BigInteger (Single.ConvertToInteger<int32> x)
+        | PrimitiveInteger.UInt32 -> BigInteger (Single.ConvertToInteger<uint32> x)
+        | PrimitiveInteger.Int64 -> BigInteger (Single.ConvertToInteger<int64> x)
+        | PrimitiveInteger.UInt64 -> BigInteger (Single.ConvertToInteger<uint64> x)
+        | PrimitiveInteger.IntPtr -> BigInteger (int64 (Single.ConvertToInteger<nativeint> x))
+        | PrimitiveInteger.UIntPtr -> BigInteger (uint64 (Single.ConvertToInteger<unativeint> x))
+
+    /// This checks the statement of the host runtime's rule, not the implementation: if it fails,
+    /// `referenceConvertToInteger` or `NarrowFloatConversion.ofRuntime` has misdescribed what the
+    /// JIT puts in place of a direct call.
+    [<TestCaseSource(nameof primitiveIntegers)>]
+    let ``the stated rule is the test host's own direct double ConvertToInteger`` (result : PrimitiveInteger) : unit =
+        let check (x : float) : unit =
+            let actual = hostDoubleSaturating result x
+            let expected = referenceConvertToInteger hostRule result x
+
+            if actual <> expected then
+                failwith
+                    $"host double.ConvertToInteger<%A{result}> of %s{describe x}: got %O{actual}, reference (%A{hostRule}) says %O{expected}"
+
+        for x in boundaryDoubles do
+            check x
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen genDouble)
+                (fun x ->
+                    check x
+                    true
+                )
+        )
+
+    /// As for `double`, of a float32's exact widening.
+    [<TestCaseSource(nameof primitiveIntegers)>]
+    let ``the stated rule is the test host's own direct float ConvertToInteger`` (result : PrimitiveInteger) : unit =
+        let check (x : float32) : unit =
+            let actual = hostSingleSaturating result x
+            let expected = referenceConvertToInteger hostRule result (float x)
+
+            if actual <> expected then
+                failwith
+                    $"host float.ConvertToInteger<%A{result}> of float32 %.9g{x} (0x%08x{BitConverter.SingleToUInt32Bits x}): got %O{actual}, reference (%A{hostRule}) says %O{expected}"
 
         for x in boundaryDoubles do
             check (float32 x)

@@ -23,7 +23,7 @@ module TestConvertToIntegerNative =
 
     /// The values the guest converts: zeroes, NaNs, infinities, fractions, and each integer type's
     /// bounds with their neighbours, of both signs.
-    let private guestInputs : float list =
+    let guestInputs : float list =
         let bounds =
             [ 7 ; 8 ; 15 ; 16 ; 31 ; 32 ; 63 ; 64 ]
             |> List.map (fun k -> Math.Pow (2.0, float k))
@@ -53,7 +53,7 @@ module TestConvertToIntegerNative =
         ]
         |> List.distinctBy BitConverter.DoubleToInt64Bits
 
-    let private csharpName (result : PrimitiveInteger) : string =
+    let csharpName (result : PrimitiveInteger) : string =
         match result with
         | PrimitiveInteger.SByte -> "sbyte"
         | PrimitiveInteger.Byte -> "byte"
@@ -68,7 +68,7 @@ module TestConvertToIntegerNative =
         | PrimitiveInteger.UIntPtr -> "nuint"
 
     /// `value` as a C# expression of type `result`.
-    let private literal (result : PrimitiveInteger) (value : BigInteger) : string =
+    let literal (result : PrimitiveInteger) (value : BigInteger) : string =
         // The host's culture may spell a minus sign as something C# does not lex as one.
         let digits = value.ToString CultureInfo.InvariantCulture
 
@@ -189,7 +189,7 @@ public class Program
         | other -> failwith $"expected the guest to exit normally on real dotnet, got %A{other}"
 
     /// Fails unless the guest exited 0, naming the check it reports failing if it did not.
-    let private expectAllChecksPassed (outcome : RunOutcome) : unit =
+    let expectAllChecksPassed (outcome : RunOutcome) : unit =
         match outcome with
         | RunOutcome.NormalExit (state, _, _)
         | RunOutcome.ProcessExit (state, _, _) ->
@@ -202,7 +202,7 @@ public class Program
                 failwith $"the guest exited %d{state.LatchedExitCode}, writing: %s{stdout}"
         | other -> failwith $"expected the guest to terminate cleanly, got %O{other}"
 
-    let private flavours : TestCaseData list =
+    let flavours : TestCaseData list =
         [
             TestCaseData(SimulatedUnixPlatform.linuxX64, JitTarget.X64).SetArgDisplayNames ("linuxX64", "x64")
             TestCaseData(SimulatedUnixPlatform.macOsArm64, JitTarget.Arm64).SetArgDisplayNames ("macOsArm64", "Arm64")

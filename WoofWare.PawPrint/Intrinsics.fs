@@ -625,6 +625,38 @@ module Intrinsics =
         | EvalStackValue.ManagedPointer _ -> failwith "todo"
 
 
+    /// `bits`, a `result` sign- or zero-extended to 64 bits as its signedness says, as the
+    /// evaluation-stack value of a `result`.
+    let private integerSlot (result : PrimitiveInteger) (bits : int64) : EvalStackValue =
+        // A result narrower than 64 bits is extended to an int32 slot, whose bits are the low 32
+        // of its extension to 64.
+        match result with
+        | PrimitiveInteger.SByte
+        | PrimitiveInteger.Byte
+        | PrimitiveInteger.Int16
+        | PrimitiveInteger.UInt16
+        | PrimitiveInteger.Char
+        | PrimitiveInteger.Int32
+        | PrimitiveInteger.UInt32 -> EvalStackValue.Int32 (Int32Source.Verbatim (int32 bits))
+        | PrimitiveInteger.Int64
+        | PrimitiveInteger.UInt64 -> EvalStackValue.Int64 (Int64Source.Verbatim bits)
+        | PrimitiveInteger.IntPtr
+        | PrimitiveInteger.UIntPtr -> EvalStackValue.NativeInt (NativeIntSource.Verbatim bits)
+
+    /// `ConvertToIntegerNative<result>`'s conversion in `state`, a run whose CoreLib is `corelib`: on
+    /// its runtime, its native runtime's architecture and its CPU.
+    let private nativeRule
+        (corelib : DumpedAssembly)
+        (state : IlMachineState)
+        (result : PrimitiveInteger)
+        : NativeFloatConversion
+        =
+        NativeFloatConversion.ofJit
+            (EmulatedRuntime.ofCoreLib corelib)
+            (JitTarget.ofNativeRuntime state.TypeSystem._LoadedAssemblies.NativeRuntime)
+            state.HardwareIntrinsics
+            result
+
     /// `double.ConvertToIntegerNative<T>(double)` or `float.ConvertToIntegerNative<T>(float)`, as
     /// `width` says, whose argument is on the evaluation stack, as CoreCLR's JIT compiles it for the
     /// target the run's CoreLib was built for, on the run's CPU.
@@ -675,37 +707,82 @@ module Intrinsics =
             | EvalStackValue.Float f -> EvalStackFloat.toDouble f
             | other -> failwith $"%A{width}.ConvertToIntegerNative: expected a float argument, got %O{other}"
 
-        let corelib = site.BaseClassTypes.Corelib
-
-        let rule =
-            NativeFloatConversion.ofJit
-                (EmulatedRuntime.ofCoreLib corelib)
-                (JitTarget.ofCoreLib corelib)
-                state.HardwareIntrinsics
-                result
-
-        let bits = FloatToInteger.toIntegerNative rule value
-
-        // A result narrower than 64 bits is extended to an int32 slot as its type's signedness
-        // says, which `toIntegerNative` has already done; its low 32 bits are that slot.
-        let pushed =
-            match result with
-            | PrimitiveInteger.SByte
-            | PrimitiveInteger.Byte
-            | PrimitiveInteger.Int16
-            | PrimitiveInteger.UInt16
-            | PrimitiveInteger.Char
-            | PrimitiveInteger.Int32
-            | PrimitiveInteger.UInt32 -> EvalStackValue.Int32 (Int32Source.Verbatim (int32 bits))
-            | PrimitiveInteger.Int64
-            | PrimitiveInteger.UInt64 -> EvalStackValue.Int64 (Int64Source.Verbatim bits)
-            | PrimitiveInteger.IntPtr
-            | PrimitiveInteger.UIntPtr -> EvalStackValue.NativeInt (NativeIntSource.Verbatim bits)
+        let bits =
+            FloatToInteger.toIntegerNative (nativeRule site.BaseClassTypes.Corelib state result) value
 
         state
-        |> IlMachineState.pushToEvalStack' pushed site.Thread
+        |> IlMachineState.pushToEvalStack' (integerSlot result bits) site.Thread
         |> site.AdvanceCaller
         |> IntrinsicResult.Completed
+
+    /// What CoreCLR's JIT puts in place of a direct `call` to `methodToCall`, when it puts anything:
+    /// `Some` state with the call's operand popped and its result pushed, the program counter
+    /// untouched; or `None`, with the state unchanged, for the call to run. That is a
+    /// `FloatConversionCallSite` at a primitive integer `T`. Fails for an operand the replacement
+    /// converts otherwise than the call would (`FloatConversionCallSite.convertsAsCalled`), which is
+    /// not yet modelled.
+    let tryExpandDirectCall
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (methodToCall : WoofWare.PawPrint.MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
+        (thread : ThreadId)
+        (state : IlMachineState)
+        : IlMachineState option
+        =
+        // Every direct call passes here, so the name is tested before anything is looked up.
+        if not (methodToCall.Name.StartsWith ("ConvertToInteger", StringComparison.Ordinal)) then
+            None
+        else
+
+        match
+            methodToCall.TryMetadata,
+            List.ofSeq methodToCall.Generics,
+            state.LoadedAssembly methodToCall.DeclaringAssemblyFullName
+        with
+        | Some facts, [ ConcretePrimitive state.TypeSystem.ConcreteTypes primitive ], Some assembly ->
+            let operand =
+                state.ThreadState.[thread].MethodState.EvaluationStack
+                |> EvalStack.PeekNthFromTop 0
+
+            match
+                FloatConversionCallSite.recognise assembly facts.Handle,
+                PrimitiveInteger.ofPrimitiveType primitive,
+                operand
+            with
+            | Some site, Some result, Some (EvalStackValue.Float operand) ->
+                let width =
+                    match operand with
+                    | EvalStackFloat.Single _ -> FloatWidth.Single
+                    | EvalStackFloat.Double _ -> FloatWidth.Double
+
+                let corelib = baseClassTypes.Corelib
+
+                let replacement =
+                    FloatConversionCallSite.replacement
+                        (EmulatedRuntime.ofCoreLib corelib)
+                        (JitTarget.ofNativeRuntime state.TypeSystem._LoadedAssemblies.NativeRuntime)
+                        state.HardwareIntrinsics
+                        result
+                        site
+
+                // A ReadyToRun caller keeps a `ConvertToIntegerNative` call, so converts as the call
+                // does, until tiering rejits it and the JIT replaces the call; an operand on which
+                // the two differ is refused here for that caller too, since its answer depends on the
+                // tier.
+                if not (FloatConversionCallSite.convertsAsCalled site.Parameter replacement width) then
+                    failwith
+                        $"TODO: %O{methodToCall} is called directly with a %A{width} operand, and CoreCLR's JIT converts an operand of the other float width as the stack holds it rather than as the call would; PawPrint does not yet model that conversion by %A{replacement}"
+
+                let _, state = IlMachineState.popEvalStack thread state
+                let x = EvalStackFloat.toDouble operand
+
+                let bits =
+                    match replacement with
+                    | FloatConversionReplacement.Saturating narrow -> FloatToInteger.toIntegerSaturating narrow result x
+                    | FloatConversionReplacement.Native rule -> FloatToInteger.toIntegerNative rule x
+
+                Some (IlMachineState.pushToEvalStack' (integerSlot result bits) thread state)
+            | _ -> None
+        | _ -> None
 
     /// The primitive CoreCLR's runtime implements `methodToCall` as, if it is one.
     let primitiveOf
