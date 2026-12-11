@@ -430,3 +430,54 @@ module TestPersistentVector =
             copied |> shouldBeSmallerThan (before.Shift / 5 + 2)
 
         Check.One (Config.QuickThrowOnFailure.WithMaxTest 200, Prop.forAll (Arb.fromGen gen) property)
+
+    /// Checked against arithmetic that cannot overflow, at every shift a vector of `Int32`
+    /// length can have, and at lengths either side of each level's capacity: the capacity at
+    /// the top shift is 2^35, past what a 32-bit shift can say.
+    [<Test>]
+    let ``isFull agrees with exact arithmetic at every shift`` () =
+        let gen =
+            gen {
+                let! level = Gen.choose (0, 6)
+                let shift = level * 5
+                let capacity = 1I <<< (shift + 5)
+
+                let! length =
+                    Gen.oneof
+                        [
+                            Gen.choose (0, Int32.MaxValue)
+                            Gen.choose (-40, 40)
+                            |> Gen.map (fun delta -> capacity + bigint delta)
+                            |> Gen.map (fun l -> int (min (bigint Int32.MaxValue) (max 0I l)))
+                        ]
+
+                return length, shift
+            }
+
+        let property (length : int, shift : int) : unit =
+            PersistentVectorNode.isFull length shift
+            |> shouldEqual (bigint length >= (1I <<< (shift + 5)))
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 1000, Prop.forAll (Arb.fromGen gen) property)
+
+    [<Test>]
+    let ``An append whose total length cannot be an Int32 raises ArgumentException`` () =
+        let gen =
+            gen {
+                let! existing = Gen.choose (Int32.MaxValue - 64, Int32.MaxValue)
+                let! extra = Gen.choose (Int32.MaxValue - existing + 1, Int32.MaxValue - existing + 64)
+                return existing, extra
+            }
+
+        let property (existing : int, extra : int) : unit =
+            // Only the length is read before the check, so a vector claiming `existing` elements
+            // stands in for one that holds them.
+            let vector = PersistentVector<int> (existing, 30, PersistentVectorNode.Leaf [||])
+
+            (fun () ->
+                PersistentVector.append (Array.zeroCreate extra) vector
+                |> ignore<PersistentVector<int>>
+            )
+            |> shouldFail<ArgumentException>
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 20, Prop.forAll (Arb.fromGen gen) property)

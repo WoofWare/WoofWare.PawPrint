@@ -75,6 +75,13 @@ module internal PersistentVectorNode =
             children.[child] <- set index value (shift - bits) children.[child]
             PersistentVectorNode.Branch children
 
+    /// Whether a trie of `length` elements whose root is addressed at `shift` has no room left
+    /// under its root.
+    let isFull (length : int) (shift : int) : bool =
+        // In 64 bits: at the top shift of an `Int32`-length vector the capacity is 2^35, and a
+        // 32-bit shift by 35 is a shift by 3.
+        int64 length >= (1L <<< (shift + bits))
+
     /// The leaf whose first element is at `leafStart`, a multiple of `width` known to lie
     /// within the vector.
     let rec leafAt (leafStart : int) (shift : int) (node : PersistentVectorNode<'T>) : 'T[] =
@@ -157,8 +164,17 @@ type PersistentVector<'T> internal (length : int, shift : int, root : Persistent
 
     /// A vector holding this one's elements followed by `values`'s. Copies only the
     /// rightmost path once per leaf it fills or adds, sharing every other node; does not
-    /// retain `values`.
+    /// retain `values`. Raises `ArgumentException` if the result would hold more than
+    /// `Int32.MaxValue` elements.
     member this.Append (values : 'T[]) : PersistentVector<'T> =
+        if int64 length + int64 values.Length > int64 Int32.MaxValue then
+            raise (
+                ArgumentException (
+                    $"appending %d{values.Length} elements to a vector of %d{length} would exceed Int32.MaxValue elements",
+                    nameof values
+                )
+            )
+
         let width = PersistentVectorNode.width
         let mutable length = length
         let mutable shift = shift
@@ -186,7 +202,7 @@ type PersistentVector<'T> internal (length : int, shift : int, root : Persistent
 
             if length = 0 then
                 root <- leaf
-            elif length >= (1 <<< (shift + PersistentVectorNode.bits)) then
+            elif PersistentVectorNode.isFull length shift then
                 // The root is full: it becomes the first child of a root one level higher.
                 root <- PersistentVectorNode.Branch [| root ; PersistentVectorNode.pathTo shift leaf |]
                 shift <- shift + PersistentVectorNode.bits
