@@ -310,23 +310,29 @@ module SignalDispatch =
         =
         UnixSignal.owesReturn (state.Kernel.Caller state.Kernel.Leader) system
 
-    /// Fails loudly if a signal is deliverable to any of `threads`, none of which is the
-    /// leader: PawPrint returns the leader alone to user mode, so such a thread would make its
-    /// next call owing the return. Under Linux, a signal sent to the process that the leader
-    /// blocks and another thread does not is that thread's to take.
-    let private refuseOwedByOthers (threads : ThreadId seq) (state : IlMachineState) : unit =
-        for thread in threads do
-            if UnixSignal.owesReturn (state.Kernel.Caller thread) state.Kernel.System then
-                failwith
-                    $"SignalDispatch.poll: a signal is deliverable to thread %O{thread}, which is not the process's leader %O{state.Kernel.Leader}: the process's leader blocks it while another thread does not, so a real kernel would have that thread take it, and PawPrint delivers a process's signals to its leader alone."
+    /// Fails loudly, saying a signal is deliverable to `thread`, which is not the leader:
+    /// PawPrint returns the leader alone to user mode, so such a thread would make its next
+    /// call owing the return. Under Linux, a signal sent to the process that the leader blocks
+    /// and another thread does not is that thread's to take.
+    let private refuseOwed (thread : ThreadId) (state : IlMachineState) : unit =
+        failwith
+            $"SignalDispatch.poll: a signal is deliverable to thread %O{thread}, which is not the process's leader %O{state.Kernel.Leader}: the process's leader blocks it while another thread does not, so a real kernel would have that thread take it, and PawPrint delivers a process's signals to its leader alone."
 
-    /// `refuseOwedByOthers` of every thread of the process but its leader.
+    /// `refuseOwed` if `thread`, which is not the leader, owes a return to user mode.
+    let private refuseOwedBy (thread : ThreadId) (state : IlMachineState) : unit =
+        if UnixSignal.owesReturn (state.Kernel.Caller thread) state.Kernel.System then
+            refuseOwed thread state
+
+    /// `refuseOwed` of the first thread of the process but its leader that owes a return to
+    /// user mode, if any does.
     let private refuseOwedByNonLeaders (state : IlMachineState) : unit =
-        refuseOwedByOthers
-            (state.Kernel.Tasks
-             |> Map.keys
-             |> Seq.filter (fun thread -> thread <> state.Kernel.Leader))
-            state
+        let leader = state.Kernel.Leader
+
+        state.Kernel.Tasks
+        |> Map.iter (fun thread _ ->
+            if thread <> leader then
+                refuseOwedBy thread state
+        )
 
     /// The leader's return to user mode: whatever the kernel delivers to it now,
     /// each through its disposition. A handler frame's handler runs, innermost
@@ -338,7 +344,7 @@ module SignalDispatch =
     ///
     /// Made only where the leader owes it (`leaderOwesReturn`), and fails loudly,
     /// whether or not the leader owes one, where another thread owes one
-    /// (`refuseOwedByOthers`). A leader asleep
+    /// (`refuseOwedByNonLeaders`). A leader asleep
     /// in a syscall is not in user mode, and owes nothing. A signal it would
     /// take wakes it instead (`WakePrimitive.SignalDeliverable`), the
     /// syscall's finishing call answers that it was interrupted, and the
@@ -704,7 +710,7 @@ module SignalDispatch =
                 $"SignalDispatch.poll: System.Native's dispatcher reads descriptor %d{pipe.ReadEnd}, which it was given as its signal pipe's read end, and %s{what}; the real SignalHandlerLoop then closes the descriptor and its thread exits, which PawPrint does not model."
 
         let caller = state.Kernel.Caller dispatcher
-        refuseOwedByOthers [ dispatcher ] state
+        refuseOwedBy dispatcher state
 
         let read, state, elsewhere =
             try
@@ -736,21 +742,35 @@ module SignalDispatch =
                            State = ParkState.Woken _
                        } -> Some (UnixReadWrite.finishRead caller system), state, elsewhere
                 // Woken with every other sleeper, so that a reader that went to
-                // sleep on the pipe first takes the byte first. Its own wake
-                // condition is asked first, alone, because this runs between
-                // every two instructions and that answer is almost always no.
+                // sleep on the pipe first takes the byte first. This runs between
+                // every two instructions, and the answer is almost always that
+                // nothing wakes, which `UnixWait.wake` gives without asking any
+                // wake condition while nothing it read has changed but the clock.
+                // Then the dispatcher's read stays asleep, whether or not its own
+                // condition holds, and the system kept is the one that remembers
+                // the sweep. Only when some thread would wake is the dispatcher's
+                // own condition asked, alone, so that a wake of other threads is
+                // left to the driver's sweep unless the dispatcher wakes too.
                 | Some {
                            Syscall = ParkedSyscall.PipeRead _
                            State = ParkState.Asleep
                        } ->
+                    match UnixWait.wake system with
+                    | [], swept ->
+                        None,
+                        (if obj.ReferenceEquals (swept, system) then
+                             state
+                         else
+                             state.MapKernel (EmulatedKernel.withUnix swept)),
+                        elsewhere
+                    | woken, swept ->
+
                     if
                         UnixWait.satisfied caller system
                         |> Option.exists (fun fired -> not (Set.isEmpty fired))
                     then
-                        let woken, system = UnixWait.wake system
-
                         let state, others =
-                            wakeOwnThreads woken (state.MapKernel (EmulatedKernel.withUnix system))
+                            wakeOwnThreads woken (state.MapKernel (EmulatedKernel.withUnix swept))
 
                         let elsewhere = elsewhere @ others
 

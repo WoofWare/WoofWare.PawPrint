@@ -158,10 +158,15 @@ module MultiProgram =
 
     let private processIdOf (program : RunningProgram) : ProcessId = program.State.Kernel.ProcessId
 
+    /// `program` with `state`. Answers `program` itself, allocating nothing, when `state` is
+    /// its own, which it is for most programs at most phases of a tick.
     let private withState (state : IlMachineState) (program : RunningProgram) : RunningProgram =
-        { program with
-            State = state
-        }
+        if obj.ReferenceEquals (state, program.State) then
+            program
+        else
+            { program with
+                State = state
+            }
 
     /// The driver with `program` checked out in place of its current program, whose process
     /// it must be: the machine in `program`'s kernel must descend from the current one's.
@@ -183,8 +188,9 @@ module MultiProgram =
                     }
             }
 
-    /// `f` of each idle program. Answers `idle` itself, allocating nothing, when there is none,
-    /// which is every tick of a driver of one program.
+    /// `f` of each idle program. Answers `idle` itself, allocating no map, when `f` answers
+    /// every program itself, which it does at most phases of most ticks, and always when there
+    /// is no idle program.
     let inline private mapIdle
         ([<InlineIfLambda>] f : RunningProgram -> RunningProgram)
         (idle : Map<ProcessId, RunningProgram>)
@@ -193,7 +199,15 @@ module MultiProgram =
         if idle.IsEmpty then
             idle
         else
-            Map.map (fun _ program -> f program) idle
+            (idle, idle)
+            ||> Map.fold (fun mapped pid program ->
+                let after = f program
+
+                if obj.ReferenceEquals (after, program) then
+                    mapped
+                else
+                    Map.add pid after mapped
+            )
 
     /// Every live program in launch order, the checked-out one included, with its process ID.
     let private live (driver : MultiProgram) : (ProcessId * RunningProgram) list =

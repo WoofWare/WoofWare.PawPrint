@@ -627,12 +627,18 @@ module Scheduler =
         if not waiters.IsEmpty then
             let tasks = UnixSystem.threads state.Kernel.ProcessId machine
 
-            for tid in waiters do
-                match Map.tryFind tid tasks |> Option.bind UnixThreadState.parkedIn with
-                | Some _ -> ()
-                | None ->
+            // `Set.iter` rather than `for`, which would allocate an enumerator at every tick.
+            waiters
+            |> Set.iter (fun tid ->
+                let parked =
+                    match tasks.TryGetValue tid with
+                    | true, task -> (UnixThreadState.parkedIn task).IsSome
+                    | false, _ -> false
+
+                if not parked then
                     failwith
                         $"Scheduler.requireWaitersParked: thread %O{tid} is parked in BlockedInSyscall but its task records no park, so there is nothing to say what it waits for. A park writes the record and the status together (this is an interpreter bug)."
+            )
 
     /// Fails loudly unless the syscall sleepers `state` keeps (`IlMachineState._SyscallSleepers`)
     /// are the ones `syscallWaiters` derives from its thread states and its kernel's parks.
@@ -832,7 +838,7 @@ module Scheduler =
                     // of whether its wait was infinite or finite. The new Runnable
                     // status carries no deadline, so a still-outstanding deadline
                     // is naturally forgotten — the next `fireExpiredDeadlines`
-                    // pass projects `Runnable` to `None` in `waitDeadline` and
+                    // pass projects `Runnable` to `None` in `dueDeadline` and
                     // moves on. The optimistic `Int32 1` pushed at park time
                     // stays on the eval stack as the Join's return value,
                     // mirroring CoreCLR's contract that Join returns `true`
