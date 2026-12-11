@@ -838,7 +838,7 @@ module Scheduler =
                     // of whether its wait was infinite or finite. The new Runnable
                     // status carries no deadline, so a still-outstanding deadline
                     // is naturally forgotten — the next `fireExpiredDeadlines`
-                    // pass projects `Runnable` to `None` in `waitDeadline` and
+                    // pass projects `Runnable` to `None` in `dueDeadline` and
                     // moves on. The optimistic `Int32 1` pushed at park time
                     // stays on the eval stack as the Join's return value,
                     // mirroring CoreCLR's contract that Join returns `true`

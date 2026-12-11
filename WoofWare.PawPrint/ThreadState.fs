@@ -253,7 +253,7 @@ type ThreadStatus =
     /// A future syscall that broke that would need its own status, which is a change the
     /// compiler drives from here.
     ///
-    /// **Carries no deadline**, and neither park can time out, so `Program.waitDeadline` answers
+    /// **Carries no deadline**, and neither park can time out, so `RunningProgram.dueDeadline` answers
     /// `None` and the clock can never wake such a thread. `Interop.Sys.WaitForSocketEvents`
     /// takes no timeout parameter on any CoreLib flavour and both PAL implementations wait
     /// indefinitely — `epoll_wait(port, events, *count, -1)` and

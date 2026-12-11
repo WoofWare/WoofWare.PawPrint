@@ -763,16 +763,14 @@ module SignalDispatch =
                          else
                              state.MapKernel (EmulatedKernel.withUnix swept)),
                         elsewhere
-                    | _ :: _, _ ->
+                    | woken, swept ->
 
                     if
                         UnixWait.satisfied caller system
                         |> Option.exists (fun fired -> not (Set.isEmpty fired))
                     then
-                        let woken, system = UnixWait.wake system
-
                         let state, others =
-                            wakeOwnThreads woken (state.MapKernel (EmulatedKernel.withUnix system))
+                            wakeOwnThreads woken (state.MapKernel (EmulatedKernel.withUnix swept))
 
                         let elsewhere = elsewhere @ others
 
