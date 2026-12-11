@@ -369,6 +369,7 @@
     <Compile Include="TestFloatToInteger.fs" />
     <Compile Include="TestConvertToIntegerNative.fs" />
     <Compile Include="TestNativeRuntimeMachine.fs" />
+    <Compile Include="TestMachineSpecificImages.fs" />
     <Compile Include="TestPrimitiveLikeStructRegistry.fs" />
     <Compile Include="TestEvalStackPrimitiveLikeBoundary.fs" />
     <Compile Include="TestEvalStackBoxedPrimitiveView.fs" />

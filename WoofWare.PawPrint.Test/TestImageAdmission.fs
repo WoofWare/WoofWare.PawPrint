@@ -14,6 +14,7 @@ open Microsoft.CodeAnalysis
 open Microsoft.CodeAnalysis.CSharp
 open NUnit.Framework
 open WoofWare.PawPrint
+open WoofWare.PosixKernel
 
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
@@ -22,7 +23,8 @@ module TestImageAdmission =
     /// What the test host's own CoreCLR made of loading an image into a fresh collectible
     /// `AssemblyLoadContext`: `LoadFromStream` runs the binder's `Assembly::Init` and then
     /// `Assembly::Create`, the two places CoreCLR refuses an image, just as binding a reference
-    /// does (with one difference of HRESULT, noted at `hostAgrees`).
+    /// does (with a different exception for an architecture other than the process's, noted at
+    /// `hostAgrees`).
     [<RequireQualifiedAccess>]
     type private HostLoad =
         | Loaded
@@ -47,36 +49,19 @@ module TestImageAdmission =
     let private clrEBindArchitectureMismatch = 0x80132006
 
     /// <summary>
-    /// Whether PawPrint's verdict on an image is the one the host's CoreCLR reached.
-    /// <paramref name="neutralVerdict"/> is PawPrint's verdict on the same image with headers
-    /// that every process loads.
+    /// Whether PawPrint's verdict on an image, admitted to a process of the test host's native
+    /// runtime, is the one the host's CoreCLR reached.
     /// </summary>
-    let rec private hostAgrees
-        (refusal : ImageRefusal option)
-        (neutralVerdict : unit -> ImageRefusal option)
-        (host : HostLoad)
-        : bool
-        =
+    let private hostAgrees (refusal : ImageRefusal option) (host : HostLoad) : bool =
         match refusal, host with
         | None, HostLoad.Loaded -> true
         | None, HostLoad.Refused _ -> false
-        // CoreCLR loads an image built for one machine in a process of that machine's
-        // architecture and no other; PawPrint models no process architecture, so it refuses
-        // every such image, and the host may be either process. In the matching one, the image
-        // goes on to the checks after the architecture. Loading from a stream reports the
-        // mismatch as CLR_E_BIND_ARCHITECTURE_MISMATCH where binding a reference reports
-        // COR_E_BADIMAGEFORMAT.
-        | Some (ImageRefusal.MachineSpecific _), HostLoad.Refused (_, hresult) when
-            hresult = clrEBindArchitectureMismatch || hresult = corEBadImageFormat
-            ->
-            true
-        | Some (ImageRefusal.MachineSpecific _), _ ->
-            let neutral = neutralVerdict ()
-
-            match neutral with
-            | Some (ImageRefusal.MachineSpecific _) -> failwith $"the neutral image is not neutral: %A{neutral}"
-            | _ -> hostAgrees neutral neutralVerdict host
         | Some _, HostLoad.Loaded -> false
+        // Loading from a stream reports an architecture other than the process's as a
+        // FileLoadException.
+        | Some (ImageRefusal.MachineSpecific _), HostLoad.Refused (exceptionType, hresult) ->
+            exceptionType = "System.IO.FileLoadException"
+            && hresult = clrEBindArchitectureMismatch
         // Loading from a stream refuses any image that is not IL-only into a collectible
         // context, before the binder sees it.
         | Some (ImageRefusal.NotILOnly _), HostLoad.Refused (exceptionType, hresult) ->
@@ -224,12 +209,6 @@ namespace Elsewhere
              )
              |> Map.ofList)
 
-    let private neutralHeaders (patch : ImagePatch) : ImagePatch =
-        { patch with
-            Machine = 0x014Cus
-            CorFlags = CorFlags.ILOnly
-        }
-
     type private GeneratedImage =
         {
             IsPE32Plus : bool
@@ -295,11 +274,7 @@ namespace Elsewhere
             let refusal = refusalOf image
             let host = hostLoad image
 
-            let neutralVerdict () =
-                patched (baseImages.Force().[generated.IsPE32Plus, generated.Marking]) (neutralHeaders generated.Patch)
-                |> refusalOf
-
-            if not (hostAgrees refusal neutralVerdict host) then
+            if not (hostAgrees refusal host) then
                 failwith $"PawPrint's verdict %A{refusal} disagrees with the host's %A{host} on %A{generated}"
 
         Check.One (Config.QuickThrowOnFailure.WithMaxTest 1000, Prop.forAll (Arb.fromGen generatedImage) property)
@@ -307,14 +282,22 @@ namespace Elsewhere
     [<Test>]
     let ``each kind of refusal is reached`` () : unit =
         // The property above is only as good as the cases it meets; these pin one of each.
-        let image
-            (isPE32Plus : bool)
-            (marking : ReferenceMarking)
-            (patch : ImagePatch)
-            : byte[] * (unit -> ImageRefusal option)
+        let image (isPE32Plus : bool) (marking : ReferenceMarking) (patch : ImagePatch) : byte[] =
+            patched (baseImages.Force().[isPE32Plus, marking]) patch
+
+        // An image built for one machine passes the architecture check in a process of that
+        // machine's architecture, and goes on to the checks after it.
+        let onHost
+            (architecture : NativeArchitecture)
+            (after : ImageRefusal option -> bool)
+            : ImageRefusal option -> bool
             =
-            let baseImage = baseImages.Force().[isPE32Plus, marking]
-            patched baseImage patch, (fun () -> refusalOf (patched baseImage (neutralHeaders patch)))
+            if HostImage.nativeRuntime.Architecture = architecture then
+                after
+            else
+                function
+                | Some (ImageRefusal.MachineSpecific _) -> true
+                | _ -> false
 
         let msil =
             {
@@ -323,7 +306,7 @@ namespace Elsewhere
                 ManifestBits = 0
             }
 
-        let cases : (string * (byte[] * (unit -> ImageRefusal option)) * (ImageRefusal option -> bool)) list =
+        let cases : (string * byte[] * (ImageRefusal option -> bool)) list =
             [
                 "AnyCPU", image false ReferenceMarking.Unmarked msil, Option.isNone
                 "AnyCPU, 32-bit preferred",
@@ -373,9 +356,23 @@ namespace Elsewhere
                     { msil with
                         Machine = 0x8664us
                     },
-                (function
-                | Some (ImageRefusal.MachineSpecific _) -> true
-                | _ -> false)
+                onHost NativeArchitecture.X64 Option.isNone
+                "arm64",
+                image
+                    true
+                    ReferenceMarking.Unmarked
+                    { msil with
+                        Machine = 0xAA64us
+                    },
+                onHost NativeArchitecture.Arm64 Option.isNone
+                "x64 reference assembly",
+                image
+                    true
+                    ReferenceMarking.FrameworkAttribute
+                    { msil with
+                        Machine = 0x8664us
+                    },
+                onHost NativeArchitecture.X64 ((=) (Some ImageRefusal.ReferenceAssembly))
                 "arm64 reference assembly",
                 image
                     true
@@ -383,9 +380,7 @@ namespace Elsewhere
                     { msil with
                         Machine = 0xAA64us
                     },
-                (function
-                | Some (ImageRefusal.MachineSpecific _) -> true
-                | _ -> false)
+                onHost NativeArchitecture.Arm64 ((=) (Some ImageRefusal.ReferenceAssembly))
                 "PE32+, 32-bit required",
                 image
                     true
@@ -425,13 +420,13 @@ namespace Elsewhere
                 | _ -> false)
             ]
 
-        for name, (bytes, neutralVerdict), expected in cases do
+        for name, bytes, expected in cases do
             let refusal = refusalOf bytes
 
             if not (expected refusal) then
                 failwith $"%s{name}: unexpected verdict %A{refusal}"
 
-            if not (hostAgrees refusal neutralVerdict (hostLoad bytes)) then
+            if not (hostAgrees refusal (hostLoad bytes)) then
                 failwith $"%s{name}: PawPrint's verdict %A{refusal} disagrees with the host's %A{hostLoad bytes}"
 
     /// Every image in `dir`, with whether PawPrint refuses it.
@@ -613,18 +608,10 @@ namespace Elsewhere
 
         let host = hostLoad image
 
-        if not (hostAgrees refusal (fun () -> refusal) host) then
+        if not (hostAgrees refusal host) then
             failwith $"PawPrint's verdict %A{refusal} disagrees with the host's %A{host}"
 
-    /// A small ReadyToRun image of the framework under test, every one of which CoreCLR's
-    /// crossgen marks `READYTORUN_FLAG_PLATFORM_NEUTRAL_SOURCE`.
-    let private readyToRunImage () : byte[] =
-        frameworkDirs ()
-        |> List.map (fun dir -> Path.Combine (dir, "System.ComponentModel.dll"))
-        |> List.find File.Exists
-        |> File.ReadAllBytes
-
-    /// The file offset of the ReadyToRun header's `Flags`, after its signature and two version
+    /// The file offset of a ReadyToRun image's header's `Flags`, after its signature and two version
     /// numbers.
     let private readyToRunFlagsOffset (image : byte[]) : int =
         use stream = new MemoryStream (image)
@@ -643,28 +630,40 @@ namespace Elsewhere
         + (directory.RelativeVirtualAddress - section.VirtualAddress)
         + 8
 
-    [<Test>]
-    let ``a ReadyToRun image is machine-specific unless its source was platform-neutral`` () : unit =
-        let image = readyToRunImage ()
+    let private flavours : TestCaseData list =
+        [
+            TestCaseData(SimulatedUnixFlavour.Linux).SetArgDisplayNames "Linux"
+            TestCaseData(SimulatedUnixFlavour.Darwin).SetArgDisplayNames "Darwin"
+        ]
+
+    /// Every ReadyToRun image of a shipped framework sets `READYTORUN_FLAG_PLATFORM_NEUTRAL_SOURCE`,
+    /// so every process admits it. With the flag cleared, an image of each pinned pack carries its
+    /// pack's `IMAGE_FILE_MACHINE_NATIVE_NI`, which CoreCLR reads as the architecture of the native
+    /// runtime whose machine it is, and any other as no architecture at all.
+    [<TestCaseSource(nameof flavours)>]
+    let ``a ReadyToRun image is machine-specific unless its source was platform-neutral``
+        (flavour : SimulatedUnixFlavour)
+        : unit
+        =
+        let image =
+            Path.Combine (FrameworkUnderTest.requireFrameworkPackDirectory flavour, "System.ComponentModel.dll")
+            |> File.ReadAllBytes
+
         let flagsOffset = readyToRunFlagsOffset image
         let flags = readUInt32 image flagsOffset
         flags &&& 1u |> shouldEqual 1u
 
         refusalOf image |> shouldEqual None
-        hostAgrees None (fun () -> None) (hostLoad image) |> shouldEqual true
+        hostAgrees None (hostLoad image) |> shouldEqual true
 
-        let foreign = Array.copy image
-        writeUInt32 foreign flagsOffset (flags &&& ~~~1u)
+        let specific = Array.copy image
+        writeUInt32 specific flagsOffset (flags &&& ~~~1u)
 
-        let refusal = refusalOf foreign
+        let refusal = refusalOf specific
+        let host = hostLoad specific
 
-        match refusal with
-        | Some (ImageRefusal.MachineSpecific _) -> ()
-        | other -> failwith $"expected a machine-specific refusal, got %A{other}"
-
-        // With its headers made neutral, the image is the original.
-        hostAgrees refusal (fun () -> refusalOf image) (hostLoad foreign)
-        |> shouldEqual true
+        if not (hostAgrees refusal host) then
+            failwith $"PawPrint's verdict %A{refusal} disagrees with the host's %A{host}"
 
     [<Test>]
     let ``a reference to a reference assembly is refused`` () : unit =
