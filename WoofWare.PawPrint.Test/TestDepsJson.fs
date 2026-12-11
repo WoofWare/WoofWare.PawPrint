@@ -2055,15 +2055,16 @@ module TestDepsJson =
     // ---------------------------------------------------------------------------------------
     // The real frameworks' files.
 
-    /// Runtime assets the plan measured (`docs/plans/2026-11-19-host-style-assembly-binding.md`,
-    /// "Measured host TPAs"), by framework and version. A runtime bump needs a new row, measured.
+    /// Runtime assets each pinned shared framework's `deps.json` lists, by framework and version, counted
+    /// as the plan counted them (`docs/plans/2026-11-19-host-style-assembly-binding.md`, "Measured host
+    /// TPAs"). A runtime bump needs a new row, measured.
     let private measuredRuntimeAssets : Map<string * string, int> =
         Map.ofList
             [
-                ("Microsoft.NETCore.App", "10.0.14"), 172
-                ("Microsoft.AspNetCore.App", "10.0.14"), 141
-                ("Microsoft.NETCore.App", "11.0.0-rc.3.26522.148"), 181
-                ("Microsoft.AspNetCore.App", "11.0.0-rc.3.26522.148"), 132
+                ("Microsoft.NETCore.App", "10.0.15"), 172
+                ("Microsoft.AspNetCore.App", "10.0.15"), 141
+                ("Microsoft.NETCore.App", "11.0.0"), 181
+                ("Microsoft.AspNetCore.App", "11.0.0"), 132
             ]
 
     let everyRuntime : TestCaseData list = FrameworkUnderTest.everyRuntime
