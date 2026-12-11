@@ -1139,13 +1139,7 @@ module NativeSignature =
                 | assemblies, Ok areEqual -> assemblies, areEqual
                 | _, Error failure -> failwith (TypeBindingFailure.describe failure)
 
-            let state =
-                { state with
-                    TypeSystem =
-                        { state.TypeSystem with
-                            _LoadedAssemblies = assemblies
-                        }
-                }
+            let state = state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
 
             // Interop.BOOL is int32-backed, with FALSE = 0 and TRUE = 1.
             let state =

@@ -2402,13 +2402,7 @@ module NativeRuntimeMethodHandle =
                             state.TypeSystem._LoadedAssemblies
                     with
                     | assemblies, Ok isAsync ->
-                        { state with
-                            TypeSystem =
-                                { state.TypeSystem with
-                                    _LoadedAssemblies = assemblies
-                                }
-                        },
-                        isAsync
+                        state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies), isAsync
                     // CoreCLR classified the method when it loaded the declaring type, which PawPrint
                     // has loaded too.
                     | _, Error failure ->

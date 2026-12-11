@@ -550,13 +550,9 @@ module internal UnaryMetadataTokenOps =
                         field.DeclaringType.Identity
 
                 let state =
-                    { state with
-                        TypeSystem =
-                            { state.TypeSystem with
-                                ConcreteTypes = concretizationCtx.ConcreteTypes
-                                _LoadedAssemblies = concretizationCtx.LoadedAssemblies
-                            }
-                    }
+                    state.WithTypeSystem (
+                        state.TypeSystem.WithContext concretizationCtx.LoadedAssemblies concretizationCtx.ConcreteTypes
+                    )
 
                 state,
                 Ok (LdtokenTarget.Field (RuntimeTypeHandleTarget.Closed (BindingStop.bound closedDeclaringHandle), h))

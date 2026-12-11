@@ -429,13 +429,7 @@ module IlMachineStateExecution =
                     state.TypeSystem._LoadedAssemblies
             with
             | assemblies, Ok hasAsyncConvention ->
-                let state =
-                    { state with
-                        TypeSystem =
-                            { state.TypeSystem with
-                                _LoadedAssemblies = assemblies
-                            }
-                    }
+                let state = state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
 
                 if hasAsyncConvention then
                     let asyncFrame =

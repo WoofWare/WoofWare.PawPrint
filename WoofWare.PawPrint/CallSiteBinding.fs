@@ -436,13 +436,7 @@ module internal CallSiteBinding =
                     state.TypeSystem._LoadedAssemblies
             with
             | assemblies, variant ->
-                let state =
-                    { state with
-                        TypeSystem =
-                            { state.TypeSystem with
-                                _LoadedAssemblies = assemblies
-                            }
-                    }
+                let state = state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
 
                 state, variant
 

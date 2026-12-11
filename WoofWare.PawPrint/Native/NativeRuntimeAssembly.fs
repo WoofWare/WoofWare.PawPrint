@@ -873,29 +873,13 @@ module NativeRuntimeAssembly =
                         typeInfo
                 with
                 | assemblies, None ->
-                    Choice2Of2 typeInfo,
-                    { state with
-                        TypeSystem =
-                            { state.TypeSystem with
-                                _LoadedAssemblies = assemblies
-                            }
-                    }
+                    Choice2Of2 typeInfo, state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
                 | assemblies, Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.NoSuchAssembly reference)) ->
                     Choice1Of2 (ForwarderMiss.AssemblyUnavailable reference),
-                    { state with
-                        TypeSystem =
-                            { state.TypeSystem with
-                                _LoadedAssemblies = assemblies
-                            }
-                    }
+                    state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
                 | assemblies, Some (BaseChainFailure.BaseTypeAbsent typeMiss) ->
                     Choice1Of2 (ForwarderMiss.BaseTypeAbsent typeMiss),
-                    { state with
-                        TypeSystem =
-                            { state.TypeSystem with
-                                _LoadedAssemblies = assemblies
-                            }
-                    }
+                    state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
                 | _, Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.LoadingNotPermitted _) as failure) ->
                     // Unreachable: the loader used here reads files.
                     failwith $"%s{operation}: %s{string<BaseChainFailure> failure}"

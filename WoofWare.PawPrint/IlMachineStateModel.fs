@@ -359,11 +359,15 @@ type IlMachineState =
                 }
         }
 
-    /// Replace the whole type system, as an operation over `TypeSystemState` hands it back.
+    /// Replace the whole type system, as an operation over `TypeSystemState` hands it back: this very
+    /// state if `typeSystem` is the one it already holds.
     member this.WithTypeSystem (typeSystem : TypeSystemState) : IlMachineState =
-        { this with
-            TypeSystem = typeSystem
-        }
+        if Object.ReferenceEquals (typeSystem, this.TypeSystem) then
+            this
+        else
+            { this with
+                TypeSystem = typeSystem
+            }
 
     member this.WithVirtualSlotTable (definition : ResolvedTypeIdentity) (table : DispatchTable) =
         this.WithTypeSystem (this.TypeSystem.WithVirtualSlotTable definition table)

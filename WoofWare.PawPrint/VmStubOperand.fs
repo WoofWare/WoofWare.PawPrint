@@ -89,13 +89,7 @@ module internal VmStubOperand =
                     state.TypeSystem._LoadedAssemblies
             with
             | assemblies, Ok variant ->
-                let state =
-                    { state with
-                        TypeSystem =
-                            { state.TypeSystem with
-                                _LoadedAssemblies = assemblies
-                            }
-                    }
+                let state = state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
 
                 let state, method =
                     ExecutionConcretization.concretizeMethodWithAllGenerics

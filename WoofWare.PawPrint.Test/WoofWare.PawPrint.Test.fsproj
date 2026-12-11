@@ -303,6 +303,7 @@
     <Compile Include="TestAssemblyDefinitionName.fs" />
     <Compile Include="TestAssemblyDictionaryKeying.fs" />
     <Compile Include="TestLoadedAssemblies.fs" />
+    <Compile Include="TestNoOpTypeSystemWrites.fs" />
     <Compile Include="TestAssemblyLoadEvent.fs" />
     <Compile Include="TestExceptionTargetSiteRefusal.fs" />
     <Compile Include="TestGetCurrentMethodRefusal.fs" />

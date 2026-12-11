@@ -229,13 +229,7 @@ module ExecutionConcretization =
                             args.[i]
 
                     let state =
-                        { state with
-                            TypeSystem =
-                                { state.TypeSystem with
-                                    ConcreteTypes = newCtx.ConcreteTypes
-                                    _LoadedAssemblies = newCtx.LoadedAssemblies
-                                }
-                        }
+                        state.WithTypeSystem (state.TypeSystem.WithContext newCtx.LoadedAssemblies newCtx.ConcreteTypes)
 
                     match handle with
                     | Error failure -> state, Error failure
@@ -481,12 +475,7 @@ module ExecutionConcretization =
                 field.DeclaringType.Definition.Get
 
         let state =
-            { state with
-                TypeSystem =
-                    { state.TypeSystem with
-                        _LoadedAssemblies = loadedAssemblies
-                    }
-            }
+            state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies loadedAssemblies)
 
         match baseChainFailure with
         | Some failure -> state, Error (TypeBindingFailure.ofBaseChain failure)
@@ -543,13 +532,7 @@ module ExecutionConcretization =
                 declaringTypeDefn
 
         let state =
-            { state with
-                TypeSystem =
-                    { state.TypeSystem with
-                        ConcreteTypes = newCtx.ConcreteTypes
-                        _LoadedAssemblies = newCtx.LoadedAssemblies
-                    }
-            }
+            state.WithTypeSystem (state.TypeSystem.WithContext newCtx.LoadedAssemblies newCtx.ConcreteTypes)
 
         match declaringHandle with
         | Error failure -> state, Error failure
