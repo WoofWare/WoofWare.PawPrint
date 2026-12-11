@@ -925,11 +925,13 @@ module IlMachineStateExecution =
 
                 // Decision 15 of docs/plans/2026-11-11-runtime-async.md: an async variant runs its
                 // method's own IL, which PawPrint's implementations of the method do not.
-                let refuseVariant (implementedBy : string) : unit =
+                // `implementedBy` is only called on the refusal: describing a classification costs
+                // far more than the call this checks.
+                let refuseVariant (implementedBy : unit -> string) : unit =
                     match methodToCall.TryVariant with
                     | Some MethodVariant.AsyncVariant ->
                         failwith
-                            $"TODO: calling %O{methodToCall}, the async variant of %s{Intrinsics.formatMethodKey key}, a JIT intrinsic that %s{implementedBy} rather than by running the variant's IL; CoreCLR runs the variant's own IL"
+                            $"TODO: calling %O{methodToCall}, the async variant of %s{Intrinsics.formatMethodKey key}, a JIT intrinsic that %s{implementedBy ()} rather than by running the variant's IL; CoreCLR runs the variant's own IL"
                     | Some MethodVariant.Ordinary
                     | None -> ()
 
@@ -945,7 +947,7 @@ module IlMachineStateExecution =
                     |> handled
                 with
                 | Some outcome ->
-                    refuseVariant "PawPrint implements itself"
+                    refuseVariant (fun () -> "PawPrint implements itself")
                     outcome
                 | None ->
                     // PawPrint has no implementation of its own, so the call gets what CoreCLR runs
@@ -967,7 +969,8 @@ module IlMachineStateExecution =
                     | IntrinsicBody.JitExpansion _
                     | IntrinsicBody.VmSubstitution
                     | IntrinsicBody.CallSiteExpansion
-                    | IntrinsicBody.StructMarshalling _ -> refuseVariant $"CoreCLR implements as %A{classified}"
+                    | IntrinsicBody.StructMarshalling _ ->
+                        refuseVariant (fun () -> $"CoreCLR implements as %A{classified}")
 
                     match classified with
                     | IntrinsicBody.OwnIl
