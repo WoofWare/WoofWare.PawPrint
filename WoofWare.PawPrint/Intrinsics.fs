@@ -764,7 +764,11 @@ module Intrinsics =
                         site
 
                 let caller =
-                    CallerCode.ofMethod state.ThreadState.[thread].MethodState.ExecutingMethod
+                    let callerMethod = state.ThreadState.[thread].MethodState.ExecutingMethod
+
+                    CallerCode.ofMethod
+                        (state.TypeSystem._LoadedAssemblies.IsDynamic callerMethod.DeclaringAssemblyFullName)
+                        callerMethod
 
                 if not (FloatConversionCallSite.expansionHolds caller site.Parameter replacement width) then
                     failwith

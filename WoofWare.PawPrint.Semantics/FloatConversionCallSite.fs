@@ -33,10 +33,15 @@ type CallerCode =
 [<RequireQualifiedAccess>]
 module CallerCode =
 
-    /// How `method` was compiled, as far as can be established: only a method minted by
-    /// Reflection.Emit is certainly JIT-compiled, since nothing compiled ahead of time can contain
-    /// it.
-    let ofMethod (method : MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars>) : CallerCode =
+    /// How `method` was compiled, as far as can be established, where `inDynamicAssembly` says
+    /// whether the assembly it belongs to was defined at run time (`AssemblyBuilder`). Only a method
+    /// minted by Reflection.Emit is certainly JIT-compiled, since nothing compiled ahead of time can
+    /// contain it.
+    let ofMethod
+        (inDynamicAssembly : bool)
+        (method : MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars>)
+        : CallerCode
+        =
         match method.SynthesisedKind with
         | Some (SynthesisedMethod.DynamicMethod _) -> CallerCode.Jitted
         // Any other method may run as ReadyToRun code: its own image's; another image's, for a
@@ -44,8 +49,12 @@ module CallerCode =
         // inlined it (crossgen2's `--opt-cross-module`), whatever its own image carries. An IL stub
         // may be precompiled too.
         | Some SynthesisedMethod.StructMarshalStub
-        | Some SynthesisedMethod.MulticastDelegateInvokeStub
-        | None -> CallerCode.MayRunReadyToRunCode
+        | Some SynthesisedMethod.MulticastDelegateInvokeStub -> CallerCode.MayRunReadyToRunCode
+        | None ->
+            if inDynamicAssembly then
+                CallerCode.Jitted
+            else
+                CallerCode.MayRunReadyToRunCode
 
 /// `double` or `float`'s `ConvertToInteger<T>` or `ConvertToIntegerNative<T>`. At a primitive
 /// integer `T`, CoreCLR's JIT replaces a direct `call` to one with a conversion of its operand, at
