@@ -221,7 +221,8 @@ type RuntimeGlobals =
         /// state (assemblies loaded, concrete types registered) are idempotent and persist, so a
         /// hit that skips them changes nothing. Nothing invalidates an entry: no unloading, no
         /// EnC. Only a binding to a method is recorded; a site whose binding raises, or that
-        /// PawPrint cannot bind, binds again each time.
+        /// PawPrint cannot bind, binds again each time. So does a site whose binding may read a
+        /// dynamic assembly's metadata, which grows as Reflection.Emit defines into it.
         ///
         /// `RuntimeSetup.CheckCallSiteTargetHits` checks the claim at every hit.
         ///

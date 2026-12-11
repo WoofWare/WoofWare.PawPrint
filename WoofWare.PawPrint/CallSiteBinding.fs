@@ -902,6 +902,37 @@ module internal CallSiteBinding =
                 token
                 state
 
+    /// Whether `handle` may be, or be built from, a type of a dynamic assembly: one whose metadata
+    /// grows as Reflection.Emit defines more into it. A function pointer or continuation type is
+    /// answered `true` without looking inside it.
+    let rec private mayNameDynamicType (state : IlMachineState) (handle : ConcreteTypeHandle) : bool =
+        match handle with
+        | ConcreteTypeHandle.Concrete _ ->
+            match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
+            | None -> true
+            | Some ty ->
+                state.TypeSystem._LoadedAssemblies.IsDynamic ty.AssemblyFullName
+                || ty.Generics |> Seq.exists (mayNameDynamicType state)
+        | ConcreteTypeHandle.Byref element
+        | ConcreteTypeHandle.Pointer element
+        | ConcreteTypeHandle.OneDimArrayZero element
+        | ConcreteTypeHandle.Array (element, _) -> mayNameDynamicType state element
+        | ConcreteTypeHandle.FunctionPointer _
+        | ConcreteTypeHandle.Continuation _ -> true
+
+    /// Whether binding the `call` at `site` may read a dynamic assembly's metadata, which can change
+    /// between two bindings of it. An image read from disk references no dynamic assembly, so a
+    /// dynamic type reaches the binding only as the caller itself, as a generic argument of its
+    /// instantiation, or as the prefix's type.
+    let private mayReadDynamicMetadata (state : IlMachineState) (site : CallSiteKey) : bool =
+        match site.Method with
+        | StackShapeKey.Metadata (assembly, _, _, typeGenerics, methodGenerics) ->
+            state.TypeSystem._LoadedAssemblies.IsDynamic assembly
+            || typeGenerics |> List.exists (mayNameDynamicType state)
+            || methodGenerics |> List.exists (mayNameDynamicType state)
+            || site.Constrained |> Option.exists (mayNameDynamicType state)
+        | StackShapeKey.Dynamic _ -> true
+
     /// The `call` the active frame of `thread` is executing, as `RuntimeGlobals._CallSiteTargets`
     /// keys it, or `None` for a frame whose bindings are not memoised: one running a body the
     /// runtime emits in place of its method's, and a dynamic method's.
@@ -978,7 +1009,8 @@ module internal CallSiteBinding =
         | None ->
 
         match afresh () with
-        | state, CallSiteBinding.Method target -> state.WithCallSiteTarget site target, CallSiteBinding.Method target
+        | state, CallSiteBinding.Method target when not (mayReadDynamicMetadata state site) ->
+            state.WithCallSiteTarget site target, CallSiteBinding.Method target
         | state, other -> state, other
 
     /// What an `ldftn` of metadata token `token` of `assembly` does, where its `constrained.` prefix
