@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint.Test
 open System
 open System.Reflection
 open System.Reflection.Emit
+open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
@@ -96,3 +97,61 @@ public static class Driver
 """
 
         FabricatedGuest.run "Float32Operand" (fabricate ()) "Float32OperandDriver" driver 0
+
+    /// A float64 into `float`'s `ConvertToInteger`, which the JIT converts unrounded (2^24 + 1
+    /// stays 2^24 + 1) where the call would round it to float32 first, and which PawPrint does not
+    /// yet model: it refuses rather than give the call's answer.
+    let private fabricateFloat64Operand () : byte[] =
+        let builder =
+            PersistedAssemblyBuilder (AssemblyName "Float64Operand", typeof<obj>.Assembly)
+
+        let modul = builder.DefineDynamicModule "Float64Operand"
+
+        let owner =
+            modul.DefineType (
+                "Float64Operand",
+                TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed
+            )
+
+        let il =
+            owner
+                .DefineMethod(
+                    "IntOfFloat64",
+                    MethodAttributes.Public ||| MethodAttributes.Static,
+                    typeof<int>,
+                    Type.EmptyTypes
+                )
+                .GetILGenerator ()
+
+        il.Emit (OpCodes.Ldc_R8, 16777217.0)
+
+        il.Emit (
+            OpCodes.Call,
+            typeof<float32>.GetMethod("ConvertToInteger", BindingFlags.Public ||| BindingFlags.Static).MakeGenericMethod
+                typeof<int>
+        )
+
+        il.Emit OpCodes.Ret
+        owner.CreateType () |> ignore<Type>
+        use image = new IO.MemoryStream ()
+        builder.Save image
+        image.ToArray ()
+
+    [<Test>]
+    let ``a float64 operand to float's ConvertToInteger is refused`` () : unit =
+        let driver =
+            """
+public static class Driver
+{
+    public static int Main() => Float64Operand.IntOfFloat64() == 16777217 ? 0 : 1;
+}
+"""
+
+        let onHost, onPawPrint =
+            FabricatedGuest.runOnBoth "Float64Operand" (fabricateFloat64Operand ()) "Float64OperandDriver" driver
+
+        onHost |> shouldEqual (RealRuntimeResult.NormalExit 0)
+
+        match onPawPrint with
+        | FabricatedOutcome.Failed e when e.ToString().Contains "converts an operand of the other float width" -> ()
+        | other -> failwith $"expected PawPrint to refuse the call, but it ended %O{other}"
