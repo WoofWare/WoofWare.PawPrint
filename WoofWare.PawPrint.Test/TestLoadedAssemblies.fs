@@ -113,6 +113,12 @@ module TestLoadedAssemblies =
         | Some definitionName -> byDefinition definitionName
         | None -> byDefinition reference.Name.FullName
 
+    /// Whether an operation took the model from `before` to `after` without changing what it holds:
+    /// the same identities in the same order, and the same bindings.
+    let private modelUnchanged (before : Model) (after : Model) : bool =
+        List.map fst before.ByDefinition = List.map fst after.ByDefinition
+        && Set.ofList before.Bindings = Set.ofList after.Bindings
+
     let private opsGen : Gen<Op list> =
         gen {
             let assemblyCount = pool.Value.Length
@@ -161,6 +167,9 @@ module TestLoadedAssemblies =
             let mutable model = modelEmpty
 
             for op in ops do
+                let before = real
+                let modelBefore = model
+
                 match op with
                 | Op.Load i ->
                     let assy = pool.Value.[i]
@@ -175,6 +184,11 @@ module TestLoadedAssemblies =
 
                     // WithBoundReference must hand back the instance the context actually holds.
                     canonical.Name.FullName |> shouldEqual assy.Name.FullName
+
+                // An operation that changes nothing hands back the context it was given, so that
+                // a caller can tell by reference that nothing changed.
+                if modelUnchanged modelBefore model then
+                    Object.ReferenceEquals (real, before) |> shouldEqual true
 
                 assertEveryAssemblyFindableByItsOwnName real model
                 assertLoadOrderMatches real model
