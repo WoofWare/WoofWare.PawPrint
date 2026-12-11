@@ -25,9 +25,10 @@ module SyscallSleepers =
             Waiters = Set.empty
         }
 
-/// What a run was launched with, fixed from `IlMachineThreadState.initial` on: the host's
-/// logging, where the framework lives, the entry assembly, and the deterministic hardware and
-/// debugger profile the guest sees.
+/// What a run was launched with: where the framework lives, the entry assembly, and the
+/// deterministic hardware and debugger profile the guest sees, all fixed from
+/// `IlMachineThreadState.initial` on; and the host's logging, which
+/// `IlMachineState.withLoggerFactory` may rebind, as when a forked run is resumed.
 type RuntimeSetup =
     {
         Logger : ILogger
