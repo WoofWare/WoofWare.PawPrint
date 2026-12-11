@@ -950,11 +950,29 @@ module internal CallSiteBinding =
         match Map.tryFind site state._CallSiteTargets with
         | Some target ->
             if state.Setup.CheckCallSiteTargetHits then
+                let caller = state.ThreadState.[thread].MethodState.ExecutingMethod
+
                 match afresh () with
-                | _, CallSiteBinding.Method fresh when MethodInfo.NominallyEqual fresh target -> ()
+                | afterFresh, CallSiteBinding.Method fresh when MethodInfo.NominallyEqual fresh target ->
+                    // A hit skips the miss's side effects, which is sound only if they have all
+                    // happened already: binding afresh must register and load nothing new.
+                    let loadedBefore =
+                        state.TypeSystem._LoadedAssemblies.DefinitionNamesInLoadOrder.Length
+
+                    let loadedAfter =
+                        afterFresh.TypeSystem._LoadedAssemblies.DefinitionNamesInLoadOrder.Length
+
+                    if
+                        loadedAfter <> loadedBefore
+                        || not (
+                            obj.ReferenceEquals (afterFresh.TypeSystem.ConcreteTypes, state.TypeSystem.ConcreteTypes)
+                        )
+                    then
+                        failwith
+                            $"BUG: the call at IL_%04X{site.Offset} of %O{caller} found %O{target} in _CallSiteTargets, and binds afresh to it, but binding afresh registered concrete types or loaded assemblies (%d{loadedBefore} loaded before, %d{loadedAfter} after), which the hit skips"
                 | _, fresh ->
                     failwith
-                        $"BUG: the call at IL_%04X{site.Offset} of %O{state.ThreadState.[thread].MethodState.ExecutingMethod} found %O{target} in _CallSiteTargets, but binds afresh to %A{fresh}"
+                        $"BUG: the call at IL_%04X{site.Offset} of %O{caller} found %O{target} in _CallSiteTargets, but binds afresh to %A{fresh}"
 
             state, CallSiteBinding.Method target
         | None ->
