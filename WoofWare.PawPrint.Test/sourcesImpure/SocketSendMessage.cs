@@ -118,6 +118,19 @@ class Program
         using var sender = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         if (sender.SendTo(new byte[] { 21, 22, 23 }, receiver.LocalEndPoint!) != 3) return 5;
 
+        // The datagram reached the receiver the header named. A blocking
+        // receive, since PawPrint's Darwin kernel does not model polling a
+        // datagram socket: one the send missed leaves it asleep, which PawPrint
+        // reports as a deadlock.
+        var datagram = new byte[8];
+        fixed (byte* d = datagram)
+        {
+            int n;
+            if (Receive(receiver.Handle, d, datagram.Length, 0, &n) != PalSuccess || n != 3) return 27;
+        }
+
+        if (datagram[0] != 21 || datagram[1] != 22 || datagram[2] != 23) return 28;
+
         // 3. The shim's own screens, ahead of the descriptor and the kernel:
         // `sent` is left as it was.
         var payload = new byte[] { 40, 41, 42, 43 };
@@ -173,6 +186,48 @@ class Program
         if (!ReceiveExactly(server.Handle, got, 4)) return 19;
         if (got[0] != 42 || got[1] != 43 || got[2] != 40 || got[3] != 41) return 20;
 
+        // 8. More iovecs than IOV_MAX (1024 on both kernels), one byte each.
+        // The shim cuts them to IOV_MAX for a stream socket, which then sends
+        // only those, and passes them on for any other, whose kernel refuses
+        // them with EMSGSIZE. CoreLib's own send of as many buffers sends the
+        // rest in a call of its own.
+        const int Many = 1025;
+        var bytes = new byte[Many];
+        for (int i = 0; i < Many; i++) bytes[i] = (byte)(i % 253 + 1);
+        var many = new List<ArraySegment<byte>>();
+        for (int i = 0; i < Many; i++) many.Add(new ArraySegment<byte>(bytes, i, 1));
+
+        fixed (byte* b = bytes)
+        {
+            var vectors = new IOVector[Many];
+            for (int i = 0; i < Many; i++) vectors[i] = new IOVector { Base = b + i, Count = 1 };
+
+            fixed (IOVector* v = vectors)
+            {
+                var header = new MessageHeader { IOVectors = v, IOVectorCount = Many };
+                if (SendMessage(client.Handle, &header, 0, &sent) != PalSuccess) return 29;
+                if (sent != 1024) return 30;
+
+                sent = -7;
+                if (SendMessage(sender.Handle, &header, 0, &sent) != PalEMSGSIZE) return 31;
+                if (sent != 0) return 32;
+            }
+        }
+
+        var gatheredMany = new byte[Many];
+        if (!ReceiveExactly(server.Handle, gatheredMany, 1024)) return 33;
+        for (int i = 0; i < 1024; i++)
+        {
+            if (gatheredMany[i] != bytes[i]) return 37;
+        }
+
+        if (client.Send(many) != Many) return 34;
+        if (!ReceiveExactly(server.Handle, gatheredMany, Many)) return 35;
+        for (int i = 0; i < Many; i++)
+        {
+            if (gatheredMany[i] != bytes[i]) return 36;
+        }
+
         // 7. A blocking gather-send of more than the connection holds, on a
         // thread of its own: it sleeps until the main thread drains the
         // connection, and is finished on waking from its own iovecs. A
@@ -210,6 +265,10 @@ class Program
                 bigError = SendMessage(bulkClient.Handle, &header, 0, &n);
                 bigSent = n;
             }
+
+            // So that a short send ends the reader's loop at end of file,
+            // rather than leaving it waiting for bytes nobody sends.
+            bulkClient.Shutdown(SocketShutdown.Send);
         });
 
         worker.Start();
@@ -217,11 +276,12 @@ class Program
         Thread.Sleep(50);
 
         var drained = new byte[total];
-        if (!ReceiveExactly(bulkServer.Handle, drained, total)) return 21;
+        bool drainedAll = ReceiveExactly(bulkServer.Handle, drained, total);
         worker.Join();
 
         if (bigError != PalSuccess) return 22;
         if (bigSent != total) return 23;
+        if (!drainedAll) return 21;
         // Every byte between the markers is 0, so a gather that misplaced
         // bytes moves a marker off its place.
         for (int i = 0; i < total; i += Stride)

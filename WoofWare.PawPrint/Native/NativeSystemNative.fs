@@ -7031,16 +7031,14 @@ module NativeSystemNative =
                 |> NativeHandlerResult.completed
                 |> Some
 
+            // One `int64_t` store, as `*sent = res` is: it overwrites the whole
+            // slot without reading it, whatever the slot held.
             let storeSent (count : int64) (state : IlMachineState) : IlMachineState =
-                let bytes = Array.zeroCreate<byte> 8
-                BinaryPrimitives.WriteInt64LittleEndian (Span<byte> bytes, count)
-
-                writeBytesThrough
-                    ctx
-                    operation
-                    (requireStorage operation "sent" sentArgument)
-                    (ImmutableArray.CreateRange bytes)
+                IlMachineState.writeManagedByrefBytesOrTypedCell
+                    ctx.BaseClassTypes
                     state
+                    (ManagedPointerSource.requireAddressed (requireStorage operation "sent" sentArgument))
+                    (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim count)))
 
             // The library says why no kernel answer exists; PawPrint says how a
             // guest got there. CoreLib's own sends make the socket non-blocking
@@ -7337,12 +7335,23 @@ module NativeSystemNative =
             // `MessageHeader`, as `pal_networking.h` lays it out: three pointers,
             // then `SocketAddressLen`, `IOVectorCount`, `ControlBufferLen` and
             // `Flags`, each an `int32_t`.
+            // The C's `||` reads each length only if those before it passed.
             let caller = requireStorage operation "messageHeader" headerArgument
             let socketAddressLen = int32At caller 24 "SocketAddressLen"
-            let vectorCount = int32At caller 28 "IOVectorCount"
+
+            if socketAddressLen < 0 then
+                complete (UnixErrorPal.toPal UnixError.EFAULT) state
+            else
+
             let controlBufferLen = int32At caller 32 "ControlBufferLen"
 
-            if socketAddressLen < 0 || controlBufferLen < 0 || vectorCount < 0 then
+            if controlBufferLen < 0 then
+                complete (UnixErrorPal.toPal UnixError.EFAULT) state
+            else
+
+            let vectorCount = int32At caller 28 "IOVectorCount"
+
+            if vectorCount < 0 then
                 complete (UnixErrorPal.toPal UnixError.EFAULT) state
             else
 
@@ -7354,10 +7363,16 @@ module NativeSystemNative =
 
             // IOV_MAX is 1024 on both flavours. Past it, the shim cuts the count
             // to IOV_MAX for a stream socket, which it asks `getsockopt(SO_TYPE)`
-            // about, an option the kernel does not model.
-            if vectorCount > 1024 then
-                failwith
-                    $"%s{operation}: fd %d{fd}: %d{vectorCount} iovecs is more than IOV_MAX (1024), so the shim asks getsockopt(SO_TYPE) whether the socket is a stream one to cut them to IOV_MAX, and the emulated kernel does not model SO_TYPE."
+            // about: a socket's kind is what that reports, and a descriptor that
+            // is not a socket fails the query, so is not cut.
+            let vectorCount =
+                if vectorCount > 1024 then
+                    match socketOf fd state.Kernel with
+                    | Some description when description.Kind = SocketKind.Stream -> 1024
+                    | Some _
+                    | None -> vectorCount
+                else
+                    vectorCount
 
             let header : MessageHeader<KernelAddress> =
                 {
