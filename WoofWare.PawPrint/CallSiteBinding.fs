@@ -906,22 +906,22 @@ module internal CallSiteBinding =
     /// metadata grows as Reflection.Emit defines more into it. A function pointer or continuation
     /// type is answered `true` without looking inside it.
     let private mayNameDynamicType (state : IlMachineState) (handles : ConcreteTypeHandle list) : bool =
-        // Each distinct handle is visited once: generic arguments can share a handle at every
-        // level (`Pair<Pair<T, T>, Pair<T, T>>`), and walking each occurrence is exponential.
-        let rec go (seen : Set<ConcreteTypeHandle>) (pending : ConcreteTypeHandle list) : bool =
+        // Each nominal type is visited once, by its handle's number: generic arguments can share a
+        // type at every level (`Pair<Pair<T, T>, Pair<T, T>>`), and walking each occurrence is
+        // exponential. Array, pointer and byref wrappers are stepped through without recording
+        // them, so no deep wrapper chain is compared as a set element.
+        let rec go (seen : Set<int>) (pending : ConcreteTypeHandle list) : bool =
             match pending with
             | [] -> false
-            | handle :: rest when seen.Contains handle -> go seen rest
             | handle :: rest ->
-                let seen = seen.Add handle
-
                 match handle with
-                | ConcreteTypeHandle.Concrete _ ->
+                | ConcreteTypeHandle.Concrete number when seen.Contains number -> go seen rest
+                | ConcreteTypeHandle.Concrete number ->
                     match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
                     | None -> true
                     | Some ty ->
                         state.TypeSystem._LoadedAssemblies.IsDynamic ty.AssemblyFullName
-                        || go seen (List.ofSeq ty.Generics @ rest)
+                        || go (seen.Add number) (List.ofSeq ty.Generics @ rest)
                 | ConcreteTypeHandle.Byref element
                 | ConcreteTypeHandle.Pointer element
                 | ConcreteTypeHandle.OneDimArrayZero element
@@ -936,10 +936,14 @@ module internal CallSiteBinding =
     /// dynamic type reaches the binding only as the caller itself, as a generic argument of its
     /// instantiation, or as the prefix's type.
     let private mayReadDynamicMetadata (state : IlMachineState) (site : CallSiteKey) : bool =
+        let loaded = state.TypeSystem._LoadedAssemblies
+
         match site.Method with
         | StackShapeKey.Metadata (assembly, _, _, typeGenerics, methodGenerics) ->
-            state.TypeSystem._LoadedAssemblies.IsDynamic assembly
-            || mayNameDynamicType state (typeGenerics @ methodGenerics @ Option.toList site.Constrained)
+            // Most runs load no dynamic assembly, and then nothing need be walked.
+            loaded.HasDynamic
+            && (loaded.IsDynamic assembly
+                || mayNameDynamicType state (typeGenerics @ methodGenerics @ Option.toList site.Constrained))
         | StackShapeKey.Dynamic _ -> true
 
     /// The `call` the active frame of `thread` is executing, as `RuntimeGlobals._CallSiteTargets`
