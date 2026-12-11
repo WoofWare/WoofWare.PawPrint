@@ -643,8 +643,8 @@ module Intrinsics =
         | PrimitiveInteger.IntPtr
         | PrimitiveInteger.UIntPtr -> EvalStackValue.NativeInt (NativeIntSource.Verbatim bits)
 
-    /// `ConvertToIntegerNative<result>`'s conversion on the runtime, architecture and CPU of a run
-    /// whose CoreLib is `corelib`.
+    /// `ConvertToIntegerNative<result>`'s conversion in `state`, a run whose CoreLib is `corelib`: on
+    /// its runtime, its native runtime's architecture and its CPU.
     let private nativeRule
         (corelib : DumpedAssembly)
         (state : IlMachineState)
@@ -653,7 +653,7 @@ module Intrinsics =
         =
         NativeFloatConversion.ofJit
             (EmulatedRuntime.ofCoreLib corelib)
-            (JitTarget.ofCoreLib corelib)
+            (JitTarget.ofNativeRuntime state.TypeSystem._LoadedAssemblies.NativeRuntime)
             state.HardwareIntrinsics
             result
 
@@ -759,11 +759,15 @@ module Intrinsics =
                 let replacement =
                     FloatConversionCallSite.replacement
                         (EmulatedRuntime.ofCoreLib corelib)
-                        (JitTarget.ofCoreLib corelib)
+                        (JitTarget.ofNativeRuntime state.TypeSystem._LoadedAssemblies.NativeRuntime)
                         state.HardwareIntrinsics
                         result
                         site
 
+                // A ReadyToRun caller keeps a `ConvertToIntegerNative` call, so converts as the call
+                // does, until tiering rejits it and the JIT replaces the call; an operand on which
+                // the two differ is refused here for that caller too, since its answer depends on the
+                // tier.
                 if not (FloatConversionCallSite.convertsAsCalled site.Parameter replacement width) then
                     failwith
                         $"TODO: %O{methodToCall} is called directly with a %A{width} operand, and CoreCLR's JIT converts an operand of the other float width as the stack holds it rather than as the call would; PawPrint does not yet model that conversion by %A{replacement}"
