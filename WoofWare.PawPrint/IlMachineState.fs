@@ -186,6 +186,8 @@ module IlMachineState =
     let writeManagedByrefBytesOrTypedCell =
         IlMachineManagedByref.writeManagedByrefBytesOrTypedCell
 
+    let tryWriteBytesOverWholeCell = IlMachineManagedByref.tryWriteBytesOverWholeCell
+
     let tryFillMemoryBlock = IlMachineManagedByref.tryFillMemoryBlock
 
     let writeManagedByref = IlMachineManagedByref.writeManagedByref
