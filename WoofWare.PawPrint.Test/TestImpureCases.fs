@@ -4023,6 +4023,25 @@ module TestImpureCases =
                 )
         }
 
+    /// `OutParameterOverPointerValue.cs` under `platform`: System.Native shims
+    /// storing through out-parameters whose slots held pointer-derived values,
+    /// each after failing on a closed descriptor or a refused argument. Every
+    /// answer and every store is the C's on either kernel, so it is compared on
+    /// every host.
+    let private outParameterOverPointerValueCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        {
+            FileName = "OutParameterOverPointerValue.cs"
+            ExpectedReturnCode = 0
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.Always
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
     /// `NetworkStreamAsync.cs` under `platform`: NetworkStream's `ReadAsync`
     /// and `WriteAsync` over a loopback connection, through the
     /// SocketAsyncEngine's epoll port or kqueue. The TCP buffers are as small
@@ -4487,6 +4506,8 @@ module TestImpureCases =
             networkStreamAsyncCase SimulatedUnixPlatform.macOsArm64
             socketSendMessageCase SimulatedUnixPlatform.linuxX64
             socketSendMessageCase SimulatedUnixPlatform.macOsArm64
+            outParameterOverPointerValueCase SimulatedUnixPlatform.linuxX64
+            outParameterOverPointerValueCase SimulatedUnixPlatform.macOsArm64
             {
                 // Managed async connect, accept, send and receive over loopback on a
                 // Darwin kernel: SystemNative_Send and SystemNative_Receive, with

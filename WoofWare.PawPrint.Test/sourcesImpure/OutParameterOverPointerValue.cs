@@ -1,0 +1,89 @@
+using System;
+using System.Runtime.InteropServices;
+
+// System.Native's out-parameters are C stores (`*sent = 0;`): they overwrite
+// the whole slot without reading what it held. Each check here hands a shim a
+// slot whose previous value came from a pointer, and asks it to store through
+// that slot after failing, on a descriptor nothing has open or on an argument it
+// refuses. The value the slot held must make no difference to the store.
+//
+// The slots are all 64 bits wide: an `int` cannot hold a pointer's value here,
+// because PawPrint refuses to truncate a pointer to 32 bits.
+//
+// The exit code is the index of the first check that failed; 0 means all
+// passed.
+class Program
+{
+    [StructLayout(LayoutKind.Sequential)]
+    unsafe struct IOVector
+    {
+        public byte* Base;
+        public nuint Count;
+    }
+
+    // `MessageHeader`, as `pal_networking.h` lays it out.
+    [StructLayout(LayoutKind.Sequential)]
+    unsafe struct MessageHeader
+    {
+        public byte* SocketAddress;
+        public IOVector* IOVectors;
+        public byte* ControlBuffer;
+        public int SocketAddressLen;
+        public int IOVectorCount;
+        public int ControlBufferLen;
+        public int Flags;
+    }
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_SendMessage")]
+    static extern unsafe int SendMessage(IntPtr socket, MessageHeader* messageHeader, int flags, long* sent);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Socket")]
+    static extern unsafe int Socket(int addressFamily, int socketType, int protocolType, IntPtr* createdSocket);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Accept")]
+    static extern unsafe int Accept(IntPtr socket, byte* socketAddress, int* socketAddressLen, IntPtr* acceptedSocket);
+
+    // Interop.Error, as `pal_error_common.h` numbers it.
+    const int PalEAFNOSUPPORT = 0x10005;
+    const int PalEBADF = 0x10008;
+
+    // No descriptor this guest opens is anywhere near this.
+    static readonly IntPtr Closed = (IntPtr)9999;
+
+    static unsafe int Main(string[] args)
+    {
+        byte* payload = stackalloc byte[4];
+        for (int i = 0; i < 4; i++) payload[i] = (byte)(40 + i);
+
+        var vector = new IOVector { Base = payload, Count = 4 };
+        var header = new MessageHeader { IOVectors = &vector, IOVectorCount = 1 };
+
+        // 1. SendMessage's `int64_t* sent`, over a `long` holding a pointer.
+        long sent64 = (long)&header;
+        if (SendMessage(Closed, &header, 0, &sent64) != PalEBADF) return 1;
+        if (sent64 != 0) return 2;
+
+        // 2. Socket's `intptr_t* createdSocket`, over an `IntPtr` holding a
+        // pointer: an address family the shim does not convert stores -1
+        // there before the call reaches any kernel.
+        IntPtr created = (IntPtr)(&header);
+        if (Socket(0x7FFF, 1, 6, &created) != PalEAFNOSUPPORT) return 3;
+        if (created != (IntPtr)(-1)) return 4;
+
+        // 3. Accept's `intptr_t* acceptedSocket`, over an `IntPtr` holding a
+        // pointer: the shim stores -1 there on any failure of `accept4`.
+        byte* address = stackalloc byte[128];
+        int addressLen = 128;
+        IntPtr accepted = (IntPtr)(&vector);
+        if (Accept(Closed, address, &addressLen, &accepted) != PalEBADF) return 5;
+        if (accepted != (IntPtr)(-1)) return 6;
+
+        // The payload the failed send was given is untouched.
+        for (int i = 0; i < 4; i++)
+        {
+            if (payload[i] != 40 + i) return 7;
+        }
+
+        return 0;
+    }
+}
