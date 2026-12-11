@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 // System.Native's out-parameters are C stores (`*sent = 0;`): they overwrite
@@ -8,8 +9,9 @@ using System.Runtime.InteropServices;
 // refuses. The value the slot held must make no difference to the store.
 //
 // The slots are locals, `stackalloc`ed slots, an element of a pinned array, and
-// fields of structs, some reached by a byte offset rather than by name, and some
-// of a different type from the C parameter. They are all 64 bits wide: an `int`
+// fields of structs, some reached by a byte offset or from a sibling rather than
+// by name, pointer-typed slots, and slots of a different type from the C
+// parameter. They are all 64 bits wide: an `int`
 // cannot hold a pointer's value here, because PawPrint refuses to truncate a
 // pointer to 32 bits.
 //
@@ -122,10 +124,28 @@ class Program
         if (SendMessage(Closed, &header, 0, (long*)&sentSlot) != PalEBADF) return 15;
         if (sentSlot != IntPtr.Zero) return 16;
 
+        // 9. Socket again, over a field reached from its sibling, as
+        // `Unsafe.Add` from the first field reaches the second.
+        var siblings = new Pair { X = (IntPtr)29, Y = (IntPtr)(&header) };
+        if (Socket(0x7FFF, 1, 6, (IntPtr*)Unsafe.AsPointer(ref Unsafe.Add(ref siblings.X, 1))) != PalEAFNOSUPPORT) return 17;
+        if (siblings.X != (IntPtr)29 || siblings.Y != (IntPtr)(-1)) return 18;
+
+        // 10. SendMessage and Socket over elements of a pinned array of
+        // pointers: the C's zero leaves a null pointer, and its -1 the address
+        // whose bits are all ones.
+        var pointers = new byte*[] { (byte*)&header, (byte*)&vector };
+        fixed (byte** slot = pointers)
+        {
+            if (SendMessage(Closed, &header, 0, (long*)slot) != PalEBADF) return 19;
+            if (Socket(0x7FFF, 1, 6, (IntPtr*)(slot + 1)) != PalEAFNOSUPPORT) return 20;
+        }
+
+        if (pointers[0] != null || pointers[1] != (byte*)(-1)) return 21;
+
         // The payload the failed send was given is untouched.
         for (int i = 0; i < 4; i++)
         {
-            if (payload[i] != 40 + i) return 17;
+            if (payload[i] != 40 + i) return 22;
         }
 
         return 0;

@@ -3487,10 +3487,12 @@ module IlMachineManagedByref =
     /// directly or through a byte view (a pointer into a pinned array has one, and so does a
     /// pointer offset onto a field).
     ///
+    /// A pointer cell (`T*`) stays one: zero bytes make it null, and any others an address.
+    ///
     /// `ValueNone`, writing nothing, when the storage `dest` lands in has a byte image, which a
     /// byte-at-a-time walk serves as well; when the range is part of a cell, or spans two, since
-    /// the rest of a cell's bytes cannot be made up; and when the cell holds an object reference,
-    /// because bytes cannot stand for a reference.
+    /// the rest of a cell's bytes cannot be made up; when the cell holds an object reference,
+    /// because bytes cannot stand for a reference; and when it is a struct holding a pointer.
     let tryWriteBytesOverWholeCell
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)
@@ -3593,31 +3595,64 @@ module IlMachineManagedByref =
         | CliByteAddressability.SymbolicallyAddressable _
         | CliByteAddressability.Rejected _ ->
 
-        let container = readProjectedValue state outer prefix
+        // The cell whose extent is exactly the range, as a path from the cell `prefix` names; when
+        // the range leaves that cell, lifted out through the trailing `Field` steps, as the walk
+        // lifts a byte write (`Unsafe.Add(ref pair.X, 1)` lands in `pair.Y`).
+        let rec named (prefix : ByrefProjection list) (offset : int) : (ByrefProjection list * FieldId list) option =
+            let container = readProjectedValue state outer prefix
 
-        let path =
-            if offset = 0 && CliType.sizeOf container = bytes.Length then
-                Some []
-            else
-                // Outermost first: the shallowest cell of the range's extent.
-                CliType.CellPathsExactlyCovering offset bytes.Length container
-                |> List.tryHead
-                |> Option.map fst
+            let here =
+                if offset = 0 && CliType.sizeOf container = bytes.Length then
+                    Some []
+                else
+                    // Outermost first: the shallowest cell of the range's extent.
+                    CliType.CellPathsExactlyCovering offset bytes.Length container
+                    |> List.tryHead
+                    |> Option.map fst
 
-        match path with
+            match here, List.tryLast prefix with
+            | Some path, _ -> Some (prefix, path)
+            | None, Some (ByrefProjection.Field field) ->
+                let parentPrefix = List.take (List.length prefix - 1) prefix
+
+                let fieldOffset, _ =
+                    CliType.getFieldLayoutById field (readProjectedValue state outer parentPrefix)
+
+                named parentPrefix (offset + fieldOffset)
+            | None, Some (ByrefProjection.ReinterpretAs _)
+            | None, Some (ByrefProjection.ByteOffset _)
+            | None, None -> None
+
+        match named prefix offset with
         | None -> ValueNone
-        | Some path ->
+        | Some (prefix, path) ->
 
-        // The cell's shape with every provenance dropped: what is left to fill is its type.
-        let blank = CliType.getCellAtPath path container |> CliType.ZeroLike
+        let container = readProjectedValue state outer prefix
+        let cell = CliType.getCellAtPath path container
 
-        match CliType.ByteAddressability blank with
-        | CliByteAddressability.SymbolicallyAddressable _
-        | CliByteAddressability.Rejected _ -> ValueNone
-        | CliByteAddressability.ByteAddressable ->
+        let filled : CliType voption =
+            match cell with
+            | CliType.RuntimePointer _ ->
+                // A pointer slot stays a pointer slot: all-zero bytes are the null pointer, and
+                // any others an address with nothing known of what it points at.
+                match BinaryPrimitives.ReadInt64LittleEndian (bytes.AsSpan ()) with
+                | 0L -> ValueSome (CliType.ZeroLike cell)
+                | address -> ValueSome (CliType.RuntimePointer (CliRuntimePointer.Verbatim address))
+            | _ ->
 
-        let updatedContainer =
-            CliType.withCellAtPathSet path (CliType.ofBytesLike blank (bytes.AsSpan().ToArray ())) container
+            // The cell's shape with every provenance dropped: what is left to fill is its type.
+            let blank = CliType.ZeroLike cell
+
+            match CliType.ByteAddressability blank with
+            | CliByteAddressability.SymbolicallyAddressable _
+            | CliByteAddressability.Rejected _ -> ValueNone
+            | CliByteAddressability.ByteAddressable -> ValueSome (CliType.ofBytesLike blank (bytes.AsSpan().ToArray ()))
+
+        match filled with
+        | ValueNone -> ValueNone
+        | ValueSome filled ->
+
+        let updatedContainer = CliType.withCellAtPathSet path filled container
 
         match applyProjectionsForWriteIfChanged state outer prefix updatedContainer with
         | None -> ValueSome state

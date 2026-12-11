@@ -220,21 +220,18 @@ module TestWholeCellBytesWrite =
                 Projections = byteView ((case.Index - root) * stride case.Kind + n)
             }
 
-    /// The model's verdict: the cell the write names, or `None` if it names none. A byref spelt
-    /// through a field reaches only cells within that field.
-    let private namedCell (case : Case) : PairField option option =
-        let within, landing =
-            match case.Spelling with
-            | Spelling.Plain field -> field, (field |> Option.map fieldOffset |> Option.defaultValue 0)
-            | Spelling.ByteView (field, n) -> field, (field |> Option.map fieldOffset |> Option.defaultValue 0) + n
-            | Spelling.FromElement (_, n) -> None, n
+    /// Where in the element the write lands. A byref spelt through a field reaches past it into
+    /// its sibling, as `Unsafe.Add` from a field does.
+    let private landing (case : Case) : int =
+        match case.Spelling with
+        | Spelling.Plain field -> field |> Option.map fieldOffset |> Option.defaultValue 0
+        | Spelling.ByteView (field, n) -> (field |> Option.map fieldOffset |> Option.defaultValue 0) + n
+        | Spelling.FromElement (_, n) -> n
 
+    /// The model's verdict: the cell the write names, or `None` if it names none.
+    let private namedCell (case : Case) : PairField option option =
         cells case.Kind
-        |> List.tryFind (fun (cell, offset, width) ->
-            offset = landing
-            && width = case.Bytes.Length
-            && (within.IsNone || cell = within)
-        )
+        |> List.tryFind (fun (_, offset, width) -> offset = landing case && width = case.Bytes.Length)
         |> Option.map (fun (cell, _, _) -> cell)
 
     let private cellOf (field : PairField option) (element : CliType) : CliType =
@@ -359,14 +356,9 @@ module TestWholeCellBytesWrite =
             let state, arr = allocate case
             let element = ManagedHeap.getArrayValue arr case.Index state.ManagedHeap
 
-            // A byte view that lands outside the target element, before element 0 or past the last,
-            // is outside the model; the walk refuses those.
-            let landsInArray =
-                match case.Spelling with
-                | Spelling.FromElement (_, n)
-                | Spelling.ByteView (None, n) -> n >= 0 && n < stride case.Kind
-                | Spelling.ByteView (Some _, _)
-                | Spelling.Plain _ -> true
+            // A write landing outside the target element is outside the model, which describes
+            // one element's cells.
+            let landsInArray = landing case >= 0 && landing case < stride case.Kind
 
             let written =
                 if landsInArray then
