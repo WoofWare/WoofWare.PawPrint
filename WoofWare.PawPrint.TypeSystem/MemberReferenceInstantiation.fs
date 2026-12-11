@@ -165,9 +165,7 @@ module MemberReferenceInstantiation =
                 }
 
         let withAssemblies (assemblies : LoadedAssemblies) (state : TypeSystemState) : TypeSystemState =
-            { state with
-                _LoadedAssemblies = assemblies
-            }
+            state.WithLoadedAssemblies assemblies
 
         // The parent as the frame instantiates it, and the arguments the row spells for it. A
         // TypeReference or TypeDefinition spells none: naming a generic definition that way names its
@@ -341,11 +339,7 @@ module MemberReferenceInstantiation =
             let ctx, target =
                 MethodReferenceResolution.resolve loggerFactory dotnetRuntimeDirs ctx assy m
 
-            let state =
-                { state with
-                    ConcreteTypes = ctx.ConcreteTypes
-                    _LoadedAssemblies = ctx.LoadedAssemblies
-                }
+            let state = state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes
 
             match target with
             | MethodReferenceTarget.Defined (declaringAssembly, method, declaringTypeArguments) when
@@ -438,11 +432,7 @@ module MemberReferenceInstantiation =
                             (TypeResolution.directoryLoader loggerFactory dotnetRuntimeDirs)
                             closedArguments
 
-                    let state =
-                        { state with
-                            ConcreteTypes = ctx.ConcreteTypes
-                            _LoadedAssemblies = ctx.LoadedAssemblies
-                        }
+                    let state = state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes
 
                     state,
                     closed

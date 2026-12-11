@@ -135,11 +135,7 @@ module MethodConcretisation =
                 typeGenerics
                 methodGenerics
 
-        let state =
-            { state with
-                ConcreteTypes = newConcreteTypes
-                _LoadedAssemblies = newAssemblies
-            }
+        let state = state.WithContext newAssemblies newConcreteTypes
 
         // A failure is not memoised: binding the method again fails the same way.
         match declaringTypeHandle with
@@ -170,11 +166,7 @@ module MethodConcretisation =
                 methodGenerics
                 declaringTypeHandle
 
-        let state =
-            { state with
-                ConcreteTypes = newConcreteTypes
-                _LoadedAssemblies = newAssemblies
-            }
+        let state = state.WithContext newAssemblies newConcreteTypes
 
         match concretizedMethod with
         | Error failure -> state, Error failure
@@ -289,11 +281,7 @@ module MethodConcretisation =
                 baseClassTypes
                 method
 
-        let state =
-            { state with
-                ConcreteTypes = concreteTypes
-                _LoadedAssemblies = assemblies
-            }
+        let state = state.WithContext assemblies concreteTypes
 
         // A failure is not memoised: concretising the locals again fails the same way.
         match locals, key with

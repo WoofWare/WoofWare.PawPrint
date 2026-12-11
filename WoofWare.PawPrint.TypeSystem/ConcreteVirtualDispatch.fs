@@ -227,10 +227,7 @@ module AsyncVariantDispatch =
                 implementing
                 state._LoadedAssemblies
 
-        let state =
-            { state with
-                _LoadedAssemblies = assemblies
-            }
+        let state = state.WithLoadedAssemblies assemblies
 
         match implementingVariant with
         | Error (AsyncVariantRefusal.ReturnTypeUnbound failure)

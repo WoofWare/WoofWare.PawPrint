@@ -41,14 +41,7 @@ module IlMachineTypeResolution =
                 |> TypeBindingFailure.describe
                 |> failwith
 
-        { state with
-            TypeSystem =
-                { state.TypeSystem with
-                    _LoadedAssemblies = assemblies
-                }
-        },
-        dumped,
-        assyName
+        state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies), dumped, assyName
 
     let internal loader (loggerFactory : ILoggerFactory) (state : IlMachineState) : IAssemblyLoad =
         TypeResolution.directoryLoader loggerFactory state.DotnetRuntimeDirs
@@ -233,14 +226,7 @@ module IlMachineTypeResolution =
             | _, Error (TypeBindingFailure.TypeAbsent miss) -> failwithf "Top-level type resolution failed: %O" miss
             | _, Error failure -> failwith (TypeBindingFailure.describe failure)
 
-        { state with
-            TypeSystem =
-                { state.TypeSystem with
-                    _LoadedAssemblies = assemblies
-                }
-        },
-        resolvedAssy,
-        typeInfo
+        state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies), resolvedAssy, typeInfo
 
     /// <summary>
     /// Follow <paramref name="ty" />'s forwarder chain without loading anything the arrived-at type
@@ -266,13 +252,7 @@ module IlMachineTypeResolution =
                 genericArgs
                 state.TypeSystem._LoadedAssemblies
 
-        { state with
-            TypeSystem =
-                { state.TypeSystem with
-                    _LoadedAssemblies = assemblies
-                }
-        },
-        outcome
+        state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies), outcome
 
     /// <summary>
     /// Load what a type <see cref="tryWalkExportChain"/> arrived at depends on; see
@@ -296,13 +276,7 @@ module IlMachineTypeResolution =
                 typeDef
                 state.TypeSystem._LoadedAssemblies
 
-        { state with
-            TypeSystem =
-                { state.TypeSystem with
-                    _LoadedAssemblies = assemblies
-                }
-        },
-        outcome
+        state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies), outcome
 
     /// <summary>
     /// Follow <paramref name="ty" />'s forwarder chain, reporting a chain that does not arrive
@@ -328,13 +302,7 @@ module IlMachineTypeResolution =
                 genericArgs
                 state.TypeSystem._LoadedAssemblies
 
-        { state with
-            TypeSystem =
-                { state.TypeSystem with
-                    _LoadedAssemblies = assemblies
-                }
-        },
-        outcome
+        state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies), outcome
 
     let resolveTypeFromExport
         (loggerFactory : ILoggerFactory)
@@ -358,14 +326,7 @@ module IlMachineTypeResolution =
             | Ok (resolvedAssy, typeInfo) -> assemblies, resolvedAssy, typeInfo
             | Error failure -> failwith (TypeResolution.describeExportFailure ty fromAssembly failure)
 
-        { state with
-            TypeSystem =
-                { state.TypeSystem with
-                    _LoadedAssemblies = assemblies
-                }
-        },
-        resolvedAssy,
-        typeInfo
+        state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies), resolvedAssy, typeInfo
 
     /// `TypeSystemState.resolveTypeFromRef` against the machine's type system.
     let resolveTypeFromRef
@@ -426,14 +387,7 @@ module IlMachineTypeResolution =
             | assemblies, Ok (resolvedAssy, typeInfo) -> assemblies, resolvedAssy, typeInfo
             | _, Error failure -> failwith (TypeBindingFailure.describe failure)
 
-        { state with
-            TypeSystem =
-                { state.TypeSystem with
-                    _LoadedAssemblies = assemblies
-                }
-        },
-        resolvedAssy,
-        typeInfo
+        state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies), resolvedAssy, typeInfo
 
     /// `TypeSystemState.resolveTypeFromSpec` against the machine's type system.
     let resolveTypeFromSpec
@@ -664,13 +618,7 @@ module IlMachineTypeResolution =
                 handle
 
         let newState =
-            { state with
-                TypeSystem =
-                    { state.TypeSystem with
-                        ConcreteTypes = updatedConcreteTypes
-                        _LoadedAssemblies = updatedAssemblies
-                    }
-            }
+            state.WithTypeSystem (state.TypeSystem.WithContext updatedAssemblies updatedConcreteTypes)
 
         zero, newState.WithZeroValue handle zero
 
@@ -719,13 +667,7 @@ module IlMachineTypeResolution =
                     declaringType.Identity
 
             let newState =
-                { state with
-                    TypeSystem =
-                        { state.TypeSystem with
-                            ConcreteTypes = currentCtx.ConcreteTypes
-                            _LoadedAssemblies = currentCtx.LoadedAssemblies
-                        }
-                }
+                state.WithTypeSystem (state.TypeSystem.WithContext currentCtx.LoadedAssemblies currentCtx.ConcreteTypes)
 
             BindingStop.bound handle, newState
         else
@@ -738,13 +680,7 @@ module IlMachineTypeResolution =
             | Some handle ->
                 // Type already exists, just return it
                 handle,
-                { state with
-                    TypeSystem =
-                        { state.TypeSystem with
-                            ConcreteTypes = currentCtx.ConcreteTypes
-                            _LoadedAssemblies = currentCtx.LoadedAssemblies
-                        }
-                }
+                state.WithTypeSystem (state.TypeSystem.WithContext currentCtx.LoadedAssemblies currentCtx.ConcreteTypes)
             | None ->
                 // Create the concrete type using mapGeneric to transform from TypeDefn to ConcreteTypeHandle
                 let concreteTypeWithHandles =
@@ -761,13 +697,7 @@ module IlMachineTypeResolution =
 
                 // Update the state with the new concrete types
                 let newState =
-                    { state with
-                        TypeSystem =
-                            { state.TypeSystem with
-                                ConcreteTypes = newConcreteTypes
-                                _LoadedAssemblies = currentCtx.LoadedAssemblies
-                            }
-                    }
+                    state.WithTypeSystem (state.TypeSystem.WithContext currentCtx.LoadedAssemblies newConcreteTypes)
 
                 handle, newState
 

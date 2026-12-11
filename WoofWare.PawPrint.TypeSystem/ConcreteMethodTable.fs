@@ -31,11 +31,7 @@ module ConcreteMethodTable =
                     TypeConcretization.ConcretizationContext.BaseTypes = baseClassTypes
                 }
 
-        { state with
-            _LoadedAssemblies = ctx.LoadedAssemblies
-            ConcreteTypes = ctx.ConcreteTypes
-        },
-        result
+        state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes, result
 
     /// `MethodTableLayout.definitionMetadata` against a type system's loaded assemblies.
     let internal definitionMetadata

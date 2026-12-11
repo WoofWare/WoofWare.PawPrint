@@ -216,6 +216,29 @@ type TypeSystemState =
             ConcreteTypes = AllConcreteTypes.Empty
         }
 
+    /// This state holding `loaded` as its assemblies and `concreteTypes` as its concrete types: this
+    /// very state if it already holds both, so that a caller can tell by reference that nothing was
+    /// learned, and need not copy whatever holds this state either.
+    member this.WithContext (loaded : LoadedAssemblies) (concreteTypes : AllConcreteTypes) : TypeSystemState =
+        if
+            LanguagePrimitives.PhysicalEquality loaded this._LoadedAssemblies
+            && LanguagePrimitives.PhysicalEquality concreteTypes this.ConcreteTypes
+        then
+            this
+        else
+            { this with
+                _LoadedAssemblies = loaded
+                ConcreteTypes = concreteTypes
+            }
+
+    /// `WithContext` of `loaded` and the concrete types this state already holds.
+    member this.WithLoadedAssemblies (loaded : LoadedAssemblies) : TypeSystemState =
+        this.WithContext loaded this.ConcreteTypes
+
+    /// `WithContext` of the assemblies this state already holds and `concreteTypes`.
+    member this.WithConcreteTypes (concreteTypes : AllConcreteTypes) : TypeSystemState =
+        this.WithContext this._LoadedAssemblies concreteTypes
+
     member this.WithVirtualSlotTable (definition : ResolvedTypeIdentity) (table : DispatchTable) =
         { this with
             _VirtualSlotTables = this._VirtualSlotTables |> Map.add definition table
@@ -249,9 +272,7 @@ type TypeSystemState =
     /// Register an assembly under its own definition identity. Idempotent: if an assembly with
     /// that identity is already loaded, the existing instance is kept.
     member this.WithLoadedAssembly (value : DumpedAssembly) =
-        { this with
-            _LoadedAssemblies = this._LoadedAssemblies.WithLoadedAssembly value
-        }
+        this.WithLoadedAssemblies (this._LoadedAssemblies.WithLoadedAssembly value)
 
     /// Register a dynamic assembly, read from the image of `scope`; see
     /// `LoadedAssemblies.WithDynamicAssembly`, whose error this passes on.
@@ -261,12 +282,7 @@ type TypeSystemState =
         : Result<TypeSystemState * DumpedAssembly, DumpedAssembly>
         =
         this._LoadedAssemblies.WithDynamicAssembly loggerFactory scope
-        |> Result.map (fun (loaded, assembly) ->
-            { this with
-                _LoadedAssemblies = loaded
-            },
-            assembly
-        )
+        |> Result.map (fun (loaded, assembly) -> this.WithLoadedAssemblies loaded, assembly)
 
     /// The loaded assembly with this definition identity, if it is loaded.
     member this.LoadedAssembly (definitionFullName : string) : DumpedAssembly option =
@@ -283,17 +299,12 @@ type TypeSystemState =
         let loaded, assembly =
             this._LoadedAssemblies.WithEmitScope loggerFactory fullName scope
 
-        { this with
-            _LoadedAssemblies = loaded
-        },
-        assembly
+        this.WithLoadedAssemblies loaded, assembly
 
     /// Record that the runtime has created this type of a dynamic assembly; see
     /// `LoadedAssemblies.WithCreatedType`.
     member this.WithCreatedType (fullName : string) (typeDef : TypeDefRid) : TypeSystemState =
-        { this with
-            _LoadedAssemblies = this._LoadedAssemblies.WithCreatedType fullName typeDef
-        }
+        this.WithLoadedAssemblies (this._LoadedAssemblies.WithCreatedType fullName typeDef)
 
     /// Record which assembly a dynamic assembly's `AssemblyRef` row was emitted for; see
     /// `LoadedAssemblies.WithAssemblyRefTarget`.
@@ -303,9 +314,7 @@ type TypeSystemState =
         (target : DumpedAssembly)
         : TypeSystemState
         =
-        { this with
-            _LoadedAssemblies = this._LoadedAssemblies.WithAssemblyRefTarget fullName assemblyRef target
-        }
+        this.WithLoadedAssemblies (this._LoadedAssemblies.WithAssemblyRefTarget fullName assemblyRef target)
 
 /// The type system's questions over a `TypeSystemState`: instantiating types and signatures, comparing
 /// signatures and instantiations as CoreCLR does, resolving type tokens and base types, and reading a
@@ -326,11 +335,7 @@ module TypeSystemState =
         | None ->
             match AllConcreteTypes.add baseClassTypes state._LoadedAssemblies concrete state.ConcreteTypes with
             | Error refusal -> state, Error (TypeBindingFailure.Refused refusal)
-            | Ok (handle, concreteTypes) ->
-                { state with
-                    ConcreteTypes = concreteTypes
-                },
-                Ok handle
+            | Ok (handle, concreteTypes) -> state.WithConcreteTypes concreteTypes, Ok handle
 
     let concretizeType
         (loggerFactory : ILoggerFactory)
@@ -359,11 +364,7 @@ module TypeSystemState =
                 methodGenerics
                 ty
 
-        let state =
-            { state with
-                _LoadedAssemblies = ctx.LoadedAssemblies
-                ConcreteTypes = ctx.ConcreteTypes
-            }
+        let state = state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes
 
         state, handle
 
@@ -402,11 +403,7 @@ module TypeSystemState =
                 methodGenerics
                 signature
 
-        let state =
-            { state with
-                _LoadedAssemblies = ctx.LoadedAssemblies
-                ConcreteTypes = ctx.ConcreteTypes
-            }
+        let state = state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes
 
         state, signature
 
@@ -440,11 +437,7 @@ module TypeSystemState =
                 methodGenerics
                 returnType
 
-        let state =
-            { state with
-                _LoadedAssemblies = ctx.LoadedAssemblies
-                ConcreteTypes = ctx.ConcreteTypes
-            }
+        let state = state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes
 
         state, returnType
 
@@ -474,11 +467,7 @@ module TypeSystemState =
                 impl
                 decl
 
-        let state =
-            { state with
-                _LoadedAssemblies = ctx.LoadedAssemblies
-                ConcreteTypes = ctx.ConcreteTypes
-            }
+        let state = state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes
 
         state, matches
 
@@ -519,11 +508,7 @@ module TypeSystemState =
                 caller
                 callee
 
-        let state =
-            { state with
-                _LoadedAssemblies = ctx.LoadedAssemblies
-                ConcreteTypes = ctx.ConcreteTypes
-            }
+        let state = state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes
 
         state, equivalent
 
@@ -554,11 +539,7 @@ module TypeSystemState =
                 caller
                 callee
 
-        let state =
-            { state with
-                _LoadedAssemblies = ctx.LoadedAssemblies
-                ConcreteTypes = ctx.ConcreteTypes
-            }
+        let state = state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes
 
         state, equivalent
 
@@ -588,11 +569,7 @@ module TypeSystemState =
                 left
                 right
 
-        let state =
-            { state with
-                _LoadedAssemblies = ctx.LoadedAssemblies
-                ConcreteTypes = ctx.ConcreteTypes
-            }
+        let state = state.WithContext ctx.LoadedAssemblies ctx.ConcreteTypes
 
         state, equivalent
 
@@ -617,10 +594,7 @@ module TypeSystemState =
             with
             | assemblies, resolved -> assemblies, resolved
 
-        { state with
-            _LoadedAssemblies = assemblies
-        },
-        resolved
+        state.WithLoadedAssemblies assemblies, resolved
 
     let resolveType
         (loggerFactory : ILoggerFactory)
@@ -637,10 +611,7 @@ module TypeSystemState =
             with
             | assemblies, resolved -> assemblies, resolved
 
-        { state with
-            _LoadedAssemblies = assemblies
-        },
-        resolved
+        state.WithLoadedAssemblies assemblies, resolved
 
     let resolveTypeFromSpec
         (loggerFactory : ILoggerFactory)
@@ -667,10 +638,7 @@ module TypeSystemState =
             with
             | assemblies, resolved -> assemblies, resolved
 
-        { state with
-            _LoadedAssemblies = assemblies
-        },
-        resolved
+        state.WithLoadedAssemblies assemblies, resolved
 
     /// The `TypeDefn` a `TypeDefinition` token of `activeAssy` names. Which kind of type it is
     /// depends on its base chain, which is loaded first; a type on the chain that does not bind is
@@ -691,10 +659,7 @@ module TypeSystemState =
                 activeAssy
                 typeDef
 
-        let state =
-            { state with
-                _LoadedAssemblies = assemblies
-            }
+        let state = state.WithLoadedAssemblies assemblies
 
         match failure with
         | Some failure -> state, Error (TypeBindingFailure.ofBaseChain failure)

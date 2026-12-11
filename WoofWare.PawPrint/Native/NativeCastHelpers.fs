@@ -58,13 +58,7 @@ module NativeCastHelpers =
             let handle, concreteTypes =
                 AllConcreteTypes.addNonGeneric state.TypeSystem._LoadedAssemblies ct state.TypeSystem.ConcreteTypes
 
-            { state with
-                TypeSystem =
-                    { state.TypeSystem with
-                        ConcreteTypes = concreteTypes
-                    }
-            },
-            handle
+            state.WithTypeSystem (state.TypeSystem.WithConcreteTypes concreteTypes), handle
 
     /// CoreCLR's `ObjIsInstanceOfCore` (`src/coreclr/vm/jithelpers.cpp:385`), minus the cast
     /// cache — the caller has already missed in it, which is what "NoCacheLookup" names.

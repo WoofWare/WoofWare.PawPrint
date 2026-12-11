@@ -319,22 +319,26 @@ type LoadedAssemblies =
     /// that identity is already loaded, the existing instance wins. Registering a *different*
     /// build under an identity we already hold is an error — see <c>Canonicalise</c>.
     /// </summary>
+    /// <returns>This very load context if the identity is already held.</returns>
     member this.WithLoadedAssembly (assy : DumpedAssembly) : LoadedAssemblies =
-        let canonical = this.Canonicalise assy (fun () -> "this direct registration")
+        // Run for its refusal of a different build under a held identity.
+        this.Canonicalise assy (fun () -> "this direct registration") |> ignore
 
-        if Object.ReferenceEquals (canonical, assy) then
+        if this.ByDefinition.ContainsKey assy.DefinitionFullName then
+            this
+        else
             { this with
                 ByDefinition = this.ByDefinition.SetItem (assy.DefinitionFullName, assy)
                 LoadOrder = this.LoadOrderWith assy.DefinitionFullName
             }
-        else
-            this
 
     /// <summary>
     /// Record that <paramref name="reference"/> binds to <paramref name="assy"/>, registering
     /// the assembly under its own definition identity if we do not already hold it. Returns the
     /// canonical instance for that definition identity, which is the previously-loaded one if
     /// there was one — so exactly one <c>DumpedAssembly</c> exists per definition identity.
+    /// The load context returned is this very one if it already held the identity and already
+    /// bound the reference to it.
     /// </summary>
     member this.WithBoundReference
         (reference : WoofWare.PawPrint.AssemblyReference)
@@ -351,12 +355,23 @@ type LoadedAssemblies =
 
         let canonical = this.Canonicalise assy (fun () -> reference.FullName)
 
+        let alreadyBound =
+            this.ByDefinition.ContainsKey definitionName
+            && (
+                match this.Bindings.TryGetValue reference.FullName with
+                | true, bound -> bound = definitionName
+                | false, _ -> false
+            )
+
         let result =
-            { this with
-                ByDefinition = this.ByDefinition.SetItem (definitionName, canonical)
-                Bindings = this.Bindings.SetItem (reference.FullName, definitionName)
-                LoadOrder = this.LoadOrderWith definitionName
-            }
+            if alreadyBound then
+                this
+            else
+                { this with
+                    ByDefinition = this.ByDefinition.SetItem (definitionName, canonical)
+                    Bindings = this.Bindings.SetItem (reference.FullName, definitionName)
+                    LoadOrder = this.LoadOrderWith definitionName
+                }
 
         result, canonical
 
