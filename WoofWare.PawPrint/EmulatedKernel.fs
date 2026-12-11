@@ -559,7 +559,7 @@ type EmulatedKernel =
         /// Never read field by field: PawPrint is a client of the kernel, and
         /// learns what it holds through the syscalls and the queries
         /// `UnixSystem` provides, as the members below do.
-        System : UnixSystem<ThreadId, NativeSignalHandler>
+        System : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
         /// The ID of the process this kernel runs, one of `System`'s: every call
         /// a thread of the program makes is made in it (`Caller`).
         ProcessId : ProcessId
@@ -749,7 +749,7 @@ type EmulatedKernel =
     /// Exactly the live threads: `checkTaskInvariants` reports a thread with
     /// no task or a task with no thread. An absent key is therefore a bug
     /// rather than a default, which is what lets `UnixThreadState` be total.
-    member this.Tasks : Map<ThreadId, UnixThreadState> =
+    member this.Tasks : Map<ThreadId, UnixThreadState<KernelAddress>> =
         UnixSystem.threads this.ProcessId this.System
 
     /// The process's first task: always `ThreadId 0`, the thread
@@ -823,7 +823,7 @@ type EmulatedKernel =
 type EmulatedKernelDefect =
     /// A way the POSIX system this kernel runs is itself unsound: see
     /// `UnixSystemDefect`.
-    | System of defect : UnixSystemDefect<ThreadId>
+    | System of defect : UnixSystemDefect<ThreadId, KernelAddress>
     /// A thread exists with no task, so anything asking the kernel which
     /// processor it runs on or what OS thread id it reports would crash.
     | ThreadWithoutTask of thread : ThreadId
@@ -861,7 +861,7 @@ type ProcessEnd =
         Ended : EndedProcess
         /// The machine as the end left it, without the process: what a real kernel does at
         /// exit, where another process can see it, closing every descriptor the process held.
-        Remaining : UnixSystem<ThreadId, NativeSignalHandler>
+        Remaining : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
     }
 
 /// A PawPrint process's kernel before it boots: the machine's boot image, and
@@ -870,7 +870,7 @@ type ProcessEnd =
 type KernelImage =
     {
         /// The machine, configured with the setters in `UnixBootImage`.
-        Machine : UnixBootImage<ThreadId, NativeSignalHandler>
+        Machine : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         /// The process, configured with the setters in `ProcessLaunch`.
         Process : ProcessLaunch<ThreadId>
     }
@@ -879,7 +879,9 @@ type KernelImage =
 module KernelImage =
     /// `image` with its machine's boot image rewritten by `f`.
     let mapMachine
-        (f : UnixBootImage<ThreadId, NativeSignalHandler> -> UnixBootImage<ThreadId, NativeSignalHandler>)
+        (f :
+            UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
+                -> UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
         (image : KernelImage)
         : KernelImage
         =
@@ -910,10 +912,14 @@ module EmulatedKernel =
     /// thread has one (`checkTaskInvariants`), and a thread runs, makes a
     /// syscall or is asked about only while it has one, so a missing task is
     /// an interpreter bug rather than anything the guest did.
-    let taskOf (thread : ThreadId) (tasks : Map<ThreadId, UnixThreadState>) : UnixThreadState =
+    let taskOf
+        (thread : ThreadId)
+        (tasks : Map<ThreadId, UnixThreadState<KernelAddress>>)
+        : UnixThreadState<KernelAddress>
+        =
         // `TryGetValue` rather than `Map.tryFind`, whose option the driver would allocate on
         // every tick (`dispatch`).
-        let mutable task = Unchecked.defaultof<UnixThreadState>
+        let mutable task = Unchecked.defaultof<UnixThreadState<KernelAddress>>
 
         if tasks.TryGetValue (thread, &task) then
             task
@@ -924,7 +930,11 @@ module EmulatedKernel =
     /// Put back the POSIX system a syscall answered from: a syscall's answer
     /// is lost if a caller forgets this, and gained twice if a caller writes
     /// back a system it did not step.
-    let withUnix (system : UnixSystem<ThreadId, NativeSignalHandler>) (kernel : EmulatedKernel) : EmulatedKernel =
+    let withUnix
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+        (kernel : EmulatedKernel)
+        : EmulatedKernel
+        =
         { kernel with
             System = system
         }
@@ -958,7 +968,9 @@ module EmulatedKernel =
     /// in `UnixSystem` and the syscall families, which take the system rather
     /// than the kernel.
     let mapUnix
-        (f : UnixSystem<ThreadId, NativeSignalHandler> -> UnixSystem<ThreadId, NativeSignalHandler>)
+        (f :
+            UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+                -> UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         (kernel : EmulatedKernel)
         : EmulatedKernel
         =
@@ -1161,8 +1173,8 @@ module EmulatedKernel =
         (machineKnobs : string)
         (processKnobs : string)
         (launch : ProcessLaunch<ThreadId>)
-        (machine : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixSystem<ThreadId, NativeSignalHandler>
+        (machine : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
         =
         match UnixBootImage.tryBoot launch machine with
         | Ok system -> system
@@ -1189,7 +1201,7 @@ module EmulatedKernel =
         (context : string)
         (inheritedIgnores : Set<Signal>)
         (pid : ProcessId)
-        (system : UnixSystem<ThreadId, NativeSignalHandler>)
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         : EmulatedKernel
         =
         let platform = UnixSystem.platform system
@@ -1213,7 +1225,7 @@ module EmulatedKernel =
             | SimulatedUnixFlavour.Darwin ->
                 let drawn =
                     try
-                        UnixEntropy.getEntropy leader UserBuffer.Mapped 32UL system
+                        UnixEntropy.getEntropy leader (UserBuffer.Mapped KernelAddress.ByValue) 32UL system
                     with :? UnmodelledException as e ->
                         KernelRefusal.fail
                             $"%s{context}: libSystem's getentropy(32) into storage it owns was refused (this is a bug in the kernel library)"
@@ -1336,8 +1348,8 @@ module EmulatedKernel =
         (createdAt : UnixTimestamp)
         (owner : InodeOwner)
         (seed : Map<DirectoryEntryName, SeedEntry>)
-        (machine : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (machine : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         try
             UnixBootImage.withFileSystem createdAt owner seed machine
@@ -1391,8 +1403,8 @@ module EmulatedKernel =
     /// corrupt `DateTime` from `DateTime.UtcNow`'s unvalidated ctor.
     let machineWithWallClockEpochMs
         (epochMs : int64)
-        (machine : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (machine : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         if epochMs < 0L then
             failwith
@@ -1795,7 +1807,11 @@ module EmulatedKernel =
         let numbering = SimulatedUnixPlatform.signalNumbering kernel.UnixPlatform
         let signo = Signal.toRawSignoUnder numbering Signal.SIGABRT
 
-        let diedOfAbrt (ended : EndedProcess) (remaining : UnixSystem<ThreadId, NativeSignalHandler>) : ProcessEnd =
+        let diedOfAbrt
+            (ended : EndedProcess)
+            (remaining : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            : ProcessEnd
+            =
             match EndedProcess.termination ended with
             | ProcessTermination.Signaled (Signal.SIGABRT, _) ->
                 {
@@ -1809,8 +1825,8 @@ module EmulatedKernel =
         // where it was pending while blocked. `Error` if the process dies of it.
         let returned
             (call : string)
-            (system : UnixSystem<ThreadId, NativeSignalHandler>)
-            : Result<UnixSystem<ThreadId, NativeSignalHandler>, ProcessEnd>
+            (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            : Result<UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>, ProcessEnd>
             =
             let answer =
                 try
@@ -2554,7 +2570,7 @@ module ProcessConfig =
         (knobs : string)
         (config : ProcessConfig)
         (pid : ProcessId)
-        (system : UnixSystem<ThreadId, NativeSignalHandler>)
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         : EmulatedKernel
         =
         system
@@ -2592,8 +2608,8 @@ module MachineConfig =
     let private withProcessorCount
         (knobs : string)
         (count : int)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         try
             UnixBootImage.withProcessorCount count image
@@ -2605,8 +2621,8 @@ module MachineConfig =
     let private withUserAddressLimit
         (knobs : string)
         (limit : uint64)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         try
             UnixBootImage.withUserAddressLimit limit image
@@ -2623,8 +2639,8 @@ module MachineConfig =
     let private withMount
         (knobs : string)
         (mount : EmulatedMount option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         try
             UnixBootImage.withMount mount image
@@ -2641,8 +2657,8 @@ module MachineConfig =
     let private withEphemeralPortRange
         (knobs : string)
         (range : uint16 * uint16)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         try
             UnixBootImage.withEphemeralPortRange range image
@@ -2653,8 +2669,8 @@ module MachineConfig =
     let private withSoMaxConn
         (knobs : string)
         (value : int option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         try
             UnixBootImage.withSoMaxConn value image
@@ -2669,8 +2685,8 @@ module MachineConfig =
     let private withHostName
         (knobs : string)
         (name : UnixByteString option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         match name with
         | None -> image
@@ -2689,8 +2705,8 @@ module MachineConfig =
     let private withTcpSendSpace
         (knobs : string)
         (value : int option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         try
             UnixBootImage.withTcpSendSpace value image
@@ -2709,8 +2725,8 @@ module MachineConfig =
     let private withTcpReceiveSpace
         (knobs : string)
         (value : int option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         try
             UnixBootImage.withTcpReceiveSpace value image
@@ -2722,8 +2738,8 @@ module MachineConfig =
     let private withTcpSendSpaceMax
         (knobs : string)
         (value : int option)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         try
             UnixBootImage.withTcpSendSpaceMax value image
@@ -2742,8 +2758,8 @@ module MachineConfig =
     let private withProtectedFiles
         (knobs : string)
         (protection : ProtectedFiles)
-        (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-        : UnixBootImage<ThreadId, NativeSignalHandler>
+        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
         =
         try
             UnixBootImage.withProtectedFiles protection image
@@ -2754,7 +2770,11 @@ module MachineConfig =
     /// The boot image of the machine `config` describes. Each setter's refusal
     /// fails loudly, naming the knob `knobs.X`, where `knobs` names the
     /// configuration record that holds it.
-    let toImage (knobs : string) (config : MachineConfig) : UnixBootImage<ThreadId, NativeSignalHandler> =
+    let toImage
+        (knobs : string)
+        (config : MachineConfig)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
+        =
         // Rejected here so a host that forged the platform is told which knob
         // it set rather than which library function received it.
         let platform =
@@ -2767,8 +2787,8 @@ module MachineConfig =
             |> Option.defaultValue (InodeOwner.ofProcess (UnixSystem.defaultCredentials flavour))
 
         let processIdOrFail
-            (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-            : UnixBootImage<ThreadId, NativeSignalHandler>
+            (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+            : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
             =
             try
                 UnixBootImage.withProcessId (ProcessId.assertValid $"%s{knobs}.ProcessId" config.ProcessId) image
@@ -2777,8 +2797,8 @@ module MachineConfig =
             | :? System.ArgumentException as e -> KernelRefusal.fail $"%s{knobs}.ProcessId" e
 
         let leaderThreadIdOrFail
-            (image : UnixBootImage<ThreadId, NativeSignalHandler>)
-            : UnixBootImage<ThreadId, NativeSignalHandler>
+            (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+            : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
             =
             match flavour, config.LeaderThreadId with
             | SimulatedUnixFlavour.Linux, None -> image
@@ -2835,7 +2855,7 @@ module MachineConfig =
         (processKnobs : string)
         (machine : MachineConfig)
         (firstProcess : ProcessConfig)
-        : UnixSystem<ThreadId, NativeSignalHandler>
+        : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
         =
         let image = toImage machineKnobs machine
         let launch = ProcessConfig.toLaunch processKnobs machine.UnixPlatform firstProcess

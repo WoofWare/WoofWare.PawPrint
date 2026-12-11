@@ -88,15 +88,16 @@ module SocketEventsPal =
     /// `epoll_ctl` the shim makes, with the operation `epollCtlOperation`
     /// derives, the new mask's epoll bits with `EPOLLET` added, and `data`
     /// verbatim.
-    let tryChangeSocketEventRegistration<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
+    let tryChangeSocketEventRegistration<'Task, 'Handler, 'Address
+        when 'Task : comparison and 'Handler : equality and 'Address : equality>
         (caller : Caller<'Task>)
         (portFd : int)
         (targetFd : int)
         (currentEvents : int)
         (newEvents : int)
         (data : uint64)
-        (system : UnixSystem<'Task, 'Handler>)
-        : EpollCtlAnswer * UnixSystem<'Task, 'Handler>
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
+        : EpollCtlAnswer * UnixSystem<'Task, 'Handler, 'Address>
         =
         let events = toEpollEvents newEvents ||| EpollEvents.EdgeTriggered
 

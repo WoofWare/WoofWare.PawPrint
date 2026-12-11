@@ -206,13 +206,25 @@ class NeverConnected
                 | [ one ] -> one
                 | other -> failwith $"expected exactly one thread parked in a syscall, got %d{List.length other}"
 
-        UnixThreadState.parkedIn (EmulatedKernel.taskOf thread state.Kernel.Tasks)
+        let parked =
+            UnixThreadState.parkedIn (EmulatedKernel.taskOf thread state.Kernel.Tasks)
+
+        // The destination is the guest's own `socketAddress` buffer, which the
+        // shim passes to accept(2) as it is.
+        let destination =
+            match parked with
+            | Some (ParkedSyscall.Accept {
+                                             Destination = UserBuffer.Mapped (KernelAddress.Guest _) as destination
+                                         }) -> destination
+            | other -> failwith $"expected an accept parked with guest storage as its destination, got %A{other}"
+
+        parked
         |> shouldEqual (
             Some (
                 ParkedSyscall.Accept
                     {
                         Listener = SleepTarget.Waiting (OpenFileDescriptionId 3L, 4)
-                        Destination = UserBuffer.Mapped
+                        Destination = destination
                         DeclaredLength = Some 16u
                         NewSocketNonBlocking = false
                         NewSocketCloseOnExec =

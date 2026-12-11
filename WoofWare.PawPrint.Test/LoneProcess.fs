@@ -8,8 +8,8 @@ open WoofWare.PosixKernel
 module LoneProcess =
 
     /// The ID of `system`'s one process. Fails the test unless `system` holds exactly one.
-    let pid<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
-        (system : UnixSystem<'Task, 'Handler>)
+    let pid<'Task, 'Handler, 'Address when 'Task : comparison and 'Handler : equality and 'Address : equality>
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
         : ProcessId
         =
         match Set.toList (UnixSystem.processIds system) with
@@ -17,16 +17,16 @@ module LoneProcess =
         | pids -> failwith $"expected a machine of one process, but it holds %O{pids}"
 
     /// `thread` of `system`'s one process, as the caller of a syscall.
-    let caller<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
+    let caller<'Task, 'Handler, 'Address when 'Task : comparison and 'Handler : equality and 'Address : equality>
         (thread : 'Task)
-        (system : UnixSystem<'Task, 'Handler>)
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
         : Caller<'Task>
         =
         Caller.make (pid system) thread
 
     /// The leader of `system`'s one process, as the caller of a syscall.
-    let leader<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
-        (system : UnixSystem<'Task, 'Handler>)
+    let leader<'Task, 'Handler, 'Address when 'Task : comparison and 'Handler : equality and 'Address : equality>
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
         : Caller<'Task>
         =
         let pid = pid system

@@ -143,14 +143,26 @@ class WaitsOnADuplicatedPort
 
         threadState.Status |> shouldEqual ThreadStatus.BlockedInSyscall
 
-        UnixThreadState.parkedIn (EmulatedKernel.taskOf thread state.Kernel.Tasks)
+        let parked =
+            UnixThreadState.parkedIn (EmulatedKernel.taskOf thread state.Kernel.Tasks)
+
+        // The event buffer is the guest's own, which the shim passes to
+        // epoll_wait(2) as it is.
+        let buffer =
+            match parked with
+            | Some (ParkedSyscall.EpollWait {
+                                                Buffer = UserBuffer.Mapped (KernelAddress.Guest _) as buffer
+                                            }) -> buffer
+            | other -> failwith $"expected an epoll_wait parked with guest storage as its buffer, got %A{other}"
+
+        parked
         |> shouldEqual (
             Some (
                 ParkedSyscall.EpollWait
                     {
                         ParkedEpollWait.Epoll = OpenFileDescriptionId 3L
                         MaxEvents = 1
-                        Buffer = UserBuffer.Mapped
+                        Buffer = buffer
                         Deadline = None
                     }
             )
@@ -241,8 +253,8 @@ class WaitsOnADuplicatedPort
 
                     let setDisposition
                         (disposition : SignalDisposition<NativeSignalHandler>)
-                        (system : UnixSystem<ThreadId, NativeSignalHandler>)
-                        : UnixSystem<ThreadId, NativeSignalHandler>
+                        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+                        : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
                         =
                         match
                             UnixSignal.sigactionSyscall (kernel.Caller sleeper) sigusr1 (Some disposition) system

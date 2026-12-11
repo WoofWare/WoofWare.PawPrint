@@ -111,7 +111,7 @@ class Program
                 | ValueNone -> failwith $"%d{signo} is not a signal under %O{numbering}"
 
             let startup : Map<Signal, SignalDisposition<NativeSignalHandler>> =
-                UnixSystem.initial (HostPlatform.platformOf flavour)
+                UnixSystem.initial<int, NativeSignalHandler, KernelAddress> (HostPlatform.platformOf flavour)
                 |> Launched.boot UnixSystem.pipedStandardStreams 0 (CpuId 0)
                 |> fun system ->
                     StartupSignalDispositions.install "test" numbering Set.empty (LoneProcess.leader system) system

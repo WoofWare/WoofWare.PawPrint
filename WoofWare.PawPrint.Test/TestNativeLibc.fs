@@ -32,24 +32,24 @@ module TestNativeLibc =
     let private launched
         (numbering : SignalNumbering)
         (inheritedIgnores : Set<Signal>)
-        : UnixSystem<int, NativeSignalHandler>
+        : UnixSystem<int, NativeSignalHandler, KernelAddress>
         =
         UnixSystem.initial (platformOf numbering)
         |> Launched.boot UnixSystem.pipedStandardStreams leader (CpuId 0)
         |> fun system ->
             StartupSignalDispositions.install "test" numbering inheritedIgnores (LoneProcess.leader system) system
 
-    let private initial (numbering : SignalNumbering) : UnixSystem<int, NativeSignalHandler> =
+    let private initial (numbering : SignalNumbering) : UnixSystem<int, NativeSignalHandler, KernelAddress> =
         launched numbering Set.empty
 
-    let private numberingOf (system : UnixSystem<int, NativeSignalHandler>) : SignalNumbering =
+    let private numberingOf (system : UnixSystem<int, NativeSignalHandler, KernelAddress>) : SignalNumbering =
         SimulatedUnixPlatform.signalNumbering (UnixSystem.platform system)
 
     /// `system` with a task `task` the leader started.
     let private withTask
         (task : int)
-        (system : UnixSystem<int, NativeSignalHandler>)
-        : UnixSystem<int, NativeSignalHandler>
+        (system : UnixSystem<int, NativeSignalHandler, KernelAddress>)
+        : UnixSystem<int, NativeSignalHandler, KernelAddress>
         =
         match UnixThreadLifecycle.spawn (LoneProcess.caller leader system) task (CpuId 0) system with
         | SpawnAnswer.Spawned _, system -> system
@@ -58,7 +58,7 @@ module TestNativeLibc =
     /// `system` once `entry` has been sent, by `kill(2)` to the process or by
     /// `pthread_kill(3)` to its target, failing the test unless the process
     /// carries on.
-    let private send (entry : PendingSignal<int>) (system : UnixSystem<int, NativeSignalHandler>) =
+    let private send (entry : PendingSignal<int>) (system : UnixSystem<int, NativeSignalHandler, KernelAddress>) =
         let signo = Signal.toRawSignoUnder (numberingOf system) entry.Signal
 
         let outcome =
@@ -86,8 +86,8 @@ module TestNativeLibc =
     let private register
         (numbering : SignalNumbering)
         (sent : Signal)
-        (system : UnixSystem<int, NativeSignalHandler>, shim : PosixSignalShim)
-        : UnixSystem<int, NativeSignalHandler> * PosixSignalShim
+        (system : UnixSystem<int, NativeSignalHandler, KernelAddress>, shim : PosixSignalShim)
+        : UnixSystem<int, NativeSignalHandler, KernelAddress> * PosixSignalShim
         =
         match PosixSignalShim.installHandler numbering sent (LoneProcess.leader system) system shim with
         | Ok installed -> installed
@@ -97,7 +97,7 @@ module TestNativeLibc =
     let private screenOn
         (platform : SimulatedUnixPlatform)
         (sender : int)
-        (system : UnixSystem<int, NativeSignalHandler>, shim : PosixSignalShim)
+        (system : UnixSystem<int, NativeSignalHandler, KernelAddress>, shim : PosixSignalShim)
         (sent : Signal)
         : UnmodelledSelfSignal option
         =
@@ -113,13 +113,16 @@ module TestNativeLibc =
     /// `screenOn` for a signal the main thread sends, on a platform whose
     /// signals are numbered as `signals`' are.
     let private screen
-        (system : UnixSystem<int, NativeSignalHandler>, shim : PosixSignalShim)
+        (system : UnixSystem<int, NativeSignalHandler, KernelAddress>, shim : PosixSignalShim)
         (sent : Signal)
         : UnmodelledSelfSignal option
         =
         screenOn (platformOf (numberingOf system)) leader (system, shim) sent
 
-    let private fresh (numbering : SignalNumbering) : UnixSystem<int, NativeSignalHandler> * PosixSignalShim =
+    let private fresh
+        (numbering : SignalNumbering)
+        : UnixSystem<int, NativeSignalHandler, KernelAddress> * PosixSignalShim
+        =
         initial numbering, PosixSignalShim.initial
 
     let private faultHandler : NativeSignalHandler =
@@ -212,7 +215,7 @@ module TestNativeLibc =
                 |> List.map (signal numbering)
                 |> List.filter (fun s -> not (Signal.isUncatchableUnder numbering s) && s <> Signal.SIGTERM)
 
-            let state : UnixSystem<int, NativeSignalHandler> =
+            let state : UnixSystem<int, NativeSignalHandler, KernelAddress> =
                 launched numbering (Set.ofList ignorable)
 
             for s in ignorable do
@@ -258,7 +261,7 @@ module TestNativeLibc =
 
                 Assert.Throws (fun () ->
                     launched numbering (Set.singleton s)
-                    |> ignore<UnixSystem<int, NativeSignalHandler>>
+                    |> ignore<UnixSystem<int, NativeSignalHandler, KernelAddress>>
                 )
                 |> ignore<exn>
 
@@ -336,7 +339,7 @@ module TestNativeLibc =
             let numbering = SimulatedUnixPlatform.signalNumbering platform
             let signos = faultSignos numbering
 
-            let ignored : UnixSystem<int, NativeSignalHandler> =
+            let ignored : UnixSystem<int, NativeSignalHandler, KernelAddress> =
                 launched numbering (signos |> List.map (signal numbering) |> Set.ofList)
 
             for signo in signos do
@@ -559,7 +562,7 @@ module TestNativeLibc =
             screen (register numbering Signal.SIGCONT (fresh numbering)) Signal.SIGCONT
             |> shouldEqual None
 
-            let ignored : UnixSystem<int, NativeSignalHandler> =
+            let ignored : UnixSystem<int, NativeSignalHandler, KernelAddress> =
                 launched numbering (Set.singleton Signal.SIGCONT)
 
             screen (ignored, PosixSignalShim.initial) Signal.SIGCONT |> shouldEqual None
@@ -734,12 +737,12 @@ module TestNativeLibc =
             | other -> failwith $"spawn answered %A{other}"
 
         let readEnd, writeEnd, system =
-            match UnixPipe.pipe2 writer 0 UserBuffer.Mapped system with
+            match UnixPipe.pipe2 writer 0 (UserBuffer.Mapped KernelAddress.ByValue) system with
             | Pipe2Answer.Created (readEnd, writeEnd), system -> readEnd, writeEnd, system
             | other -> failwith $"pipe2 answered %A{other}"
 
-        let rec fill (system : UnixSystem<ThreadId, NativeSignalHandler>) =
-            match UnixReadWrite.write writer writeEnd UserBuffer.Mapped 4096UL system with
+        let rec fill (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
+            match UnixReadWrite.write writer writeEnd (UserBuffer.Mapped KernelAddress.ByValue) 4096UL system with
             | CallProgress.NeedsCopyIn paused ->
                 let count = (PausedWrite.copyRange paused).ByteCount
 

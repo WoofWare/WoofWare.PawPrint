@@ -83,7 +83,10 @@ module MinipalRandom =
 
         let builder = ImmutableArray.CreateBuilder<byte> length
 
-        let rec fill (system : UnixSystem<ThreadId, NativeSignalHandler>) : UnixSystem<ThreadId, NativeSignalHandler> =
+        let rec fill
+            (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+            =
             let remaining = length - builder.Count
 
             if remaining = 0 then
@@ -94,7 +97,7 @@ module MinipalRandom =
                 try
                     UnixEntropy.getRandom
                         (kernel.Caller thread)
-                        UserBuffer.Mapped
+                        (UserBuffer.Mapped KernelAddress.ByValue)
                         (uint64 remaining)
                         GetRandomFlags.Insecure
                         system
@@ -205,7 +208,7 @@ module MinipalRandom =
 
         // A `do ... while (offset != bufferLength)`: one read even of nothing,
         // which a descriptor the guest has closed answers EBADF.
-        let rec fill (first : bool) (system : UnixSystem<ThreadId, NativeSignalHandler>) =
+        let rec fill (first : bool) (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
             let remaining = length - builder.Count
 
             if remaining = 0 && not first then
@@ -225,7 +228,12 @@ module MinipalRandom =
 
             let outcome =
                 try
-                    UnixReadWrite.read (kernel.Caller thread) fd UserBuffer.Mapped (uint64 remaining) system
+                    UnixReadWrite.read
+                        (kernel.Caller thread)
+                        fd
+                        (UserBuffer.Mapped KernelAddress.ByValue)
+                        (uint64 remaining)
+                        system
                 with :? UnmodelledException as e ->
                     KernelRefusal.fail $"%s{operation}: read of fd %d{fd} was refused" e
 

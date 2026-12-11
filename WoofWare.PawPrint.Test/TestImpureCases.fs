@@ -3866,7 +3866,9 @@ module TestImpureCases =
 
                     // The launch made three pipes and the guest two, so the
                     // next one made is the sixth.
-                    match UnixPipe.pipe2 (LoneProcess.leader system) 0 UserBuffer.Mapped system with
+                    match
+                        UnixPipe.pipe2 (LoneProcess.leader system) 0 (UserBuffer.Mapped KernelAddress.ByValue) system
+                    with
                     | Pipe2Answer.Created _, after ->
                         Set.difference
                             (UnixSystem.pipes after |> Map.keys |> Set.ofSeq)

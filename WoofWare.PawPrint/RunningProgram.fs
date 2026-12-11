@@ -382,7 +382,7 @@ module internal RunningProgram =
     /// Every deadline a call asleep in the kernel of `system` is waiting for, in every process
     /// on the machine, as the first tick of the virtual clock at or after it
     /// (`UnixWait.deadlines`).
-    let syscallDeadlines (system : UnixSystem<ThreadId, NativeSignalHandler>) : int64 list =
+    let syscallDeadlines (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) : int64 list =
         UnixWait.deadlines system |> List.map ClockPal.firstTickAtOrAfter
 
     /// Every finite deadline the program's runtime-level waits have outstanding, in no

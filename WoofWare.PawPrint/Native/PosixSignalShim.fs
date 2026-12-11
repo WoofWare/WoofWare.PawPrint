@@ -205,13 +205,13 @@ module PosixSignalShim =
 
     /// `sigaction(signal, newAction)` through the C library, as the shim calls
     /// it.
-    let private sigaction<'Task when 'Task : comparison>
+    let private sigaction<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (numbering : SignalNumbering)
         (signal : Signal)
         (newAction : SignalDisposition<NativeSignalHandler> option)
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, NativeSignalHandler>)
-        : SigactionAnswer<NativeSignalHandler> * UnixSystem<'Task, NativeSignalHandler>
+        (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
+        : SigactionAnswer<NativeSignalHandler> * UnixSystem<'Task, NativeSignalHandler, 'Address>
         =
         UnixSignal.sigaction caller (Signal.toRawSignoUnder numbering signal) newAction system
 
@@ -224,13 +224,13 @@ module PosixSignalShim =
     /// `Error` is the errno `sigaction` refused the signal with, for SIGKILL
     /// and SIGSTOP and for a number the C library keeps for itself; the shim
     /// then records nothing.
-    let installHandler<'Task when 'Task : comparison>
+    let installHandler<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (numbering : SignalNumbering)
         (signal : Signal)
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, NativeSignalHandler>)
+        (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
         (state : PosixSignalShim)
-        : Result<UnixSystem<'Task, NativeSignalHandler> * PosixSignalShim, UnixError>
+        : Result<UnixSystem<'Task, NativeSignalHandler, 'Address> * PosixSignalShim, UnixError>
         =
         let save (disposition : SignalDisposition<NativeSignalHandler>) : PosixSignalShim =
             let installed = Set.add signal state.Installed
@@ -299,10 +299,10 @@ module PosixSignalShim =
     /// that a signal sent to the process before the guest registers one
     /// still takes its disposition directly. Signals the shim initialises
     /// only once; call this on its first initialisation.
-    let saveConsoleSignals<'Task when 'Task : comparison>
+    let saveConsoleSignals<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (numbering : SignalNumbering)
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, NativeSignalHandler>)
+        (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
         (state : PosixSignalShim)
         : PosixSignalShim
         =
@@ -341,13 +341,13 @@ module PosixSignalShim =
     /// and SIGSTOP, and a number the C library keeps for itself) the
     /// disposition stays as it was, the shim forgets the installation all the
     /// same, and `Some errno` is the errno the refusal leaves behind.
-    let restoreHandler<'Task when 'Task : comparison>
+    let restoreHandler<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (numbering : SignalNumbering)
         (signal : Signal)
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, NativeSignalHandler>)
+        (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
         (state : PosixSignalShim)
-        : UnixSystem<'Task, NativeSignalHandler> * PosixSignalShim * UnixError option
+        : UnixSystem<'Task, NativeSignalHandler, 'Address> * PosixSignalShim * UnixError option
         =
         let state =
             { state with
@@ -365,13 +365,13 @@ module PosixSignalShim =
     /// `SystemNative_EnablePosixSignalHandling`: `installHandler`, and then the
     /// registration, which is set if the handler was installed and cleared if
     /// it was not. `Error` is the errno `installHandler` failed with.
-    let enable<'Task when 'Task : comparison>
+    let enable<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (numbering : SignalNumbering)
         (signal : Signal)
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, NativeSignalHandler>)
+        (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
         (state : PosixSignalShim)
-        : Result<UnixSystem<'Task, NativeSignalHandler>, UnixError> * PosixSignalShim
+        : Result<UnixSystem<'Task, NativeSignalHandler, 'Address>, UnixError> * PosixSignalShim
         =
         match installHandler numbering signal caller system state with
         | Ok (system, state) ->
@@ -394,13 +394,13 @@ module PosixSignalShim =
     /// failure is `Error` with the callback recorded all the same. Fails if a
     /// callback is already recorded: the shim asserts that it is installed
     /// once, which the process class's one-time initialisation ensures.
-    let registerForSigChld<'Task when 'Task : comparison>
+    let registerForSigChld<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (numbering : SignalNumbering)
         (callback : SignalHandler)
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, NativeSignalHandler>)
+        (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
         (state : PosixSignalShim)
-        : Result<UnixSystem<'Task, NativeSignalHandler>, UnixError> * PosixSignalShim
+        : Result<UnixSystem<'Task, NativeSignalHandler, 'Address>, UnixError> * PosixSignalShim
         =
         match state.SigChld with
         | Some existing ->
@@ -433,13 +433,13 @@ module PosixSignalShim =
     /// then `restoreHandler`, whose unchecked failure this passes on, unless
     /// the shim still needs its handler for the signal: SIGCHLD, once the
     /// child-reaping callback is registered.
-    let disable<'Task when 'Task : comparison>
+    let disable<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (numbering : SignalNumbering)
         (signal : Signal)
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, NativeSignalHandler>)
+        (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
         (state : PosixSignalShim)
-        : UnixSystem<'Task, NativeSignalHandler> * PosixSignalShim * UnixError option
+        : UnixSystem<'Task, NativeSignalHandler, 'Address> * PosixSignalShim * UnixError option
         =
         let state =
             { state with

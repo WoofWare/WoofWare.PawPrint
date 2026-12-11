@@ -159,13 +159,13 @@ module StartupSignalDispositions =
     ///
     /// Fails loud, prefixed by `context`, on inherited ignores `refusal`
     /// refuses.
-    let install<'Task when 'Task : comparison>
+    let install<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (context : string)
         (numbering : SignalNumbering)
         (inheritedIgnores : Set<Signal>)
         (caller : Caller<'Task>)
-        (system : UnixSystem<'Task, NativeSignalHandler>)
-        : UnixSystem<'Task, NativeSignalHandler>
+        (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
+        : UnixSystem<'Task, NativeSignalHandler, 'Address>
         =
         match refusal numbering inheritedIgnores with
         | Some reason -> failwith $"%s{context}: cannot start a process with %s{reason}."
@@ -183,12 +183,12 @@ module StartupSignalDispositions =
                 Caller<'Task>
                     -> int
                     -> SignalDisposition<NativeSignalHandler> option
-                    -> UnixSystem<'Task, NativeSignalHandler>
-                    -> SigactionAnswer<NativeSignalHandler> * UnixSystem<'Task, NativeSignalHandler>)
+                    -> UnixSystem<'Task, NativeSignalHandler, 'Address>
+                    -> SigactionAnswer<NativeSignalHandler> * UnixSystem<'Task, NativeSignalHandler, 'Address>)
             (signo : int)
             (action : SignalDisposition<NativeSignalHandler> option)
-            (system : UnixSystem<'Task, NativeSignalHandler>)
-            : SignalDisposition<NativeSignalHandler> * UnixSystem<'Task, NativeSignalHandler>
+            (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
+            : SignalDisposition<NativeSignalHandler> * UnixSystem<'Task, NativeSignalHandler, 'Address>
             =
             match call caller signo action system with
             | SigactionAnswer.Completed previous, system -> previous, system
@@ -232,8 +232,8 @@ module StartupSignalDispositions =
         let installPal
             (signo : int)
             (handler : NativeSignalHandler)
-            (system : UnixSystem<'Task, NativeSignalHandler>)
-            : UnixSystem<'Task, NativeSignalHandler>
+            (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
+            : UnixSystem<'Task, NativeSignalHandler, 'Address>
             =
             sigactionWith UnixSignal.sigaction signo (Some (palCatch handler signo)) system
             |> snd

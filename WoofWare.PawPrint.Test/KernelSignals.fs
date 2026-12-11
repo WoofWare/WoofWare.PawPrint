@@ -8,17 +8,18 @@ open WoofWare.PosixKernel
 [<RequireQualifiedAccess>]
 module KernelSignals =
 
-    let private numberingOf<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
-        (system : UnixSystem<'Task, 'Handler>)
+    let private numberingOf<'Task, 'Handler, 'Address
+        when 'Task : comparison and 'Handler : equality and 'Address : equality>
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
         : SignalNumbering
         =
         SimulatedUnixPlatform.signalNumbering (UnixSystem.platform system)
 
     /// `signal`'s disposition, as `sigaction` reports it. Fails the test where
     /// the kernel will not report it (Darwin's SIGKILL and SIGSTOP).
-    let disposition<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
+    let disposition<'Task, 'Handler, 'Address when 'Task : comparison and 'Handler : equality and 'Address : equality>
         (signal : Signal)
-        (system : UnixSystem<'Task, 'Handler>)
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
         : SignalDisposition<'Handler>
         =
         match
@@ -32,8 +33,8 @@ module KernelSignals =
         | SigactionAnswer.Failed errno, _ -> failwith $"sigaction will not report %O{signal}'s disposition: %O{errno}"
 
     /// Every signal whose disposition is not the default.
-    let dispositions<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
-        (system : UnixSystem<'Task, 'Handler>)
+    let dispositions<'Task, 'Handler, 'Address when 'Task : comparison and 'Handler : equality and 'Address : equality>
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
         : Map<Signal, SignalDisposition<'Handler>>
         =
         let numbering = numberingOf system
@@ -50,11 +51,11 @@ module KernelSignals =
 
     /// `system` once `sigaction` has installed `disposition` for `signal`.
     /// Fails the test where the kernel refuses it.
-    let setDisposition<'Task, 'Handler when 'Task : comparison and 'Handler : equality>
+    let setDisposition<'Task, 'Handler, 'Address when 'Task : comparison and 'Handler : equality and 'Address : equality>
         (signal : Signal)
         (disposition : SignalDisposition<'Handler>)
-        (system : UnixSystem<'Task, 'Handler>)
-        : UnixSystem<'Task, 'Handler>
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
+        : UnixSystem<'Task, 'Handler, 'Address>
         =
         match
             UnixSignal.sigactionSyscall

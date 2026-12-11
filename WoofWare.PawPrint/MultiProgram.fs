@@ -81,7 +81,7 @@ type MultiStepOutcome =
     | Stepped of driver : MultiProgram * program : ProcessId * event : ProgramEvent
     /// The last program's process ended. `ends` is how each program's run ended, in launch
     /// order, and `machine` the machine with no process left on it.
-    | Finished of ends : (ProcessId * RunEnd) list * machine : UnixSystem<ThreadId, NativeSignalHandler>
+    | Finished of ends : (ProcessId * RunEnd) list * machine : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
     /// No program has a thread that can run, and no deadline is left on the machine to jump
     /// the clock to: `stuck` says, for each live program in launch order, where each of its
     /// threads is. Real processes would hang here.
@@ -213,7 +213,7 @@ module MultiProgram =
     /// Fails loudly unless `machine` holds `program`'s process.
     let private handOver
         (stepCounter : int64)
-        (machine : UnixSystem<ThreadId, NativeSignalHandler>)
+        (machine : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         (program : RunningProgram)
         : RunningProgram
         =

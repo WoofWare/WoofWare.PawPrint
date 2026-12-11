@@ -99,12 +99,12 @@ module NativeLibc =
     /// Asked only of a signal that is actually being sent: the null signal, an
     /// invalid number and another target are all answered or refused by the
     /// kernel model before this matters.
-    let screenSelfSignal<'Task when 'Task : comparison>
+    let screenSelfSignal<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (platform : SimulatedUnixPlatform)
         (sender : Caller<'Task>)
         (receiver : 'Task)
         (shim : PosixSignalShim)
-        (system : UnixSystem<'Task, NativeSignalHandler>)
+        (system : UnixSystem<'Task, NativeSignalHandler, 'Address>)
         (signal : Signal)
         : UnmodelledSelfSignal option
         =
@@ -160,14 +160,14 @@ module NativeLibc =
     /// it is pending on the process, and screened as `screenSelfSignal` screens
     /// a signal that thread takes; and one left pending on a thread other than
     /// `leader`, which nothing delivers, is refused.
-    let screenRaisedSignal<'Task when 'Task : comparison>
+    let screenRaisedSignal<'Task, 'Address when 'Task : comparison and 'Address : equality>
         (platform : SimulatedUnixPlatform)
         (sender : Caller<'Task>)
         (leader : 'Task)
         (shim : PosixSignalShim)
-        (before : UnixSystem<'Task, NativeSignalHandler>)
+        (before : UnixSystem<'Task, NativeSignalHandler, 'Address>)
         (raised : PendingSignal<'Task>)
-        (after : UnixSystem<'Task, NativeSignalHandler>)
+        (after : UnixSystem<'Task, NativeSignalHandler, 'Address>)
         : UnmodelledSelfSignal option
         =
         let receiver =

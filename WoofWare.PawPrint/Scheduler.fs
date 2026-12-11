@@ -617,7 +617,11 @@ module Scheduler =
     /// has no park in `machine`, the machine its process runs on: no wake could ever find it, so it
     /// would sleep for ever with nothing to say what it waits for. Reads only the kept threads, so a
     /// driver may ask it at every tick.
-    let requireWaitersParked (machine : UnixSystem<ThreadId, NativeSignalHandler>) (state : IlMachineState) : unit =
+    let requireWaitersParked
+        (machine : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+        (state : IlMachineState)
+        : unit
+        =
         let waiters = state._SyscallSleepers.Waiters
 
         if not waiters.IsEmpty then

@@ -122,13 +122,15 @@ module TestFileSystemTypePal =
         (target : OpenFileObject option)
         : FileSystemStatisticsAnswer
         =
-        let system : UnixSystem<int, string> =
+        let system : UnixSystem<int, string, KernelAddress> =
             UnixSystem.initial (HostPlatform.platformOf flavour)
             |> UnixBootImage.withMount (Some (EmulatedMount.defaultOf fsType))
             |> Launched.boot UnixSystem.pipedStandardStreams 0 (CpuId 0)
 
         match target with
-        | None -> system |> UnixPathResolution.fstatfs (LoneProcess.leader system) 4242
+        | None ->
+            system
+            |> UnixPathResolution.fstatfs (LoneProcess.leader system) 4242 (UserBuffer.Mapped KernelAddress.ByValue)
         | Some target -> FileSystemStatistics.ofObject (UnixSystem.platform system) (UnixSystem.mount system) target
 
     [<Test>]

@@ -11,7 +11,7 @@
         {"id": "WoofWare.PawPrint.Loader", "exclude": "Build,Analyzers"},
         {"id": "WoofWare.PawPrint.Semantics", "exclude": "Build,Analyzers"},
         {"id": "WoofWare.PawPrint.TypeSystem", "exclude": "Build,Analyzers"},
-        {"id": "WoofWare.PosixKernel", "version": "0.1.424", "exclude": "Build,Analyzers"}
+        {"id": "WoofWare.PosixKernel", "version": "0.1.436", "exclude": "Build,Analyzers"}
       ]
     }
   },
