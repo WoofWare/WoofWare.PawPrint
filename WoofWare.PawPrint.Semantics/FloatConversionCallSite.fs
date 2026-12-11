@@ -26,19 +26,41 @@ type FloatConversionReplacement =
 type CallerCode =
     /// Compiled by the JIT at run time, whose replacement is the same at every tier.
     | Jitted
-    /// In an image carrying ReadyToRun code, which keeps a `ConvertToIntegerNative` call
+    /// Possibly precompiled ReadyToRun code, which keeps a `ConvertToIntegerNative` call
     /// (`BlockNonDeterministicIntrinsics`) until tiering rejits the caller, when the JIT replaces it.
-    | InReadyToRunImage
+    | MayRunReadyToRunCode
 
 [<RequireQualifiedAccess>]
 module CallerCode =
 
-    /// How a method of an image with these headers was compiled. A method of a ReadyToRun image
-    /// that has no precompiled code is JIT-compiled, but is classed with the image.
+    /// How a non-generic method of an image with these headers was compiled. A method of a
+    /// ReadyToRun image that has no precompiled code is JIT-compiled, but is classed with the image.
     let ofImage (headers : PEImageHeaders) : CallerCode =
         match headers.ReadyToRunHeader with
-        | Some _ -> CallerCode.InReadyToRunImage
+        | Some _ -> CallerCode.MayRunReadyToRunCode
         | None -> CallerCode.Jitted
+
+    /// How `method` was compiled, where `declaringImage` is the headers of the image whose
+    /// assembly `method` belongs to (a dynamic method's scope assembly).
+    let ofMethod
+        (declaringImage : PEImageHeaders)
+        (method : MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars>)
+        : CallerCode
+        =
+        match method.SynthesisedKind with
+        // Reflection.Emit's methods are always JIT-compiled; their scope assembly says nothing of
+        // their code.
+        | Some (SynthesisedMethod.DynamicMethod _) -> CallerCode.Jitted
+        // An IL stub may be precompiled into an image other than its method's.
+        | Some SynthesisedMethod.StructMarshalStub
+        | Some SynthesisedMethod.MulticastDelegateInvokeStub -> CallerCode.MayRunReadyToRunCode
+        | None ->
+            // Another module's ReadyToRun image may carry code for a generic instantiation
+            // (`MethodDesc::GetPrecompiledR2RCode`), whatever its defining image carries.
+            if method.Generics.IsEmpty && method.DeclaringTypeGenerics.IsEmpty then
+                ofImage declaringImage
+            else
+                CallerCode.MayRunReadyToRunCode
 
 /// `double` or `float`'s `ConvertToInteger<T>` or `ConvertToIntegerNative<T>`. At a primitive
 /// integer `T`, CoreCLR's JIT replaces a direct `call` to one with a conversion of its operand, at
@@ -151,6 +173,6 @@ module FloatConversionCallSite =
         // caller's `ConvertToIntegerNative` answers by the tier it runs at.
         | FloatWidth.Single, FloatWidth.Double ->
             match replacement, caller with
-            | FloatConversionReplacement.Native _, CallerCode.InReadyToRunImage -> false
+            | FloatConversionReplacement.Native _, CallerCode.MayRunReadyToRunCode -> false
             | FloatConversionReplacement.Saturating _, _
             | FloatConversionReplacement.Native _, CallerCode.Jitted -> castsAtOperandWidth

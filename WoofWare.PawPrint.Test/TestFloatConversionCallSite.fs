@@ -98,11 +98,11 @@ module TestFloatConversionCallSite =
             FloatConversionCallSite.expansionHolds caller FloatWidth.Single replacement FloatWidth.Double
 
         holds CallerCode.Jitted saturating |> shouldEqual true
-        holds CallerCode.InReadyToRunImage saturating |> shouldEqual true
+        holds CallerCode.MayRunReadyToRunCode saturating |> shouldEqual true
         holds CallerCode.Jitted arm64Int |> shouldEqual true
-        holds CallerCode.InReadyToRunImage arm64Int |> shouldEqual false
+        holds CallerCode.MayRunReadyToRunCode arm64Int |> shouldEqual false
         holds CallerCode.Jitted x64Int |> shouldEqual false
-        holds CallerCode.InReadyToRunImage x64Int |> shouldEqual false
+        holds CallerCode.MayRunReadyToRunCode x64Int |> shouldEqual false
 
     /// A float32 for a float64 parameter: the call widens it exactly, so a ReadyToRun caller's call
     /// agrees with the replacement, on every tier, wherever the replacement converts at the
@@ -112,7 +112,7 @@ module TestFloatConversionCallSite =
         let holds (caller : CallerCode) (replacement : FloatConversionReplacement) : bool =
             FloatConversionCallSite.expansionHolds caller FloatWidth.Double replacement FloatWidth.Single
 
-        for caller in [ CallerCode.Jitted ; CallerCode.InReadyToRunImage ] do
+        for caller in [ CallerCode.Jitted ; CallerCode.MayRunReadyToRunCode ] do
             holds caller saturating |> shouldEqual true
             holds caller arm64Int |> shouldEqual true
             holds caller x64Int |> shouldEqual false
@@ -125,7 +125,7 @@ module TestFloatConversionCallSite =
             Assembly.readFile loggerFactory (FrameworkUnderTest.requireCoreLibPathOf runtime)
 
         CallerCode.ofImage corelib.PEImageHeaders
-        |> shouldEqual CallerCode.InReadyToRunImage
+        |> shouldEqual CallerCode.MayRunReadyToRunCode
 
     [<Test>]
     let ``a method of a compiler's image is classed as JIT-compiled`` () : unit =

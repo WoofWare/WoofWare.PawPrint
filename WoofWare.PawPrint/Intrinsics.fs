@@ -769,7 +769,7 @@ module Intrinsics =
                     let callerMethod = state.ThreadState.[thread].MethodState.ExecutingMethod
 
                     match state.LoadedAssembly callerMethod.DeclaringAssemblyFullName with
-                    | Some image -> CallerCode.ofImage image.PEImageHeaders
+                    | Some image -> CallerCode.ofMethod image.PEImageHeaders callerMethod
                     | None ->
                         failwith
                             $"logic error: %O{callerMethod}, which is calling %O{methodToCall}, is of assembly %s{callerMethod.DeclaringAssemblyFullName}, which is not loaded"
