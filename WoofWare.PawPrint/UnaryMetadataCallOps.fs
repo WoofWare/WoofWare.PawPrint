@@ -621,6 +621,10 @@ module internal UnaryMetadataCallOps =
         =
         let state = standAtAwait ctx awaited state
 
+        match Intrinsics.tryExpandDirectCall ctx.BaseClassTypes concretizedMethod ctx.Thread state with
+        | Some state -> IlMachineState.advanceProgramCounter ctx.Thread state, WhatWeDid.Executed
+        | None ->
+
         let state =
             refuseUnverifiableArguments
                 ctx.LoggerFactory

@@ -158,4 +158,15 @@ module FloatToInteger =
     /// The result is sign- or zero-extended to 64 bits as `result`'s signedness says, so a `UInt64`
     /// result is its bits.
     let toIntegerSaturating (narrow : NarrowFloatConversion) (result : PrimitiveInteger) (x : float) : int64 =
-        failwith $"TODO: toIntegerSaturating %A{narrow} %A{result} %f{x}"
+        match result with
+        | PrimitiveInteger.SByte -> int64 (toInt8 narrow x)
+        | PrimitiveInteger.Byte -> int64 (toUInt8 narrow x)
+        | PrimitiveInteger.Int16 -> int64 (toInt16 narrow x)
+        | PrimitiveInteger.UInt16
+        | PrimitiveInteger.Char -> int64 (toUInt16 narrow x)
+        | PrimitiveInteger.Int32 -> int64 (toInt32 x)
+        | PrimitiveInteger.UInt32 -> int64 (toUInt32 x)
+        | PrimitiveInteger.Int64
+        | PrimitiveInteger.IntPtr -> toInt64 x
+        | PrimitiveInteger.UInt64
+        | PrimitiveInteger.UIntPtr -> int64 (toUInt64 x)
