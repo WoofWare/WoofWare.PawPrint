@@ -96,6 +96,7 @@ public class GenericHolder<T>
                 IlMachineState.initial
                     loggerFactory
                     (ImmutableArray.Create (Path.GetDirectoryName corelibPath))
+                    (NativeRuntimeMachine.ofCoreLib corelib)
                     assembly
 
             initialState.WithLoadedAssembly corelib
@@ -1258,7 +1259,11 @@ public static class HasRvaData
 
         let state : IlMachineState =
             let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty assembly
+                IlMachineState.initial
+                    loggerFactory
+                    ImmutableArray.Empty
+                    (NativeRuntimeMachine.ofCoreLib corelib)
+                    assembly
 
             initialState.WithLoadedAssembly corelib
 
@@ -1471,7 +1476,11 @@ public static class HasRvaData
 
         let state : IlMachineState =
             let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty assembly
+                IlMachineState.initial
+                    loggerFactory
+                    ImmutableArray.Empty
+                    (NativeRuntimeMachine.ofCoreLib corelib)
+                    assembly
 
             initialState.WithLoadedAssembly corelib
 

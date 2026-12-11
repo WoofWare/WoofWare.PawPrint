@@ -53,7 +53,8 @@ module TestGetInterfacesOrder =
 
     /// The host's CoreLib alone, concretised once. Each corpus is added to it.
     let private coreState : IlMachineState =
-        let initial = IlMachineState.initial loggerFactory HostImage.runtimeDirs corelib
+        let initial =
+            IlMachineState.initial loggerFactory HostImage.runtimeDirs HostImage.nativeRuntime corelib
 
         { initial with
             TypeSystem =

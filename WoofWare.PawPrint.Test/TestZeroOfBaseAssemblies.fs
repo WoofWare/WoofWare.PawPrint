@@ -60,7 +60,7 @@ module TestZeroOfBaseAssemblies =
         // but NOT netstandard itself — that's the facade FSharp.Core's base
         // TypeRefs point at.
         let loaded : LoadedAssemblies =
-            LoadedAssemblies.ofAssemblies [ corelib ; fsharpCore ]
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; fsharpCore ]
 
         loaded.ContainsDefinition (
             AssemblyName "netstandard, Version=2.1.0.0, Culture=neutral, PublicKeyToken=cc7b13ffcd2ddd51"
@@ -118,7 +118,7 @@ module TestZeroOfBaseAssemblies =
         let baseTypes = BaseClassTypes.ofCorelib corelib
 
         let loaded : LoadedAssemblies =
-            LoadedAssemblies.ofAssemblies [ corelib ; fsharpCore ]
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; fsharpCore ]
 
         assertNetstandardAvailable ()
         let loadAssembly = onDemandAssemblyLoad [ runtimeDir ]
@@ -223,7 +223,9 @@ public struct Outer
         // Prime with corelib + FSharp.Core + the wrapper, leaving netstandard
         // out; the wrapper's own base chain doesn't need it.
         let loaded : LoadedAssemblies =
-            LoadedAssemblies.ofAssemblies [ corelib ; fsharpCore ; outerAssembly ]
+            LoadedAssemblies.ofAssemblies
+                (NativeRuntimeMachine.ofCoreLib corelib)
+                [ corelib ; fsharpCore ; outerAssembly ]
 
         let outerTypeDef =
             outerAssembly.TryGetTopLevelTypeDef "" "Outer"
@@ -328,7 +330,8 @@ public struct S<T>
             asm.TryGetTopLevelTypeDef "" "S`1"
             |> Option.defaultWith (fun () -> failwith "Failed to find compiled struct S<T>")
 
-        let loaded : LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ; asm ]
+        let loaded : LoadedAssemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; asm ]
 
         let loadAssembly = onDemandAssemblyLoad [ runtimeDir ]
 
@@ -392,7 +395,8 @@ public struct S<T>
             asm.TryGetTopLevelTypeDef "" "S`1"
             |> Option.defaultWith (fun () -> failwith "Failed to find compiled struct S<T>")
 
-        let loaded : LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ; asm ]
+        let loaded : LoadedAssemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; asm ]
 
         let loadAssembly = onDemandAssemblyLoad [ runtimeDir ]
 
@@ -466,7 +470,7 @@ public static class C
             |> Option.defaultWith (fun () -> failwith "Failed to find method M<T>")
 
         let loaded : LoadedAssemblies =
-            LoadedAssemblies.ofAssemblies [ corelib ; fsharpCore ; asm ]
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; fsharpCore ; asm ]
 
         let loadAssembly = onDemandAssemblyLoad [ runtimeDir ]
 

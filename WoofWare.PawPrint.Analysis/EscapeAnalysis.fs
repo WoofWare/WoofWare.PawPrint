@@ -884,7 +884,7 @@ module EscapeAnalysis =
             Assumptions = assumptions
             ArgumentContexts = true
             TypeSystem =
-                { TypeSystemState.Empty with
+                { TypeSystemState.Empty context.LoadedAssemblies.NativeRuntime with
                     _LoadedAssemblies = context.LoadedAssemblies
                     ConcreteTypes = context.ConcreteTypes
                 }

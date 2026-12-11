@@ -59,6 +59,7 @@
         <Compile Include="FriendAssemblies.fs" />
         <Compile Include="SequencePoint.fs" />
         <Compile Include="Assembly.fs" />
+        <Compile Include="NativeRuntimeMachine.fs" />
         <Compile Include="TypeVisibility.fs" />
         <Compile Include="ExportedTypeSelection.fs" />
         <Compile Include="EmulatedRuntime.fs" />

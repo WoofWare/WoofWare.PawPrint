@@ -578,7 +578,10 @@ public static class Driver
         let _, loggerFactory = LoggerFactory.makeTest ()
         let corelib = hostCoreLib ()
         let baseClassTypes = BaseClassTypes.ofCorelib corelib
-        let loaded = LoadedAssemblies.ofAssemblies (corelib :: assemblies) |> bind
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) (corelib :: assemblies)
+            |> bind
 
         EscapeAnalysis.create
             loggerFactory

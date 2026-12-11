@@ -24,7 +24,10 @@ module TestTypeDescProjection =
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
     let private concreteTypes : AllConcreteTypes =
-        Corelib.concretizeAll (LoadedAssemblies.ofAssemblies [ corelib ]) bct AllConcreteTypes.Empty
+        Corelib.concretizeAll
+            (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ])
+            bct
+            AllConcreteTypes.Empty
 
     let private topLevelType (``namespace`` : string) (name : string) : TypeInfo<GenericParamFromMetadata, TypeDefn> =
         match corelib.TryGetTopLevelTypeDef ``namespace`` name with

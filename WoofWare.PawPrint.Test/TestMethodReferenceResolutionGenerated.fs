@@ -1031,7 +1031,8 @@ module TestMethodReferenceResolutionGenerated =
                 let analysed =
                     Assembly.read loggerFactory (Some $"%s{assemblyName}.dll") (new MemoryStream (image))
 
-                let loaded = LoadedAssemblies.ofAssemblies [ corelib ; analysed ]
+                let loaded =
+                    LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; analysed ]
 
                 let mutable ctx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
                     {
@@ -1238,7 +1239,8 @@ module TestMethodReferenceResolutionGenerated =
         let analysed =
             Assembly.read loggerFactory (Some $"%s{assemblyName}.dll") (new MemoryStream (image))
 
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; analysed ]
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; analysed ]
 
         let mutable ctx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
             {

@@ -140,7 +140,7 @@ module TestSchedulerPct =
 
     let private baseState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
     /// Frame-less stub thread state. `Scheduler.chooseNext`'s Pct branch only
     /// calls `peekNextOp` for the *winning* thread, so a test that uses no

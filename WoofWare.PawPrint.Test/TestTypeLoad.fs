@@ -161,7 +161,11 @@ public struct ThingStruct { }
         try
             File.WriteAllBytes (Path.Combine (directory.FullName, "Provider.dll"), incompleteProvider.Value)
             let dirs = Seq.append [ directory.FullName ] HostImage.runtimeDirs |> List.ofSeq
-            body client dirs (LoadedAssemblies.ofAssemblies [ corelib ; client ])
+
+            body
+                client
+                dirs
+                (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; client ])
         finally
             directory.Delete true
 

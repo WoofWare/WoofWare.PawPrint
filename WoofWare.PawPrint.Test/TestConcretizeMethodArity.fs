@@ -83,7 +83,9 @@ public static class Methods
         let corelib = readAssembly corelibPath
         let baseTypes = BaseClassTypes.ofCorelib corelib
         let asm = loadCompiledLibrary "ConcretizeMethodArity" source
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; asm ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; asm ]
 
         let _, loggerFactory = LoggerFactory.makeTest ()
         let loadAssembly = TypeResolution.directoryLoader loggerFactory [ runtimeDir ]

@@ -36,9 +36,11 @@ module TestInterfaceDispatchMap =
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
     let private stateOf (assemblies : DumpedAssembly list) : IlMachineState =
-        let loaded = LoadedAssemblies.ofAssemblies (corelib :: assemblies)
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) (corelib :: assemblies)
 
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        let initialState =
+            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
         { initialState with
             TypeSystem =

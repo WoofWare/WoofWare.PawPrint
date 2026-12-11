@@ -111,7 +111,9 @@ public struct StaticStruct : IStatic
                 (Path.Combine (FrameworkUnderTest.sharedFrameworkDirectory (), "System.Private.CoreLib.dll"))
 
         let bct = BaseClassTypes.ofCorelib corelib
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; clientAssembly ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; clientAssembly ]
 
         {
             LoggerFactory = loggerFactory
@@ -120,7 +122,7 @@ public struct StaticStruct : IStatic
             Client = clientAssembly
             BaseClassTypes = bct
             State =
-                { TypeSystemState.Empty with
+                { TypeSystemState.Empty HostImage.nativeRuntime with
                     _LoadedAssemblies = loaded
                     ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
                 }

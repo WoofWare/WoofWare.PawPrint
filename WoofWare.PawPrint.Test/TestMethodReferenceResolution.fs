@@ -149,7 +149,9 @@ module TestMethodReferenceResolution =
 
         let analysed = Assembly.readFile loggerFactory reflected.Location
         let baseClassTypes = BaseClassTypes.ofCorelib corelib
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; analysed ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; analysed ]
 
         let mutable ctx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
             {
@@ -293,7 +295,7 @@ public static class Uses
             client.AssemblyReferences.Values |> Seq.find (fun r -> r.Name.Name = "Provider")
 
         let loaded =
-            LoadedAssemblies.ofAssemblies [ corelib ; client ; provider ]
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; client ; provider ]
             |> fun loaded -> fst (loaded.WithBoundReference providerReference provider)
 
         let ctx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
@@ -439,7 +441,9 @@ public static class Uses
 
         let loaded =
             let loaded =
-                LoadedAssemblies.ofAssemblies [ corelib ; client ; middle ; incomplete ]
+                LoadedAssemblies.ofAssemblies
+                    (NativeRuntimeMachine.ofCoreLib corelib)
+                    [ corelib ; client ; middle ; incomplete ]
 
             let loaded, _ = loaded.WithBoundReference (referenceTo client "Provider") incomplete
             let loaded, _ = loaded.WithBoundReference (referenceTo client "Middle") middle

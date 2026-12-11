@@ -20,7 +20,7 @@ module TestConcreteTypeDescription =
         Assembly.readFile loggerFactory HostImage.coreLibPath
 
     let private assemblies : LoadedAssemblies =
-        LoadedAssemblies.ofAssemblies [ corelib ]
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
@@ -188,7 +188,8 @@ module TestConcreteTypeDescription =
             TypeIdentityTestHelpers.compileLibrary "GuestAsm" [] [ "namespace System { public class String { } }" ]
             |> TypeIdentityTestHelpers.dumpedAssembly None
 
-        let assemblies = LoadedAssemblies.ofAssemblies [ corelib ; guest ]
+        let assemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; guest ]
 
         let guestString =
             guest.TypeDefs.Values
@@ -299,7 +300,8 @@ module TestConcreteTypeDescription =
             TypeIdentityTestHelpers.compileLibrary "DeepAsm" [] [ source ]
             |> TypeIdentityTestHelpers.dumpedAssembly None
 
-        let assemblies = LoadedAssemblies.ofAssemblies [ corelib ; guest ]
+        let assemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; guest ]
 
         let leaf =
             guest.TypeDefs.Values

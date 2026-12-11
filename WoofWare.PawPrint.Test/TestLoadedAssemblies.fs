@@ -157,7 +157,7 @@ module TestLoadedAssemblies =
             Assert.Ignore "No shared-framework assemblies found next to corelib"
 
         let property (ops : Op list) : bool =
-            let mutable real = LoadedAssemblies.empty
+            let mutable real = (LoadedAssemblies.empty HostImage.nativeRuntime)
             let mutable model = modelEmpty
 
             for op in ops do
@@ -211,7 +211,7 @@ module TestLoadedAssemblies =
             Assert.Ignore "No shared-framework assemblies found next to corelib"
 
         let assy = pool.Value.[0]
-        let once = LoadedAssemblies.empty.WithLoadedAssembly assy
+        let once = (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly assy
         let twice = once.WithLoadedAssembly assy
 
         (twice.DefinitionNames |> Seq.length)
@@ -234,7 +234,9 @@ module TestLoadedAssemblies =
         let _, reference = references.Value.[0]
         let assy = pool.Value.[0]
 
-        let first, canonicalFirst = LoadedAssemblies.empty.WithBoundReference reference assy
+        let first, canonicalFirst =
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithBoundReference reference assy
+
         let second, canonicalSecond = first.WithBoundReference reference assy
 
         canonicalFirst.Name.FullName |> shouldEqual assy.Name.FullName
@@ -317,7 +319,9 @@ module TestLoadedAssemblies =
 
         let first, second = conflictingBuilds ()
         let _, reference = references.Value.[0]
-        let loaded, _ = LoadedAssemblies.empty.WithBoundReference reference first
+
+        let loaded, _ =
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithBoundReference reference first
 
         expectCollisionRejected (fun () -> loaded.WithBoundReference reference second |> ignore)
 
@@ -325,10 +329,16 @@ module TestLoadedAssemblies =
     [<Test>]
     let ``two different builds claiming one identity is a hard error when registering directly`` () : unit =
         let first, second = conflictingBuilds ()
-        let loaded = LoadedAssemblies.empty.WithLoadedAssembly first
+
+        let loaded =
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly first
 
         expectCollisionRejected (fun () -> loaded.WithLoadedAssembly second |> ignore)
-        expectCollisionRejected (fun () -> LoadedAssemblies.ofAssemblies [ first ; second ] |> ignore)
+
+        expectCollisionRejected (fun () ->
+            LoadedAssemblies.ofAssemblies HostImage.nativeRuntime [ first ; second ]
+            |> ignore
+        )
 
     /// ...while staying idempotent for the same build, which is the common case: the entry
     /// assembly is registered directly and is also discoverable on disk.
@@ -336,7 +346,7 @@ module TestLoadedAssemblies =
     let ``registering the same build twice is idempotent`` () : unit =
         let first, _ = conflictingBuilds ()
 
-        let once = LoadedAssemblies.empty.WithLoadedAssembly first
+        let once = (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly first
         let twice = once.WithLoadedAssembly first
 
         (twice.DefinitionNames |> Seq.length)
@@ -394,7 +404,9 @@ module TestLoadedAssemblies =
             spliced.ModuleVersionId |> shouldEqual first.ModuleVersionId
             first.HasSameContentAs spliced |> shouldEqual false
 
-            let loaded = LoadedAssemblies.empty.WithLoadedAssembly first
+            let loaded =
+                (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly first
+
             expectCollisionRejected (fun () -> loaded.WithLoadedAssembly spliced |> ignore)
 
     /// IL method bodies live outside the metadata block, and PawPrint reads them through
@@ -460,7 +472,9 @@ module TestLoadedAssemblies =
         firstBytes |> shouldNotEqual secondBytes
         first.HasSameContentAs second |> shouldEqual false
 
-        let loaded = LoadedAssemblies.empty.WithLoadedAssembly first
+        let loaded =
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly first
+
         expectCollisionRejected (fun () -> loaded.WithLoadedAssembly second |> ignore)
 
     let private dynamicParts (name : string) : DynamicAssemblyName =
@@ -510,7 +524,7 @@ module TestLoadedAssemblies =
             Assert.Ignore "No shared-framework assemblies found next to corelib"
 
         let loaded, dynamic =
-            registerDynamic (dynamicScope "Dynamic") LoadedAssemblies.empty
+            registerDynamic (dynamicScope "Dynamic") (LoadedAssemblies.empty HostImage.nativeRuntime)
 
         loaded.IsDynamic dynamic.DefinitionFullName |> shouldEqual true
 
@@ -535,7 +549,9 @@ module TestLoadedAssemblies =
     [<Test>]
     let ``a dynamic assembly holds the scope its image was read from`` () : unit =
         let scope = dynamicScope "Scoped"
-        let loaded, dynamic = registerDynamic scope LoadedAssemblies.empty
+
+        let loaded, dynamic =
+            registerDynamic scope (LoadedAssemblies.empty HostImage.nativeRuntime)
 
         match loaded.TryDynamicScope dynamic.DefinitionFullName with
         | None -> Assert.Fail "Expected the dynamic assembly's scope"
@@ -562,7 +578,9 @@ module TestLoadedAssemblies =
 
         let thrown =
             try
-                LoadedAssemblies.empty.WithDynamicAssembly loggerFactory scope |> ignore
+                (LoadedAssemblies.empty HostImage.nativeRuntime).WithDynamicAssembly loggerFactory scope
+                |> ignore
+
                 None
             with e ->
                 Some e.Message
@@ -577,7 +595,9 @@ module TestLoadedAssemblies =
             Assert.Ignore "No shared-framework assemblies found next to corelib"
 
         let _, loggerFactory = LoggerFactory.makeTest ()
-        let loaded, dynamic = registerDynamic (dynamicScope "Twin") LoadedAssemblies.empty
+
+        let loaded, dynamic =
+            registerDynamic (dynamicScope "Twin") (LoadedAssemblies.empty HostImage.nativeRuntime)
 
         match loaded.WithDynamicAssembly loggerFactory (dynamicScope "Twin") with
         | Ok _ -> Assert.Fail "Expected a second dynamic assembly named Twin to be refused"
@@ -609,7 +629,7 @@ module TestLoadedAssemblies =
             Assert.Ignore "No shared-framework assemblies found next to corelib"
 
         let loaded, dynamic =
-            registerDynamic (dynamicScope "Unbindable") LoadedAssemblies.empty
+            registerDynamic (dynamicScope "Unbindable") (LoadedAssemblies.empty HostImage.nativeRuntime)
 
         let thrown =
             try
@@ -637,7 +657,10 @@ module TestLoadedAssemblies =
             let after = EmitScopeGen.apply mvid (ops @ extra)
 
             let other = dynamicImage "Other"
-            let loaded, original = registerDynamic before LoadedAssemblies.empty
+
+            let loaded, original =
+                registerDynamic before (LoadedAssemblies.empty HostImage.nativeRuntime)
+
             let loaded = loaded.WithLoadedAssembly other
             let name = original.DefinitionFullName
 
@@ -686,7 +709,7 @@ module TestLoadedAssemblies =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let loaded, dynamic =
-            registerDynamic (dynamicScope "Rewritten") LoadedAssemblies.empty
+            registerDynamic (dynamicScope "Rewritten") (LoadedAssemblies.empty HostImage.nativeRuntime)
 
         let rewritten =
             DynamicAssemblyImage.scope
@@ -703,7 +726,9 @@ module TestLoadedAssemblies =
     let ``only a dynamic assembly's scope can be replaced`` () : unit =
         let _, loggerFactory = LoggerFactory.makeTest ()
         let image = dynamicImage "Image"
-        let loaded = LoadedAssemblies.empty.WithLoadedAssembly image
+
+        let loaded =
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly image
 
         match
             thrownBy (fun () -> loaded.WithEmitScope loggerFactory image.DefinitionFullName (dynamicScope "Image"))
@@ -750,7 +775,10 @@ module TestLoadedAssemblies =
         let _, loggerFactory = LoggerFactory.makeTest ()
         let first, scope = dynamicScope "Creating" |> withType "First"
         let second, scope = withType "Second" scope
-        let loaded, dynamic = registerDynamic scope LoadedAssemblies.empty
+
+        let loaded, dynamic =
+            registerDynamic scope (LoadedAssemblies.empty HostImage.nativeRuntime)
+
         let name = dynamic.DefinitionFullName
 
         loaded.IsCreatedType name first |> shouldEqual false
@@ -809,7 +837,9 @@ module TestLoadedAssemblies =
             |> implements second first
             |> implements second second
 
-        let loaded, dynamic = registerDynamic scope LoadedAssemblies.empty
+        let loaded, dynamic =
+            registerDynamic scope (LoadedAssemblies.empty HostImage.nativeRuntime)
+
         let name = dynamic.DefinitionFullName
         let loaded = loaded.WithCreatedType name second
 
@@ -885,7 +915,10 @@ module TestLoadedAssemblies =
             )
 
         let scope = scope |> impl first 1 |> impl first 1
-        let loaded, dynamic = registerDynamic scope LoadedAssemblies.empty
+
+        let loaded, dynamic =
+            registerDynamic scope (LoadedAssemblies.empty HostImage.nativeRuntime)
+
         let name = dynamic.DefinitionFullName
         let loaded = loaded.WithCreatedType name first
 
@@ -947,7 +980,10 @@ module TestLoadedAssemblies =
     [<Test>]
     let ``a type is created once, and only a type the scope has`` () : unit =
         let first, scope = dynamicScope "CreatedOnce" |> withType "First"
-        let loaded, dynamic = registerDynamic scope LoadedAssemblies.empty
+
+        let loaded, dynamic =
+            registerDynamic scope (LoadedAssemblies.empty HostImage.nativeRuntime)
+
         let name = dynamic.DefinitionFullName
         let loaded = loaded.WithCreatedType name first
 
@@ -1002,7 +1038,10 @@ module TestLoadedAssemblies =
         : unit
         =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        let loaded, target = registerDynamic (dynamicScope "Target") LoadedAssemblies.empty
+
+        let loaded, target =
+            registerDynamic (dynamicScope "Target") (LoadedAssemblies.empty HostImage.nativeRuntime)
+
         let image = dynamicImage "Image"
         let loaded = loaded.WithLoadedAssembly image
         let referrerScope = dynamicScope "Referrer"
@@ -1038,7 +1077,10 @@ module TestLoadedAssemblies =
     [<Test>]
     let ``an AssemblyRef row nothing recorded is bound as the binder binds it`` () : unit =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        let loaded, target = registerDynamic (dynamicScope "Target") LoadedAssemblies.empty
+
+        let loaded, target =
+            registerDynamic (dynamicScope "Target") (LoadedAssemblies.empty HostImage.nativeRuntime)
+
         let image = dynamicImage "Image"
         let loaded = loaded.WithLoadedAssembly image
         let referrerScope = dynamicScope "Referrer"
@@ -1067,7 +1109,9 @@ module TestLoadedAssemblies =
                 }
                 Guid.Empty
 
-        let loaded, target = registerDynamic target LoadedAssemblies.empty
+        let loaded, target =
+            registerDynamic target (LoadedAssemblies.empty HostImage.nativeRuntime)
+
         let referrerScope = dynamicScope "Referrer"
         let loaded, referrer = registerDynamic referrerScope loaded
         let name = referrer.DefinitionFullName
@@ -1095,7 +1139,7 @@ module TestLoadedAssemblies =
                 Guid.Empty
 
         let loaded, first =
-            registerDynamic (mscorlib (Version (4, 0, 0, 0))) LoadedAssemblies.empty
+            registerDynamic (mscorlib (Version (4, 0, 0, 0))) (LoadedAssemblies.empty HostImage.nativeRuntime)
 
         let loaded, second = registerDynamic (mscorlib (Version (4, 0, 1, 0))) loaded
         let referrerScope = dynamicScope "Referrer"
@@ -1115,7 +1159,10 @@ module TestLoadedAssemblies =
     [<Test>]
     let ``an AssemblyRef row is recorded only for the assembly it was emitted for`` () : unit =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        let loaded, target = registerDynamic (dynamicScope "Target") LoadedAssemblies.empty
+
+        let loaded, target =
+            registerDynamic (dynamicScope "Target") (LoadedAssemblies.empty HostImage.nativeRuntime)
+
         let loaded, other = registerDynamic (dynamicScope "Other") loaded
         let referrerScope = dynamicScope "Referrer"
         let loaded, referrer = registerDynamic referrerScope loaded

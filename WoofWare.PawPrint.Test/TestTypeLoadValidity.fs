@@ -38,7 +38,8 @@ module TestTypeLoadValidity =
 
     let private baseState : Lazy<TypeSystemState> =
         lazy
-            (let state = TypeSystemState.Empty.WithLoadedAssembly corelib
+            (let state =
+                (TypeSystemState.Empty HostImage.nativeRuntime).WithLoadedAssembly corelib
 
              { state with
                  ConcreteTypes = Corelib.concretizeAll state._LoadedAssemblies bct AllConcreteTypes.Empty

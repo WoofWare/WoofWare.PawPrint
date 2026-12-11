@@ -41,10 +41,12 @@ module TestGcReferences =
         let corelib = Assembly.readFile loggerFactory HostImage.coreLibPath
         let hostCoreLib = typeof<obj>.Assembly
         let bct = BaseClassTypes.ofCorelib corelib
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
         let mutable state =
-            { TypeSystemState.Empty with
+            { TypeSystemState.Empty HostImage.nativeRuntime with
                 _LoadedAssemblies = loaded
                 ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
             }

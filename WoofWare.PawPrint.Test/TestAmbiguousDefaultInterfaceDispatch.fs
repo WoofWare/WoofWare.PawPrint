@@ -137,11 +137,14 @@ module TestAmbiguousDefaultInterfaceDispatch =
             Assembly.read loggerFactory (Some "Diamond.dll") (new MemoryStream (image))
 
         let bct = BaseClassTypes.ofCorelib corelib
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; diamond ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; diamond ]
+
         let concreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
 
         let state =
-            { TypeSystemState.Empty with
+            { TypeSystemState.Empty HostImage.nativeRuntime with
                 _LoadedAssemblies = loaded
                 ConcreteTypes = concreteTypes
             }
@@ -296,11 +299,14 @@ public static class Run
             Assembly.read loggerFactory (Some "Variant.dll") (new MemoryStream (image))
 
         let bct = BaseClassTypes.ofCorelib corelib
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; variant ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; variant ]
+
         let concreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
 
         let state =
-            { TypeSystemState.Empty with
+            { TypeSystemState.Empty HostImage.nativeRuntime with
                 _LoadedAssemblies = loaded
                 ConcreteTypes = concreteTypes
             }

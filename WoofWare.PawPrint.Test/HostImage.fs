@@ -2,6 +2,7 @@ namespace WoofWare.PawPrint.Test
 
 open System.Collections.Immutable
 open System.IO
+open WoofWare.PawPrint
 
 /// The test host's own CoreLib, as an image for PawPrint to read in a test.
 ///
@@ -22,6 +23,20 @@ module HostImage =
         | null
         | "" -> failwith "The test host's CoreLib has no file location, so there is no image of it to read"
         | path -> path
+
+    /// The native runtime `coreLibPath` names (`NativeRuntimeMachine.ofCoreLibMachine`), for a load
+    /// context a test builds by hand: a test about which native runtime a process has names its own.
+    let nativeRuntime : NativeRuntimeMachine =
+        let machine =
+            use stream = File.OpenRead coreLibPath
+            use reader = new System.Reflection.PortableExecutable.PEReader (stream)
+            reader.PEHeaders.CoffHeader.Machine
+
+        match NativeRuntimeMachine.ofCoreLibMachine machine with
+        | Some native -> native
+        | None ->
+            failwith
+                $"The test host's CoreLib %s{coreLibPath} carries COFF machine %O{machine}, which names no native runtime"
 
     /// The test host's shared framework directory, which holds `coreLibPath`. The framework
     /// assemblies in it are the ones built with that CoreLib, so a fixture that reads `coreLibPath`

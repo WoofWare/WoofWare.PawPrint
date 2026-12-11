@@ -60,7 +60,7 @@ module TestGenericEnvironmentCycles =
             LoggerFactory = loggerFactory
             Corelib = corelib
             BaseTypes = BaseClassTypes.ofCorelib corelib
-            Loaded = LoadedAssemblies.ofAssemblies [ corelib ]
+            Loaded = LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
         }
 
     let private topLevel (fixture : Fixture) (ns : string) (name : string) : TypeDefn =

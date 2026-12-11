@@ -19,7 +19,7 @@ module ThreadFixtures =
     /// A machine on `corelib`, before `addThread` has given the leader its thread.
     let bare () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
     /// A frame on any concrete method: nothing reads its instructions, only that
     /// `addThread` or `startUnstartedThread` has something to start a thread on.

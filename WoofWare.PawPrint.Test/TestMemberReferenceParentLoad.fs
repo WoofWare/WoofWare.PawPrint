@@ -817,7 +817,10 @@ module TestMemberReferenceParentLoad =
                 Assembly.read loggerFactory (Some "ParentLoad.dll") (new MemoryStream (image))
 
             let baseClassTypes = BaseClassTypes.ofCorelib corelib
-            let mutable assemblies = LoadedAssemblies.ofAssemblies [ corelib ; analysed ]
+
+            let mutable assemblies =
+                LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; analysed ]
+
             let rows = ResizeArray<string> ()
             let failures = ResizeArray<string> ()
 
@@ -1371,7 +1374,9 @@ module TestMemberReferenceParentLoad =
                 let analysed =
                     Assembly.read loggerFactory (Some "World.dll") (new MemoryStream (image))
 
-                let assemblies = LoadedAssemblies.ofAssemblies [ corelib ; analysed ]
+                let assemblies =
+                    LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; analysed ]
+
                 let oracle = askReflection reflected.ManifestModule reference
 
                 let _, ours =

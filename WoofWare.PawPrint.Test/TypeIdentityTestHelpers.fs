@@ -75,9 +75,9 @@ module TypeIdentityTestHelpers =
         let coreLib = hostCoreLib.Force ()
 
         if assemblies |> List.exists (fun a -> a.Name.Name = coreLib.Name.Name) then
-            LoadedAssemblies.ofAssemblies assemblies
+            LoadedAssemblies.ofAssemblies HostImage.nativeRuntime assemblies
         else
-            LoadedAssemblies.ofAssemblies (coreLib :: assemblies)
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib coreLib) (coreLib :: assemblies)
 
     let private hostBaseClassTypes : Lazy<BaseClassTypes<DumpedAssembly>> =
         lazy (BaseClassTypes.ofCorelib (hostCoreLib.Force ()))

@@ -95,7 +95,9 @@ module TestNewobjTargetOnHost =
         let _, loggerFactory = LoggerFactory.makeTest ()
         let corelib = Assembly.readFile loggerFactory HostImage.coreLibPath
         let baseClassTypes = BaseClassTypes.ofCorelib corelib
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
         let tokenBinding =
             Set.ofList (ResolutionFault.typeNames ResolutionFault.TokenBinding)

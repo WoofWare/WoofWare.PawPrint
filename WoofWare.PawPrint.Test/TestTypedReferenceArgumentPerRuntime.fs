@@ -39,7 +39,8 @@ module TestTypedReferenceArgumentPerRuntime =
         let bct = BaseClassTypes.ofCorelib corelib
 
         // The type system, over a handle.
-        let state = TypeSystemState.Empty.WithLoadedAssembly corelib
+        let state =
+            (TypeSystemState.Empty (NativeRuntimeMachine.ofCoreLib corelib)).WithLoadedAssembly corelib
 
         let concreteTypes =
             Corelib.concretizeAll state._LoadedAssemblies bct AllConcreteTypes.Empty

@@ -334,7 +334,7 @@ module TestMetadataAccess =
             Assembly.read loggerFactory (Some "AccessCallers.dll") (new MemoryStream (callerImage))
 
         let assemblies =
-            LoadedAssemblies.empty.WithLoadedAssembly(target).WithLoadedAssembly caller
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly(target).WithLoadedAssembly caller
 
         let definitionIn (assembly : DumpedAssembly) (name : string) : TypeInfo<GenericParamFromMetadata, TypeDefn> =
             assembly.TypeDefs.Values

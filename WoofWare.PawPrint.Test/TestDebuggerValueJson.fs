@@ -27,7 +27,7 @@ module TestDebuggerValueJson =
     /// Numbers are context-free, so an empty machine is enough to render them.
     let private context : DebuggerValueContext =
         {
-            Assemblies = LoadedAssemblies.empty
+            Assemblies = (LoadedAssemblies.empty HostImage.nativeRuntime)
             ConcreteTypes = AllConcreteTypes.Empty
             Heap = ManagedHeap.empty
         }

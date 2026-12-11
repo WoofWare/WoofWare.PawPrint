@@ -14,12 +14,26 @@ open FsUnitTyped
 [<RequireQualifiedAccess>]
 module PatchedCoreLib =
 
-    /// A copy of the host's CoreLib whose AssemblyDef row states `major`, written into `dir`.
+    /// A copy of the host's CoreLib whose AssemblyDef row states `major` and whose COFF header
+    /// carries `machine` (the host CoreLib's own if `None`), written into `dir`.
     ///
     /// Assembly binding is by simple name and ignores the referenced version, so a directory
     /// holding this at the head of `DotnetRuntimeDirs` is where the guest's CoreLib comes from.
-    let write (major : uint16) (dir : string) : string =
+    let writeWithMachine (major : uint16) (machine : Machine option) (dir : string) : string =
         let bytes = File.ReadAllBytes HostImage.coreLibPath
+
+        match machine with
+        | None -> ()
+        | Some machine ->
+            // PE/COFF: the file offset of the PE signature is at 0x3C, and the COFF header's
+            // Machine follows the four-byte signature.
+            let coff =
+                BinaryPrimitives.ReadInt32LittleEndian (ReadOnlySpan (bytes, 0x3C, 4)) + 4
+
+            BinaryPrimitives.WriteUInt16LittleEndian (Span (bytes, coff, 2), uint16 machine)
+
+            use peReader = new PEReader (ImmutableArray.Create<byte> bytes)
+            peReader.PEHeaders.CoffHeader.Machine |> shouldEqual machine
 
         let offset =
             use peReader = new PEReader (ImmutableArray.Create<byte> bytes)
@@ -46,3 +60,7 @@ module PatchedCoreLib =
         patchedDefinition.Version.Major |> shouldEqual (int major)
 
         path
+
+    /// A copy of the host's CoreLib whose AssemblyDef row states `major`, written into `dir`
+    /// (`writeWithMachine`).
+    let write (major : uint16) (dir : string) : string = writeWithMachine major None dir

@@ -545,7 +545,8 @@ module TestFieldBindingFailure =
                     Assembly.read loggerFactory (Some "FieldFailure.dll") (new MemoryStream (image))
 
                 let state =
-                    TypeSystemState.Empty.WithLoadedAssembly(corelib).WithLoadedAssembly analysed
+                    (TypeSystemState.Empty HostImage.nativeRuntime).WithLoadedAssembly(corelib).WithLoadedAssembly
+                        analysed
 
                 let oracle = askRuntime reflected.ManifestModule reference
 

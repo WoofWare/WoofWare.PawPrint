@@ -258,7 +258,7 @@ module TestStorageLocationResolve =
         BaseClassTypes.ofCorelib corelib
 
     let private loadedAssemblies : LoadedAssemblies =
-        LoadedAssemblies.ofAssemblies [ corelib ]
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     let private concreteTypes : AllConcreteTypes =
         Corelib.concretizeAll loadedAssemblies baseClassTypes AllConcreteTypes.Empty
@@ -273,7 +273,11 @@ module TestStorageLocationResolve =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let initialState =
-            IlMachineState.initial loggerFactory System.Collections.Immutable.ImmutableArray.Empty corelib
+            IlMachineState.initial
+                loggerFactory
+                System.Collections.Immutable.ImmutableArray.Empty
+                HostImage.nativeRuntime
+                corelib
 
         { initialState with
             TypeSystem =

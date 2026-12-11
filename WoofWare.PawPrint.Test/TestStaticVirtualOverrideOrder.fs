@@ -63,7 +63,10 @@ public static class Caller
                  (new MemoryStream (fixtureImage.Value)))
 
     let private baseLoaded : LoadedAssemblies Lazy =
-        lazy (LoadedAssemblies.ofAssemblies [ corelib.Value ; fixture.Value ])
+        lazy
+            (LoadedAssemblies.ofAssemblies
+                (NativeRuntimeMachine.ofCoreLib corelib.Value)
+                [ corelib.Value ; fixture.Value ])
 
     let private bct : BaseClassTypes<DumpedAssembly> Lazy =
         lazy (BaseClassTypes.ofCorelib corelib.Value)
@@ -430,7 +433,7 @@ public static class Caller
             let bct = bct.Value
 
             let state =
-                { TypeSystemState.Empty with
+                { TypeSystemState.Empty HostImage.nativeRuntime with
                     _LoadedAssemblies = loaded
                     ConcreteTypes = baseConcreteTypes.Value
                 }

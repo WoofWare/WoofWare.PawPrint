@@ -58,7 +58,9 @@ module TestSharedFrameworkForwardSweep =
         let facade = readAssembly (Path.Combine (runtimeDir, facadeName + ".dll"))
         let loadAssembly = loader ()
 
-        let mutable loaded = LoadedAssemblies.ofAssemblies [ corelib ; facade ]
+        let mutable loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; facade ]
+
         let mutable resolvedCount = 0
         let failures = ResizeArray<string> ()
 
@@ -108,7 +110,7 @@ module TestSharedFrameworkForwardSweep =
                         facade
                         exported
                         ImmutableArray.Empty
-                        (LoadedAssemblies.ofAssemblies [ corelib ; facade ])
+                        (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; facade ])
                 with
                 | _, ExportedTypeResolution.AssemblyUnavailable reference ->
                     reference.Name.Name |> shouldEqual expectedTarget.Name.Name

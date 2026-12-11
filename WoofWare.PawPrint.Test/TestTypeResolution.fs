@@ -842,7 +842,7 @@ public class Placeholder { }
             // assembly on its base-type chain, and that chain runs to System.Object.
             let runtimeDirs = ImmutableArray.Create (tempDir, HostImage.frameworkDirectory)
 
-            let state = IlMachineState.initial lf runtimeDirs forwarder
+            let state = IlMachineState.initial lf runtimeDirs HostImage.nativeRuntime forwarder
 
             let state, resolvedAssembly, resolvedType =
                 IlMachineState.resolveTypeFromExport lf forwarder nestedExport ImmutableArray.Empty state
@@ -1067,7 +1067,7 @@ public class OpenBox<T> { }
 
         let state =
             let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty defining
+                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime defining
 
             { initialState with
                 TypeSystem =

@@ -127,4 +127,4 @@ module DeclaredTypeFacts =
             failwith
                 $"DeclaredTypeFacts.ofCorelibType: %s{ti.Namespace}.%s{ti.Name} is defined in %s{ti.AssemblyFullName}, not in corelib (%s{bct.Corelib.DefinitionFullName}); its base chain may leave corelib, so it needs a full load context via ofTypeInfo"
 
-        ofTypeInfo bct (LoadedAssemblies.ofAssemblies [ bct.Corelib ]) ti
+        ofTypeInfo bct (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib bct.Corelib) [ bct.Corelib ]) ti

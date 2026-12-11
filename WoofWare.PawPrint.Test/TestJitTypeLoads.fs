@@ -1217,7 +1217,8 @@ public class ThingException : System.Exception { }
 
                 // What each probe and each prepared method does, compiled at `tier`.
                 let predict (tier : Tier) : Outcome list * Outcome list =
-                    ((LoadedAssemblies.ofAssemblies [ corelib ; client ], []), allProbes)
+                    ((LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; client ], []),
+                     allProbes)
                     ||> List.fold (fun (assemblies, outcomes) (anchor, probes) ->
                         let spelt =
                             {

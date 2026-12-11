@@ -14,7 +14,8 @@ open WoofWare.PawPrint
 module TestInterpreterBindingFailure =
 
     let private machine (f : UnmodelledImage.Fixture) : IlMachineState =
-        let state = IlMachineState.initial f.LoggerFactory HostImage.runtimeDirs f.Analysed
+        let state =
+            IlMachineState.initial f.LoggerFactory HostImage.runtimeDirs HostImage.nativeRuntime f.Analysed
 
         { state with
             TypeSystem =

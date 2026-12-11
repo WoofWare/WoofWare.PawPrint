@@ -87,7 +87,13 @@ type LoadedAssemblies =
             /// by <c>AssemblyBuilder</c> rather than read from an image on disk. Each one's
             /// <c>DumpedAssembly</c> is the image of its scope.
             Dynamic : ImmutableDictionary<string, DynamicAssemblyContent>
+            /// The native runtime of the process this load context belongs to.
+            Native : NativeRuntimeMachine
         }
+
+    /// The native runtime of the process this load context belongs to, which decides whether
+    /// CoreCLR loads an image built for one machine.
+    member this.NativeRuntime : NativeRuntimeMachine = this.Native
 
     /// <summary>
     /// Every definition identity currently loaded. For diagnostics only — see
@@ -537,19 +543,21 @@ type LoadedAssemblies =
 
 [<RequireQualifiedAccess>]
 module LoadedAssemblies =
-    let empty : LoadedAssemblies =
+    /// The load context of a process whose native runtime is `native`, with nothing loaded.
+    let empty (native : NativeRuntimeMachine) : LoadedAssemblies =
         {
             ByDefinition = ImmutableDictionary.Empty
             Bindings = ImmutableDictionary.Empty
             LoadOrder = ImmutableArray<string>.Empty
             Dynamic = ImmutableDictionary.Empty
+            Native = native
         }
 
-    /// Build a load context from assemblies indexed by their own definition identities, with no
-    /// reference bindings recorded yet.
-    let ofAssemblies (assemblies : DumpedAssembly seq) : LoadedAssemblies =
+    /// Build the load context of a process whose native runtime is `native` from assemblies
+    /// indexed by their own definition identities, with no reference bindings recorded yet.
+    let ofAssemblies (native : NativeRuntimeMachine) (assemblies : DumpedAssembly seq) : LoadedAssemblies =
         assemblies
-        |> Seq.fold (fun (acc : LoadedAssemblies) assy -> acc.WithLoadedAssembly assy) empty
+        |> Seq.fold (fun (acc : LoadedAssemblies) assy -> acc.WithLoadedAssembly assy) (empty native)
 
     /// <summary>
     /// Assert that the load prompted by a <c>TypeResolutionResult.FirstLoadAssy</c> achieved what

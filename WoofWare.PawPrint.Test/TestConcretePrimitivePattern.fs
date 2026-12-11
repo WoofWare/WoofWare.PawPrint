@@ -20,7 +20,7 @@ module TestConcretePrimitivePattern =
         Assembly.readFile loggerFactory HostImage.coreLibPath
 
     let private assemblies : LoadedAssemblies =
-        LoadedAssemblies.ofAssemblies [ corelib ]
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 

@@ -156,7 +156,8 @@ public class D_Self<T> where T : class { public void M_Self<U>() where U : D_Sel
 
     let private initialState : IlMachineState =
         let withAssemblies =
-            (IlMachineState.initial loggerFactory ImmutableArray.Empty guest).WithLoadedAssembly corelib
+            (IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime guest).WithLoadedAssembly
+                corelib
 
         { withAssemblies with
             TypeSystem =

@@ -109,10 +109,12 @@ module TestConstrainedType =
         let corelib = Assembly.readFile loggerFactory HostImage.coreLibPath
         let hostCoreLib = typeof<obj>.Assembly
         let bct = BaseClassTypes.ofCorelib corelib
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
         let mutable state =
-            { TypeSystemState.Empty with
+            { TypeSystemState.Empty HostImage.nativeRuntime with
                 _LoadedAssemblies = loaded
                 ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
             }
@@ -248,10 +250,12 @@ module TestConstrainedType =
         let corelib = Assembly.readFile loggerFactory HostImage.coreLibPath
         let hostCoreLib = typeof<obj>.Assembly
         let bct = BaseClassTypes.ofCorelib corelib
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
         let mutable state =
-            { TypeSystemState.Empty with
+            { TypeSystemState.Empty HostImage.nativeRuntime with
                 _LoadedAssemblies = loaded
                 ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
             }
@@ -708,7 +712,9 @@ module TestConstrainedType =
         let fixture =
             Assembly.read loggerFactory (Some "ConstrainedEnums.dll") (new MemoryStream (image))
 
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; fixture ]
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; fixture ]
+
         let bct = BaseClassTypes.ofCorelib corelib
 
         let mutable analysis =
@@ -1174,7 +1180,9 @@ module TestConstrainedType =
         let fixture =
             Assembly.read loggerFactory (Some "ConstrainedNonOverridable.dll") (new MemoryStream (image))
 
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; fixture ]
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; fixture ]
+
         let bct = BaseClassTypes.ofCorelib corelib
 
         let mutable analysis =
