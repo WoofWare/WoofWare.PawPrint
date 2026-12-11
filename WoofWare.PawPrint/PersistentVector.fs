@@ -165,12 +165,13 @@ type PersistentVector<'T> internal (length : int, shift : int, root : Persistent
     /// A vector holding this one's elements followed by `values`'s. Copies only the
     /// rightmost path once per leaf it fills or adds, sharing every other node; does not
     /// retain `values`. Raises `ArgumentException` if the result would hold more than
-    /// `Int32.MaxValue` elements.
+    /// `Array.MaxLength` elements, past which it could not be copied to an array, and so could
+    /// not be enumerated.
     member this.Append (values : 'T[]) : PersistentVector<'T> =
-        if int64 length + int64 values.Length > int64 Int32.MaxValue then
+        if int64 length + int64 values.Length > int64 Array.MaxLength then
             raise (
                 ArgumentException (
-                    $"appending %d{values.Length} elements to a vector of %d{length} would exceed Int32.MaxValue elements",
+                    $"appending %d{values.Length} elements to a vector of %d{length} would exceed Array.MaxLength elements",
                     nameof values
                 )
             )

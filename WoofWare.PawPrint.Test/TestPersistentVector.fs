@@ -461,11 +461,11 @@ module TestPersistentVector =
         Check.One (Config.QuickThrowOnFailure.WithMaxTest 1000, Prop.forAll (Arb.fromGen gen) property)
 
     [<Test>]
-    let ``An append whose total length cannot be an Int32 raises ArgumentException`` () =
+    let ``An append longer than Array.MaxLength in total raises ArgumentException`` () =
         let gen =
             gen {
-                let! existing = Gen.choose (Int32.MaxValue - 64, Int32.MaxValue)
-                let! extra = Gen.choose (Int32.MaxValue - existing + 1, Int32.MaxValue - existing + 64)
+                let! existing = Gen.choose (Array.MaxLength - 64, Int32.MaxValue)
+                let! extra = Gen.choose (max 1 (Array.MaxLength - existing + 1), Array.MaxLength - existing + 64)
                 return existing, extra
             }
 
