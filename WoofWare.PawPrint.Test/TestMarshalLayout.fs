@@ -31,7 +31,8 @@ module TestMarshalLayout =
 
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
-    let private loaded : LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ]
+    let private loaded : LoadedAssemblies =
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     /// A corelib enum of each underlying width corelib offers publicly. C# cannot name a narrower
     /// enum than `byte` or a wider one than `long`, and corelib has no public enum over the

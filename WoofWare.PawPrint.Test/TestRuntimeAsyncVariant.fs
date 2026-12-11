@@ -192,7 +192,9 @@ module TestRuntimeAsyncVariant =
         let coreLib = snd images.Head
         let runtimeDirs = [ frameworkDirectory ]
 
-        let assemblies = ref (LoadedAssemblies.ofAssemblies (List.map snd images))
+        let assemblies =
+            ref (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib coreLib) (List.map snd images))
+
         let outcomes = System.Collections.Generic.HashSet<CorpusOutcome> ()
 
         let ok (description : string) (result : LoadedAssemblies * Result<'a, TypeBindingFailure>) : 'a =
@@ -404,7 +406,8 @@ module TestRuntimeAsyncVariant =
         if methods.IsEmpty then
             failwith $"%s{assemblyName} declares no %s{ns}.%s{typeName}::%s{methodName}"
 
-        let assemblies = LoadedAssemblies.ofAssemblies (image :: List.map snd images)
+        let assemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib coreLib) (image :: List.map snd images)
 
         methods
         |> List.map (fun method ->
@@ -557,7 +560,8 @@ public abstract class Holder
         let fixture =
             Assembly.read loggerFactory (Some "AsyncVariantShapes.dll") (new MemoryStream (image))
 
-        let assemblies = LoadedAssemblies.ofAssemblies [ coreLib ; fixture ]
+        let assemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib coreLib) [ coreLib ; fixture ]
 
         fixture.Methods.Values
         |> Seq.filter (fun m -> m.Name <> ".ctor" && m.Name <> "BeginInvoke")
@@ -613,7 +617,9 @@ public abstract class Holder
         let frameworkDirectory = FrameworkUnderTest.sharedFrameworkDirectory ()
         let loggerFactory, images = readImages frameworkDirectory
         let coreLib = snd images.Head
-        let assemblies = LoadedAssemblies.ofAssemblies (List.map snd images)
+
+        let assemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib coreLib) (List.map snd images)
 
         let metadata =
             coreLib.Methods.Values
@@ -751,7 +757,9 @@ public abstract class Holder
         let frameworkDirectory = FrameworkUnderTest.sharedFrameworkDirectory ()
         let loggerFactory, images = readImages frameworkDirectory
         let coreLib = snd images.Head
-        let assemblies = LoadedAssemblies.ofAssemblies (List.map snd images)
+
+        let assemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib coreLib) (List.map snd images)
 
         let methodOf (ns : string) (typeName : string) (methodName : string) =
             coreLib.Methods.Values
@@ -917,7 +925,8 @@ public class Foreign : impostor::System.MulticastDelegate
         let foreign =
             Assembly.read loggerFactory (Some "MulticastForeign.dll") (new MemoryStream (foreignImage))
 
-        let assemblies = LoadedAssemblies.ofAssemblies [ coreLib ; impostor ; foreign ]
+        let assemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib coreLib) [ coreLib ; impostor ; foreign ]
 
         let outcome (image : DumpedAssembly) (typeName : string) : string =
             let method =
@@ -941,9 +950,12 @@ public class Foreign : impostor::System.MulticastDelegate
         let _, loggerFactory = LoggerFactory.makeTest ()
         let coreLib = Assembly.readFile loggerFactory HostImage.coreLibPath
         let baseClassTypes = BaseClassTypes.ofCorelib coreLib
-        let loaded = LoadedAssemblies.ofAssemblies [ coreLib ]
 
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty coreLib
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib coreLib) [ coreLib ]
+
+        let initialState =
+            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime coreLib
 
         let state =
             { initialState with

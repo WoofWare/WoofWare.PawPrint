@@ -98,7 +98,9 @@ module TestAssemblyDictionaryKeying =
 
         let corelib = readAssembly corelibPath
         let mscorlib = readAssembly mscorlibPath
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; mscorlib ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; mscorlib ]
 
         let loaded, targetAssembly, identity =
             resolveWithLoads (loader ()) loaded mscorlib "System.Security.AccessControl" "FileSystemRights"
@@ -174,7 +176,9 @@ module TestAssemblyDictionaryKeying =
         let mscorlibPath = requireFile "mscorlib.dll"
         let corelib = readAssembly corelibPath
         let mscorlib = readAssembly mscorlibPath
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; mscorlib ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; mscorlib ]
 
         let reference = forwardingReference mscorlib
 
@@ -218,7 +222,7 @@ module TestAssemblyDictionaryKeying =
                 "No assembly reference in the shared framework exactly matches its referent's definition identity; cannot exercise the exact-identity fallback."
         | Some (reference, referent) ->
             // No binding has ever been recorded for this reference.
-            let loaded = LoadedAssemblies.ofAssemblies [ referent ]
+            let loaded = LoadedAssemblies.ofAssemblies HostImage.nativeRuntime [ referent ]
 
             match loaded.TryResolveReference reference with
             | None ->
@@ -239,7 +243,7 @@ module TestAssemblyDictionaryKeying =
         reference.Name.Name |> shouldEqual target.Name.Name
         reference.Name.FullName |> shouldNotEqual target.Name.FullName
 
-        let bindingFree = LoadedAssemblies.ofAssemblies [ target ]
+        let bindingFree = LoadedAssemblies.ofAssemblies HostImage.nativeRuntime [ target ]
         bindingFree.TryResolveReference reference |> Option.isSome |> shouldEqual false
 
         // ...and once bound, it does.

@@ -24,9 +24,12 @@ module TestFunctionPointerTargetIdentity =
 
     let private baseState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        let loadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ]
 
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        let loadedAssemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
+
+        let initialState =
+            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
         { initialState with
             TypeSystem =

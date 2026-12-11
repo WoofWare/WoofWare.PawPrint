@@ -166,7 +166,8 @@ public class H2_BaseThenMarker<A, B> where A : BaseType where B : IMarker { }
 
     let private initialState : IlMachineState =
         let withAssemblies =
-            (IlMachineState.initial loggerFactory ImmutableArray.Empty guest).WithLoadedAssembly corelib
+            (IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime guest).WithLoadedAssembly
+                corelib
 
         { withAssemblies with
             TypeSystem =

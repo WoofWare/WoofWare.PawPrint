@@ -58,7 +58,8 @@ module TestTypeResolutionBaseAssemblies =
         let baseTypes = BaseClassTypes.ofCorelib corelib
         Netstandard21FSharpCore.assertNetstandardAvailable ()
 
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; fsharpCore ]
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; fsharpCore ]
 
         Netstandard21FSharpCore.isLoaded loaded.DefinitionNames |> shouldEqual false
 
@@ -227,7 +228,11 @@ public class Holder
         let corelib = readAssembly Netstandard21FSharpCore.corelibPath
 
         let state =
-            IlMachineState.initial loggerFactory (ImmutableArray.CreateRange runtimeDirs) fsharpCore
+            IlMachineState.initial
+                loggerFactory
+                (ImmutableArray.CreateRange runtimeDirs)
+                HostImage.nativeRuntime
+                fsharpCore
 
         let state = state.WithLoadedAssembly corelib
 

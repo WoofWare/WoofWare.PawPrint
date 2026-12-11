@@ -48,7 +48,10 @@ module TestSignalDispatch =
             CoreLib = corelib
             BaseClassTypes = baseClassTypes
             ConcreteTypes =
-                Corelib.concretizeAll (LoadedAssemblies.ofAssemblies [ corelib ]) baseClassTypes AllConcreteTypes.Empty
+                Corelib.concretizeAll
+                    (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ])
+                    baseClassTypes
+                    AllConcreteTypes.Empty
         }
 
     /// The fixture most tests here use: the test host's own CoreLib.
@@ -61,7 +64,11 @@ module TestSignalDispatch =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let initialState =
-            IlMachineState.initial loggerFactory ImmutableArray.Empty fixture.CoreLib
+            IlMachineState.initial
+                loggerFactory
+                ImmutableArray.Empty
+                (NativeRuntimeMachine.ofCoreLib fixture.CoreLib)
+                fixture.CoreLib
 
         { initialState with
             TypeSystem =

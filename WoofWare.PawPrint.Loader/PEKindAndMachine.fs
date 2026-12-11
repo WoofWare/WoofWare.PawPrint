@@ -25,8 +25,9 @@ type PEKindReport =
     /// this <c>CorPEKind</c>, and a machine that depends on which architecture's native runtime
     /// is executing. It rewrites an <c>IMAGE_FILE_MACHINE_NATIVE_NI</c> machine (that runtime's
     /// own architecture XORed with an OS discriminator) back to <c>IMAGE_FILE_MACHINE_NATIVE</c>,
-    /// and leaves any other as it is. Both are fixed when that native runtime is compiled, and
-    /// PawPrint has no such identity to answer with.
+    /// and leaves any other as it is. Both are fixed when that native runtime is compiled: they are
+    /// the process's <see cref="NativeRuntimeMachine"/>, which this report is
+    /// not given.
     /// </summary>
     /// <remarks>
     /// <c>SimulatedUnixPlatform</c> is not that identity, though two of its three cases do name

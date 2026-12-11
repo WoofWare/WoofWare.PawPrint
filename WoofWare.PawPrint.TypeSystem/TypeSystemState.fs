@@ -202,10 +202,11 @@ type TypeSystemState =
         ConcreteTypes : AllConcreteTypes
     }
 
-    /// No assemblies loaded, no concrete types, nothing memoised.
-    static member Empty : TypeSystemState =
+    /// No assemblies loaded, no concrete types, nothing memoised, in a process whose native runtime
+    /// is `native`.
+    static member Empty (native : NativeRuntimeMachine) : TypeSystemState =
         {
-            _LoadedAssemblies = LoadedAssemblies.empty
+            _LoadedAssemblies = LoadedAssemblies.empty native
             _VirtualSlotTables = Map.empty
             _InterfaceDispatchMaps = Map.empty
             _MemberResolutions = Map.empty

@@ -22,7 +22,8 @@ module TestCustomAttribValueLowering =
 
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
-    let private loaded : LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ]
+    let private loaded : LoadedAssemblies =
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     let private concreteTypes : AllConcreteTypes =
         Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
@@ -102,7 +103,8 @@ module TestCustomAttribValueLowering =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let state =
-            let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+            let initialState =
+                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
             { initialState with
                 TypeSystem =

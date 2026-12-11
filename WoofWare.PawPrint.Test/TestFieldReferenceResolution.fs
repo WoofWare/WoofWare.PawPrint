@@ -97,7 +97,10 @@ module TestFieldReferenceResolution =
 
         let analysed = Assembly.readFile loggerFactory reflected.Location
         let baseClassTypes = BaseClassTypes.ofCorelib corelib
-        let mutable assemblies = LoadedAssemblies.ofAssemblies [ corelib ; analysed ]
+
+        let mutable assemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; analysed ]
+
         let contexts = TestMethodReferenceResolution.contextsOfUse analysed
         let failures = ResizeArray<string> ()
         let mutable agreed = 0
@@ -464,7 +467,10 @@ module TestFieldReferenceResolution =
                 Assembly.read loggerFactory (Some "FieldRefs.dll") (new MemoryStream (image))
 
             let baseClassTypes = BaseClassTypes.ofCorelib corelib
-            let mutable assemblies = LoadedAssemblies.ofAssemblies [ corelib ; analysed ]
+
+            let mutable assemblies =
+                LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; analysed ]
+
             let failures = ResizeArray<string> ()
             let mutable defined = 0
             let mutable missing = 0
@@ -569,7 +575,12 @@ public static class Uses
             let reference =
                 client.AssemblyReferences.Values |> Seq.find (fun r -> r.Name.Name = "Provider")
 
-            fst ((LoadedAssemblies.ofAssemblies [ corelib ; client ; provider ]).WithBoundReference reference provider)
+            fst (
+                (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; client ; provider ])
+                    .WithBoundReference
+                    reference
+                    provider
+            )
 
         // The field reference each caller's body makes.
         let referenceOf (caller : string) : MemberReferenceHandle =
@@ -647,7 +658,7 @@ public static class Uses
                                 System.Collections.Immutable.ImmutableArray.Empty
                                 System.Collections.Immutable.ImmutableArray.Empty
                                 handle
-                                { TypeSystemState.Empty with
+                                { TypeSystemState.Empty HostImage.nativeRuntime with
                                     _LoadedAssemblies = loaded
                                 }
 

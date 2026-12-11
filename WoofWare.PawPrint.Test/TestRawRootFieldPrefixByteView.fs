@@ -32,7 +32,7 @@ module TestRawRootFieldPrefixByteView =
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
     let private loadedAssemblies : LoadedAssemblies =
-        LoadedAssemblies.ofAssemblies [ corelib ]
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     let private concreteTypes : AllConcreteTypes =
         Corelib.concretizeAll loadedAssemblies bct AllConcreteTypes.Empty
@@ -259,7 +259,8 @@ module TestRawRootFieldPrefixByteView =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let state =
-            let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+            let initialState =
+                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
             { initialState with
                 TypeSystem =

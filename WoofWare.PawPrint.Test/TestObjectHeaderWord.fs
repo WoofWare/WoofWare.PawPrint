@@ -25,7 +25,10 @@ module TestObjectHeaderWord =
         BaseClassTypes.ofCorelib corelib
 
     let private concreteTypes : AllConcreteTypes =
-        Corelib.concretizeAll (LoadedAssemblies.ofAssemblies [ corelib ]) baseClassTypes AllConcreteTypes.Empty
+        Corelib.concretizeAll
+            (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ])
+            baseClassTypes
+            AllConcreteTypes.Empty
 
     let private concreteTypeFor (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>) : ConcreteTypeHandle =
         AllConcreteTypes.getRequiredNonGenericHandle concreteTypes typeInfo
@@ -41,7 +44,9 @@ module TestObjectHeaderWord =
 
     let private state () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+
+        let initialState =
+            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
         { initialState with
             TypeSystem =

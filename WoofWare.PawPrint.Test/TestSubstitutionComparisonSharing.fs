@@ -48,7 +48,8 @@ module TestSubstitutionComparisonSharing =
     let private concretizationContext : TypeConcretization.ConcretizationContext<DumpedAssembly> =
         {
             TypeConcretization.ConcretizationContext.ConcreteTypes = AllConcreteTypes.Empty
-            TypeConcretization.ConcretizationContext.LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ]
+            TypeConcretization.ConcretizationContext.LoadedAssemblies =
+                LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
             TypeConcretization.ConcretizationContext.BaseTypes = BaseClassTypes.ofCorelib corelib
         }
 
@@ -778,12 +779,16 @@ module TestSubstitutionComparisonSharing =
 
         let withSystemCollections =
             { concretizationContext with
-                LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ; assembly ; systemCollections ]
+                LoadedAssemblies =
+                    LoadedAssemblies.ofAssemblies
+                        (NativeRuntimeMachine.ofCoreLib corelib)
+                        [ corelib ; assembly ; systemCollections ]
             }
 
         let withoutSystemCollections =
             { concretizationContext with
-                LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ; assembly ]
+                LoadedAssemblies =
+                    LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; assembly ]
             }
 
         let failsToLoad () : unit =

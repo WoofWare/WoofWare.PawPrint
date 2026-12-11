@@ -27,7 +27,8 @@ module TestInlineArrayStorage =
 
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
-    let private loaded : LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ]
+    let private loaded : LoadedAssemblies =
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     let private allCt : AllConcreteTypes =
         Corelib.concretizeAll loaded bct AllConcreteTypes.Empty

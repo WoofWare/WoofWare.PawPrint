@@ -797,7 +797,7 @@ public static class Entry
         let baseClassTypes = BaseClassTypes.ofCorelib corelib
 
         let state =
-            IlMachineState.initial loggerFactory ImmutableArray.Empty assembly
+            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime assembly
             |> fun state -> state.WithLoadedAssembly corelib
 
         let state, ptr =

@@ -183,7 +183,8 @@ class Program
         let runtimeDirs =
             ImmutableArray.CreateRange [ tempDir ; Path.GetDirectoryName corelibPath ]
 
-        let state = IlMachineState.initial loggerFactory runtimeDirs corelib
+        let state =
+            IlMachineState.initial loggerFactory runtimeDirs HostImage.nativeRuntime corelib
 
         let state =
             let initialState = state.WithLoadedAssembly lib

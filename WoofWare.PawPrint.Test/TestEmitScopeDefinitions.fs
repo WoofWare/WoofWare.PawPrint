@@ -270,7 +270,12 @@ module TestEmitScopeDefinitions =
                 }
                 scope
 
-        match (LoadedAssemblies.ofAssemblies [ corelib.Value ]).WithDynamicAssembly loggerFactory scope with
+        match
+            (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib.Value) [ corelib.Value ])
+                .WithDynamicAssembly
+                loggerFactory
+                scope
+        with
         | Error existing -> failwith $"unexpected collision with %s{existing.DefinitionFullName}"
         | Ok (loaded, assy) -> loaded, assy.DefinitionFullName, thing
 

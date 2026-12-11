@@ -42,7 +42,7 @@ module TestTypeSystemBindingFailure =
         |> fst
 
     let private typeSystem (f : UnmodelledImage.Fixture) : TypeSystemState =
-        { TypeSystemState.Empty with
+        { TypeSystemState.Empty HostImage.nativeRuntime with
             _LoadedAssemblies = f.Assemblies
         }
 
@@ -1621,7 +1621,7 @@ module TestTypeSystemBindingFailure =
             let assemblies, loaded = resolveIn f [] (listOf f argument)
 
             let state =
-                { TypeSystemState.Empty with
+                { TypeSystemState.Empty HostImage.nativeRuntime with
                     _LoadedAssemblies = assemblies
                 }
 

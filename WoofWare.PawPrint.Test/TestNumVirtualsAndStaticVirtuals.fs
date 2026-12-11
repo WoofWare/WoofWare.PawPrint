@@ -53,7 +53,9 @@ module TestNumVirtualsAndStaticVirtuals =
         : IlMachineState
         =
         let dirs = ImmutableArray.Create (Path.GetDirectoryName corelibPath)
-        let initial = IlMachineState.initial loggerFactory dirs corelib
+
+        let initial =
+            IlMachineState.initial loggerFactory dirs (NativeRuntimeMachine.ofCoreLib corelib) corelib
 
         { initial with
             TypeSystem =

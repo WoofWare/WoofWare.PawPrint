@@ -22,6 +22,7 @@ module TestHostExceptionSlot =
         IlMachineState.initial
             NullLoggerFactory.Instance
             (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory)
+            HostImage.nativeRuntime
             entry
 
     let private store (slot : NativeReferenceCell) (value : CliType) (state : IlMachineState) : IlMachineState =

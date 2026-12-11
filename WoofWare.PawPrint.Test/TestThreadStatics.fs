@@ -36,7 +36,7 @@ module TestThreadStatics =
     let private state () : IlMachineState =
         // Factory intentionally undisposed: state.Logger outlives this scope.
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
     /// A `ConcreteTypeHandle` and a `ComparableFieldDefinitionHandle` are opaque keys as far as
     /// the statics map is concerned; nothing in `setStatic`/`getStatic` dereferences them, so

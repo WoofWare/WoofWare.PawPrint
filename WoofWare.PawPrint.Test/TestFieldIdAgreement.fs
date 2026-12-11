@@ -155,7 +155,8 @@ public class Outer<A>
         let dirs =
             ImmutableArray.CreateRange [ runtimeDir ; Path.GetDirectoryName fsharpCorePath ]
 
-        let state = IlMachineState.initial loggerFactory dirs corelib
+        let state =
+            IlMachineState.initial loggerFactory dirs HostImage.nativeRuntime corelib
 
         let state =
             { state with

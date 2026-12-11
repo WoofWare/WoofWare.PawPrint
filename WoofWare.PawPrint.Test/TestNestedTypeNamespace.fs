@@ -582,11 +582,16 @@ module TestNestedTypeNamespace =
         let corelib =
             withLoggerFactory (fun loggerFactory -> Assembly.readFile loggerFactory HostImage.coreLibPath)
 
-        let assemblies = LoadedAssemblies.ofAssemblies [ corelib ; lib ]
+        let assemblies =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; lib ]
+
         let bct = BaseClassTypes.ofCorelib corelib
 
         let concreteTypes =
-            Corelib.concretizeAll (LoadedAssemblies.ofAssemblies [ corelib ]) bct AllConcreteTypes.Empty
+            Corelib.concretizeAll
+                (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ])
+                bct
+                AllConcreteTypes.Empty
 
         let rendered =
             lib.TypeDefs.Values

@@ -33,7 +33,8 @@ module TestByteViewChainAccess =
 
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
-    let private loaded : LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ]
+    let private loaded : LoadedAssemblies =
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     let private loggerFactory = snd (LoggerFactory.makeTest ())
 
@@ -60,7 +61,8 @@ module TestByteViewChainAccess =
     /// does after `Concretization.concretizeMethod`'s priming sweep.
     let private prepared : IlMachineState * Element list =
         let initial =
-            let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+            let initialState =
+                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
             { initialState with
                 TypeSystem =

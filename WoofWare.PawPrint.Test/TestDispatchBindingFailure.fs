@@ -1066,8 +1066,8 @@ module TestDispatchBindingFailure =
         }
 
     let private typeSystem (f : Fixture) : TypeSystemState =
-        { TypeSystemState.Empty with
-            _LoadedAssemblies = LoadedAssemblies.ofAssemblies [ f.Corelib ; f.Analysed ]
+        { TypeSystemState.Empty HostImage.nativeRuntime with
+            _LoadedAssemblies = LoadedAssemblies.ofAssemblies HostImage.nativeRuntime [ f.Corelib ; f.Analysed ]
         }
 
     let private dirs = HostImage.runtimeDirs

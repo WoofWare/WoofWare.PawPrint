@@ -35,13 +35,18 @@ module TestRuntimeAsyncSuspension =
         let corelib = corelib.Value
         let bct = bct ()
         let _, loggerFactory = LoggerFactory.makeTest ()
-        let state = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+
+        let state =
+            IlMachineState.initial loggerFactory ImmutableArray.Empty (NativeRuntimeMachine.ofCoreLib corelib) corelib
 
         { state with
             TypeSystem =
                 { state.TypeSystem with
                     ConcreteTypes =
-                        Corelib.concretizeAll (LoadedAssemblies.ofAssemblies [ corelib ]) bct AllConcreteTypes.Empty
+                        Corelib.concretizeAll
+                            (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ])
+                            bct
+                            AllConcreteTypes.Empty
                 }
         }
 

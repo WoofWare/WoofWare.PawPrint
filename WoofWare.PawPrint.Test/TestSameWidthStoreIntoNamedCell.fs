@@ -30,12 +30,14 @@ module TestSameWidthStoreIntoNamedCell =
 
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
-    let private loaded : LoadedAssemblies = LoadedAssemblies.ofAssemblies [ corelib ]
+    let private loaded : LoadedAssemblies =
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     let private loggerFactory = snd (LoggerFactory.makeTest ())
 
     let private preparedState : IlMachineState =
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        let initialState =
+            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
         { initialState with
             TypeSystem =

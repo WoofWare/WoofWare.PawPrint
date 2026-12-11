@@ -111,7 +111,8 @@ public class Generic2<T, U>
             LoggerFactory = loggerFactory
             Assembly = assembly
             Corelib = corelib
-            Assemblies = LoadedAssemblies.empty.WithLoadedAssembly(assembly).WithLoadedAssembly corelib
+            Assemblies =
+                (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly(assembly).WithLoadedAssembly corelib
         }
 
     let private fixture : Fixture = makeFixture ()
@@ -535,7 +536,7 @@ public class Holder
 
         // No runtime dirs, and `SignatureBaseChainBase` never loaded: `TheBase` is unreachable.
         let assemblies =
-            LoadedAssemblies.empty.WithLoadedAssembly(user).WithLoadedAssembly mid
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly(user).WithLoadedAssembly mid
 
         // Distinct Property rows of the same type, so this is a real comparison rather than an
         // identity check, and both sides resolve the same reference.
@@ -611,7 +612,7 @@ public class Holder
         // Both defining assemblies loaded, so each reference resolves to its own `Shared.Thing` and
         // the two identities are what separate them.
         let assemblies =
-            LoadedAssemblies.empty
+            (LoadedAssemblies.empty HostImage.nativeRuntime)
                 .WithLoadedAssembly(left)
                 .WithLoadedAssembly(right)
                 .WithLoadedAssembly(leftDefining)
@@ -676,7 +677,8 @@ public class Holder
 
         // `SignatureSameTokenMid` is neither loaded nor on the (empty) runtime-dir list, so any
         // attempt to resolve this reference fails outright.
-        let assemblies = LoadedAssemblies.empty.WithLoadedAssembly user
+        let assemblies =
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly user
 
         SignatureComparison.compareDecodedSignatures
             fixture.LoggerFactory
@@ -761,7 +763,8 @@ public class Holder
             moved.Handle |> shouldNotEqual typeRef.Handle
         | other -> failwith $"expected a TypeRef, got %O{other}"
 
-        let assemblies = LoadedAssemblies.empty.WithLoadedAssembly user
+        let assemblies =
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly user
 
         // Falling through to resolution is the point, and resolution cannot succeed here:
         // `SignatureTwoRowsMid` is neither loaded nor findable. Taking the shortcut would instead
@@ -837,7 +840,8 @@ public class Holder
 
         // `SignatureNestedMid` is neither loaded nor findable, so anything that reached resolution
         // would abort rather than answer.
-        let assemblies = LoadedAssemblies.empty.WithLoadedAssembly user
+        let assemblies =
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly user
 
         SignatureComparison.compareDecodedSignatures
             fixture.LoggerFactory
@@ -910,7 +914,11 @@ public class Holder
 
         let compareUnder (definition : DumpedAssembly) : Result<bool, TypeBindingFailure> =
             let assemblies =
-                LoadedAssemblies.empty.WithLoadedAssembly(left).WithLoadedAssembly(right).WithLoadedAssembly definition
+                (LoadedAssemblies.empty HostImage.nativeRuntime)
+                    .WithLoadedAssembly(left)
+                    .WithLoadedAssembly(right)
+                    .WithLoadedAssembly
+                    definition
 
             SignatureComparison.compareDecodedSignatures
                 fixture.LoggerFactory
@@ -978,7 +986,7 @@ public class Holder
             )
 
         let assemblies =
-            LoadedAssemblies.empty.WithLoadedAssembly(user).WithLoadedAssembly defining
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly(user).WithLoadedAssembly defining
 
         let compareAcross (left : MethodSignature<TypeDefn>) (right : MethodSignature<TypeDefn>) : bool =
             SignatureComparison.compareDecodedSignatures
@@ -1063,7 +1071,7 @@ public class Holder
         // The control: with the element's assembly loaded, the elements agree and the ranks
         // decide.
         let loadable =
-            LoadedAssemblies.empty
+            (LoadedAssemblies.empty HostImage.nativeRuntime)
                 .WithLoadedAssembly(left)
                 .WithLoadedAssembly(right)
                 .WithLoadedAssembly (read definingImage)
@@ -1072,7 +1080,7 @@ public class Holder
 
         // Without it, the element's resolution fails before the ranks are ever read.
         let unloadable =
-            LoadedAssemblies.empty.WithLoadedAssembly(left).WithLoadedAssembly right
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly(left).WithLoadedAssembly right
 
         match compareUnder unloadable with
         | Error (TypeBindingFailure.AssemblyUnavailable reference) ->
@@ -1116,7 +1124,7 @@ public class Holder
             fixture.LoggerFactory
             noRuntimeDirs
             "test"
-            (LoadedAssemblies.empty.WithLoadedAssembly(left).WithLoadedAssembly right)
+            ((LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly(left).WithLoadedAssembly right)
             left
             leftSig
             right
@@ -1181,7 +1189,7 @@ public class Holder
         // The control: with the definition's assembly loaded, the definitions agree and the counts
         // decide.
         let loadable =
-            LoadedAssemblies.empty
+            (LoadedAssemblies.empty HostImage.nativeRuntime)
                 .WithLoadedAssembly(left)
                 .WithLoadedAssembly(right)
                 .WithLoadedAssembly (read definingImage)
@@ -1190,7 +1198,7 @@ public class Holder
 
         // Without it, the definition's resolution fails before the counts are ever compared.
         let unloadable =
-            LoadedAssemblies.empty.WithLoadedAssembly(left).WithLoadedAssembly right
+            (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly(left).WithLoadedAssembly right
 
         match compareUnder unloadable with
         | Error (TypeBindingFailure.AssemblyUnavailable reference) ->
@@ -1242,7 +1250,7 @@ public class Holder
 
         // The control: both bound, the two `Outer`s are different definitions, and that decides.
         let both =
-            LoadedAssemblies.empty
+            (LoadedAssemblies.empty HostImage.nativeRuntime)
                 .WithLoadedAssembly(left)
                 .WithLoadedAssembly(right)
                 .WithLoadedAssembly(read x)
@@ -1255,7 +1263,10 @@ public class Holder
         let leftOfX = compileUser "SignatureNestedOrderLeftOfX" x
 
         let sameDefinition =
-            LoadedAssemblies.empty.WithLoadedAssembly(leftOfX).WithLoadedAssembly(right).WithLoadedAssembly (read x)
+            (LoadedAssemblies.empty HostImage.nativeRuntime)
+                .WithLoadedAssembly(leftOfX)
+                .WithLoadedAssembly(right)
+                .WithLoadedAssembly (read x)
 
         SignatureComparison.compareDecodedSignatures
             fixture.LoggerFactory
@@ -1274,7 +1285,10 @@ public class Holder
         // neither loaded nor findable. That failure must come before the left `Inner` is looked
         // for and found missing.
         let standInOnly =
-            LoadedAssemblies.empty.WithLoadedAssembly(left).WithLoadedAssembly(right).WithLoadedAssembly (read xStandIn)
+            (LoadedAssemblies.empty HostImage.nativeRuntime)
+                .WithLoadedAssembly(left)
+                .WithLoadedAssembly(right)
+                .WithLoadedAssembly (read xStandIn)
 
         match compareUnder standInOnly with
         | Error (TypeBindingFailure.AssemblyUnavailable reference) ->

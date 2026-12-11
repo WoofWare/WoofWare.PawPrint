@@ -37,7 +37,8 @@ type ImageRefusal =
     /// The image is built for one machine: it is marked 32-bit-required, names a machine other
     /// than I386, or is ReadyToRun code compiled from IL that was not platform-neutral. CoreCLR
     /// loads it in a process of that machine's architecture and raises
-    /// <c>BadImageFormatException</c> in any other. PawPrint models no process architecture.
+    /// <c>BadImageFormatException</c> in any other. PawPrint refuses it in every process: admission
+    /// does not compare it with the process's native runtime.
     /// </summary>
     | MachineSpecific of PEImageHeaders
     /// <summary>
@@ -65,7 +66,7 @@ type ImageRefusal =
         | ImageRefusal.ContentType flags ->
             $"an image whose manifest flags 0x%08X{flags} set a content type, which CoreCLR refuses to load with FileLoadException (FUSION_E_INVALID_NAME)"
         | ImageRefusal.MachineSpecific headers ->
-            $"an image built for one machine (machine %O{headers.Machine}, PE32+ %b{headers.IsPE32Plus}, COR flags %O{headers.CorFlags}, ReadyToRun %O{headers.ReadyToRunHeader}), which CoreCLR loads only in a process of that architecture; the process architecture is not modelled"
+            $"an image built for one machine (machine %O{headers.Machine}, PE32+ %b{headers.IsPE32Plus}, COR flags %O{headers.CorFlags}, ReadyToRun %O{headers.ReadyToRunHeader}), which CoreCLR loads only in a process of that architecture; PawPrint's admission does not compare it with the process's native runtime"
         | ImageRefusal.ReferenceAssembly ->
             "a reference assembly, which CoreCLR refuses to load for execution with BadImageFormatException (COR_E_LOADING_REFERENCE_ASSEMBLY)"
         | ImageRefusal.NoPlatform flags ->

@@ -4,6 +4,7 @@ open System
 open System.Collections.Immutable
 open System.IO
 open System.Reflection.Metadata
+open System.Reflection.PortableExecutable
 open FsCheck
 open FsCheck.FSharp
 open FsUnitTyped
@@ -164,18 +165,14 @@ public static class Program
             Prop.forAll cores (fun core -> Prop.forAll (ArbMap.defaults |> ArbMap.arbitrary<string>) (property core))
         )
 
-    [<TestCase 0us>]
-    [<TestCase 9us>]
-    [<TestCase 12us>]
-    [<TestCase 65535us>]
-    let ``Startup refuses a CoreLib whose major is not supported, naming what is`` (major : uint16) =
+    let private unsupportedCoreLibRefused (major : uint16) (machine : Machine option) : unit =
         let dir =
             Path.Combine (Path.GetTempPath (), "PawPrintUnsupportedCoreLib", Guid.NewGuid().ToString ("N"))
 
         Directory.CreateDirectory dir |> ignore<DirectoryInfo>
 
         try
-            let patched = PatchedCoreLib.write major dir
+            let patched = PatchedCoreLib.writeWithMachine major machine dir
 
             let runtimeDirs =
                 FrameworkUnderTest.assembliesFor GuestFramework.Located (GuestApplication.DirectoryWithoutDepsJson dir)
@@ -206,3 +203,16 @@ public static class Program
                 |> shouldContainText "supports CoreLib majors: 10 (net10.0), 11 (net11.0)."
         finally
             Directory.Delete (dir, true)
+
+    /// Startup reads the CoreLib's major before its machine, so an unsupported major is the reason
+    /// given even for an AnyCPU (I386) CoreLib, which names no native runtime. Each case writes a
+    /// whole CoreLib, which the process-lifetime parse cache keeps, so one case covers the I386 one.
+    [<TestCase(0us, false)>]
+    [<TestCase(9us, false)>]
+    [<TestCase(12us, true)>]
+    [<TestCase(65535us, false)>]
+    let ``Startup refuses a CoreLib whose major is not supported, naming what is``
+        (major : uint16, anyCpu : bool)
+        : unit
+        =
+        unsupportedCoreLibRefused major (if anyCpu then Some Machine.I386 else None)

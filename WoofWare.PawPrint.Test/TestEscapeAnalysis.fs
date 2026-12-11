@@ -1442,7 +1442,10 @@ public static class SR
         =
         let _, loggerFactory = LoggerFactory.makeTest ()
         let baseClassTypes = BaseClassTypes.ofCorelib corelib
-        let loaded = LoadedAssemblies.ofAssemblies (corelib :: assemblies) |> bind
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) (corelib :: assemblies)
+            |> bind
 
         EscapeAnalysis.create
             loggerFactory
@@ -1521,7 +1524,13 @@ public static class SR
         // one made those tests seconds or minutes slower than beginning new.
         if assumptions = Assumption.all then
             let shared = coreLibAnalysisOf corelib runtimeDirs target profile assumptions
-            EscapeAnalysis.over shared (LoadedAssemblies.ofAssemblies (shared.CoreLib :: assemblies) |> bind)
+
+            EscapeAnalysis.over
+                shared
+                (LoadedAssemblies.ofAssemblies
+                    (NativeRuntimeMachine.ofCoreLib shared.CoreLib)
+                    (shared.CoreLib :: assemblies)
+                 |> bind)
         else
             freshAnalysisOf corelib runtimeDirs target profile assumptions assemblies bind
 
@@ -1681,15 +1690,17 @@ public static class SR
 
         for loaded in
             [
-                LoadedAssemblies.ofAssemblies [ rereading ]
-                LoadedAssemblies.ofAssemblies []
+                LoadedAssemblies.ofAssemblies HostImage.nativeRuntime [ rereading ]
+                LoadedAssemblies.ofAssemblies HostImage.nativeRuntime []
             ] do
             Assert.Throws<ArgumentException> (fun () ->
                 EscapeAnalysis.over shared loaded |> ignore<EscapeAnalysisState>
             )
             |> ignore<ArgumentException>
 
-        EscapeAnalysis.over shared (LoadedAssemblies.ofAssemblies [ shared.CoreLib ])
+        EscapeAnalysis.over
+            shared
+            (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib shared.CoreLib) [ shared.CoreLib ])
         |> ignore<EscapeAnalysisState>
 
     /// How `analysis`'s answers for `fixture` fail `expectations`, and the analysis to ask next.

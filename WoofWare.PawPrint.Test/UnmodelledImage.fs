@@ -673,7 +673,7 @@ module internal UnmodelledImage =
         {
             LoggerFactory = loggerFactory
             BaseClassTypes = BaseClassTypes.ofCorelib corelib
-            Assemblies = LoadedAssemblies.ofAssemblies [ corelib ; analysed ]
+            Assemblies = LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; analysed ]
             Analysed = analysed
             Shapes = shapes
         }

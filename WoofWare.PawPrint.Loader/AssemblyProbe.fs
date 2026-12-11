@@ -21,24 +21,17 @@ module AssemblyProbe =
     let runtimeDirPath (dir : string) : string = if dir = "" then "." else dir
 
     /// <summary>
-    /// Read <c>&lt;simpleName&gt;.dll</c> from the first of <paramref name="dotnetRuntimeDirs"/>
-    /// that holds it, matching the file name ignoring case. A directory that does not exist
-    /// holds nothing, and neither does an entry that cannot be opened, such as a dangling
-    /// symlink; a directory that exists but cannot be listed is an error, and so is an image
-    /// CoreCLR would not load for execution (<see cref="ImageAdmission.refusal"/>).
+    /// The path and image of the <c>&lt;simpleName&gt;.dll</c> in the first of
+    /// <paramref name="dotnetRuntimeDirs"/> that holds one it can read, matching the file name
+    /// ignoring case. A directory that does not exist holds nothing, and so does an entry that
+    /// cannot be opened, such as a dangling symlink; a directory that exists but cannot be listed is
+    /// an error.
     /// </summary>
-    /// <remarks>
-    /// CoreCLR's table of trusted platform assemblies compares simple names ignoring case
-    /// (<c>SimpleNameToFileNameMapTraits</c>), and its extension check ignores case too, so a
-    /// request for <c>system.runtime</c> reaches <c>System.Runtime.dll</c> on any host. Two files
-    /// in one directory whose names differ only by case are refused: CoreCLR keeps whichever the
-    /// host listed first, and PawPrint does not reproduce the host's order.
-    /// </remarks>
-    let tryReadFromRuntimeDirs
+    let private tryPickFromRuntimeDirs
         (loggerFactory : ILoggerFactory)
         (dotnetRuntimeDirs : AssemblySource)
         (simpleName : string)
-        : DumpedAssembly option
+        : (string * DumpedAssembly) option
         =
         let logger = loggerFactory.CreateLogger "AssemblyProbe"
         let fileName = simpleName + ".dll"
@@ -79,18 +72,55 @@ module AssemblyProbe =
 
                 // Listed is not the same as openable: a dangling symlink lists under its name and
                 // then cannot be read, and holds nothing, so the probe goes on to the next dir.
-                let read =
-                    try
-                        Assembly.readFile loggerFactory single |> Some
-                    with :? FileNotFoundException ->
-                        None
-
-                // CoreCLR's table of trusted platform assemblies holds one file per simple name, so
-                // an image it refuses is the answer, not a reason to look further.
-                read |> Option.iter (fun read -> ImageAdmission.require single read)
-
-                read
+                // Only the read is inside the handler, so no other failure can move the binding.
+                try
+                    Some (single, Assembly.readFile loggerFactory single)
+                with :? FileNotFoundException ->
+                    None
             | several ->
                 failwith
                     $"TODO: %s{dir} holds %d{List.length several} files named %s{fileName} differing only by case (%A{several}); CoreCLR binds whichever the host listed first among its trusted platform assemblies, an order PawPrint does not reproduce"
         )
+
+    /// <summary>
+    /// Read <c>&lt;simpleName&gt;.dll</c> from the first of <paramref name="dotnetRuntimeDirs"/>
+    /// that holds it, matching the file name ignoring case. A directory that does not exist
+    /// holds nothing, and neither does an entry that cannot be opened, such as a dangling
+    /// symlink; a directory that exists but cannot be listed is an error, and so is an image
+    /// CoreCLR would not load for execution (<see cref="ImageAdmission.refusal"/>).
+    /// </summary>
+    /// <remarks>
+    /// CoreCLR's table of trusted platform assemblies compares simple names ignoring case
+    /// (<c>SimpleNameToFileNameMapTraits</c>), and its extension check ignores case too, so a
+    /// request for <c>system.runtime</c> reaches <c>System.Runtime.dll</c> on any host. Two files
+    /// in one directory whose names differ only by case are refused: CoreCLR keeps whichever the
+    /// host listed first, and PawPrint does not reproduce the host's order.
+    /// </remarks>
+    let tryReadFromRuntimeDirs
+        (loggerFactory : ILoggerFactory)
+        (dotnetRuntimeDirs : AssemblySource)
+        (simpleName : string)
+        : DumpedAssembly option
+        =
+        tryPickFromRuntimeDirs loggerFactory dotnetRuntimeDirs simpleName
+        |> Option.map (fun (path, read) ->
+            // CoreCLR's table of trusted platform assemblies holds one file per simple name, so
+            // an image it refuses is the answer, not a reason to look further.
+            ImageAdmission.require path read
+            read
+        )
+
+    /// <summary>
+    /// The CoreLib a run binding along <paramref name="dotnetRuntimeDirs"/> binds, found as
+    /// <see cref="tryReadFromRuntimeDirs"/> finds any assembly, but not admitted: a reference that
+    /// binds it admits it. <c>None</c> if no dir holds one.
+    /// </summary>
+    /// <remarks>
+    /// CoreCLR binds CoreLib before any other image, so facts of its runtime, such as which native
+    /// runtime executes the process (<see cref="NativeRuntimeMachine.ofCoreLib"/>), are known before
+    /// any image is admitted. PawPrint finds a run's CoreLib by following the entry image's base
+    /// types, reading other images on the way; this reads it ahead of that.
+    /// </remarks>
+    let tryReadCoreLib (loggerFactory : ILoggerFactory) (dotnetRuntimeDirs : AssemblySource) : DumpedAssembly option =
+        tryPickFromRuntimeDirs loggerFactory dotnetRuntimeDirs "System.Private.CoreLib"
+        |> Option.map snd

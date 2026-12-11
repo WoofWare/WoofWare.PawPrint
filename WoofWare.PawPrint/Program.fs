@@ -217,7 +217,9 @@ module Program =
         (hostConfig : HostConfig)
         : Startup
         =
-        let entry = ProgramStartup.read loggerFactory originalPath fileStream
+        let entry =
+            ProgramStartup.read loggerFactory hostConfig.Guest.DotnetRuntimeDirs originalPath fileStream
+
         let machineConfig, processConfig = KernelConfig.split hostConfig.Guest.Kernel
 
         let launch : ProgramLaunch =

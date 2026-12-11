@@ -23,7 +23,7 @@ module TestUnaryConstIlOp =
         BaseClassTypes.ofCorelib corelib
 
     let private loadedAssemblies : LoadedAssemblies =
-        LoadedAssemblies.ofAssemblies [ corelib ]
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     let private concreteTypes : AllConcreteTypes =
         Corelib.concretizeAll loadedAssemblies baseClassTypes AllConcreteTypes.Empty
@@ -48,7 +48,8 @@ module TestUnaryConstIlOp =
     let private propertyConfig : Config = Config.QuickThrowOnFailure.WithMaxTest 500
 
     let private initialState (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory) : IlMachineState =
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        let initialState =
+            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
         { initialState with
             TypeSystem =

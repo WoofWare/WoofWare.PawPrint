@@ -31,7 +31,7 @@ module TestSyncBlockMonitor =
 
     let private baseState () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
     /// ThreadState placeholder: monitor transitions only touch `Status`,
     /// so a frame-less stub is sufficient. `ActiveMethodState` is set to
@@ -191,7 +191,7 @@ module TestSyncBlockMonitor =
         BaseClassTypes.ofCorelib corelib
 
     let private loadedAssemblies : LoadedAssemblies =
-        LoadedAssemblies.ofAssemblies [ corelib ]
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     let private concreteTypes : AllConcreteTypes =
         Corelib.concretizeAll loadedAssemblies baseClassTypes AllConcreteTypes.Empty

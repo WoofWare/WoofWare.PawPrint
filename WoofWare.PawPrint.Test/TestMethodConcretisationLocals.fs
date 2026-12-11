@@ -51,10 +51,12 @@ public static class Holder
                 (Path.Combine (FrameworkUnderTest.sharedFrameworkDirectory (), "System.Private.CoreLib.dll"))
 
         let bct = BaseClassTypes.ofCorelib corelib
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; holderAssembly ]
+
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; holderAssembly ]
 
         let state =
-            { TypeSystemState.Empty with
+            { TypeSystemState.Empty HostImage.nativeRuntime with
                 _LoadedAssemblies = loaded
                 ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
             }

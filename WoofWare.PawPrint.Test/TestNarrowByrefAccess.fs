@@ -35,7 +35,7 @@ module TestNarrowByrefAccess =
         BaseClassTypes.ofCorelib corelib
 
     let private loadedAssemblies : LoadedAssemblies =
-        LoadedAssemblies.ofAssemblies [ corelib ]
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
     /// `System.ByReference` is not one of the types `Corelib.concretizeAll` registers up front — in
     /// a real run it is concretized on demand, which `ByReference.Create` always does long before
@@ -92,7 +92,8 @@ module TestNarrowByrefAccess =
     let private state () : IlMachineState =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        let initialState =
+            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
         { initialState with
             TypeSystem =

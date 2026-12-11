@@ -211,7 +211,13 @@ module TestAssemblyBinding =
                         Version = requested unspecified unspecified unspecified unspecified
                     }
 
-                match AssemblyBinding.tryBind loggerFactory [ root ] request LoadedAssemblies.empty with
+                match
+                    AssemblyBinding.tryBind
+                        loggerFactory
+                        [ root ]
+                        request
+                        (LoadedAssemblies.empty HostImage.nativeRuntime)
+                with
                 | AssemblyBindResult.NotFound -> ()
                 | AssemblyBindResult.Bound (_, bound) -> failwith $"expected NotFound, bound %s{bound.Name.FullName}"
             )
@@ -230,13 +236,23 @@ module TestAssemblyBinding =
                     }
 
                 // Too high a version: not found, and nothing registered.
-                match AssemblyBinding.tryBind loggerFactory [ root ] (request 999us) LoadedAssemblies.empty with
+                match
+                    AssemblyBinding.tryBind
+                        loggerFactory
+                        [ root ]
+                        (request 999us)
+                        (LoadedAssemblies.empty HostImage.nativeRuntime)
+                with
                 | AssemblyBindResult.NotFound -> ()
                 | AssemblyBindResult.Bound _ -> failwith "expected NotFound"
 
                 let assemblies, first =
                     match
-                        AssemblyBinding.tryBind loggerFactory [ root ] (request unspecified) LoadedAssemblies.empty
+                        AssemblyBinding.tryBind
+                            loggerFactory
+                            [ root ]
+                            (request unspecified)
+                            (LoadedAssemblies.empty HostImage.nativeRuntime)
                     with
                     | AssemblyBindResult.Bound (assemblies, assy) -> assemblies, assy
                     | AssemblyBindResult.NotFound -> failwith "expected Bound"
@@ -308,10 +324,10 @@ module TestAssemblyBinding =
 
             let assemblies, directories =
                 if alreadyLoaded then
-                    LoadedAssemblies.empty.WithLoadedAssembly candidate, []
+                    (LoadedAssemblies.empty HostImage.nativeRuntime).WithLoadedAssembly candidate, []
                 else
                     File.WriteAllBytes (Path.Combine (root, name + ".dll"), image)
-                    LoadedAssemblies.empty, [ root ]
+                    (LoadedAssemblies.empty HostImage.nativeRuntime), [ root ]
 
             match AssemblyBinding.tryBind loggerFactory directories (plainRequest name) assemblies with
             | AssemblyBindResult.NotFound -> shouldBind |> shouldEqual false
@@ -409,7 +425,11 @@ module TestAssemblyBinding =
 
                 for name in [ Path.Combine (root, "target") ; "../target" ; "a/b" ; "sub\\target" ] do
                     match
-                        AssemblyBinding.tryBind loggerFactory directories (plainRequest name) LoadedAssemblies.empty
+                        AssemblyBinding.tryBind
+                            loggerFactory
+                            directories
+                            (plainRequest name)
+                            (LoadedAssemblies.empty HostImage.nativeRuntime)
                     with
                     | AssemblyBindResult.NotFound -> ()
                     | AssemblyBindResult.Bound (_, bound) -> failwith $"'%s{name}' bound %s{bound.Name.FullName}"
@@ -457,7 +477,11 @@ module TestAssemblyBinding =
             let _messages, loggerFactory = LoggerFactory.makeTest ()
 
             match
-                AssemblyBinding.tryBind loggerFactory [ root ] (plainRequest imageSimpleName) LoadedAssemblies.empty
+                AssemblyBinding.tryBind
+                    loggerFactory
+                    [ root ]
+                    (plainRequest imageSimpleName)
+                    (LoadedAssemblies.empty HostImage.nativeRuntime)
             with
             | AssemblyBindResult.NotFound -> ()
             | AssemblyBindResult.Bound (_, bound) -> failwith $"expected NotFound, bound %s{bound.Name.FullName}"
@@ -467,7 +491,13 @@ module TestAssemblyBinding =
                     Version = requested 0xFFFFus unspecified unspecified unspecified
                 }
 
-            match AssemblyBinding.tryBind loggerFactory [ root ] versioned LoadedAssemblies.empty with
+            match
+                AssemblyBinding.tryBind
+                    loggerFactory
+                    [ root ]
+                    versioned
+                    (LoadedAssemblies.empty HostImage.nativeRuntime)
+            with
             | AssemblyBindResult.NotFound -> ()
             | AssemblyBindResult.Bound (_, bound) ->
                 // A major of 65535 is itself "unspecified", so it cannot be asked for.
@@ -519,7 +549,11 @@ module TestAssemblyBinding =
             expectRefusal
                 "not ASCII"
                 (fun () ->
-                    AssemblyBinding.tryBind loggerFactory [ root ] (plainRequest requested) LoadedAssemblies.empty
+                    AssemblyBinding.tryBind
+                        loggerFactory
+                        [ root ]
+                        (plainRequest requested)
+                        (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
         finally
             Directory.Delete (root, true)
@@ -557,7 +591,7 @@ module TestAssemblyBinding =
                         loggerFactory
                         [ root ]
                         (plainRequest imageSimpleName)
-                        LoadedAssemblies.empty
+                        (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
         finally
             Directory.Delete (root, true)
@@ -597,7 +631,11 @@ module TestAssemblyBinding =
 
             let refused =
                 try
-                    AssemblyBinding.tryBind loggerFactory [ root ] (plainRequest imageSimpleName) LoadedAssemblies.empty
+                    AssemblyBinding.tryBind
+                        loggerFactory
+                        [ root ]
+                        (plainRequest imageSimpleName)
+                        (LoadedAssemblies.empty HostImage.nativeRuntime)
                     |> ignore<AssemblyBindResult>
 
                     false
@@ -616,7 +654,11 @@ module TestAssemblyBinding =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
 
         let assemblies =
-            match LoadedAssemblies.empty.WithDynamicAssembly loggerFactory (dynamicScopeLike imagePath) with
+            match
+                (LoadedAssemblies.empty HostImage.nativeRuntime).WithDynamicAssembly
+                    loggerFactory
+                    (dynamicScopeLike imagePath)
+            with
             | Ok (assemblies, _) -> assemblies
             | Error existing -> failwith $"unexpected collision with %s{existing.DefinitionFullName}"
 
@@ -650,7 +692,11 @@ module TestAssemblyBinding =
             expectRefusal
                 "reference assembly"
                 (fun () ->
-                    AssemblyBinding.tryBind loggerFactory [ root ] (plainRequest "RefOnly") LoadedAssemblies.empty
+                    AssemblyBinding.tryBind
+                        loggerFactory
+                        [ root ]
+                        (plainRequest "RefOnly")
+                        (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
         finally
             Directory.Delete (root, true)
@@ -672,7 +718,7 @@ module TestAssemblyBinding =
         use stream = new MemoryStream (image)
 
         let assemblies =
-            LoadedAssemblies.ofAssemblies [ Assembly.read loggerFactory None stream ]
+            LoadedAssemblies.ofAssemblies HostImage.nativeRuntime [ Assembly.read loggerFactory None stream ]
 
         expectRefusal
             "reference assembly"
@@ -698,7 +744,7 @@ module TestAssemblyBinding =
                         loggerFactory
                         [ root ]
                         (plainRequest imageSimpleName)
-                        LoadedAssemblies.empty
+                        (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
         finally
             Directory.Delete (root, true)
@@ -733,7 +779,7 @@ module TestAssemblyBinding =
                         loggerFactory
                         [ root ]
                         (plainRequest imageSimpleName)
-                        LoadedAssemblies.empty
+                        (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
         finally
             Directory.Delete (root, true)
@@ -755,7 +801,7 @@ module TestAssemblyBinding =
                             loggerFactory
                             [ root ]
                             (plainRequest "BindProbe")
-                            LoadedAssemblies.empty
+                            (LoadedAssemblies.empty HostImage.nativeRuntime)
                     )
             )
 
@@ -790,7 +836,7 @@ module TestAssemblyBinding =
                         loggerFactory
                         [ root ]
                         (plainRequest imageSimpleName)
-                        LoadedAssemblies.empty
+                        (LoadedAssemblies.empty HostImage.nativeRuntime)
                 )
         finally
             Directory.Delete (root, true)
@@ -805,7 +851,11 @@ module TestAssemblyBinding =
                 let _messages, loggerFactory = LoggerFactory.makeTest ()
 
                 let assemblies =
-                    match LoadedAssemblies.empty.WithDynamicAssembly loggerFactory (dynamicScopeLike imagePath) with
+                    match
+                        (LoadedAssemblies.empty HostImage.nativeRuntime).WithDynamicAssembly
+                            loggerFactory
+                            (dynamicScopeLike imagePath)
+                    with
                     | Ok (assemblies, _) -> assemblies
                     | Error existing -> failwith $"unexpected collision with %s{existing.DefinitionFullName}"
 
@@ -838,7 +888,7 @@ module TestAssemblyBinding =
                             loggerFactory
                             [ first ; second ]
                             (plainRequest "BindProbe")
-                            LoadedAssemblies.empty
+                            (LoadedAssemblies.empty HostImage.nativeRuntime)
                     )
             )
 
@@ -862,7 +912,7 @@ module TestAssemblyBinding =
                         loggerFactory
                         directories
                         (plainRequest imageSimpleName)
-                        LoadedAssemblies.empty
+                        (LoadedAssemblies.empty HostImage.nativeRuntime)
                 with
                 | AssemblyBindResult.Bound (_, bound) -> bound.Name.Name |> shouldEqual imageSimpleName
                 | AssemblyBindResult.NotFound -> failwith "expected the first directory's image to bind"

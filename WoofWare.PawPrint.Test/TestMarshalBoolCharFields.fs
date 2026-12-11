@@ -156,7 +156,9 @@ module TestMarshalBoolCharFields =
 
     let private initialState : IlMachineState =
         let dirs = ImmutableArray.CreateRange [ runtimeDir ]
-        let state = IlMachineState.initial loggerFactory dirs corelib
+
+        let state =
+            IlMachineState.initial loggerFactory dirs HostImage.nativeRuntime corelib
 
         { state with
             TypeSystem =

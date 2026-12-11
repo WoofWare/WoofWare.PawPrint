@@ -33,7 +33,7 @@ module TestByrefComparison =
 
     let private concreteTypes : AllConcreteTypes =
         Corelib.concretizeAll
-            (LoadedAssemblies.ofAssemblies [ corelib ])
+            (LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ])
             (BaseClassTypes.ofCorelib corelib)
             AllConcreteTypes.Empty
 

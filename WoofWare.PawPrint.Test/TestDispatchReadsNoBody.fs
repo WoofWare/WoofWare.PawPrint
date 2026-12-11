@@ -128,11 +128,13 @@ public sealed class DerivedGone : BaseRuns
             |> Seq.find (fun r -> r.Name.Name = "Provider")
 
         let loaded =
-            LoadedAssemblies.ofAssemblies [ corelib ; clientAssembly ; providerAssembly ]
+            LoadedAssemblies.ofAssemblies
+                (NativeRuntimeMachine.ofCoreLib corelib)
+                [ corelib ; clientAssembly ; providerAssembly ]
             |> fun loaded -> fst (loaded.WithBoundReference providerReference providerAssembly)
 
         let state =
-            { TypeSystemState.Empty with
+            { TypeSystemState.Empty HostImage.nativeRuntime with
                 _LoadedAssemblies = loaded
                 ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
             }

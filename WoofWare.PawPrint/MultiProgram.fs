@@ -890,7 +890,9 @@ module MultiProgram =
         =
         let programs =
             launches
-            |> List.map (fun launch -> launch, ProgramStartup.read loggerFactory launch.OriginalPath launch.Image)
+            |> List.map (fun launch ->
+                launch, ProgramStartup.read loggerFactory launch.DotnetRuntimeDirs launch.OriginalPath launch.Image
+            )
 
         launchAll loggerFactory "MachineConfig" (fun index -> $"launches[%d{index}].Process") machineConfig programs
 

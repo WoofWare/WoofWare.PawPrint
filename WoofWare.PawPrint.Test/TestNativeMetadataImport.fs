@@ -500,7 +500,7 @@ public interface IEventInterface
 
         let state : IlMachineState =
             let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty assembly
+                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime assembly
 
             initialState.WithLoadedAssembly corelib
 

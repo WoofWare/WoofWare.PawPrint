@@ -245,7 +245,9 @@ public enum E64 : long { A = 1 }
 
     let private baseState : IlMachineState =
         let dirs = ImmutableArray.CreateRange [ runtimeDir ]
-        let state = IlMachineState.initial loggerFactory dirs corelib
+
+        let state =
+            IlMachineState.initial loggerFactory dirs HostImage.nativeRuntime corelib
 
         let state =
             { state with

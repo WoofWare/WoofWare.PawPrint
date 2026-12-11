@@ -39,16 +39,45 @@ type internal EntryImage =
         /// Whether `Main` takes a `string[]`; otherwise it takes nothing.
         TakesArguments : bool
         Returns : MainReturn
+        /// The native runtime of the process that runs it: the one the CoreLib its runtime dirs
+        /// bind names (<see cref="AssemblyProbe.tryReadCoreLib"/>).
+        NativeRuntime : NativeRuntimeMachine
     }
 
 /// Starting one program: reading its image, and the phases of startup before `Main`, which a
 /// driver (`MultiProgram`) then runs tick by tick as it runs `Main`.
 [<RequireQualifiedAccess>]
 module internal ProgramStartup =
-    /// Read the guest assembly from `image`, and check that CoreCLR would load it for execution
-    /// (`ImageAdmission.refusal`) and that its entry point is one PawPrint can run: a non-generic
-    /// `Main` taking nothing or a `string[]`, returning `void` or `int`. Fails loudly otherwise.
-    let read (loggerFactory : ILoggerFactory) (originalPath : string option) (image : Stream) : EntryImage =
+    /// Read the guest assembly from `image`, to run in a process binding along `dotnetRuntimeDirs`,
+    /// and check that CoreCLR would load it for execution (`ImageAdmission.refusal`) and that its
+    /// entry point is one PawPrint can run: a non-generic `Main` taking nothing or a `string[]`,
+    /// returning `void` or `int`. Fails loudly otherwise, and if no CoreLib along
+    /// `dotnetRuntimeDirs` (`AssemblyProbe.tryReadCoreLib`) names a native runtime
+    /// (`NativeRuntimeMachine.ofCoreLib`).
+    ///
+    /// Raises `UnsupportedRuntimeException` first if that CoreLib's `AssemblyVersion` major is not
+    /// in `EmulatedRuntime.supported`.
+    let read
+        (loggerFactory : ILoggerFactory)
+        (dotnetRuntimeDirs : ImmutableArray<string>)
+        (originalPath : string option)
+        (image : Stream)
+        : EntryImage
+        =
+        let native =
+            match AssemblyProbe.tryReadCoreLib loggerFactory dotnetRuntimeDirs with
+            | None ->
+                let dirs = dotnetRuntimeDirs |> String.concat " ; "
+
+                failwith
+                    $"no runtime dir holds System.Private.CoreLib.dll (runtime dirs: %s{dirs}), so PawPrint cannot tell which native runtime executes the run"
+            | Some corelib ->
+                // A CoreLib of an unsupported runtime may describe its native runtime in a way this
+                // one does not, so its major is the reason to give.
+                match EmulatedRuntime.classify corelib with
+                | Error unsupported -> raise (UnsupportedRuntimeException (unsupported, dotnetRuntimeDirs))
+                | Ok _ -> NativeRuntimeMachine.ofCoreLib corelib
+
         let dumped = Assembly.read loggerFactory originalPath image
 
         ImageAdmission.require
@@ -95,6 +124,7 @@ module internal ProgramStartup =
             EntryPoint = entryPoint
             TakesArguments = mainTakesStringArrayArg
             Returns = mainReturn
+            NativeRuntime = native
         }
 
     /// The program `entry` starts, as `launch` describes it, in a process whose kernel is
@@ -149,7 +179,7 @@ module internal ProgramStartup =
                 $"the launch's AppContext properties (GuestConfig.AppContext, or ProgramLaunch.AppContext under MultiProgram) cannot be seeded: %s{reason}"
 
         let state =
-            IlMachineState.initial loggerFactory dotnetRuntimeDirs dumped
+            IlMachineState.initial loggerFactory dotnetRuntimeDirs entry.NativeRuntime dumped
             |> fun s -> s.MapKernel (fun _ -> kernel)
             |> fun s ->
                 match launch.PctSeed with
@@ -228,7 +258,18 @@ module internal ProgramStartup =
         let coreLibBaseTypes (corelib : DumpedAssembly) : BaseClassTypes<DumpedAssembly> =
             match EmulatedRuntime.classify corelib with
             | Error unsupported -> raise (UnsupportedRuntimeException (unsupported, dotnetRuntimeDirs))
-            | Ok _ -> BaseClassTypes.ofCorelib corelib
+            | Ok _ ->
+                // The process's native runtime was read from the CoreLib the runtime dirs bind, before
+                // any image was admitted; the CoreLib the base types reach must be that one's.
+                let found = NativeRuntimeMachine.ofCoreLib corelib
+
+                if found <> entry.NativeRuntime then
+                    let path = corelib.OriginalPath |> Option.defaultValue "read from no file"
+
+                    failwith
+                        $"the entry image's base types reach CoreLib %s{corelib.DefinitionFullName} (%s{path}), whose native runtime is %O{found}, but the CoreLib along the runtime dirs names %O{entry.NativeRuntime}"
+
+                BaseClassTypes.ofCorelib corelib
 
         let rec findCoreLibraryAssemblyFromGeneric
             (state : IlMachineState)

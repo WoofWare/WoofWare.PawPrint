@@ -112,7 +112,7 @@ public static class Caller
 
         let state : IlMachineState =
             let initialState =
-                IlMachineState.initial loggerFactory ImmutableArray.Empty assembly
+                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime assembly
 
             let state = initialState.WithLoadedAssembly corelib
 

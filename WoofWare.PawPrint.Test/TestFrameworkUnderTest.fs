@@ -478,6 +478,9 @@ module TestFrameworkUnderTest =
             IlMachineState.initial
                 NullLoggerFactory.Instance
                 (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory)
+                (corelib
+                 |> Option.map NativeRuntimeMachine.ofCoreLib
+                 |> Option.defaultValue HostImage.nativeRuntime)
                 entry
 
         match corelib with

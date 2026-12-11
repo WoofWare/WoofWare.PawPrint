@@ -143,11 +143,14 @@ module TestUnresolvableDeclaration =
             let _, loggerFactory = LoggerFactory.makeTest ()
             Assembly.read loggerFactory None (new MemoryStream (image))
 
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; fabricated ]
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; fabricated ]
+
         let concreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
 
         let state () : IlMachineState =
-            let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+            let initialState =
+                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
             { initialState with
                 TypeSystem =

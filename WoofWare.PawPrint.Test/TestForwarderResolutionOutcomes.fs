@@ -187,7 +187,12 @@ public class Stranger
                     failwith $"%s{facadeName} has no top-level exported type Fwd.Target; the forwarder did not compile"
                 )
 
-            body loggerFactory [ tempDir ; runtimeDir ] facade exported (LoadedAssemblies.ofAssemblies [ facade ])
+            body
+                loggerFactory
+                [ tempDir ; runtimeDir ]
+                facade
+                exported
+                (LoadedAssemblies.ofAssemblies HostImage.nativeRuntime [ facade ])
         finally
             try
                 if Directory.Exists tempDir then

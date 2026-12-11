@@ -97,7 +97,7 @@ public static class Driver
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
     let private loaded : LoadedAssemblies =
-        LoadedAssemblies.ofAssemblies [ corelib ; library ; application ]
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; library ; application ]
 
     let private concreteTypes : AllConcreteTypes =
         Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
@@ -105,7 +105,8 @@ public static class Driver
     let private loggerFactory = snd (LoggerFactory.makeTest ())
 
     let private state () : IlMachineState =
-        let initialState = IlMachineState.initial loggerFactory ImmutableArray.Empty corelib
+        let initialState =
+            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
         { initialState with
             TypeSystem =

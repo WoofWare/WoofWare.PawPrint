@@ -147,7 +147,8 @@ public unsafe class FnFields<T>
 
     let private initialState : IlMachineState =
         let withAssemblies =
-            (IlMachineState.initial loggerFactory ImmutableArray.Empty guest).WithLoadedAssembly corelib
+            (IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime guest).WithLoadedAssembly
+                corelib
 
         { withAssemblies with
             TypeSystem =

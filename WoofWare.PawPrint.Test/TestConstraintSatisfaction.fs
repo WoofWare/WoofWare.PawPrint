@@ -146,9 +146,10 @@ public static class Outer<U>
     let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
 
     let private initialState : TypeSystemState =
-        let loaded = LoadedAssemblies.ofAssemblies [ corelib ; corpus ]
+        let loaded =
+            LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; corpus ]
 
-        { TypeSystemState.Empty with
+        { TypeSystemState.Empty HostImage.nativeRuntime with
             _LoadedAssemblies = loaded
             ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
         }

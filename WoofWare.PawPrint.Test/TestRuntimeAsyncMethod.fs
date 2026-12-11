@@ -98,7 +98,7 @@ public static class Program
 
         let actual =
             let _, lines =
-                ((LoadedAssemblies.ofAssemblies images, []), List.zip assemblyNames images)
+                ((LoadedAssemblies.ofAssemblies HostImage.nativeRuntime images, []), List.zip assemblyNames images)
                 ||> List.fold (fun (assemblies, lines) (name, image) ->
                     (assemblies, lines)
                     |> Seq.foldBack
@@ -201,7 +201,8 @@ public static class Methods
             image.TypeDefs.Values |> Seq.find (fun ty -> ty.Name = "Methods") |> _.Methods
 
         let _, kinds =
-            ((LoadedAssemblies.ofAssemblies [ coreLib ; image ], Map.empty), methods)
+            ((LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib coreLib) [ coreLib ; image ], Map.empty),
+             methods)
             ||> List.fold (fun (assemblies, kinds) method ->
                 let facts = MethodInfo.requireMetadata "TestRuntimeAsyncMethod" method
 

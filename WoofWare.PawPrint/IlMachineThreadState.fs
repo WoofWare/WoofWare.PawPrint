@@ -413,6 +413,7 @@ module IlMachineThreadState =
     let initial
         (lf : ILoggerFactory)
         (dotnetRuntimeDirs : ImmutableArray<string>)
+        (native : NativeRuntimeMachine)
         (entryAssembly : DumpedAssembly)
         : IlMachineState
         =
@@ -420,7 +421,7 @@ module IlMachineThreadState =
 
         let state =
             {
-                TypeSystem = TypeSystemState.Empty
+                TypeSystem = TypeSystemState.Empty native
                 _ZeroValues = Map.empty
                 Logger = logger
                 LoggerFactory = lf
