@@ -15,11 +15,13 @@ open WoofWare.PawPrint
 [<Parallelizable(ParallelScope.All)>]
 module TestCallSiteTargetMemo =
 
-    /// Call sites in a generic type (`Ops<T>.Build`), in generic methods (`Wrap<T>`), behind a
-    /// `constrained.` prefix resolving a static abstract method to a struct's and to a class's
-    /// implementation, and plain ones, each executed five times, so that every site after its first
-    /// execution is a hit. `Seven` and `Eight` have the same signature, so the corruption tests can
-    /// redirect one's site to the other.
+    /// Call sites in a generic type, in generic methods, behind a `constrained.` prefix resolving a
+    /// static abstract method to a struct's and to a class's implementation, and plain ones, each
+    /// executed five times, so that every site after its first execution is a hit. The target of
+    /// `Ops<T>.BuildTwice`'s calls differs between `Ops<A>` and `Ops<B>` only by the caller's type
+    /// generics, and that of `Wrap<T>`'s only by its method generics, so a key that dropped either
+    /// would serve one instantiation the other's target. `Seven` and `Eight` have the same
+    /// signature, so the corruption tests can redirect one's site to the other.
     let private source =
         """
 interface IMaker<TSelf> where TSelf : IMaker<TSelf>
@@ -45,6 +47,7 @@ class B : IMaker<B>
 static class Ops<T> where T : IMaker<T>
 {
     public static int Build(int x) => T.Make(x).Value;
+    public static int BuildTwice(int x) => Build(x) + Build(x);
 }
 
 static class Program
@@ -53,7 +56,7 @@ static class Program
     static int Seven() => 7;
     static int Eight() => 8;
     static T Id<T>(T x) => x;
-    static int Wrap<T>(T x) => Twice(1);
+    static int Wrap<T>(int x) where T : IMaker<T> => Ops<T>.Build(x);
 
     static int Main()
     {
@@ -61,11 +64,11 @@ static class Program
         for (int i = 0; i < 5; i++)
         {
             total += Twice(i);
-            total += Ops<A>.Build(i);
-            total += Ops<B>.Build(i);
+            total += Ops<A>.BuildTwice(i);
+            total += Ops<B>.BuildTwice(i);
             total += Id<int>(1);
             total += Id<string>("x").Length;
-            total += Wrap<int>(0) + Wrap<string>(null);
+            total += Wrap<A>(1) + Wrap<B>(1);
             total += Seven();
             total += Eight();
         }
@@ -74,8 +77,8 @@ static class Program
 }
 """
 
-    /// What `Main` returns: 20 + 10 + 20 + 5 + 5 + 20 + 35 + 40.
-    let private expectedTotal = 155
+    /// What `Main` returns: 20 + 20 + 40 + 5 + 5 + 15 + 35 + 40.
+    let private expectedTotal = 180
 
     let private image = lazy (Roslyn.compile [ source ])
 
@@ -303,34 +306,71 @@ public static class Program
 
                 let entries = (finalState runEnd)._CallSiteTargets |> Map.toList
 
-                let callerGenerics (key : CallSiteKey) : int * int =
-                    match key.Method with
-                    | StackShapeKey.Metadata (_, _, _, typeGenerics, methodGenerics) ->
-                        typeGenerics.Length, methodGenerics.Length
-                    | StackShapeKey.Dynamic _ -> 0, 0
+                let state = finalState runEnd
 
-                // The guest is chosen to reach every shape of key; a run that memoised only plain
-                // sites would agree at every hit without testing the claim.
-                let constrained = entries |> List.filter (fun (key, _) -> key.Constrained.IsSome)
+                let rec describeConcrete (ty : ConcreteType<ConcreteTypeHandle>) : string =
+                    if ty.Generics.IsEmpty then
+                        ty.Name
+                    else
+                        $"""%s{ty.Name}<%s{ty.Generics |> Seq.map describeType |> String.concat ","}>"""
 
-                let inGenericType =
-                    entries |> List.filter (fun (key, _) -> fst (callerGenerics key) > 0)
+                and describeType (handle : ConcreteTypeHandle) : string =
+                    match handle with
+                    | ConcreteTypeHandle.Concrete _ ->
+                        match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
+                        | None -> failwith $"concrete handle %O{handle} is not registered"
+                        | Some ty -> describeConcrete ty
+                    | other -> $"%O{other}"
 
-                let inGenericMethod =
-                    entries |> List.filter (fun (key, _) -> snd (callerGenerics key) > 0)
+                let describeTypes (handles : ConcreteTypeHandle seq) : string =
+                    handles |> Seq.map describeType |> String.concat ","
 
-                let inMain =
+                let guestAssembly =
                     entries
-                    |> List.filter (fun (_, target) -> target.Name = "Seven" || target.Name = "Eight")
+                    |> List.pick (fun (key, target) ->
+                        match key.Method with
+                        | StackShapeKey.Metadata (assembly, _, _, _, _) when target.Name = "Seven" -> Some assembly
+                        | _ -> None
+                    )
 
-                if
-                    constrained.Length < 2
-                    || inGenericType.Length < 2
-                    || inGenericMethod.Length < 2
-                    || inMain.Length < 2
-                then
-                    failwith
-                        $"the run memoised %d{entries.Length} call sites: %d{constrained.Length} behind a constrained. prefix, %d{inGenericType.Length} in a generic type, %d{inGenericMethod.Length} in a generic method, %d{inMain.Length} of Seven and Eight; it is not exercising the key"
+                // Each of the guest's sites, as caller instantiation, prefix and target. CoreLib's
+                // startup memoises sites of every shape too, so only the guest's say anything.
+                let guestBindings =
+                    entries
+                    |> List.choose (fun (key, target) ->
+                        match key.Method with
+                        | StackShapeKey.Metadata (assembly, _, _, typeGenerics, methodGenerics) when
+                            assembly = guestAssembly
+                            ->
+                            let constrained =
+                                key.Constrained |> Option.map describeType |> Option.defaultValue "-"
+
+                            let targetType = describeConcrete target.RequiredDeclaringType
+
+                            Some
+                                $"[%s{describeTypes typeGenerics}][%s{describeTypes methodGenerics}] %s{constrained} -> %s{targetType}.%s{target.Name}<%s{describeTypes target.Generics}>"
+                        | _ -> None
+                    )
+                    |> Set.ofList
+
+                let expected =
+                    [
+                        // `Ops<T>.BuildTwice`: two sites per instantiation, told apart only by the
+                        // caller's type generics.
+                        "[A][] - -> Ops`1<A>.Build<>"
+                        "[B][] - -> Ops`1<B>.Build<>"
+                        // `Ops<T>.Build`'s `constrained.` call.
+                        "[A][] A -> A.Make<>"
+                        "[B][] B -> B.Make<>"
+                        // `Wrap<T>`: told apart only by the caller's method generics.
+                        "[][A] - -> Ops`1<A>.Build<>"
+                        "[][B] - -> Ops`1<B>.Build<>"
+                        "[][] - -> Program.Seven<>"
+                        "[][] - -> Program.Eight<>"
+                    ]
+                    |> Set.ofList
+
+                Set.difference expected guestBindings |> shouldEqual Set.empty
             )
 
     [<Test>]
