@@ -318,7 +318,7 @@ module AssemblyBinding =
             // context holds one assembly per simple name, so an incompatible one is a miss
             // rather than a reason to probe for another.
             // A caller may have built the load context from images no probe has read.
-            ImageAdmission.require candidate.DefinitionFullName candidate
+            ImageAdmission.require assemblies.NativeRuntime candidate.DefinitionFullName candidate
             requireUnfoldedName candidate
 
             if isCompatibleVersion (RequestedAssemblyVersion.forBinding request.Version) (foundVersion candidate) then
@@ -350,7 +350,12 @@ module AssemblyBinding =
                 | Some stem ->
                     failwith
                         $"TODO: %s{describe} with %s{dir} holding %s{stem}.dll, whose name is not ASCII and which CoreCLR's case folding may equate with the request; that folding is not modelled"
-                | None -> AssemblyProbe.tryReadFromRuntimeDirs loggerFactory [ dir ] request.SimpleName
+                | None ->
+                    AssemblyProbe.tryReadFromRuntimeDirs
+                        loggerFactory
+                        assemblies.NativeRuntime
+                        [ dir ]
+                        request.SimpleName
             )
 
         match probed with

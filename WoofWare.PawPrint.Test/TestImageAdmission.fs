@@ -79,7 +79,9 @@ module TestImageAdmission =
     let private refusalOf (image : byte[]) : ImageRefusal option =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
         use stream = new MemoryStream (image)
-        Assembly.read loggerFactory None stream |> ImageAdmission.refusal
+
+        Assembly.read loggerFactory None stream
+        |> ImageAdmission.refusal HostImage.nativeRuntime
 
     let private compile (platform : Platform) (source : string) : byte[] =
         let compilation =

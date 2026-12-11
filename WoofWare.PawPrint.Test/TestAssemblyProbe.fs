@@ -41,7 +41,7 @@ module TestAssemblyProbe =
     let private probedName (dirs : string list) (simpleName : string) : string option =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
 
-        AssemblyProbe.tryReadFromRuntimeDirs loggerFactory dirs simpleName
+        AssemblyProbe.tryReadFromRuntimeDirs loggerFactory HostImage.nativeRuntime dirs simpleName
         |> Option.map (fun assy -> assy.Name.Name)
 
     let private recase (upper : bool list) (s : string) : string =

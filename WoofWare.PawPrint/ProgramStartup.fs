@@ -81,6 +81,7 @@ module internal ProgramStartup =
         let dumped = Assembly.read loggerFactory originalPath image
 
         ImageAdmission.require
+            native
             (originalPath
              |> Option.defaultValue $"the entry assembly %s{dumped.DefinitionFullName}")
             dumped

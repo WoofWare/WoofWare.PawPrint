@@ -87,7 +87,8 @@ module AssemblyProbe =
     /// that holds it, matching the file name ignoring case. A directory that does not exist
     /// holds nothing, and neither does an entry that cannot be opened, such as a dangling
     /// symlink; a directory that exists but cannot be listed is an error, and so is an image
-    /// CoreCLR would not load for execution (<see cref="ImageAdmission.refusal"/>).
+    /// CoreCLR would not load for execution in a process whose native runtime is
+    /// <paramref name="native"/> (<see cref="ImageAdmission.refusal"/>).
     /// </summary>
     /// <remarks>
     /// CoreCLR's table of trusted platform assemblies compares simple names ignoring case
@@ -98,6 +99,7 @@ module AssemblyProbe =
     /// </remarks>
     let tryReadFromRuntimeDirs
         (loggerFactory : ILoggerFactory)
+        (native : NativeRuntimeMachine)
         (dotnetRuntimeDirs : AssemblySource)
         (simpleName : string)
         : DumpedAssembly option
@@ -106,7 +108,7 @@ module AssemblyProbe =
         |> Option.map (fun (path, read) ->
             // CoreCLR's table of trusted platform assemblies holds one file per simple name, so
             // an image it refuses is the answer, not a reason to look further.
-            ImageAdmission.require path read
+            ImageAdmission.require native path read
             read
         )
 
