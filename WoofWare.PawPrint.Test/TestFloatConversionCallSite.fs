@@ -132,7 +132,7 @@ module TestFloatConversionCallSite =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let image =
-            Roslyn.compile [ "public static class C { public static int M() => 0; }" ]
+            Roslyn.compile [ "public static class C { public static int Main() => 0; }" ]
 
         let dumped = Assembly.read loggerFactory None (new MemoryStream (image))
         CallerCode.ofImage dumped.PEImageHeaders |> shouldEqual CallerCode.Jitted
