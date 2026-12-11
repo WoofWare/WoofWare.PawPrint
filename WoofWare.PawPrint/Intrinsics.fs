@@ -763,23 +763,12 @@ module Intrinsics =
                         result
                         site
 
-                // Decoding the caller's image headers is not cheap, and only an operand of the other
-                // width needs them.
-                let caller () =
-                    let callerMethod = state.ThreadState.[thread].MethodState.ExecutingMethod
+                let caller =
+                    CallerCode.ofMethod state.ThreadState.[thread].MethodState.ExecutingMethod
 
-                    match state.LoadedAssembly callerMethod.DeclaringAssemblyFullName with
-                    | Some image -> CallerCode.ofMethod image.PEImageHeaders callerMethod
-                    | None ->
-                        failwith
-                            $"logic error: %O{callerMethod}, which is calling %O{methodToCall}, is of assembly %s{callerMethod.DeclaringAssemblyFullName}, which is not loaded"
-
-                if
-                    width <> site.Parameter
-                    && not (FloatConversionCallSite.expansionHolds (caller ()) site.Parameter replacement width)
-                then
+                if not (FloatConversionCallSite.expansionHolds caller site.Parameter replacement width) then
                     failwith
-                        $"TODO: %O{methodToCall} is called directly with a %A{width} operand, and CoreCLR's JIT converts an operand of the other float width as the stack holds it, by %A{replacement}, which PawPrint does not model for that operand, or not for a caller with ReadyToRun code, whose answer depends on its tier"
+                        $"TODO: %O{methodToCall} is called directly with a %A{width} operand, and CoreCLR's JIT converts an operand of the other float width as the stack holds it, by %A{replacement}, which PawPrint does not model for that operand, or not for a caller that may run ReadyToRun code, whose answer depends on its tier"
 
                 let _, state = IlMachineState.popEvalStack thread state
                 let x = EvalStackFloat.toDouble operand

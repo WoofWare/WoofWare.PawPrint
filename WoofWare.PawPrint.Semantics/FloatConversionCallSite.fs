@@ -33,34 +33,19 @@ type CallerCode =
 [<RequireQualifiedAccess>]
 module CallerCode =
 
-    /// How a non-generic method of an image with these headers was compiled. A method of a
-    /// ReadyToRun image that has no precompiled code is JIT-compiled, but is classed with the image.
-    let ofImage (headers : PEImageHeaders) : CallerCode =
-        match headers.ReadyToRunHeader with
-        | Some _ -> CallerCode.MayRunReadyToRunCode
-        | None -> CallerCode.Jitted
-
-    /// How `method` was compiled, where `declaringImage` is the headers of the image whose
-    /// assembly `method` belongs to (a dynamic method's scope assembly).
-    let ofMethod
-        (declaringImage : PEImageHeaders)
-        (method : MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars>)
-        : CallerCode
-        =
+    /// How `method` was compiled, as far as can be established: only a method minted by
+    /// Reflection.Emit is certainly JIT-compiled, since nothing compiled ahead of time can contain
+    /// it.
+    let ofMethod (method : MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars>) : CallerCode =
         match method.SynthesisedKind with
-        // Reflection.Emit's methods are always JIT-compiled; their scope assembly says nothing of
-        // their code.
         | Some (SynthesisedMethod.DynamicMethod _) -> CallerCode.Jitted
-        // An IL stub may be precompiled into an image other than its method's.
+        // Any other method may run as ReadyToRun code: its own image's; another image's, for a
+        // generic instantiation (`MethodDesc::GetPrecompiledR2RCode`); or another image's that
+        // inlined it (crossgen2's `--opt-cross-module`), whatever its own image carries. An IL stub
+        // may be precompiled too.
         | Some SynthesisedMethod.StructMarshalStub
-        | Some SynthesisedMethod.MulticastDelegateInvokeStub -> CallerCode.MayRunReadyToRunCode
-        | None ->
-            // Another module's ReadyToRun image may carry code for a generic instantiation
-            // (`MethodDesc::GetPrecompiledR2RCode`), whatever its defining image carries.
-            if method.Generics.IsEmpty && method.DeclaringTypeGenerics.IsEmpty then
-                ofImage declaringImage
-            else
-                CallerCode.MayRunReadyToRunCode
+        | Some SynthesisedMethod.MulticastDelegateInvokeStub
+        | None -> CallerCode.MayRunReadyToRunCode
 
 /// `double` or `float`'s `ConvertToInteger<T>` or `ConvertToIntegerNative<T>`. At a primitive
 /// integer `T`, CoreCLR's JIT replaces a direct `call` to one with a conversion of its operand, at
