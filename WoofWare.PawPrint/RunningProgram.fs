@@ -559,7 +559,10 @@ module internal RunningProgram =
             | None -> state
             | Some cell ->
                 { state with
-                    LatchedExitCode = NativeInt32Cell.read cell (IlMachineState.getNativeMemoryPool state)
+                    Globals =
+                        { state.Globals with
+                            LatchedExitCode = NativeInt32Cell.read cell (IlMachineState.getNativeMemoryPool state)
+                        }
                 }
         | MainCall.Direct returns ->
 
@@ -567,7 +570,10 @@ module internal RunningProgram =
         | MainReturn.Void, [] -> state
         | MainReturn.Int32, [ EvalStackValue.Int32 (Int32Source.Verbatim code) ] ->
             { state with
-                LatchedExitCode = code
+                Globals =
+                    { state.Globals with
+                        LatchedExitCode = code
+                    }
             }
         | MainReturn.Int32, [ other ] ->
             failwith

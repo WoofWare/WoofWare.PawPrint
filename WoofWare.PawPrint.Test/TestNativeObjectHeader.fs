@@ -214,8 +214,11 @@ public static class Entry
 
         let state =
             { state with
-                GcHandles = gcHandles
                 ManagedHeap = heap
+                Handles =
+                    { state.Handles with
+                        GcHandles = gcHandles
+                    }
             }
 
         let objArg, _, state = objectHandleOnStack loggerFactory bct obj state

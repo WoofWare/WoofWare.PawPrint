@@ -108,7 +108,10 @@ module NativeEnvironment =
 
             let state =
                 { state with
-                    LatchedExitCode = NativeCall.int32Argument operation instruction.Arguments.[0]
+                    Globals =
+                        { state.Globals with
+                            LatchedExitCode = NativeCall.int32Argument operation instruction.Arguments.[0]
+                        }
                 }
 
             NativeHandlerResult.Completed (state, StepEffect.NoEffect) |> Some
@@ -142,7 +145,10 @@ module NativeEnvironment =
 
             let state =
                 { state with
-                    LatchedExitCode = NativeCall.int32Argument operation instruction.Arguments.[0]
+                    Globals =
+                        { state.Globals with
+                            LatchedExitCode = NativeCall.int32Argument operation instruction.Arguments.[0]
+                        }
                 }
 
             ExecutionResult.ProcessExit (state, ctx.Thread)

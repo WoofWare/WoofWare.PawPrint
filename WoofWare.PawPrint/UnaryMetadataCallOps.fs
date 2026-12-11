@@ -2442,7 +2442,10 @@ module internal UnaryMetadataCallOps =
 
         let state =
             { state with
-                SuspendedAsyncFrames = frames
+                Threading =
+                    { state.Threading with
+                        SuspendedAsyncFrames = frames
+                    }
             }
             |> AsyncSuspension.freeResumeInfo suspended.ResumeInfo
 

@@ -1627,7 +1627,10 @@ module NativeRuntimeTypeQCall =
 
                 let state =
                     { state with
-                        MethodHandles = registry
+                        Handles =
+                            { state.Handles with
+                                MethodHandles = registry
+                            }
                     }
 
                 let state =
@@ -2109,7 +2112,10 @@ module NativeRuntimeTypeQCall =
 
                 complete
                     { state with
-                        MethodHandles = reg
+                        Handles =
+                            { state.Handles with
+                                MethodHandles = reg
+                            }
                     }
                     value
             | MetadataToken.MemberReference h ->
@@ -2148,7 +2154,10 @@ module NativeRuntimeTypeQCall =
 
                     complete
                         { state with
-                            MethodHandles = reg
+                            Handles =
+                                { state.Handles with
+                                    MethodHandles = reg
+                                }
                         }
                         value
                 else
@@ -2186,7 +2195,10 @@ module NativeRuntimeTypeQCall =
 
                 complete
                     { state with
-                        MethodHandles = reg
+                        Handles =
+                            { state.Handles with
+                                MethodHandles = reg
+                            }
                     }
                     value
             | MetadataToken.MethodSpecification h ->
@@ -2333,7 +2345,10 @@ module NativeRuntimeTypeQCall =
 
                 complete
                     { state with
-                        MethodHandles = reg
+                        Handles =
+                            { state.Handles with
+                                MethodHandles = reg
+                            }
                     }
                     value
             | other ->
@@ -2472,7 +2487,10 @@ module NativeRuntimeTypeQCall =
 
                 push
                     { state with
-                        MethodHandles = registry
+                        Handles =
+                            { state.Handles with
+                                MethodHandles = registry
+                            }
                     }
                     handle
             // `IsNullHandle()` is what the managed caller tests, and it compares `m_handle` with a verbatim zero.
@@ -2548,7 +2566,10 @@ module NativeRuntimeTypeQCall =
             // `new RuntimeMethodHandleInternal(IntPtr)`: the same spelling of a registry id that
             // `NativeStackTrace` hands out through an `IntPtr[]` cell.
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
             |> IlMachineState.pushToEvalStack'
                 (EvalStackValue.NativeInt (NativeIntSource.MethodHandlePtr id))

@@ -168,7 +168,10 @@ module DelegateRepresentation =
                 MethodHandleRegistry.getOrAllocateConcreteId state.TypeSystem.ConcreteTypes method state.MethodHandles
 
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             },
             registryId
         | FunctionPointerTarget.Dynamic handle -> state, handle.GetRegistryId ()
@@ -212,7 +215,10 @@ module DelegateRepresentation =
                                 state.MethodHandles
 
                         { state with
-                            MethodHandles = registry
+                            Handles =
+                                { state.Handles with
+                                    MethodHandles = registry
+                                }
                         },
                         NativeIntSource.MethodHandlePtr registryId
                     | FunctionPointerTarget.Managed _
@@ -407,7 +413,10 @@ module DelegateRepresentation =
 
                 Some (
                     { state with
-                        MethodHandles = registry
+                        Handles =
+                            { state.Handles with
+                                MethodHandles = registry
+                            }
                     },
                     registryId
                 )

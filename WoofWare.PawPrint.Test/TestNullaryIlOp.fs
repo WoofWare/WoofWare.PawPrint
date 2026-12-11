@@ -2228,7 +2228,10 @@ module TestNullaryIlOp =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
 
             match NullaryIlOp.execute loggerFactory baseClassTypes state thread NullaryIlOp.Conv_I4 with

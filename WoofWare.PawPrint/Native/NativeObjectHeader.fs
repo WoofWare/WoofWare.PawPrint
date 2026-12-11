@@ -175,8 +175,11 @@ module NativeObjectHeader =
 
                 let state =
                     { state with
-                        GcHandles = gcHandles
                         ManagedHeap = heap
+                        Handles =
+                            { state.Handles with
+                                GcHandles = gcHandles
+                            }
                     }
 
                 match owner with

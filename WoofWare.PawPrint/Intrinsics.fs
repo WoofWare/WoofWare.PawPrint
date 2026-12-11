@@ -1276,7 +1276,10 @@ module Intrinsics =
 
                     let state =
                         { state with
-                            PointerHashState = counters
+                            Handles =
+                                { state.Handles with
+                                    PointerHashState = counters
+                                }
                         }
 
                     let state =

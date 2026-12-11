@@ -1661,7 +1661,10 @@ module BinaryArithmetic =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
 
             op.Int64Int64 val1 val2 |> Int64Source.OpaqueHashBits |> EvalStackValue.Int64, state
@@ -1670,7 +1673,10 @@ module BinaryArithmetic =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
 
             op.Int64Int64 val1 val2 |> Int64Source.OpaqueHashBits |> EvalStackValue.Int64, state
@@ -1680,7 +1686,10 @@ module BinaryArithmetic =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
 
             op.Int64Int64 val1 val2 |> Int64Source.OpaqueHashBits |> EvalStackValue.Int64, state
@@ -1690,7 +1699,10 @@ module BinaryArithmetic =
 
             let state =
                 { state with
-                    PointerHashState = counters
+                    Handles =
+                        { state.Handles with
+                            PointerHashState = counters
+                        }
                 }
 
             op.Int64Int64 val1 val2 |> Int64Source.OpaqueHashBits |> EvalStackValue.Int64, state
@@ -1712,7 +1724,10 @@ module BinaryArithmetic =
 
                 let state =
                     { state with
-                        PointerHashState = counters
+                        Handles =
+                            { state.Handles with
+                                PointerHashState = counters
+                            }
                     }
 
                 op.Int64Int64 val1 val2 |> Int64Source.OpaqueHashBits |> EvalStackValue.Int64, state

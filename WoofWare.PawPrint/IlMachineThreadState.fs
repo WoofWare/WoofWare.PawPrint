@@ -422,39 +422,51 @@ module IlMachineThreadState =
         let state =
             {
                 TypeSystem = TypeSystemState.Empty native
-                _ZeroValues = Map.empty
-                Logger = logger
-                LoggerFactory = lf
-                // `ThreadId 0` is the kernel's leader, whose thread `addThread` makes.
-                NextThreadId = 1
-                NextCpuRotation = 0
                 // CallStack = []
                 ManagedHeap = ManagedHeap.empty
                 ThreadState = Map.empty
-                _SyscallSleepers = SyscallSleepers.empty
-                EntryAssembly = entryAssembly.Name
-                LatchedExitCode = 0
-                Statics = StaticStorage.empty
-                TypeInitTable = ImmutableDictionary.Empty
-                DotnetRuntimeDirs = dotnetRuntimeDirs
-                TypeHandles = TypeHandleRegistry.empty ()
-                GcHandles = GcHandleRegistry.empty ()
-                EvpDigests = EvpDigestRegistry.empty ()
-                FieldHandles = FieldHandleRegistry.empty ()
-                MethodHandles = MethodHandleRegistry.empty ()
-                HardwareIntrinsics = HardwareIntrinsicsProfile.ScalarOnly
-                Debugger = DebuggerState.Detached
-                RuntimeAssemblyObjects = ImmutableDictionary.Empty
-                RuntimeModuleObjects = ImmutableDictionary.Empty
-                ManagedThreadObjects = Map.empty
-                NextManagedThreadId = 2
-                PointerHashState = PointerHashState.empty
                 Kernel = EmulatedKernel.initial
-                FrozenStackTraces = Map.empty
-                HasWrappedNonException = false
-                StackShapes = Map.empty
                 Scheduling = SchedulerState.RoundRobin
-                SuspendedAsyncFrames = SuspendedFrames.empty
+                Setup =
+                    {
+                        Logger = logger
+                        LoggerFactory = lf
+                        EntryAssembly = entryAssembly.Name
+                        DotnetRuntimeDirs = dotnetRuntimeDirs
+                        HardwareIntrinsics = HardwareIntrinsicsProfile.ScalarOnly
+                        Debugger = DebuggerState.Detached
+                    }
+                Handles =
+                    {
+                        TypeHandles = TypeHandleRegistry.empty ()
+                        GcHandles = GcHandleRegistry.empty ()
+                        EvpDigests = EvpDigestRegistry.empty ()
+                        FieldHandles = FieldHandleRegistry.empty ()
+                        MethodHandles = MethodHandleRegistry.empty ()
+                        RuntimeAssemblyObjects = ImmutableDictionary.Empty
+                        RuntimeModuleObjects = ImmutableDictionary.Empty
+                        PointerHashState = PointerHashState.empty
+                        FrozenStackTraces = Map.empty
+                    }
+                Threading =
+                    {
+                        // `ThreadId 0` is the kernel's leader, whose thread `addThread` makes.
+                        NextThreadId = 1
+                        NextCpuRotation = 0
+                        _SyscallSleepers = SyscallSleepers.empty
+                        ManagedThreadObjects = Map.empty
+                        NextManagedThreadId = 2
+                        SuspendedAsyncFrames = SuspendedFrames.empty
+                    }
+                Globals =
+                    {
+                        _ZeroValues = Map.empty
+                        LatchedExitCode = 0
+                        TypeInitTable = ImmutableDictionary.Empty
+                        Statics = StaticStorage.empty
+                        HasWrappedNonException = false
+                        StackShapes = Map.empty
+                    }
             }
 
         state.WithLoadedAssembly entryAssembly
@@ -483,8 +495,11 @@ module IlMachineThreadState =
 
         let newState =
             { state with
-                NextCpuRotation = state.NextCpuRotation + 1
                 ThreadState = state.ThreadState |> Map.add thread (ThreadState.New newThreadState)
+                Threading =
+                    { state.Threading with
+                        NextCpuRotation = state.NextCpuRotation + 1
+                    }
             }
 
         newState, thread
@@ -556,10 +571,13 @@ module IlMachineThreadState =
 
         let newState =
             { state with
-                NextThreadId = state.NextThreadId + 1
-                NextCpuRotation = state.NextCpuRotation + 1
                 ThreadState = state.ThreadState |> Map.add thread unstartedState
-                ManagedThreadObjects = state.ManagedThreadObjects |> Map.add thread threadAddr
+                Threading =
+                    { state.Threading with
+                        NextThreadId = state.NextThreadId + 1
+                        NextCpuRotation = state.NextCpuRotation + 1
+                        ManagedThreadObjects = state.ManagedThreadObjects |> Map.add thread threadAddr
+                    }
             }
 
         newState, thread
@@ -600,7 +618,6 @@ module IlMachineThreadState =
 
         let newState =
             { state with
-                NextThreadId = state.NextThreadId + 1
                 ThreadState = state.ThreadState |> Map.add thread parkedState
                 Kernel =
                     // Core 0 as a placeholder, and deliberately *not* drawn from
@@ -620,6 +637,10 @@ module IlMachineThreadState =
                     // to stay distinct: the kernel mints it, and no two live
                     // tasks share one.
                     spawnTask parent thread (CpuId 0) state.Kernel
+                Threading =
+                    { state.Threading with
+                        NextThreadId = state.NextThreadId + 1
+                    }
             }
 
         newState, thread

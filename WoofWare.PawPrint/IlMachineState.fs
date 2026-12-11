@@ -310,10 +310,13 @@ module IlMachineState =
     /// a VM and then resume many instances of it in parallel with different loggers and seeds.
     let withLoggerFactory (lf : ILoggerFactory) (state : IlMachineState) : IlMachineState =
         { state with
-            // Same category `IlMachineState.initial` uses, so a rebound state is indistinguishable
-            // from a freshly built one in the log.
-            Logger = lf.CreateLogger "IlMachineState"
-            LoggerFactory = lf
+            Setup =
+                { state.Setup with
+                    // Same category `IlMachineState.initial` uses, so a rebound state is indistinguishable
+                    // from a freshly built one in the log.
+                    Logger = lf.CreateLogger "IlMachineState"
+                    LoggerFactory = lf
+                }
         }
 
     /// Replace the scheduling policy on `state` with a fresh PCT policy

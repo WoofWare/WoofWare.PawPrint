@@ -545,9 +545,12 @@ module Scheduler =
                             Status = ThreadStatus.BlockedInSyscall
                         }
                     ))
-            _SyscallSleepers =
-                {
-                    Waiters = Set.add blocked sleepers.Waiters
+            Threading =
+                { state.Threading with
+                    _SyscallSleepers =
+                        {
+                            Waiters = Set.add blocked sleepers.Waiters
+                        }
                 }
         }
 
@@ -584,10 +587,15 @@ module Scheduler =
             failwith
                 $"Scheduler.wakeFromSyscall: thread %O{thread} is parked in BlockedInSyscall, but the program's kept syscall waiters %O{sleepers.Waiters} do not include it: it parked without `parkInSyscall` (this is an interpreter bug)."
 
-        { setThreadStatus thread ThreadStatus.Runnable state with
-            _SyscallSleepers =
-                {
-                    Waiters = Set.remove thread sleepers.Waiters
+        let state = setThreadStatus thread ThreadStatus.Runnable state
+
+        { state with
+            Threading =
+                { state.Threading with
+                    _SyscallSleepers =
+                        {
+                            Waiters = Set.remove thread sleepers.Waiters
+                        }
                 }
         }
 

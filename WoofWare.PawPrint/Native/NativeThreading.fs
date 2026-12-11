@@ -213,7 +213,10 @@ module NativeThreading =
 
         let state =
             { state with
-                NextManagedThreadId = state.NextManagedThreadId + 1
+                Threading =
+                    { state.Threading with
+                        NextManagedThreadId = state.NextManagedThreadId + 1
+                    }
             }
 
         IlMachineState.allocateUnstartedThread threadAddr state

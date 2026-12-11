@@ -834,7 +834,10 @@ module NativeRuntimeMethodHandle =
 
         let state =
             { state with
-                MethodHandles = registry
+                Handles =
+                    { state.Handles with
+                        MethodHandles = registry
+                    }
             }
 
         IlMachineState.writeManagedByrefWithBase
@@ -1716,7 +1719,10 @@ module NativeRuntimeMethodHandle =
                         state.MethodHandles
 
                 { state with
-                    MethodHandles = registry
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = registry
+                        }
                 }
                 |> IlMachineState.pushToEvalStack (CliType.ValueType handleValue) ctx.Thread
                 |> NativeHandlerResult.completed
@@ -1859,7 +1865,10 @@ module NativeRuntimeMethodHandle =
 
             let state =
                 { state with
-                    MethodHandles = registry
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = registry
+                        }
                 }
 
             let state =
@@ -2220,7 +2229,10 @@ module NativeRuntimeMethodHandle =
 
             let state =
                 { state with
-                    MethodHandles = registry
+                    Handles =
+                        { state.Handles with
+                            MethodHandles = registry
+                        }
                 }
 
             let state =
