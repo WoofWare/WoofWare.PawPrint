@@ -873,9 +873,7 @@ module internal CallSiteBinding =
                 state
         | None -> state, CallSiteBinding.Method concretized
 
-    /// What a `call` of metadata token `token` of `assembly` does, where its `constrained.` prefix
-    /// names `constrained`.
-    let bindCall
+    let private bindCallAfresh
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (thread : ThreadId)
@@ -903,6 +901,67 @@ module internal CallSiteBinding =
                 constrained
                 token
                 state
+
+    /// The `call` the active frame of `thread` is executing, as `RuntimeGlobals._CallSiteTargets`
+    /// keys it, or `None` for a frame whose bindings are not memoised: one running a body the
+    /// runtime emits in place of its method's, and a dynamic method's.
+    let private callSiteOf
+        (thread : ThreadId)
+        (constrained : ConcreteTypeHandle option)
+        (state : IlMachineState)
+        : CallSiteKey option
+        =
+        let frame = state.ThreadState.[thread].MethodState
+
+        match frame.VmStub with
+        | Some _ -> None
+        | None ->
+
+        match StackShapeKey.ofMethod frame.ExecutingMethod with
+        | Some (StackShapeKey.Metadata _ as method) ->
+            Some
+                {
+                    Offset = frame.IlOpIndex
+                    Constrained = constrained
+                    Method = method
+                }
+        | Some (StackShapeKey.Dynamic _)
+        | None -> None
+
+    /// What a `call` of metadata token `token` of `assembly` does, where its `constrained.` prefix
+    /// names `constrained`. The active frame of `thread` must be executing that `call`.
+    let bindCall
+        (loggerFactory : ILoggerFactory)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (thread : ThreadId)
+        (assembly : DumpedAssembly)
+        (constrained : ConcreteTypeHandle option)
+        (token : MetadataToken)
+        (state : IlMachineState)
+        : IlMachineState * CallSiteBinding
+        =
+        let afresh () =
+            bindCallAfresh loggerFactory baseClassTypes thread assembly constrained token state
+
+        match callSiteOf thread constrained state with
+        | None -> afresh ()
+        | Some site ->
+
+        match Map.tryFind site state._CallSiteTargets with
+        | Some target ->
+            if state.Setup.CheckCallSiteTargetHits then
+                match afresh () with
+                | _, CallSiteBinding.Method fresh when MethodInfo.NominallyEqual fresh target -> ()
+                | _, fresh ->
+                    failwith
+                        $"BUG: the call at IL_%04X{site.Offset} of %O{state.ThreadState.[thread].MethodState.ExecutingMethod} found %O{target} in _CallSiteTargets, but binds afresh to %A{fresh}"
+
+            state, CallSiteBinding.Method target
+        | None ->
+
+        match afresh () with
+        | state, CallSiteBinding.Method target -> state.WithCallSiteTarget site target, CallSiteBinding.Method target
+        | state, other -> state, other
 
     /// What an `ldftn` of metadata token `token` of `assembly` does, where its `constrained.` prefix
     /// names `constrained`.
