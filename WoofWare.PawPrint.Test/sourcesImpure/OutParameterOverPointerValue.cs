@@ -7,7 +7,8 @@ using System.Runtime.InteropServices;
 // that slot after failing, on a descriptor nothing has open or on an argument it
 // refuses. The value the slot held must make no difference to the store.
 //
-// The slots are all 64 bits wide: an `int` cannot hold a pointer's value here,
+// The slots are locals, a `stackalloc`ed slot and an element of a pinned array.
+// They are all 64 bits wide: an `int` cannot hold a pointer's value here,
 // because PawPrint refuses to truncate a pointer to 32 bits.
 //
 // The exit code is the index of the first check that failed; 0 means all
@@ -78,10 +79,26 @@ class Program
         if (Accept(Closed, address, &addressLen, &accepted) != PalEBADF) return 5;
         if (accepted != (IntPtr)(-1)) return 6;
 
+        // 4. Socket again, over a `stackalloc`ed slot holding a pointer.
+        IntPtr* stackSlot = stackalloc IntPtr[1];
+        *stackSlot = (IntPtr)(&vector);
+        if (Socket(0x7FFF, 1, 6, stackSlot) != PalEAFNOSUPPORT) return 7;
+        if (*stackSlot != (IntPtr)(-1)) return 8;
+
+        // 5. Accept again, over an element of a pinned array holding a
+        // pointer, with a neighbour on either side that the store leaves alone.
+        var slots = new IntPtr[] { (IntPtr)17, (IntPtr)(&header), (IntPtr)19 };
+        fixed (IntPtr* slot = slots)
+        {
+            if (Accept(Closed, address, &addressLen, slot + 1) != PalEBADF) return 9;
+        }
+
+        if (slots[0] != (IntPtr)17 || slots[1] != (IntPtr)(-1) || slots[2] != (IntPtr)19) return 10;
+
         // The payload the failed send was given is untouched.
         for (int i = 0; i < 4; i++)
         {
-            if (payload[i] != 40 + i) return 7;
+            if (payload[i] != 40 + i) return 11;
         }
 
         return 0;

@@ -859,9 +859,10 @@ module NativeSystemNative =
         // came from a pointer has no bytes for the walk below to write into.
         match
             IlMachineState.tryWriteBytesOverWholeCell
+                ctx.BaseClassTypes
                 state
                 (ManagedPointerSource.requireAddressed buffer)
-                (Seq.toArray bytes)
+                bytes
         with
         | ValueSome state -> state
         | ValueNone ->

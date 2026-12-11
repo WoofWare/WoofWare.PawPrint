@@ -115,9 +115,22 @@ module TestWholeCellBytesWrite =
         /// A whole pair element, through a byref to the element: the cell is sixteen bytes.
         | PairElement
 
+    /// How the byref the route is given spells its way to the target cell.
+    [<RequireQualifiedAccess>]
+    type private Spelling =
+        /// No byte view.
+        | Plain
+        /// A byte view landing `n` bytes past the start of the target cell, as a pointer into it
+        /// spells it.
+        | ByteView of n : int
+        /// A byte view rooted at element `root`, landing on the target element, as `Unsafe.Add`
+        /// through a pinned array's pointer spells it. Not for a field target.
+        | FromElement of root : int
+
     type private Case =
         {
             Target : Target
+            Spelling : Spelling
             /// Held in each element, or in each element's `X` and `Y`.
             Held : (Held * Held) list
             Index : int
@@ -168,6 +181,27 @@ module TestWholeCellBytesWrite =
                 | Target.NativeIntElement
                 | Target.PairElement -> view
         }
+
+    let private cellWidth (target : Target) : int =
+        match target with
+        | Target.Int64Element
+        | Target.NativeIntElement
+        | Target.PairField -> 8
+        | Target.PairElement -> 16
+
+    /// The byref the route is given, spelt as `case.Spelling` says.
+    let private spelt (case : Case) (arr : ManagedHeapAddress) : AddressedByref =
+        let view (n : int) : ByrefProjection list =
+            [ ByrefProjection.ReinterpretAs byteHandle ; ByrefProjection.ByteOffset n ]
+
+        match case.Spelling with
+        | Spelling.Plain -> byref case arr []
+        | Spelling.ByteView n -> byref case arr (view n)
+        | Spelling.FromElement root ->
+            {
+                Root = ByrefRoot.ArrayElement (arr, root)
+                Projections = view ((case.Index - root) * cellWidth case.Target)
+            }
 
     let private targetCell (case : Case) (arr : ManagedHeapAddress) (state : IlMachineState) : CliType =
         let element = ManagedHeap.getArrayValue arr case.Index state.ManagedHeap
@@ -233,13 +267,6 @@ module TestWholeCellBytesWrite =
                     ]
             )
 
-    let private cellWidth (target : Target) : int =
-        match target with
-        | Target.Int64Element
-        | Target.NativeIntElement
-        | Target.PairField -> 8
-        | Target.PairElement -> 16
-
     let private heldGen : Gen<Held> =
         Gen.oneof
             [
@@ -249,7 +276,7 @@ module TestWholeCellBytesWrite =
 
     /// A pointer-derived value is likelier than not in the target, so that most cases exercise the
     /// route rather than its declining.
-    let private caseGen (width : Target -> Gen<int>) : Gen<Case> =
+    let private caseGen (width : Target -> Gen<int>) (spelling : Target -> Gen<Spelling>) : Gen<Case> =
         gen {
             let! target =
                 Gen.elements
@@ -270,10 +297,12 @@ module TestWholeCellBytesWrite =
 
             let! byteCount = width target
             let! bytes = Gen.arrayOfLength byteCount (ArbMap.defaults |> ArbMap.generate<byte>)
+            let! spelling = spelling target
 
             return
                 {
                     Target = target
+                    Spelling = spelling
                     Held = held
                     Index = index
                     Bytes = bytes
@@ -295,7 +324,11 @@ module TestWholeCellBytesWrite =
             let before = targetCell case arr state
 
             let written =
-                IlMachineState.tryWriteBytesOverWholeCell state (byref case arr []) case.Bytes
+                IlMachineState.tryWriteBytesOverWholeCell
+                    baseClassTypes
+                    state
+                    (spelt case arr)
+                    (ImmutableArray.CreateRange case.Bytes)
 
             if hasByteImage before then
                 // The walk serves a cell with bytes, and the route leaves it to.
@@ -312,32 +345,48 @@ module TestWholeCellBytesWrite =
             elements case.Target arr written
             |> shouldEqual (elements case.Target arr expected)
 
-        Check.One (config, Prop.forAll (Arb.fromGen (caseGen (cellWidth >> Gen.constant))) property)
+        let onTheCell (target : Target) : Gen<Spelling> =
+            match target with
+            | Target.PairField -> Gen.elements [ Spelling.Plain ; Spelling.ByteView 0 ]
+            | Target.Int64Element
+            | Target.NativeIntElement
+            | Target.PairElement ->
+                Gen.oneof
+                    [
+                        Gen.elements [ Spelling.Plain ; Spelling.ByteView 0 ]
+                        Gen.choose (0, 2) |> Gen.map Spelling.FromElement
+                    ]
+
+        Check.One (config, Prop.forAll (Arb.fromGen (caseGen (cellWidth >> Gen.constant) onTheCell)) property)
 
     [<Test>]
-    let ``A write of any other width, or through a byte view, is left to the walk`` () : unit =
-        let otherWidth (target : Target) : Gen<int> =
-            Gen.choose (0, 24) |> Gen.filter (fun n -> n <> cellWidth target)
-
-        let property (case : Case) (throughByteView : bool) : unit =
+    let ``A write of any other width, or landing inside a cell, is left to the walk`` () : unit =
+        let property (case : Case) : unit =
             let state, arr = allocate case
 
-            let dest =
-                if throughByteView then
-                    byref case arr [ ByrefProjection.ReinterpretAs byteHandle ; ByrefProjection.ByteOffset 0 ]
-                else
-                    byref case arr []
-
-            let bytes =
-                if throughByteView then
-                    // A byte view of exactly the cell's width: only the view stops the route.
-                    Array.zeroCreate (cellWidth case.Target)
-                else
-                    case.Bytes
-
-            IlMachineState.tryWriteBytesOverWholeCell state dest bytes
+            IlMachineState.tryWriteBytesOverWholeCell
+                baseClassTypes
+                state
+                (spelt case arr)
+                (ImmutableArray.CreateRange case.Bytes)
             |> ValueOption.isNone
             |> shouldEqual true
 
-        Check.One (config, Prop.forAll (Arb.fromGen (caseGen otherWidth)) (fun case -> property case true))
-        Check.One (config, Prop.forAll (Arb.fromGen (caseGen otherWidth)) (fun case -> property case false))
+        let otherWidth (target : Target) : Gen<int> =
+            Gen.choose (0, 24) |> Gen.filter (fun n -> n <> cellWidth target)
+
+        let anySpelling (target : Target) : Gen<Spelling> =
+            Gen.oneof
+                [
+                    Gen.constant Spelling.Plain
+                    Gen.choose (0, cellWidth target - 1) |> Gen.map Spelling.ByteView
+                ]
+
+        // The cell's width, landing past its start: the bytes are the right number for a cell,
+        // but straddle two.
+        let insideTheCell (target : Target) : Gen<Spelling> =
+            Gen.choose (1, cellWidth target - 1) |> Gen.map Spelling.ByteView
+
+        Check.One (config, Prop.forAll (Arb.fromGen (caseGen otherWidth anySpelling)) property)
+
+        Check.One (config, Prop.forAll (Arb.fromGen (caseGen (cellWidth >> Gen.constant) insideTheCell)) property)

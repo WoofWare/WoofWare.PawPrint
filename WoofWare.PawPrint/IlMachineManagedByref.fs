@@ -3492,28 +3492,42 @@ module IlMachineManagedByref =
     /// that cell's width does: the cell keeps its type and takes the bytes, and what it held
     /// before is not read.
     ///
-    /// `ValueNone`, writing nothing, unless `dest` is a byref straight to a typed cell (a local,
-    /// an argument, a static, a field or an array element, with no byte view) exactly
-    /// `bytes.Length` wide whose current value has no byte image. Every other write is one a
-    /// byte-at-a-time walk serves as well: a cell with a byte image takes the same bytes either
-    /// way, and a write over part of a cell needs the rest of the cell's bytes. A cell holding an
-    /// object reference is still `ValueNone`, because bytes cannot stand for a reference.
+    /// `ValueNone`, writing nothing, unless `dest` lands at the start of a typed cell exactly
+    /// `bytes.Length` wide whose current value has no byte image: a local, an argument, a static,
+    /// a field or an array element, or a cell installed in a `localloc` or native memory block,
+    /// reached directly or through a byte view (a pointer into a pinned array has one). Every
+    /// other write is one a byte-at-a-time walk serves as well: a cell with a byte image takes the
+    /// same bytes either way, and a write over part of a cell needs the rest of the cell's bytes.
+    /// A cell holding an object reference is still `ValueNone`, because bytes cannot stand for a
+    /// reference.
     let tryWriteBytesOverWholeCell
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)
         (dest : AddressedByref)
-        (bytes : byte[])
+        (bytes : ImmutableArray<byte>)
         : IlMachineState voption
         =
         let dest = anchorRawRootFieldPrefix state dest
 
-        match dest.Root with
-        // Raw byte storage holds no typed cell at the root to replace, and a PE range is read-only;
-        // the byte walk serves (or refuses) all of these.
-        | ByrefRoot.PeByteRange _
-        | ByrefRoot.StackMemoryByte _
-        | ByrefRoot.NativeMemoryByte _
-        | ByrefRoot.StringCharAt _ -> ValueNone
-        | _ ->
+        // The cell, in its own type, with `bytes` for its contents; `ValueNone` for a cell this
+        // does not replace.
+        let replacing (cell : CliType) : CliType voption =
+            if CliType.sizeOf cell <> bytes.Length then
+                ValueNone
+            else
+
+            match CliType.ByteAddressability cell with
+            | CliByteAddressability.ByteAddressable -> ValueNone
+            | CliByteAddressability.SymbolicallyAddressable _
+            | CliByteAddressability.Rejected _ ->
+
+            // The cell's shape with every provenance dropped: what is left to fill is its type.
+            let blank = CliType.ZeroLike cell
+
+            match CliType.ByteAddressability blank with
+            | CliByteAddressability.SymbolicallyAddressable _
+            | CliByteAddressability.Rejected _ -> ValueNone
+            | CliByteAddressability.ByteAddressable -> ValueSome (CliType.ofBytesLike blank (bytes.AsSpan().ToArray ()))
 
         let isByteView =
             dest.Projections
@@ -3524,35 +3538,75 @@ module IlMachineManagedByref =
                 | ByrefProjection.Field _ -> false
             )
 
-        if isByteView then
-            ValueNone
-        else
+        // The structural prefix of the chain, and how many bytes past the cell it names `dest`
+        // lands.
+        let located : (ByrefProjection list * int) voption =
+            if isByteView then
+                peelTrailingByteView (Some baseClassTypes) state dest.Projections
+            else
+                ValueSome (dest.Projections, 0)
 
-        let rootValue = readRootValueFor state dest.Root dest.Projections
-        let cell = readProjectedValue state rootValue dest.Projections
+        match located with
+        | ValueNone -> ValueNone
+        | ValueSome (prefix, viewByteOffset) ->
 
-        if CliType.sizeOf cell <> bytes.Length then
-            ValueNone
-        else
+        match dest.Root, prefix with
+        | ByrefRoot.StackMemoryByte (thread, frame, block, rootByteOffset), [] ->
+            let offset = rootRelativeByteOffset dest.Projections rootByteOffset viewByteOffset
+            let pool = IlMachineThreadState.getStackMemoryPool thread frame state
 
-        match CliType.ByteAddressability cell with
-        | CliByteAddressability.ByteAddressable -> ValueNone
-        | CliByteAddressability.SymbolicallyAddressable _
-        | CliByteAddressability.Rejected _ ->
+            match StackMemoryPool.tryFindCellCovering block offset pool with
+            | Some (cellOffset, cell) when cellOffset = offset ->
+                replacing cell
+                |> ValueOption.map (fun updatedCell ->
+                    writeRootValue state (ByrefRoot.StackMemoryByte (thread, frame, block, offset)) updatedCell
+                )
+            | Some _
+            | None -> ValueNone
+        | ByrefRoot.NativeMemoryByte (block, rootByteOffset), [] ->
+            let offset = rootRelativeByteOffset dest.Projections rootByteOffset viewByteOffset
 
-        // The cell's shape with every provenance dropped: what is left to fill is its type.
-        let blank = CliType.ZeroLike cell
+            match NativeMemoryPool.tryFindCellCovering block offset state.Kernel.NativeMemoryPool with
+            | Some (cellOffset, cell) when cellOffset = offset ->
+                replacing cell
+                |> ValueOption.map (fun updatedCell ->
+                    writeRootValue state (ByrefRoot.NativeMemoryByte (block, offset)) updatedCell
+                )
+            | Some _
+            | None -> ValueNone
+        // Raw byte storage reached through a structural prefix is a field of a cell the block
+        // holds, which the walk updates in place; a PE range is read-only, and a string's
+        // characters always have a byte image. The walk serves (or refuses) all of these.
+        | ByrefRoot.StackMemoryByte _, _
+        | ByrefRoot.NativeMemoryByte _, _
+        | ByrefRoot.PeByteRange _, _
+        | ByrefRoot.StringCharAt _, _ -> ValueNone
+        | ByrefRoot.ArrayElement (arr, index), [] when viewByteOffset <> 0 ->
+            // A byte view over an element may land on another element: `Unsafe.Add` through a
+            // pinned array's pointer does.
+            let shape = ManagedHeap.getArrayShape arr state.ManagedHeap
+            let elementAdvance, inElement = floorDivRem viewByteOffset shape.ElementStride
+            let target = index + elementAdvance
 
-        match CliType.ByteAddressability blank with
-        | CliByteAddressability.SymbolicallyAddressable _
-        | CliByteAddressability.Rejected _ -> ValueNone
-        | CliByteAddressability.ByteAddressable ->
+            if inElement <> 0 || target < 0 || target >= shape.Length then
+                ValueNone
+            else
 
-        let updatedCell = CliType.ofBytesLike blank bytes
+            ManagedHeap.getArrayValue arr target state.ManagedHeap
+            |> replacing
+            |> ValueOption.map (fun updatedCell -> IlMachineThreadState.setArrayValue arr updatedCell target state)
+        | _, _ when viewByteOffset <> 0 -> ValueNone
+        | root, prefix ->
 
-        match applyProjectionsForWriteIfChanged state rootValue dest.Projections updatedCell with
+        let rootValue = readRootValueFor state root prefix
+
+        match readProjectedValue state rootValue prefix |> replacing with
+        | ValueNone -> ValueNone
+        | ValueSome updatedCell ->
+
+        match applyProjectionsForWriteIfChanged state rootValue prefix updatedCell with
         | None -> ValueSome state
-        | Some updatedRoot -> ValueSome (writeRootValue state dest.Root updatedRoot)
+        | Some updatedRoot -> ValueSome (writeRootValue state root updatedRoot)
 
     /// Set the `count` bytes at `dest` to `value` in one step, where `dest` is a byte of a
     /// `localloc` or native memory block, viewed as raw bytes: see `StackMemoryPool.fill`, which
