@@ -7,9 +7,11 @@ using System.Runtime.InteropServices;
 // that slot after failing, on a descriptor nothing has open or on an argument it
 // refuses. The value the slot held must make no difference to the store.
 //
-// The slots are locals, a `stackalloc`ed slot and an element of a pinned array.
-// They are all 64 bits wide: an `int` cannot hold a pointer's value here,
-// because PawPrint refuses to truncate a pointer to 32 bits.
+// The slots are locals, `stackalloc`ed slots, an element of a pinned array, and
+// fields of structs, some reached by a byte offset rather than by name, and some
+// of a different type from the C parameter. They are all 64 bits wide: an `int`
+// cannot hold a pointer's value here, because PawPrint refuses to truncate a
+// pointer to 32 bits.
 //
 // The exit code is the index of the first check that failed; 0 means all
 // passed.
@@ -33,6 +35,12 @@ class Program
         public int IOVectorCount;
         public int ControlBufferLen;
         public int Flags;
+    }
+
+    struct Pair
+    {
+        public IntPtr X;
+        public IntPtr Y;
     }
 
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_SendMessage")]
@@ -95,10 +103,29 @@ class Program
 
         if (slots[0] != (IntPtr)17 || slots[1] != (IntPtr)(-1) || slots[2] != (IntPtr)19) return 10;
 
+        // 6. Socket again, over a field of a `stackalloc`ed struct, whose
+        // other field the store leaves alone.
+        Pair* stackPair = stackalloc Pair[1];
+        *stackPair = new Pair { X = (IntPtr)23, Y = (IntPtr)(&header) };
+        if (Socket(0x7FFF, 1, 6, &stackPair->Y) != PalEAFNOSUPPORT) return 11;
+        if (stackPair->X != (IntPtr)23 || stackPair->Y != (IntPtr)(-1)) return 12;
+
+        // 7. Socket again, over a field of a local struct, reached by a byte
+        // offset from the struct's address rather than by naming the field.
+        var pair = new Pair { X = (IntPtr)(&vector), Y = (IntPtr)(&header) };
+        if (Socket(0x7FFF, 1, 6, (IntPtr*)((byte*)&pair + sizeof(IntPtr))) != PalEAFNOSUPPORT) return 13;
+        if (pair.X != (IntPtr)(&vector) || pair.Y != (IntPtr)(-1)) return 14;
+
+        // 8. SendMessage's `int64_t* sent` again, over an `IntPtr` holding a
+        // pointer: the store is the C's, whatever type the guest gave the slot.
+        IntPtr sentSlot = (IntPtr)(&header);
+        if (SendMessage(Closed, &header, 0, (long*)&sentSlot) != PalEBADF) return 15;
+        if (sentSlot != IntPtr.Zero) return 16;
+
         // The payload the failed send was given is untouched.
         for (int i = 0; i < 4; i++)
         {
-            if (payload[i] != 40 + i) return 11;
+            if (payload[i] != 40 + i) return 17;
         }
 
         return 0;

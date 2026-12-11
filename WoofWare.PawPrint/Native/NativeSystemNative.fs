@@ -7044,14 +7044,17 @@ module NativeSystemNative =
                 |> NativeHandlerResult.completed
                 |> Some
 
-            // One `int64_t` store, as `*sent = res` is: it overwrites the whole
-            // slot without reading it, whatever the slot held.
+            // `*sent = res`, as an `int64_t`.
             let storeSent (count : int64) (state : IlMachineState) : IlMachineState =
-                IlMachineState.writeManagedByrefBytesOrTypedCell
-                    ctx.BaseClassTypes
+                let bytes = Array.zeroCreate<byte> 8
+                BinaryPrimitives.WriteInt64LittleEndian (Span<byte> bytes, count)
+
+                writeBytesThrough
+                    ctx
+                    operation
+                    (requireStorage operation "sent" sentArgument)
+                    (ImmutableArray.CreateRange bytes)
                     state
-                    (ManagedPointerSource.requireAddressed (requireStorage operation "sent" sentArgument))
-                    (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim count)))
 
             // The library says why no kernel answer exists; PawPrint says how a
             // guest got there. CoreLib's own sends make the socket non-blocking

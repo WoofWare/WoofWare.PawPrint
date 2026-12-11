@@ -10,11 +10,16 @@ open WoofWare.PawPrint
 /// `IlMachineState.tryWriteBytesOverWholeCell`: bytes copied over the whole of a typed cell,
 /// as a native shim's `*out = value` stores them.
 ///
-/// The oracle is the per-byte walk that serves every other byte write. That walk cannot write
-/// into a cell holding a pointer-derived value, which has no bytes, but the whole-cell write
-/// is defined not to read the cell; so it must agree with blanking the cell first (dropping
-/// its provenance, keeping its type) and then walking the bytes in. Where the route declines,
-/// it must leave the walk to serve the write, and change nothing itself.
+/// The storage is an array of three elements, each a `long`, a `nint`, or a pair of `nint`s, any
+/// of which may hold a value that came from a pointer and so has no bytes. A model of the
+/// element's layout says which byte ranges are whole cells; the route must serve exactly the
+/// writes whose range is one of them, in an element with no byte image.
+///
+/// The oracle for a served write is the per-byte walk that serves every other byte write. That
+/// walk cannot write into a cell holding a pointer-derived value, but the whole-cell write is
+/// defined not to read the cell; so it must agree with blanking the cell first (dropping its
+/// provenance, keeping its type) and then walking the bytes in, through a byref that names the
+/// cell. Where the route declines, it changes nothing, and leaves the write to the walk.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestWholeCellBytesWrite =
@@ -82,19 +87,75 @@ module TestWholeCellBytesWrite =
         |> CliNumericType.Int64
         |> CliType.Numeric
 
-    /// `struct { nint X; nint Y; }` under default layout: `X` at offset 0, `Y` at offset 8.
+    [<RequireQualifiedAccess>]
+    type private Kind =
+        | Int64
+        | NativeInt
+        /// `struct { nint X; nint Y; }` under default layout: `X` at offset 0, `Y` at offset 8.
+        | Pair
+
+    [<RequireQualifiedAccess>]
+    type private PairField =
+        | X
+        | Y
+
+    let private fieldId (field : PairField) : FieldId =
+        match field with
+        | PairField.X -> FieldId.named "X"
+        | PairField.Y -> FieldId.named "Y"
+
+    let private fieldOffset (field : PairField) : int =
+        match field with
+        | PairField.X -> 0
+        | PairField.Y -> 8
+
+    let private stride (kind : Kind) : int =
+        match kind with
+        | Kind.Int64
+        | Kind.NativeInt -> 8
+        | Kind.Pair -> 16
+
+    /// The model: every cell of an element, as the field it is (`None` for the element itself),
+    /// where it starts in the element, and how wide it is.
+    let private cells (kind : Kind) : (PairField option * int * int) list =
+        match kind with
+        | Kind.Int64
+        | Kind.NativeInt -> [ None, 0, 8 ]
+        | Kind.Pair -> [ None, 0, 16 ; Some PairField.X, 0, 8 ; Some PairField.Y, 8, 8 ]
+
+    /// How the byref the route is given spells its way into the target element.
+    [<RequireQualifiedAccess>]
+    type private Spelling =
+        /// To the element, or to one of its fields, with no byte view.
+        | Plain of PairField option
+        /// A byte view `n` bytes past the start of the element or field.
+        | ByteView of PairField option * n : int
+        /// A byte view rooted at element `root`, landing `n` bytes into the target element, as
+        /// `Unsafe.Add` through a pinned array's pointer spells it.
+        | FromElement of root : int * n : int
+
+    type private Case =
+        {
+            Kind : Kind
+            /// Held in each element, or in each element's `X` and `Y`.
+            Held : (Held * Held) list
+            Index : int
+            Spelling : Spelling
+            Bytes : byte[]
+        }
+
     let private pair (state : IlMachineState) (x : Held) (y : Held) : CliType =
-        let field (name : string) (held : Held) : CliField =
+        let field (name : PairField) (held : Held) : CliField =
             {
-                Id = FieldId.named name
-                Name = name
+                Id = fieldId name
+                Name = (fieldId name).ToString ()
                 Contents = nativeInt held
                 Offset = None
                 Type = intPtrHandle
                 MarshallingDescriptor = None
             }
 
-        [ field "X" x ; field "Y" y ]
+        [ field PairField.X x ; field PairField.Y y ]
         |> SynthesisedLayoutKind.ofFields
             baseClassTypes
             state.TypeSystem.ConcreteTypes
@@ -103,62 +164,26 @@ module TestWholeCellBytesWrite =
             System.Runtime.InteropServices.CharSet.Ansi
         |> CliType.ValueType
 
-    /// Which cell of a three-element array the write is aimed at.
-    [<RequireQualifiedAccess>]
-    type private Target =
-        /// A `long` element, through a byref to the element.
-        | Int64Element
-        /// A `nint` element, through a byref to the element.
-        | NativeIntElement
-        /// Field `X` of a pair element, through a byref to the field.
-        | PairField
-        /// A whole pair element, through a byref to the element: the cell is sixteen bytes.
-        | PairElement
-
-    /// How the byref the route is given spells its way to the target cell.
-    [<RequireQualifiedAccess>]
-    type private Spelling =
-        /// No byte view.
-        | Plain
-        /// A byte view landing `n` bytes past the start of the target cell, as a pointer into it
-        /// spells it.
-        | ByteView of n : int
-        /// A byte view rooted at element `root`, landing on the target element, as `Unsafe.Add`
-        /// through a pinned array's pointer spells it. Not for a field target.
-        | FromElement of root : int
-
-    type private Case =
-        {
-            Target : Target
-            Spelling : Spelling
-            /// Held in each element, or in each element's `X` and `Y`.
-            Held : (Held * Held) list
-            Index : int
-            Bytes : byte[]
-        }
-
-    let private elementOf (state : IlMachineState) (target : Target) (x : Held, y : Held) : CliType =
-        match target with
-        | Target.Int64Element -> int64 x
-        | Target.NativeIntElement -> nativeInt x
-        | Target.PairField
-        | Target.PairElement -> pair state x y
-
-    let private elementHandle (target : Target) : ConcreteTypeHandle =
-        match target with
-        | Target.Int64Element -> int64Handle
-        | Target.NativeIntElement
-        | Target.PairField
-        | Target.PairElement -> intPtrHandle
+    let private elementOf (state : IlMachineState) (kind : Kind) (x : Held, y : Held) : CliType =
+        match kind with
+        | Kind.Int64 -> int64 x
+        | Kind.NativeInt -> nativeInt x
+        | Kind.Pair -> pair state x y
 
     /// The array `case` describes.
     let private allocate (case : Case) : IlMachineState * ManagedHeapAddress =
         let state = initialState ()
-        let elements = case.Held |> List.map (elementOf state case.Target)
+        let elements = case.Held |> List.map (elementOf state case.Kind)
+
+        let elementHandle =
+            match case.Kind with
+            | Kind.Int64 -> int64Handle
+            | Kind.NativeInt
+            | Kind.Pair -> intPtrHandle
 
         let arr, state =
             IlMachineState.allocateArray
-                (ConcreteTypeHandle.OneDimArrayZero (elementHandle case.Target))
+                (ConcreteTypeHandle.OneDimArrayZero elementHandle)
                 (fun () -> CliType.ZeroLike (List.head elements))
                 elements.Length
                 state
@@ -170,102 +195,99 @@ module TestWholeCellBytesWrite =
 
         state, arr
 
-    /// The byref to the target cell, with `view` appended.
-    let private byref (case : Case) (arr : ManagedHeapAddress) (view : ByrefProjection list) : AddressedByref =
-        {
-            Root = ByrefRoot.ArrayElement (arr, case.Index)
-            Projections =
-                match case.Target with
-                | Target.PairField -> ByrefProjection.Field (FieldId.named "X") :: view
-                | Target.Int64Element
-                | Target.NativeIntElement
-                | Target.PairElement -> view
-        }
+    let private byteView (n : int) : ByrefProjection list =
+        [ ByrefProjection.ReinterpretAs byteHandle ; ByrefProjection.ByteOffset n ]
 
-    let private cellWidth (target : Target) : int =
-        match target with
-        | Target.Int64Element
-        | Target.NativeIntElement
-        | Target.PairField -> 8
-        | Target.PairElement -> 16
+    let private toField (field : PairField option) : ByrefProjection list =
+        field |> Option.map (fieldId >> ByrefProjection.Field) |> Option.toList
 
     /// The byref the route is given, spelt as `case.Spelling` says.
     let private spelt (case : Case) (arr : ManagedHeapAddress) : AddressedByref =
-        let view (n : int) : ByrefProjection list =
-            [ ByrefProjection.ReinterpretAs byteHandle ; ByrefProjection.ByteOffset n ]
-
         match case.Spelling with
-        | Spelling.Plain -> byref case arr []
-        | Spelling.ByteView n -> byref case arr (view n)
-        | Spelling.FromElement root ->
+        | Spelling.Plain field ->
+            {
+                Root = ByrefRoot.ArrayElement (arr, case.Index)
+                Projections = toField field
+            }
+        | Spelling.ByteView (field, n) ->
+            {
+                Root = ByrefRoot.ArrayElement (arr, case.Index)
+                Projections = toField field @ byteView n
+            }
+        | Spelling.FromElement (root, n) ->
             {
                 Root = ByrefRoot.ArrayElement (arr, root)
-                Projections = view ((case.Index - root) * cellWidth case.Target)
+                Projections = byteView ((case.Index - root) * stride case.Kind + n)
             }
 
-    let private targetCell (case : Case) (arr : ManagedHeapAddress) (state : IlMachineState) : CliType =
-        let element = ManagedHeap.getArrayValue arr case.Index state.ManagedHeap
+    /// The model's verdict: the cell the write names, or `None` if it names none. A byref spelt
+    /// through a field reaches only cells within that field.
+    let private namedCell (case : Case) : PairField option option =
+        let within, landing =
+            match case.Spelling with
+            | Spelling.Plain field -> field, (field |> Option.map fieldOffset |> Option.defaultValue 0)
+            | Spelling.ByteView (field, n) -> field, (field |> Option.map fieldOffset |> Option.defaultValue 0) + n
+            | Spelling.FromElement (_, n) -> None, n
 
-        match case.Target with
-        | Target.PairField -> CliType.getFieldById (FieldId.named "X") element
-        | Target.Int64Element
-        | Target.NativeIntElement
-        | Target.PairElement -> element
+        cells case.Kind
+        |> List.tryFind (fun (cell, offset, width) ->
+            offset = landing
+            && width = case.Bytes.Length
+            && (within.IsNone || cell = within)
+        )
+        |> Option.map (fun (cell, _, _) -> cell)
 
-    let private withTargetCell
+    let private cellOf (field : PairField option) (element : CliType) : CliType =
+        match field with
+        | None -> element
+        | Some field -> CliType.getFieldById (fieldId field) element
+
+    /// What each element holds, leaf by leaf. A pair is compared by its fields' values rather than
+    /// structurally, because a struct also records the order its fields were written in, and the
+    /// walk writes a field eight times where the whole-cell write writes it once.
+    let private elements (kind : Kind) (arr : ManagedHeapAddress) (state : IlMachineState) : CliType list list =
+        List.init
+            (ManagedHeap.getArrayShape arr state.ManagedHeap).Length
+            (fun i ->
+                let element = ManagedHeap.getArrayValue arr i state.ManagedHeap
+
+                match kind with
+                | Kind.Int64
+                | Kind.NativeInt -> [ element ]
+                | Kind.Pair -> [ cellOf (Some PairField.X) element ; cellOf (Some PairField.Y) element ]
+            )
+
+    /// The oracle: blank the cell, then walk the bytes in, one at a time, through a byref naming
+    /// it.
+    let private blankAndWalk
         (case : Case)
+        (field : PairField option)
         (arr : ManagedHeapAddress)
-        (cell : CliType)
         (state : IlMachineState)
         : IlMachineState
         =
         let element = ManagedHeap.getArrayValue arr case.Index state.ManagedHeap
+        let blank = cellOf field element |> CliType.ZeroLike
 
-        let updated =
-            match case.Target with
-            | Target.PairField -> CliType.withFieldSetById (FieldId.named "X") cell element
-            | Target.Int64Element
-            | Target.NativeIntElement
-            | Target.PairElement -> cell
+        let blanked =
+            match field with
+            | None -> blank
+            | Some field -> CliType.withFieldSetById (fieldId field) blank element
 
-        IlMachineThreadState.setArrayValue arr updated case.Index state
-
-    /// The per-byte walk, as `NativeSystemNative.writeBytesThrough` makes it when the whole-cell
-    /// route declines.
-    let private walkBytesIn (case : Case) (arr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState =
-        let mutable state = state
+        let mutable state = IlMachineThreadState.setArrayValue arr blanked case.Index state
 
         for i = 0 to case.Bytes.Length - 1 do
             state <-
                 IlMachineState.writeManagedByrefBytesOrTypedCell
                     baseClassTypes
                     state
-                    (byref case arr [ ByrefProjection.ReinterpretAs byteHandle ; ByrefProjection.ByteOffset i ])
+                    {
+                        Root = ByrefRoot.ArrayElement (arr, case.Index)
+                        Projections = toField field @ byteView i
+                    }
                     (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim case.Bytes.[i])))
 
         state
-
-    /// What each element holds, leaf by leaf. A pair is compared by its fields' values rather than
-    /// structurally, because a struct also records the order its fields were written in, and the
-    /// walk writes a field eight times where the whole-cell write writes it once.
-    let private elements (target : Target) (arr : ManagedHeapAddress) (state : IlMachineState) : CliType list list =
-        let length = (ManagedHeap.getArrayShape arr state.ManagedHeap).Length
-
-        List.init
-            length
-            (fun i ->
-                let element = ManagedHeap.getArrayValue arr i state.ManagedHeap
-
-                match target with
-                | Target.Int64Element
-                | Target.NativeIntElement -> [ element ]
-                | Target.PairField
-                | Target.PairElement ->
-                    [
-                        CliType.getFieldById (FieldId.named "X") element
-                        CliType.getFieldById (FieldId.named "Y") element
-                    ]
-            )
 
     let private heldGen : Gen<Held> =
         Gen.oneof
@@ -274,37 +296,51 @@ module TestWholeCellBytesWrite =
                 Gen.choose (0, 3) |> Gen.map Held.Pointer
             ]
 
-    /// A pointer-derived value is likelier than not in the target, so that most cases exercise the
-    /// route rather than its declining.
-    let private caseGen (width : Target -> Gen<int>) (spelling : Target -> Gen<Spelling>) : Gen<Case> =
-        gen {
-            let! target =
-                Gen.elements
-                    [
-                        Target.Int64Element
-                        Target.NativeIntElement
-                        Target.PairField
-                        Target.PairElement
-                    ]
+    let private fieldGen (kind : Kind) : Gen<PairField option> =
+        match kind with
+        | Kind.Int64
+        | Kind.NativeInt -> Gen.constant None
+        | Kind.Pair -> Gen.elements [ None ; Some PairField.X ; Some PairField.Y ]
 
+    /// Widths and landing offsets are drawn mostly from the model's own cells, so that most cases
+    /// name one; a pointer-derived value is likelier than not in the target element, so that most
+    /// of those are served.
+    let private caseGen : Gen<Case> =
+        gen {
+            let! kind = Gen.elements [ Kind.Int64 ; Kind.NativeInt ; Kind.Pair ]
             let! index = Gen.choose (0, 2)
             let! held = Gen.listOfLength 3 (Gen.zip heldGen heldGen)
-            let! targetX = Gen.frequency [ 3, Gen.choose (0, 3) |> Gen.map Held.Pointer ; 1, heldGen ]
-            let! targetY = heldGen
 
-            let held =
-                held |> List.mapi (fun i xy -> if i = index then (targetX, targetY) else xy)
+            let pointerish =
+                Gen.frequency [ 3, Gen.choose (0, 3) |> Gen.map Held.Pointer ; 1, heldGen ]
 
-            let! byteCount = width target
-            let! bytes = Gen.arrayOfLength byteCount (ArbMap.defaults |> ArbMap.generate<byte>)
-            let! spelling = spelling target
+            let! targetHeld = Gen.zip pointerish pointerish
+
+            let held = held |> List.mapi (fun i xy -> if i = index then targetHeld else xy)
+
+            let! _, cellOffset, cellWidth = Gen.elements (cells kind)
+            let! width = Gen.frequency [ 3, Gen.constant cellWidth ; 1, Gen.choose (0, 24) ]
+            let! nudge = Gen.frequency [ 3, Gen.constant 0 ; 1, Gen.choose (-4, 12) ]
+            let! field = fieldGen kind
+
+            let! spelling =
+                Gen.oneof
+                    [
+                        Gen.constant (Spelling.Plain field)
+                        Gen.choose (0, 7) |> Gen.map (fun n -> Spelling.ByteView (field, n))
+                        Gen.constant (Spelling.ByteView (None, cellOffset + nudge))
+                        Gen.choose (0, 2)
+                        |> Gen.map (fun root -> Spelling.FromElement (root, cellOffset + nudge))
+                    ]
+
+            let! bytes = Gen.arrayOfLength width (ArbMap.defaults |> ArbMap.generate<byte>)
 
             return
                 {
-                    Target = target
-                    Spelling = spelling
+                    Kind = kind
                     Held = held
                     Index = index
+                    Spelling = spelling
                     Bytes = bytes
                 }
         }
@@ -315,78 +351,42 @@ module TestWholeCellBytesWrite =
         | CliByteAddressability.SymbolicallyAddressable _
         | CliByteAddressability.Rejected _ -> false
 
-    let private config : Config = Config.QuickThrowOnFailure.WithMaxTest 500
+    let private config : Config = Config.QuickThrowOnFailure.WithMaxTest 2000
 
     [<Test>]
-    let ``A write of a cell's width agrees with walking its bytes into the blanked cell`` () : unit =
+    let ``The route serves exactly a whole cell of storage with no byte image, as the walk would`` () : unit =
         let property (case : Case) : unit =
             let state, arr = allocate case
-            let before = targetCell case arr state
+            let element = ManagedHeap.getArrayValue arr case.Index state.ManagedHeap
+
+            // A byte view that lands outside the target element, before element 0 or past the last,
+            // is outside the model; the walk refuses those.
+            let landsInArray =
+                match case.Spelling with
+                | Spelling.FromElement (_, n)
+                | Spelling.ByteView (None, n) -> n >= 0 && n < stride case.Kind
+                | Spelling.ByteView (Some _, _)
+                | Spelling.Plain _ -> true
 
             let written =
-                IlMachineState.tryWriteBytesOverWholeCell
-                    baseClassTypes
-                    state
-                    (spelt case arr)
-                    (ImmutableArray.CreateRange case.Bytes)
+                if landsInArray then
+                    IlMachineState.tryWriteBytesOverWholeCell
+                        baseClassTypes
+                        state
+                        (spelt case arr)
+                        (ImmutableArray.CreateRange case.Bytes)
+                else
+                    ValueNone
 
-            if hasByteImage before then
-                // The walk serves a cell with bytes, and the route leaves it to.
-                written |> ValueOption.isNone |> shouldEqual true
-            else
+            match namedCell case with
+            | Some field when landsInArray && not (hasByteImage element) ->
+                match written with
+                | ValueNone -> failwith $"expected the route to serve a write of %O{case}"
+                | ValueSome written ->
 
-            match written with
-            | ValueNone -> failwith $"expected the route to serve a write over %O{before}"
-            | ValueSome written ->
+                elements case.Kind arr written
+                |> shouldEqual (elements case.Kind arr (blankAndWalk case field arr state))
+            | Some _
+            | None -> written |> ValueOption.isNone |> shouldEqual true
 
-            let expected =
-                withTargetCell case arr (CliType.ZeroLike before) state |> walkBytesIn case arr
-
-            elements case.Target arr written
-            |> shouldEqual (elements case.Target arr expected)
-
-        let onTheCell (target : Target) : Gen<Spelling> =
-            match target with
-            | Target.PairField -> Gen.elements [ Spelling.Plain ; Spelling.ByteView 0 ]
-            | Target.Int64Element
-            | Target.NativeIntElement
-            | Target.PairElement ->
-                Gen.oneof
-                    [
-                        Gen.elements [ Spelling.Plain ; Spelling.ByteView 0 ]
-                        Gen.choose (0, 2) |> Gen.map Spelling.FromElement
-                    ]
-
-        Check.One (config, Prop.forAll (Arb.fromGen (caseGen (cellWidth >> Gen.constant) onTheCell)) property)
-
-    [<Test>]
-    let ``A write of any other width, or landing inside a cell, is left to the walk`` () : unit =
-        let property (case : Case) : unit =
-            let state, arr = allocate case
-
-            IlMachineState.tryWriteBytesOverWholeCell
-                baseClassTypes
-                state
-                (spelt case arr)
-                (ImmutableArray.CreateRange case.Bytes)
-            |> ValueOption.isNone
-            |> shouldEqual true
-
-        let otherWidth (target : Target) : Gen<int> =
-            Gen.choose (0, 24) |> Gen.filter (fun n -> n <> cellWidth target)
-
-        let anySpelling (target : Target) : Gen<Spelling> =
-            Gen.oneof
-                [
-                    Gen.constant Spelling.Plain
-                    Gen.choose (0, cellWidth target - 1) |> Gen.map Spelling.ByteView
-                ]
-
-        // The cell's width, landing past its start: the bytes are the right number for a cell,
-        // but straddle two.
-        let insideTheCell (target : Target) : Gen<Spelling> =
-            Gen.choose (1, cellWidth target - 1) |> Gen.map Spelling.ByteView
-
-        Check.One (config, Prop.forAll (Arb.fromGen (caseGen otherWidth anySpelling)) property)
-
-        Check.One (config, Prop.forAll (Arb.fromGen (caseGen (cellWidth >> Gen.constant) insideTheCell)) property)
+        Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
