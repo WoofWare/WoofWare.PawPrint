@@ -276,6 +276,24 @@ public static class Driver
             il.Emit (OpCodes.Call, convert)
             il.Emit OpCodes.Ret
 
+        // The same call as `InRange`'s, from a generic method, an instantiation of which another
+        // module's ReadyToRun image might supply.
+        let generic =
+            owner.DefineMethod (
+                "InRangeOf",
+                MethodAttributes.Public ||| MethodAttributes.Static,
+                typeof<int>,
+                Type.EmptyTypes
+            )
+
+        generic.DefineGenericParameters [| "T" |]
+        |> ignore<GenericTypeParameterBuilder[]>
+
+        let il = generic.GetILGenerator ()
+        il.Emit (OpCodes.Ldc_R8, 16777217.0)
+        il.Emit (OpCodes.Call, convert)
+        il.Emit OpCodes.Ret
+
         owner.CreateType () |> ignore<Type>
         use image = new IO.MemoryStream ()
         builder.Save image
@@ -313,14 +331,12 @@ public static class Driver
         if RuntimeInformation.ProcessArchitecture <> Architecture.Arm64 then
             Assert.Ignore "the real runtime's answer here is Arm64's only on an Arm64 host"
 
-        let onHost, _ =
-            FabricatedGuest.runOnBoth
-                "Float64NativeOperand"
-                (fabricateFloat64Native ())
-                "Float64NativeOperandDriver"
-                float64NativeDriver
-
-        onHost |> shouldEqual (RealRuntimeResult.NormalExit 0)
+        FabricatedGuest.runOnHost
+            "Float64NativeOperand"
+            (fabricateFloat64Native ())
+            "Float64NativeOperandDriver"
+            float64NativeDriver
+        |> shouldEqual (RealRuntimeResult.NormalExit 0)
 
     /// x64's replacement for a signed `int` is the conversion instruction, given the parameter's
     /// width, which PawPrint does not model for a float64 in the register. The driver makes one
@@ -342,3 +358,112 @@ public static class Driver
         with
         | FabricatedOutcome.Failed e when e.ToString().Contains "converts an operand of the other float width" -> ()
         | other -> failwith $"expected PawPrint to refuse the call, but it ended %O{other}"
+
+    /// A generic caller may run another module's ReadyToRun code for its instantiation, which keeps
+    /// the call, and rounds, until tiering rejits it, so even on Arm64 the answer depends on the
+    /// tier.
+    [<Test>]
+    let ``on Arm64 a generic caller's float64 operand to float's ConvertToIntegerNative is refused`` () : unit =
+        match
+            FabricatedGuest.runOnPawPrintOn
+                SimulatedUnixPlatform.macOsArm64
+                "Float64NativeOperand"
+                (fabricateFloat64Native ())
+                "Float64NativeOperandDriver"
+                """
+public static class Driver
+{
+    public static int Main() => Float64NativeOperand.InRangeOf<object>() == 16777217 ? 0 : 1;
+}
+"""
+        with
+        | FabricatedOutcome.Failed e when e.ToString().Contains "converts an operand of the other float width" -> ()
+        | other -> failwith $"expected PawPrint to refuse the call, but it ended %O{other}"
+
+    /// A `DynamicMethod` is JIT-compiled whatever module it is scoped to, here CoreLib's, which
+    /// carries ReadyToRun code.
+    let private dynamicMethodGuest =
+        """
+using System;
+using System.Reflection;
+using System.Reflection.Emit;
+
+public static class Program
+{
+    public static int Main()
+    {
+        MethodInfo convert =
+            typeof(float).GetMethod("ConvertToIntegerNative", BindingFlags.Public | BindingFlags.Static)
+                .MakeGenericMethod(typeof(int));
+        DynamicMethod method = new DynamicMethod("Convert", typeof(int), Type.EmptyTypes, typeof(object).Module);
+        ILGenerator il = method.GetILGenerator();
+        il.Emit(OpCodes.Ldc_R8, 16777217.0);
+        il.Emit(OpCodes.Call, convert);
+        il.Emit(OpCodes.Ret);
+        Func<int> converted = (Func<int>)method.CreateDelegate(typeof(Func<int>));
+        return converted() == 16777217 ? 0 : 1;
+    }
+}
+"""
+
+    [<Test>]
+    let ``on Arm64 a CoreLib-scoped dynamic method's float64 operand to float's ConvertToIntegerNative converts unrounded``
+        ()
+        : unit
+        =
+        let platform = SimulatedUnixPlatform.macOsArm64
+
+        FrameworkUnderTest.requireFrameworkPackDirectory (SimulatedUnixPlatform.flavour platform)
+        |> ignore
+
+        let name = "DynamicMethodFloat64Native.cs"
+        let image = Roslyn.compile [ dynamicMethodGuest ]
+
+        let _messages, loggerFactory =
+            LoggerFactory.makeTestWithProperties [ "source_file", name ]
+
+        use _loggerFactoryResource = loggerFactory
+
+        let dotnetRuntimes =
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
+
+        use peImage = new IO.MemoryStream (image)
+
+        BoundedRun.run
+            loggerFactory
+            name
+            (Some name)
+            peImage
+            { HostConfig.Default dotnetRuntimes with
+                Guest =
+                    { GuestConfig.Default dotnetRuntimes with
+                        Kernel =
+                            { KernelConfig.Default with
+                                UnixPlatform = platform
+                            }
+                        // A guest emits code only where the runtime says it may, as the real one
+                        // does by default.
+                        AppContext =
+                            AppContextProperties.ofMap (
+                                Map.ofList
+                                    [
+                                        "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                                    ]
+                            )
+                    }
+            }
+        |> ExpectRun.ended
+        |> fun outcome ->
+            match outcome with
+            | RunOutcome.GuestUnhandledException (finalState, _, exn, _) ->
+                failwith $"the guest threw:\n%s{UnhandledExceptionReport.describe finalState exn}"
+            | outcome -> TestConvertToIntegerNative.expectAllChecksPassed outcome
+
+    /// The oracle for the test above, which only an Arm64 host can run.
+    [<Test>]
+    let ``real Arm64 dotnet converts a CoreLib-scoped dynamic method's float64 operand unrounded`` () : unit =
+        if RuntimeInformation.ProcessArchitecture <> Architecture.Arm64 then
+            Assert.Ignore "the real runtime's answer here is Arm64's only on an Arm64 host"
+
+        RealRuntime.executeWithRealRuntime [||] (Roslyn.compile [ dynamicMethodGuest ])
+        |> shouldEqual (RealRuntimeResult.NormalExit 0)
