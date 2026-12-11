@@ -30,10 +30,9 @@ module TestNoOpTypeSystemWrites =
             LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
         let mutable state =
-            { TypeSystemState.Empty HostImage.nativeRuntime with
-                _LoadedAssemblies = loaded
-                ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
-            }
+            (TypeSystemState.Empty HostImage.nativeRuntime).WithContext
+                loaded
+                (Corelib.concretizeAll loaded bct AllConcreteTypes.Empty)
 
         let mutable checkedTypes = 0
         let failures = ResizeArray<string> ()
@@ -97,6 +96,22 @@ module TestNoOpTypeSystemWrites =
 
             failwith
                 $"%d{failures.Count} of %d{checkedTypes} types rebuilt the type system on a second concretisation, among them: %s{sample}"
+
+    /// Handing the machine back the type system it already holds hands back the machine itself.
+    [<Test>]
+    let ``replacing the type system by itself returns the same machine state`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        let corelib = Assembly.readFile loggerFactory HostImage.coreLibPath
+
+        let state =
+            IlMachineState.initial loggerFactory HostImage.runtimeDirs HostImage.nativeRuntime corelib
+
+        Object.ReferenceEquals (state.WithTypeSystem state.TypeSystem, state)
+        |> shouldEqual true
+
+        // A different type system is a different machine state.
+        let other = state.WithTypeSystem (TypeSystemState.Empty HostImage.nativeRuntime)
+        Object.ReferenceEquals (other, state) |> shouldEqual false
 
 /// No step of a guest rebuilds the type system, or the assemblies it has loaded, without
 /// changing one of their fields: a step that learns nothing about types shares the type system
@@ -190,7 +205,14 @@ static class Program
             if rebuiltUnchanged before.TypeSystem._LoadedAssemblies after.TypeSystem._LoadedAssemblies then
                 loadedAssembliesRebuilds <- loadedAssembliesRebuilds + 1
 
+        // The guest takes about 6,500 steps; a guest that stays runnable without finishing must
+        // fail here rather than hold the run until its timeout.
+        let stepBudget = 200_000
+
         let rec go (prepared : Program.PreparedProgram) : RunOutcome =
+            if steps > stepBudget then
+                failwith $"the guest did not finish within %d{stepBudget} steps"
+
             match Program.stepPrepared loggerFactory logger prepared with
             | Program.ProgramStepOutcome.Completed outcome -> outcome
             | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> failwith $"the guest deadlocked: %s{stuck}"
