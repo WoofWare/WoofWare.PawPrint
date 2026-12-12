@@ -873,9 +873,7 @@ module internal CallSiteBinding =
                 state
         | None -> state, CallSiteBinding.Method concretized
 
-    /// What a `call` of metadata token `token` of `assembly` does, where its `constrained.` prefix
-    /// names `constrained`.
-    let bindCall
+    let private bindCallAfresh
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (thread : ThreadId)
@@ -903,6 +901,130 @@ module internal CallSiteBinding =
                 constrained
                 token
                 state
+
+    /// Whether any of `handles` may be, or be built from, a type of a dynamic assembly: one whose
+    /// metadata grows as Reflection.Emit defines more into it. A function pointer or continuation
+    /// type is answered `true` without looking inside it.
+    let private mayNameDynamicType (state : IlMachineState) (handles : ConcreteTypeHandle list) : bool =
+        // Each nominal type is visited once, by its handle's number: generic arguments can share a
+        // type at every level (`Pair<Pair<T, T>, Pair<T, T>>`), and walking each occurrence is
+        // exponential. Array, pointer and byref wrappers are stepped through without recording
+        // them, so no deep wrapper chain is compared as a set element.
+        let rec go (seen : Set<int>) (pending : ConcreteTypeHandle list) : bool =
+            match pending with
+            | [] -> false
+            | handle :: rest ->
+                match handle with
+                | ConcreteTypeHandle.Concrete number when seen.Contains number -> go seen rest
+                | ConcreteTypeHandle.Concrete number ->
+                    match AllConcreteTypes.lookup handle state.TypeSystem.ConcreteTypes with
+                    | None -> true
+                    | Some ty ->
+                        state.TypeSystem._LoadedAssemblies.IsDynamic ty.AssemblyFullName
+                        || go (seen.Add number) (List.ofSeq ty.Generics @ rest)
+                | ConcreteTypeHandle.Byref element
+                | ConcreteTypeHandle.Pointer element
+                | ConcreteTypeHandle.OneDimArrayZero element
+                | ConcreteTypeHandle.Array (element, _) -> go seen (element :: rest)
+                | ConcreteTypeHandle.FunctionPointer _
+                | ConcreteTypeHandle.Continuation _ -> true
+
+        go Set.empty handles
+
+    /// Whether binding the `call` at `site` may read a dynamic assembly's metadata, which can change
+    /// between two bindings of it. An image read from disk references no dynamic assembly, so a
+    /// dynamic type reaches the binding only as the caller itself, as a generic argument of its
+    /// instantiation, or as the prefix's type.
+    let private mayReadDynamicMetadata (state : IlMachineState) (site : CallSiteKey) : bool =
+        let loaded = state.TypeSystem._LoadedAssemblies
+
+        match site.Method with
+        | StackShapeKey.Metadata (assembly, _, _, typeGenerics, methodGenerics) ->
+            // Most runs load no dynamic assembly, and then nothing need be walked.
+            loaded.HasDynamic
+            && (loaded.IsDynamic assembly
+                || mayNameDynamicType state (typeGenerics @ methodGenerics @ Option.toList site.Constrained))
+        | StackShapeKey.Dynamic _ -> true
+
+    /// The `call` the active frame of `thread` is executing, as `RuntimeGlobals._CallSiteTargets`
+    /// keys it, or `None` for a frame whose bindings are not memoised: one running a body the
+    /// runtime emits in place of its method's, and a dynamic method's.
+    let private callSiteOf
+        (thread : ThreadId)
+        (constrained : ConcreteTypeHandle option)
+        (state : IlMachineState)
+        : CallSiteKey option
+        =
+        let frame = state.ThreadState.[thread].MethodState
+
+        match frame.VmStub with
+        | Some _ -> None
+        | None ->
+
+        match StackShapeKey.ofMethod frame.ExecutingMethod with
+        | Some (StackShapeKey.Metadata _ as method) ->
+            Some
+                {
+                    Offset = frame.IlOpIndex
+                    Constrained = constrained
+                    Method = method
+                }
+        | Some (StackShapeKey.Dynamic _)
+        | None -> None
+
+    /// What a `call` of metadata token `token` of `assembly` does, where its `constrained.` prefix
+    /// names `constrained`. The active frame of `thread` must be executing that `call`.
+    let bindCall
+        (loggerFactory : ILoggerFactory)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (thread : ThreadId)
+        (assembly : DumpedAssembly)
+        (constrained : ConcreteTypeHandle option)
+        (token : MetadataToken)
+        (state : IlMachineState)
+        : IlMachineState * CallSiteBinding
+        =
+        let afresh () =
+            bindCallAfresh loggerFactory baseClassTypes thread assembly constrained token state
+
+        match callSiteOf thread constrained state with
+        | None -> afresh ()
+        | Some site ->
+
+        match Map.tryFind site state._CallSiteTargets with
+        | Some target ->
+            if state.Setup.CheckCallSiteTargetHits then
+                let caller = state.ThreadState.[thread].MethodState.ExecutingMethod
+
+                match afresh () with
+                | afterFresh, CallSiteBinding.Method fresh when MethodInfo.NominallyEqual fresh target ->
+                    // A hit skips the miss's side effects, which is sound only if they have all
+                    // happened already: binding afresh must register and load nothing new.
+                    let loadedBefore =
+                        state.TypeSystem._LoadedAssemblies.DefinitionNamesInLoadOrder.Length
+
+                    let loadedAfter =
+                        afterFresh.TypeSystem._LoadedAssemblies.DefinitionNamesInLoadOrder.Length
+
+                    if
+                        loadedAfter <> loadedBefore
+                        || not (
+                            obj.ReferenceEquals (afterFresh.TypeSystem.ConcreteTypes, state.TypeSystem.ConcreteTypes)
+                        )
+                    then
+                        failwith
+                            $"BUG: the call at IL_%04X{site.Offset} of %O{caller} found %O{target} in _CallSiteTargets, and binds afresh to it, but binding afresh registered concrete types or loaded assemblies (%d{loadedBefore} loaded before, %d{loadedAfter} after), which the hit skips"
+                | _, fresh ->
+                    failwith
+                        $"BUG: the call at IL_%04X{site.Offset} of %O{caller} found %O{target} in _CallSiteTargets, but binds afresh to %A{fresh}"
+
+            state, CallSiteBinding.Method target
+        | None ->
+
+        match afresh () with
+        | state, CallSiteBinding.Method target when not (mayReadDynamicMetadata state site) ->
+            state.WithCallSiteTarget site target, CallSiteBinding.Method target
+        | state, other -> state, other
 
     /// What an `ldftn` of metadata token `token` of `assembly` does, where its `constrained.` prefix
     /// names `constrained`.

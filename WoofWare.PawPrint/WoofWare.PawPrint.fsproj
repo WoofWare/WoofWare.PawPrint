@@ -54,6 +54,7 @@
     <Compile Include="FieldHandleRegistry.fs" />
     <Compile Include="MethodHandleRegistry.fs" />
     <Compile Include="StackShapeKey.fs" />
+    <Compile Include="CallSiteKey.fs" />
     <Compile Include="ManagedHeapTypes.fs" />
     <Compile Include="ManagedHeap.fsi" />
     <Compile Include="ManagedHeap.fs" />

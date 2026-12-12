@@ -53,6 +53,7 @@
     <Compile Include="TestTypeDefnRendering.fs" />
     <Compile Include="TestArrayShapeGuard.fs" />
     <Compile Include="TestMemberResolutionMemo.fs" />
+    <Compile Include="TestCallSiteTargetMemo.fs" />
     <Compile Include="TestFrameSetupMemo.fs" />
     <Compile Include="TestMethodConcretisationLocals.fs" />
     <Compile Include="TestTypeofIsValueTypeFold.fs" />

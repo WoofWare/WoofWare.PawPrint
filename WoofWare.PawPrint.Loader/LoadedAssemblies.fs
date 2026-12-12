@@ -153,6 +153,9 @@ type LoadedAssemblies =
     /// </summary>
     member this.IsDynamic (fullName : string) : bool = this.Dynamic.ContainsKey fullName
 
+    /// True if any loaded assembly is a dynamic one: whether <c>IsDynamic</c> can be true of any name.
+    member this.HasDynamic : bool = not this.Dynamic.IsEmpty
+
     /// <summary>
     /// The emit scope of the dynamic assembly with this definition identity, from which its
     /// <c>DumpedAssembly</c> was written; <c>None</c> if no dynamic assembly has that identity.
