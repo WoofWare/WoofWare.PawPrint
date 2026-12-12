@@ -6554,7 +6554,14 @@ module NativeSystemNative =
                     >> EmulatedKernel.withLastSystemError ctx.Thread errno
                 )
                 |> complete (UnixErrorPal.toPal error)
-            | GetSockOptAnswer.Reported copied, unix ->
+            | GetSockOptAnswer.Reported stores, unix ->
+
+            // Both of the kernel's stores land in the shim's own locals, which
+            // cannot overlap, so their order changes nothing.
+            let copied =
+                match stores with
+                | GetSockOptStores.ValueThenLength copied
+                | GetSockOptStores.LengthThenValue copied -> copied
 
             // The shim asserts that the kernel reported a whole `int`.
             if copied.Length <> 4 then
@@ -7683,7 +7690,16 @@ module NativeSystemNative =
                     >> EmulatedKernel.withLastSystemError ctx.Thread errno
                 )
                 |> complete (UnixErrorPal.toPal error)
-            | GetSockOptAnswer.Reported copied, unix ->
+            | GetSockOptAnswer.Reported stores, unix ->
+
+            // The kernel's length store lands in the shim's own `socklen_t`,
+            // which no guest buffer overlaps, and the shim copies it to
+            // `optionLen` only after the call; so the order of the kernel's
+            // two stores changes nothing the guest sees.
+            let copied =
+                match stores with
+                | GetSockOptStores.ValueThenLength copied
+                | GetSockOptStores.LengthThenValue copied -> copied
 
             let state = state.MapKernel (EmulatedKernel.withUnix unix)
 
@@ -7847,7 +7863,14 @@ module NativeSystemNative =
                     >> EmulatedKernel.withLastSystemError ctx.Thread errno
                 )
                 |> complete (UnixErrorPal.toPal error)
-            | GetSockOptAnswer.Reported copied, unix ->
+            | GetSockOptAnswer.Reported stores, unix ->
+
+            // Both of the kernel's stores land in the shim's own locals, which
+            // cannot overlap, so their order changes nothing.
+            let copied =
+                match stores with
+                | GetSockOptStores.ValueThenLength copied
+                | GetSockOptStores.LengthThenValue copied -> copied
 
             if copied.Length <> 8 then
                 failwith
