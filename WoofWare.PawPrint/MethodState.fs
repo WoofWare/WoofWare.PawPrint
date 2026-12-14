@@ -433,6 +433,16 @@ type OnSuspension =
     /// The caller suspends too, making a continuation of its own, which `flags` describe.
     | CallerSuspends of flags : SuspendedCallFlags
 
+/// Whether a frame has resolved its body's `StackShape` from `RuntimeGlobals.StackShapes`.
+[<RequireQualifiedAccess>]
+type FrameStackShape =
+    /// The frame has not yet looked up or computed its body's stack shape.
+    | Unresolved
+    /// The frame runs a body that has no stack shape (a runtime-synthesised non-dynamic body).
+    | NotAnalysed
+    /// The frame runs an analysed body whose stack shape is `shape`.
+    | Analysed of shape : StackShape
+
 type MethodReturnState =
     {
         /// Handle to the caller's frame
@@ -527,6 +537,12 @@ and MethodState =
         /// describing its suspension otherwise. `AsyncHelpers.AsyncCallContinuation()` reads and
         /// clears it; a frame must not call anything else, or return, while it is non-null.
         AsyncCallContinuation : ManagedHeapAddress option
+        /// The body's cached stack shape for this frame, resolved from `RuntimeGlobals.StackShapes`
+        /// at frame creation on a cache hit or on the frame's first executed instruction on a miss.
+        /// Neither `ExecutingMethod` nor `VmStub` changes after a frame is created, and a body's
+        /// shape is never invalidated once computed, so a resolved value stays valid for the
+        /// lifetime of the frame.
+        StackShape : FrameStackShape
     }
 
     member this.IlOpIndex = this._IlOpIndex
@@ -670,6 +686,12 @@ and MethodState =
     static member withNativeLocals (locals : NativeLocals option) (state : MethodState) : MethodState =
         { state with
             NativeLocals = locals
+        }
+
+    /// Cache the resolved stack shape for this frame's body. See `StackShape`.
+    static member withStackShape (shape : FrameStackShape) (state : MethodState) : MethodState =
+        { state with
+            StackShape = shape
         }
 
     /// Clear any pending prefix opcodes. Must be called whenever the PC is set to a
@@ -857,5 +879,6 @@ and MethodState =
             AsyncFrame = None
             Synchronized = synchronized
             AsyncCallContinuation = None
+            StackShape = FrameStackShape.Unresolved
         }
         |> Ok
