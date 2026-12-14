@@ -3717,42 +3717,18 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
-    /// The rows of `tanhSpecialCases` on which a host libm is allowed to disagree, with the other
-    /// answers it may give. Every row here is a NaN's sign or quiet bit; the zeros, infinities,
-    /// saturation and subnormals admit no alternative.
-    let private tanhHostAlternatives : Map<uint64, uint64 list> =
-        let positiveNaN = 0x7FF8000000000000UL
-
-        [
-            // Platforms differ on whether a NaN operand's sign bit survives and whether a
-            // signalling NaN is quietened before return (as for `sin`/`cos`/`log`).
-            0xFFF8000000000000UL, [ positiveNaN ]
-            0xFFF8000000000123UL, [ 0x7FF8000000000123UL ]
-            0x7FF0000000000123UL, [ 0x7FF0000000000123UL ]
-            0xFFF0000000000123UL, [ 0xFFF0000000000123UL ; 0x7FF8000000000123UL ; 0x7FF0000000000123UL ]
-            0x7FF0000000000001UL, [ 0x7FF0000000000001UL ]
-        ]
-        |> Map.ofList
-
     [<Test>]
     let ``the host agrees about the tanh special cases`` () : unit =
+        // No table of permitted alternatives accompanies this one: darwin-arm64, linux-x64 and
+        // linux-arm64 all match PawPrint bit-for-bit on every row, including all seven NaN shapes.
         tanhSpecialCases
         |> List.choose (fun (x, expected) ->
             let host = BitConverter.DoubleToUInt64Bits (Math.Tanh x)
-            let key = BitConverter.DoubleToUInt64Bits x
 
-            let permitted =
-                match Map.tryFind key tanhHostAlternatives with
-                | None -> [ expected ]
-                | Some alternatives -> expected :: alternatives
-
-            if List.contains host permitted then
+            if host = expected then
                 None
             else
-
-            let permitted = permitted |> List.map (sprintf "%016x") |> String.concat " or "
-
-            Some $"host tanh(%.17g{x}): expected bits {permitted}, got %016x{host}"
+                Some $"host tanh(%.17g{x}): expected bits %016x{expected}, got %016x{host}"
         )
         |> reportFailures
 

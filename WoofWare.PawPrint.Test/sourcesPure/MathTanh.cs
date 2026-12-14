@@ -12,9 +12,8 @@ using System;
 // 9.2 for roundTiesToEven), small-argument identity where x - tanh(x) is far below half an ulp,
 // and saturation to ±1.0 well past the 1 - 2^-54 crossover near 19.06.
 //
-// The NaN case checks double.IsNaN and never the bits: hosts differ on the sign and quietening of
-// NaN operands. The bit-exact specification of PawPrint's own answer lives in
-// TestDeterministicMath.fs.
+// The NaN case checks double.IsNaN; the bit-exact specification of NaN sign, payload, and
+// quietening lives in TestDeterministicMath.fs.
 //
 // Every failure code below is distinct and stays under 128.
 public static class MathTanh
