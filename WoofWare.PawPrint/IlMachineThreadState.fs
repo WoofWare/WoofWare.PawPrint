@@ -83,9 +83,7 @@ module IlMachineThreadState =
     let pushToEvalStack' (o : EvalStackValue) (thread : ThreadId) (state : IlMachineState) =
         let activeThreadState = state.ThreadState.[thread]
 
-        let newThreadState =
-            activeThreadState
-            |> ThreadState.pushToEvalStack' o activeThreadState.ActiveMethodState
+        let newThreadState = activeThreadState |> ThreadState.pushToActiveEvalStack' o
 
         { state with
             ThreadState = state.ThreadState |> Map.add thread newThreadState
@@ -94,9 +92,7 @@ module IlMachineThreadState =
     let pushToEvalStack (o : CliType) (thread : ThreadId) (state : IlMachineState) : IlMachineState =
         let activeThreadState = state.ThreadState.[thread]
 
-        let newThreadState =
-            activeThreadState
-            |> ThreadState.pushToEvalStack o activeThreadState.ActiveMethodState
+        let newThreadState = activeThreadState |> ThreadState.pushToActiveEvalStack o
 
         { state with
             ThreadState = state.ThreadState |> Map.add thread newThreadState
@@ -148,7 +144,6 @@ module IlMachineThreadState =
     /// The concrete callee it dispatches to is responsible for producing any return value.
     let returnFromSyntheticStackFrame (currentThread : ThreadId) (state : IlMachineState) : ReturnFrameResult =
         let threadStateWithSyntheticFrame = state.ThreadState.[currentThread]
-        let syntheticFrameId = threadStateWithSyntheticFrame.ActiveMethodState
 
         match threadStateWithSyntheticFrame.MethodState.ReturnState with
         | None -> ReturnFrameResult.NoFrameToReturn
@@ -196,9 +191,7 @@ module IlMachineThreadState =
                         $"Synthetic stack frame %s{threadStateWithSyntheticFrame.MethodState.ExecutingMethod.Name} unexpectedly had evaluation stack values"
 
                 let threadState =
-                    threadStateWithSyntheticFrame
-                    |> ThreadState.setActiveFrame returnState.JumpTo
-                    |> ThreadState.removeFrame syntheticFrameId
+                    threadStateWithSyntheticFrame |> ThreadState.popActiveFrameTo returnState.JumpTo
 
                 { state with
                     ThreadState = state.ThreadState |> Map.add currentThread threadState
@@ -214,7 +207,6 @@ module IlMachineThreadState =
         : ReturnFrameResult
         =
         let threadStateAtEndOfMethod = state.ThreadState.[currentThread]
-        let returningFrameId = threadStateAtEndOfMethod.ActiveMethodState
         let returningMethodState = threadStateAtEndOfMethod.MethodState
 
         // The frame's stack is checked against its signature whatever becomes of the value, and
@@ -292,12 +284,10 @@ module IlMachineThreadState =
             | None -> state
             | Some finishedInitialising -> state.WithTypeEndInit currentThread finishedInitialising
 
-        // Return to previous stack frame. `setActiveFrame` fails loud if `JumpTo`
+        // Return to previous stack frame. `popActiveFrameTo` fails loud if `JumpTo`
         // is not live on this thread.
         let threadState =
-            threadStateAtEndOfMethod
-            |> ThreadState.setActiveFrame returnState.JumpTo
-            |> ThreadState.removeFrame returningFrameId
+            threadStateAtEndOfMethod |> ThreadState.popActiveFrameTo returnState.JumpTo
 
         // A method with runtime async's calling convention that returns has completed, so its
         // hidden continuation, which the caller reads, is null.
@@ -305,10 +295,9 @@ module IlMachineThreadState =
             match returningMethodState.AsyncFrame with
             | None -> threadState
             | Some _ ->
-                let caller = ThreadState.getFrame returnState.JumpTo threadState
+                let caller = threadState.MethodState
 
-                ThreadState.setFrame
-                    returnState.JumpTo
+                ThreadState.setActiveFrameValue
                     { caller with
                         AsyncCallContinuation = None
                     }
@@ -559,25 +548,12 @@ module IlMachineThreadState =
         // order sees each on the processor its construction chose.
         let cpu = EmulatedKernel.cpuForRotation state.NextCpuRotation state.Kernel
 
-        // Frame-less stub mirroring the test helpers in TestLowLevelMonitor /
-        // TestWaitHandle / TestSyncBlockMonitor: `ActiveMethodState` points at
-        // a sentinel `FrameId` not present in the empty `MethodStates` map, so
-        // any premature attempt to dereference it crashes loudly rather than
-        // executing arbitrary IL on an unprepared thread.
+        // Frame-less stub: `LiveFrames.Empty` leaves `ActiveMethodState` at
+        // the sentinel `FrameId -1`, so any premature attempt to dereference
+        // it crashes loudly rather than executing arbitrary IL on an
+        // unprepared thread.
         let unstartedState : ThreadState =
-            {
-                MethodStates = Map.empty
-                NextFrameId = 0
-                ActiveMethodState = FrameId -1
-                Status = ThreadStatus.NotStarted cpu
-                IsBackground = false
-                Name = None
-                YieldDebt = Set.empty
-                // No IL has run on this thread, so nothing can have asked to raise a foreign
-                // exception on it.
-                IsRaisingForeignException = false
-                InWaitSleepJoin = false
-            }
+            ThreadState.frameless (ThreadStatus.NotStarted cpu)
 
         let newState =
             { state with
@@ -605,25 +581,11 @@ module IlMachineThreadState =
         let thread = ThreadId state.NextThreadId
 
         let parkedState : ThreadState =
-            {
-                MethodStates = Map.empty
-                NextFrameId = 0
-                // `ActiveMethodState` points at a sentinel `FrameId` that is not
-                // live in the empty `MethodStates` map, mirroring the
-                // `allocateUnstartedThread` shape: any attempt to dereference it
-                // crashes loudly rather than executing arbitrary IL on an
-                // unprepared thread.
-                ActiveMethodState = FrameId -1
-                Status = ThreadStatus.Parked
+            { ThreadState.frameless ThreadStatus.Parked with
                 // The managed thread that runs the guest's handlers is background on real
                 // .NET (`PosixSignalRegistration.Unix.cs` constructs it with
                 // `IsBackground = true`), so it never holds the process open after `Main`.
                 IsBackground = true
-                Name = None
-                YieldDebt = Set.empty
-                // As above: this thread has run no IL yet.
-                IsRaisingForeignException = false
-                InWaitSleepJoin = false
             }
 
         let newState =
@@ -683,7 +645,7 @@ module IlMachineThreadState =
             failwith
                 $"startParkedDispatcher: thread {thread} is in status %O{other}, expected Parked. The dispatcher is only ever woken from Parked; finding it in another state indicates either concurrent dispatch (the caller forgot to gate on Parked) or a missed re-park after a previous handler returned."
 
-        if not (Map.isEmpty existing.MethodStates) then
+        if existing.LiveFrameCount > 0 then
             failwith
                 $"startParkedDispatcher: thread {thread} unexpectedly has live frames before dispatch; a prior re-park should have cleared them."
 
@@ -702,7 +664,7 @@ module IlMachineThreadState =
     /// Inverse of `startParkedDispatcher`: a handler frame on the signal
     /// dispatcher has just `ret`urned past its bottom (`Ret` surfaced as
     /// `ExecutionResult.Terminated`, because the bottom frame has no
-    /// `ReturnState`). Clear the now-stale `MethodStates`, reset
+    /// `ReturnState`). Clear the now-stale live frames, reset
     /// `ActiveMethodState` to the sentinel `FrameId -1`, and flip
     /// `Runnable -> Parked`, mirroring the shape `allocateParkedThread`
     /// left the thread in originally. Drops the int handler return value
@@ -723,21 +685,9 @@ module IlMachineThreadState =
                 $"reParkDispatcher: thread {thread} is in status %O{other}, expected Runnable (a handler frame should have been mid-execution before its bottom `ret`)."
 
         let parked : ThreadState =
-            {
-                MethodStates = Map.empty
-                NextFrameId = 0
-                ActiveMethodState = FrameId -1
+            { (existing |> ThreadState.clearFrames) with
                 Status = ThreadStatus.Parked
-                IsBackground = existing.IsBackground
-                Name = existing.Name
                 YieldDebt = Set.empty
-                // Carried forward for the same reason as the fields above: re-parking is a
-                // status transition on one thread, and it does not cancel a pending
-                // foreign-exception raise. In practice this is always `false` here — the flag
-                // is set and consumed within a single guest `throw`, and the transition
-                // happens at a handler frame's bottom `ret`.
-                IsRaisingForeignException = existing.IsRaisingForeignException
-                InWaitSleepJoin = existing.InWaitSleepJoin
             }
 
         { state with
@@ -772,7 +722,7 @@ module IlMachineThreadState =
                 failwith
                     $"startUnstartedThread: thread {thread} is in status %O{other}, expected NotStarted. Most likely cause: double-Start on a Thread object. The real CLR raises ThreadStateException here, which PawPrint does not yet synthesise."
 
-        if not (Map.isEmpty existing.MethodStates) then
+        if existing.LiveFrameCount > 0 then
             failwith $"startUnstartedThread: thread {thread} unexpectedly has live frames before Start"
 
         let started =
@@ -1015,8 +965,7 @@ module IlMachineThreadState =
         let methodState =
             MethodState.popFromStackToVariable localVariableIndex threadState.MethodState
 
-        let threadState =
-            ThreadState.setFrame threadState.ActiveMethodState methodState threadState
+        let threadState = ThreadState.setActiveFrameValue methodState threadState
 
         { state with
             ThreadState = state.ThreadState |> Map.add thread threadState
@@ -1031,8 +980,7 @@ module IlMachineThreadState =
         let methodState =
             MethodState.popFromStackToArg argumentIndex threadState.MethodState
 
-        let threadState =
-            ThreadState.setFrame threadState.ActiveMethodState methodState threadState
+        let threadState = ThreadState.setActiveFrameValue methodState threadState
 
         { state with
             ThreadState = state.ThreadState |> Map.add thread threadState

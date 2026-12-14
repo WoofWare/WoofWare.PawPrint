@@ -206,7 +206,7 @@ class NeverConnected
                 | [ one ] -> one
                 | other -> failwith $"expected exactly one thread parked in a syscall, got %d{List.length other}"
 
-        let active = threadState.MethodStates.[threadState.ActiveMethodState]
+        let active = threadState.MethodState
 
         // `SystemNative_Accept(socket, socketAddress, socketAddressLen, acceptedSocket)`:
         // the destination is the guest's own `socketAddress` buffer, which the shim passes

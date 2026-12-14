@@ -32,21 +32,11 @@ module TestSocketEventsWaitReason =
         let _, loggerFactory = LoggerFactory.makeTest ()
         IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
-    /// Frame-less stub: these tests only read `Status`, so a sentinel `ActiveMethodState` that is
-    /// absent from the empty `MethodStates` map is right — anything reaching for a frame crashes
+    /// Frame-less stub: these tests only read `Status`, so a sentinel `ActiveMethodState` with
+    /// no live frames is right — anything reaching for a frame crashes
     /// loudly rather than reading a plausible-looking lie.
     let private stubThreadState (osThreadId : uint32) (status : ThreadStatus) : ThreadState =
-        {
-            MethodStates = Map.empty
-            YieldDebt = Set.empty
-            NextFrameId = 0
-            ActiveMethodState = FrameId -1
-            Status = status
-            IsBackground = false
-            IsRaisingForeignException = false
-            InWaitSleepJoin = false
-            Name = None
-        }
+        ThreadState.frameless status
 
     let private withThreads (threads : (ThreadId * ThreadStatus) list) (state : IlMachineState) : IlMachineState =
         { state with

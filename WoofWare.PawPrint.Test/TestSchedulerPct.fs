@@ -146,18 +146,7 @@ module TestSchedulerPct =
     /// calls `peekNextOp` for the *winning* thread, so a test that uses no
     /// Runnable threads (the empty-runnable path) never hits the sentinel
     /// FrameId. Mirrors `TestSchedulerVoluntaryYield.stubThreadState`.
-    let private stubThreadState (status : ThreadStatus) : ThreadState =
-        {
-            MethodStates = Map.empty
-            YieldDebt = Set.empty
-            NextFrameId = 0
-            ActiveMethodState = FrameId -1
-            Status = status
-            IsBackground = false
-            IsRaisingForeignException = false
-            InWaitSleepJoin = false
-            Name = None
-        }
+    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.frameless status
 
     /// Each thread's task, as the thread-creation paths spawn one: a thread's exit
     /// removes its task, so a stub thread with none could not terminate.

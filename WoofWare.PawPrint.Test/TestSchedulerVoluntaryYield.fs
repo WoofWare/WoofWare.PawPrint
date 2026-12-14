@@ -31,18 +31,7 @@ module TestSchedulerVoluntaryYield =
     /// so we never need a real method frame. The sentinel FrameId would crash loudly
     /// if any code path started dereferencing it, which is the right response if the
     /// scheduler ever starts touching frames.
-    let private stubThreadState (status : ThreadStatus) : ThreadState =
-        {
-            MethodStates = Map.empty
-            YieldDebt = Set.empty
-            NextFrameId = 0
-            ActiveMethodState = FrameId -1
-            Status = status
-            IsBackground = false
-            IsRaisingForeignException = false
-            InWaitSleepJoin = false
-            Name = None
-        }
+    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.frameless status
 
     let private withThreads (threads : (ThreadId * ThreadStatus) list) (state : IlMachineState) : IlMachineState =
         let threadMap =

@@ -926,7 +926,7 @@ module DebuggerServer =
             writeValueArray
                 writer
                 "frames"
-                (threadState.MethodStates |> Map.toSeq)
+                (ThreadState.liveFrames threadState)
                 (fun writer (frameId, frame) ->
                     writeFrameDetails
                         writer
@@ -1000,7 +1000,7 @@ module DebuggerServer =
             writer.WriteString ("error", $"thread %d{threadIdValue threadId} does not exist")
             writer.WriteEndObject ()
         | Some threadState ->
-            let frames = threadState.MethodStates |> Map.toArray
+            let frames = ThreadState.liveFrames threadState
             let edgeFrames = edgeFrameCount frames edgeFrames
             let firstFrames = frames |> Array.truncate edgeFrames
             let lastFrames = frames |> Array.skip (frames.Length - edgeFrames)
@@ -2026,8 +2026,8 @@ module DebuggerServer =
         let offsets = GuestLocation.attributionOffsets thread
 
         let frames =
-            thread.MethodStates
-            |> Seq.map (fun (KeyValue (frameId, frame)) ->
+            ThreadState.liveFrames thread
+            |> Array.map (fun (frameId, frame) ->
                 let offset = Map.find frameId offsets
 
                 match reusable.TryGetValue (frameIdValue frameId) with
@@ -2038,7 +2038,6 @@ module DebuggerServer =
                     traced
                 | _ -> projectFrame renderer tables state frameId offset frame
             )
-            |> Seq.toArray
 
         let hasActiveFrame = not (ThreadStatus.hasNoActiveFrame thread.Status)
 
