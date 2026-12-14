@@ -47,10 +47,11 @@ public static class MathTanh
         if (Math.Tanh(double.Epsilon) != double.Epsilon) return 11;
         if (Math.Tanh(-double.Epsilon) != -double.Epsilon) return 12;
 
-        // Saturation: 1 - tanh(x) ≈ 2 e^(-2x) crosses 2^-54 near 19.0615, so 19.0 is strictly
-        // below 1.0 while 20.0 and above saturate to ±1.0 exactly.
-        if (!(Math.Tanh(19.0) < 1.0)) return 13;
-        if (!(Math.Tanh(-19.0) > -1.0)) return 14;
+        // Saturation: 1 - tanh(x) ≈ 2 e^(-2x) crosses 2^-54 near 19.0615, so 18.0 stays ~4 ulps
+        // below 1.0 (well clear of rounding differences between libms) while 20.0 and above
+        // saturate to ±1.0 exactly.
+        if (!(Math.Tanh(18.0) < 1.0)) return 13;
+        if (!(Math.Tanh(-18.0) > -1.0)) return 14;
         if (Math.Tanh(20.0) != 1.0) return 15;
         if (Math.Tanh(-20.0) != -1.0) return 16;
         if (Math.Tanh(double.MaxValue) != 1.0) return 17;
