@@ -547,10 +547,9 @@ module IlMachineThreadState =
         // order sees each on the processor its construction chose.
         let cpu = EmulatedKernel.cpuForRotation state.NextCpuRotation state.Kernel
 
-        // Frame-less stub: `LiveFrames.Empty` leaves `ActiveMethodState` at
-        // the sentinel `FrameId -1`, so any premature attempt to dereference
-        // it crashes loudly rather than executing arbitrary IL on an
-        // unprepared thread.
+        // Frameless thread: `LiveFrames.Empty` has no active frame, so any
+        // premature attempt to read or update one crashes loudly rather than
+        // executing arbitrary IL on an unprepared thread.
         let unstartedState : ThreadState =
             ThreadState.frameless (ThreadStatus.NotStarted cpu)
 
@@ -620,8 +619,8 @@ module IlMachineThreadState =
     /// with a handler-invocation method state, and flip its status to
     /// `Runnable`. Symmetric to `startUnstartedThread`, but for the
     /// runtime-owned dispatcher allocated by `allocateParkedThread`:
-    /// the thread was sitting frameless with `Status = Parked` and
-    /// `ActiveMethodState = FrameId -1`, and the signal-dispatch
+    /// the thread was sitting frameless with `Status = Parked` and no active
+    /// frame, and the signal-dispatch
     /// subsystem has now decided to wake it onto a handler. Fails loud
     /// if the thread is missing, not in `Parked` status (concurrent
     /// dispatch on the single dispatcher would be a logic error), or
@@ -663,8 +662,7 @@ module IlMachineThreadState =
     /// Inverse of `startParkedDispatcher`: a handler frame on the signal
     /// dispatcher has just `ret`urned past its bottom (`Ret` surfaced as
     /// `ExecutionResult.Terminated`, because the bottom frame has no
-    /// `ReturnState`). Clear the now-stale live frames, reset
-    /// `ActiveMethodState` to the sentinel `FrameId -1`, and flip
+    /// `ReturnState`). Clear the now-stale live frames and flip
     /// `Runnable -> Parked`, mirroring the shape `allocateParkedThread`
     /// left the thread in originally. Drops the int handler return value
     /// (left on the bottom frame's eval stack) on the floor — its

@@ -476,10 +476,9 @@ module DebuggerServer =
 
         if ThreadStatus.hasNoActiveFrame threadState.Status then
             // A frameless thread (pre-`Start`, or a kernel-owned Parked
-            // dispatcher) has no live frame; the ActiveMethodState/MethodState
-            // accessors would crash on the sentinel `FrameId -1`. Surface the
-            // absence explicitly rather than skipping the keys, so consumers
-            // see a consistent shape.
+            // dispatcher) has no live frame; `ActiveMethodState`/`MethodState`
+            // would fail if read. Surface the absence explicitly rather than
+            // skipping the keys, so consumers see a consistent shape.
             writer.WriteNull "activeAssembly"
             writer.WriteNull "activeFrame"
             writer.WriteNull "activeFrameSummary"
@@ -1134,8 +1133,8 @@ module DebuggerServer =
         | Some threadState when ThreadStatus.hasNoActiveFrame threadState.Status ->
             // No frame has been pushed yet (pre-`Start`, or a kernel-owned
             // Parked dispatcher); there is no active method whose IL we
-            // could disassemble. Report this rather than dereferencing the
-            // sentinel ActiveMethodState.
+            // could disassemble. Report this rather than reading
+            // `ActiveMethodState`/`MethodState`.
             writer.WriteStartObject ()
             writer.WriteNumber ("thread", threadIdValue threadId)
             writer.WriteString ("error", $"thread %d{threadIdValue threadId} has no active frame")

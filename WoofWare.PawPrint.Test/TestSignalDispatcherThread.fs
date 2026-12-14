@@ -28,7 +28,7 @@ module TestSignalDispatcherThread =
     /// Frameless `ThreadState` used to populate the scheduler-test states
     /// below with `Runnable` threads we don't actually want to step. Mirrors
     /// the pattern in `TestSyncBlockMonitor`.
-    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.frameless status
+    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.framelessStub status
 
     /// A signal pipe for a shim that is never asked to read or write it.
     let private somePipe : SignalPipe =
@@ -98,14 +98,17 @@ module TestSignalDispatcherThread =
             |> Option.defaultWith (fun () -> failwith "expected parked thread to be present in ThreadState")
 
         ts.Status |> shouldEqual ThreadStatus.Parked
-        // A frameless thread carries no live frames and a sentinel
-        // ActiveMethodState that is not live. Any code path that
-        // dereferences the active frame on a Parked thread must crash loudly
-        // rather than silently producing garbage. `MethodState` does not
-        // satisfy structural equality (its embedded `MethodInfo` carries
-        // reference-equality payloads), so we assert emptiness via `Count`.
+        // A frameless thread carries no live frames and no active frame id.
+        // Any code path that dereferences the active frame on a Parked thread
+        // must crash loudly rather than silently producing garbage.
+        // `MethodState` does not satisfy structural equality (its embedded
+        // `MethodInfo` carries reference-equality payloads), so we assert
+        // emptiness via `LiveFrameCount` and `TryActiveMethodState`.
         ts.LiveFrameCount |> shouldEqual 0
-        ThreadState.hasFrame ts.ActiveMethodState ts |> shouldEqual false
+        ts.TryActiveMethodState |> shouldEqual None
+
+        Assert.Throws<System.Exception> (fun () -> ts.ActiveMethodState |> ignore)
+        |> ignore
 
     [<Test>]
     let ``allocateParkedThread does not register a managed Thread object`` () : unit =

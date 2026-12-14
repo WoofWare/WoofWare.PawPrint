@@ -67,11 +67,11 @@ module AbstractMachine =
                 match state.ThreadState |> Map.tryFind thread with
                 | None -> state
                 | Some threadState ->
-                    match ThreadState.tryGetFrame threadState.ActiveMethodState threadState with
+                    match threadState.TryActiveMethodState with
                     | None -> state
-                    | Some _ ->
+                    | Some activeFrameId ->
                         state
-                        |> IlMachineState.mapFrame thread threadState.ActiveMethodState MethodState.clearPendingTypeInit
+                        |> IlMachineState.mapFrame thread activeFrameId MethodState.clearPendingTypeInit
 
             ExecutionResult.stepped (state, WhatWeDid.ThrowingTypeInitializationException)
             |> Choice1Of2

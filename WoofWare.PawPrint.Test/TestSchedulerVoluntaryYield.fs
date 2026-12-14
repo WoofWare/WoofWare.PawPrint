@@ -28,10 +28,10 @@ module TestSchedulerVoluntaryYield =
         IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
     /// Frame-less stub thread state: `Scheduler.onStepOutcome` only touches `Status`,
-    /// so we never need a real method frame. The sentinel FrameId would crash loudly
-    /// if any code path started dereferencing it, which is the right response if the
-    /// scheduler ever starts touching frames.
-    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.frameless status
+    /// so we never need a real method frame. Any code path that tries to read an
+    /// active frame crashes loudly, which is the right response if the scheduler
+    /// ever starts touching frames.
+    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.framelessStub status
 
     let private withThreads (threads : (ThreadId * ThreadStatus) list) (state : IlMachineState) : IlMachineState =
         let threadMap =

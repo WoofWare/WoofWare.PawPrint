@@ -917,7 +917,7 @@ module SignalDispatch =
     /// fires for the dispatcher's bottom frame (the callback `ret`urned past
     /// its own frame), with the callback's `int` result still on the
     /// dispatcher's evaluation stack. Resets the dispatcher to its idle shape
-    /// (Parked + sentinel frame id + no live frames) so it reads the pipe
+    /// (Parked + no live frames) so it reads the pipe
     /// again.
     ///
     /// A result of 0 is the callback reporting that nothing handled the

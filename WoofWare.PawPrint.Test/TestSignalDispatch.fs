@@ -192,7 +192,7 @@ module TestSignalDispatch =
     let private preparedState () : IlMachineState * ThreadId * SignalHandler =
         preparedStateOn SimulatedUnixPlatform.linuxX64
 
-    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.frameless status
+    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.framelessStub status
 
     let private numberingOf (state : IlMachineState) : SignalNumbering =
         SimulatedUnixPlatform.signalNumbering state.Kernel.UnixPlatform
@@ -605,7 +605,9 @@ module TestSignalDispatch =
         let dispatcherTs = state'.ThreadState |> Map.find dispatcher
         dispatcherTs.Status |> shouldEqual ThreadStatus.Runnable
         // A handler frame has been installed; ActiveMethodState now points
-        // at a live entry rather than the sentinel FrameId -1.
+        // at a live entry.
+        dispatcherTs.TryActiveMethodState.IsSome |> shouldEqual true
+
         ThreadState.hasFrame dispatcherTs.ActiveMethodState dispatcherTs
         |> shouldEqual true
 
@@ -1689,7 +1691,7 @@ module TestSignalDispatch =
         let dispatcherTs = state.ThreadState |> Map.find dispatcher
         dispatcherTs.Status |> shouldEqual ThreadStatus.Parked
         dispatcherTs.LiveFrameCount |> shouldEqual 0
-        dispatcherTs.ActiveMethodState |> shouldEqual (FrameId -1)
+        dispatcherTs.TryActiveMethodState |> shouldEqual None
         dispatcherTs.NextFrameId |> shouldEqual 0
 
     [<Test>]
