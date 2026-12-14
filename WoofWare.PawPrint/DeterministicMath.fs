@@ -1117,7 +1117,7 @@ module DeterministicMath =
     /// The midpoint between `1 - 2^-53` and `1.0` is `1 - 2^-54`, which `tanh x = 1 - 2/(e^(2x) + 1)`
     /// crosses at `(1/2) ln(2^55 - 1) ≈ 19.061547465398496`. Keeping the cutoff at `20.0` lets the
     /// fixed-point path decide the actual saturation boundary rather than hardcoding a constant,
-    /// while bounding the integer shift `k = floor(2|x| / ln 2)` below at most 57.
+    /// while bounding the integer shift `k = floor(2|x| / ln 2)` to at most 57.
     let private largeTanhThreshold : float = 20.0
 
     /// The hyperbolic tangent of `x`, with the semantics of IEEE 754-2019 `tanh` / C17 F.10.2.6 —
@@ -1148,8 +1148,8 @@ module DeterministicMath =
             if Double.IsNegative x then -1.0 else 1.0
         else
 
-        // `a` is finite and lies in `[2^-30, 20.0)`, so `exponent >= -82` and
-        // `exponent + 1 + fractionBits >= 175 > 0`: `u = 2a` is exact in fixed point.
+        // `|x|` is finite and lies in `[2^-30, 20.0)`, so `exponent >= -82` and
+        // `exponent + 1 + fractionBits >= 175 > 0`: `u = 2|x|` is exact in fixed point.
         let mantissa, exponent = decompose (abs x)
         let u = mantissa <<< (exponent + 1 + fractionBits)
 

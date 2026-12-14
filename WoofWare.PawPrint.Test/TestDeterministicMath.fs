@@ -3395,7 +3395,7 @@ module TestDeterministicMath =
 
         if BigInteger.Abs difference <= (BigInteger.One <<< (referenceBits - 1300)) then
             failwith
-                $"compareWithAtanh: %.17g{a} is within 2^-1300 of atanh((%.17g{y1} + %.17g{y2}) / 2); the reference cannot decide"
+                $"compareWithAtanh: %.17g{a} is within 2^-1301 of atanh((%.17g{y1} + %.17g{y2}) / 2); the reference cannot decide"
 
         difference.Sign
 
@@ -3424,12 +3424,14 @@ module TestDeterministicMath =
     type private TanhRegion =
         /// Below the smallest normal: subnormals answered by the small-argument shortcut.
         | Subnormal
+        /// `[2^-1022, 2^-32)`: small normals answered by the small-argument shortcut.
+        | SmallNormal
         /// `[2^-32, 2^-24]`: straddles both `smallTanhThreshold = 2^-30` and the true
-        /// `tanh(x) < x` rounding crossover near `sqrt(3) * 2^-27`.
+        /// `tanh(x) < x` rounding crossover near `cbrt(6) * 2^-27`.
         | NearSmallThreshold
         /// `(2^-24, ln 2 / 2)`: fixed-point path with `k = 0` (`r = 2|x|` exact).
         | ZeroReduction
-        /// `[ln 2 / 2, 18.5]`: fixed-point path with `k >= 1`.
+        /// `(ln 2 / 2, 18.5]`: fixed-point path with `k >= 1`.
         | PositiveReduction
         /// `(18.5, 20.5]`: straddles both the true saturation crossover near `19.061547` and
         /// `largeTanhThreshold = 20.0`.
@@ -3444,13 +3446,17 @@ module TestDeterministicMath =
 
         if biasedExponent = 0 then
             TanhRegion.Subnormal
-        elif a >= Math.ScaleB (1.0, -32) && a <= Math.ScaleB (1.0, -24) then
+        elif a < Math.ScaleB (1.0, -32) then
+            TanhRegion.SmallNormal
+        elif a <= Math.ScaleB (1.0, -24) then
             TanhRegion.NearSmallThreshold
-        elif a > Math.ScaleB (1.0, -24) && a < 0.34657359027997264 then
+        elif a <= 0.34657359027997264 then
+            // 0.34657359027997264 < ln(2) / 2 < Math.BitIncrement 0.34657359027997264, so `<=`
+            // is the exact `k = 0` boundary.
             TanhRegion.ZeroReduction
-        elif a >= 0.34657359027997264 && a <= 18.5 then
+        elif a <= 18.5 then
             TanhRegion.PositiveReduction
-        elif a > 18.5 && a <= 20.5 then
+        elif a <= 20.5 then
             TanhRegion.NearSaturation
         else
             TanhRegion.Saturated
@@ -3468,6 +3474,13 @@ module TestDeterministicMath =
             gen {
                 let! fraction = Gen.choose64 (1L, 0xF_FFFF_FFFF_FFFFL)
                 return BitConverter.Int64BitsToDouble fraction
+            }
+
+        let smallNormal =
+            gen {
+                let! biasedExponent = Gen.choose (1, 1023 - 33)
+                let! fraction = Gen.choose64 (0L, 0xF_FFFF_FFFF_FFFFL)
+                return BitConverter.Int64BitsToDouble ((int64 biasedExponent <<< 52) ||| fraction)
             }
 
         let nearSmallThreshold =
@@ -3498,15 +3511,25 @@ module TestDeterministicMath =
             }
 
         let saturated =
-            gen {
-                let! biasedExponent = Gen.choose (1023 + 5, 2046)
-                let! fraction = Gen.choose64 (0L, 0xF_FFFF_FFFF_FFFFL)
-                return BitConverter.Int64BitsToDouble ((int64 biasedExponent <<< 52) ||| fraction)
-            }
+            let justAboveNearSaturation =
+                gen {
+                    let! u = Gen.choose64 (0L, (1L <<< 52) - 1L)
+                    return 20.5 + (float u / float (1L <<< 52)) * 11.5
+                }
+
+            let large =
+                gen {
+                    let! biasedExponent = Gen.choose (1023 + 5, 2046)
+                    let! fraction = Gen.choose64 (0L, 0xF_FFFF_FFFF_FFFFL)
+                    return BitConverter.Int64BitsToDouble ((int64 biasedExponent <<< 52) ||| fraction)
+                }
+
+            Gen.frequency [ 1, justAboveNearSaturation ; 3, large ]
 
         Gen.frequency
             [
                 1, subnormal
+                1, smallNormal
                 1, nearSmallThreshold
                 1, zeroReduction
                 2, positiveReduction
@@ -3526,6 +3549,7 @@ module TestDeterministicMath =
 
         [
             TanhRegion.Subnormal
+            TanhRegion.SmallNormal
             TanhRegion.NearSmallThreshold
             TanhRegion.ZeroReduction
             TanhRegion.PositiveReduction
@@ -3560,9 +3584,10 @@ module TestDeterministicMath =
                 2.2250738585072014e-308
                 // `smallTanhThreshold` = 2^-30.
                 Math.ScaleB (1.0, -30)
-                // Where `x - tanh x` crosses half an ulp below `x`: sqrt(3) * 2^-27 ≈ 1.2904784139758565e-8.
+                // Where `x - tanh x` crosses half an ulp below `x`: in `(2^-27, 2^-26)` half an
+                // ulp is `2^-80`, so `x^3 / 3 = 2^-80` gives `cbrt(6) * 2^-27 ≈ 1.3538603431225864e-8`.
                 Math.ScaleB (1.0, -27)
-                1.2904784139758565e-8
+                1.3538603431225864e-8
                 Math.ScaleB (1.0, -26)
                 // Where `tanh x` crosses `1 - 2^-54`: (1/2) ln(2^55 - 1) ≈ 19.061547465398496.
                 19.061547465398496
