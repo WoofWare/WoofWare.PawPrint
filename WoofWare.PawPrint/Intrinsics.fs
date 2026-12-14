@@ -2176,6 +2176,32 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "Math", "Tanh" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
+            // Declared as `Math.Log` above is: `[Intrinsic]` + `MethodImplOptions.InternalCall`
+            // with no IL body (Math.CoreCLR.cs in the pinned runtime source), and lowered by the
+            // JIT to the platform C library's `tanh`. That is not correctly rounded everywhere
+            // either, so `DeterministicMath.tanh` computes it from integer arithmetic alone.
+            //
+            // Reached from Polly's jittered exponential backoff (`DecorrelatedJitterBackoffV2`),
+            // which shapes the backoff curve with `Math.Tanh`.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"Math.Tanh: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toDouble f
+                | _ -> failwith $"Math.Tanh: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.tanh argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Sqrt" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared the same way as the three above -- `[Intrinsic]` +
             // `MethodImplOptions.InternalCall`, no IL body -- so it likewise has no IL to run.

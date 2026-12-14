@@ -1096,3 +1096,68 @@ module DeterministicMath =
         // (A negative zero never reaches this line, being below the threshold above, but a
         // sign rule that is wrong on it is a trap for anyone who moves the threshold.)
         if Double.IsNegative x then -atMagnitude else atMagnitude
+
+    /// Below this magnitude `tanh x` is answered by `x` itself rather than by the fixed-point
+    /// exponential.
+    ///
+    /// Two facts meet here. Downwards: `2|x|` has binary exponent at least `-30 - 52 + 1 = -81`
+    /// above this threshold, so scaling it by `2^fractionBits` is an exact left shift and leaves
+    /// over 220 significant bits in the fixed-point representation. Upwards: for `x > 0`,
+    /// `0 < x - tanh x < x^3 / 3`, whereas half an ulp below `x` is at least `x * 2^-54` (for
+    /// powers of two, and larger for non-powers and subnormals); `x^3 / 3 < x * 2^-54` holds for
+    /// all `|x| < sqrt(3) * 2^-27 ≈ 2^-26.2`, so returning `x` is provably the correctly rounded
+    /// answer everywhere below `2^-30`, with more than three octaves of margin.
+    ///
+    /// This also disposes of the zeros: IEEE 754-2019 clause 9.2.1 and C17 F.10.2.6 give
+    /// `tanh(+0) = +0` and `tanh(-0) = -0`, and returning the argument gives both.
+    let private smallTanhThreshold : float = roundToDouble BigInteger.One -30
+
+    /// At or above this magnitude `tanh x` saturates to `±1.0`.
+    ///
+    /// The midpoint between `1 - 2^-53` and `1.0` is `1 - 2^-54`, which `tanh x = 1 - 2/(e^(2x) + 1)`
+    /// crosses at `(1/2) ln(2^55 - 1) ≈ 19.061547465398496`. Keeping the cutoff at `20.0` lets the
+    /// fixed-point path decide the actual saturation boundary rather than hardcoding a constant,
+    /// while bounding the integer shift `k = floor(2|x| / ln 2)` below at most 57.
+    let private largeTanhThreshold : float = 20.0
+
+    /// The hyperbolic tangent of `x`, with the semantics of IEEE 754-2019 `tanh` / C17 F.10.2.6 —
+    /// which is what CoreCLR's `Math.Tanh` inherits from the platform C library.
+    ///
+    /// Accuracy: for `2^-30 <= |x| < 20.0`, `u = 2|x|` is exact in fixed point at `fractionBits`
+    /// places. Splitting `u = k ln 2 + r` with `k = floor(u / ln 2)` leaves `r` in `[0, ln 2)` and
+    /// `0 <= k <= 57`. When `k = 0`, `r = u` is exact (no `lnTwo` error), `expSmall r` has error
+    /// under `2^-249`, and `expU - scale` cancels `scale` exactly in `BigInteger` arithmetic, so
+    /// `(expU - scale) / (expU + scale)` has absolute error under `2^-249` and relative error under
+    /// `2^-219`. When `k >= 1`, `r` inherits at most `57 * 2^-247 < 2^-241` from `lnTwo`, so
+    /// `expU = expSmall r <<< k` has relative error under `2^-240`; since
+    /// `|E * d/dE ((E - 1)/(E + 1))| = 2E / (E + 1)^2 <= 1/2` and `tanh(|x|) >= 1/3`, the quotient
+    /// has absolute error under `2^-241` and relative error under `2^-239`.
+    ///
+    /// The result is therefore correctly rounded unless the true value lies within `2^-219` relative
+    /// of a midpoint between two doubles. It never lies exactly on one: a midpoint is rational, and
+    /// for any non-zero double `x`, `2x` is a non-zero rational so `e^(2x)` — and hence
+    /// `(e^(2x) - 1) / (e^(2x) + 1)` — is transcendental by Lindemann–Weierstrass.
+    let tanh (x : float) : float =
+        if Double.IsNaN x then
+            quieted x
+        elif Double.IsInfinity x then
+            if Double.IsNegative x then -1.0 else 1.0
+        elif abs x < smallTanhThreshold then
+            x
+        elif abs x >= largeTanhThreshold then
+            if Double.IsNegative x then -1.0 else 1.0
+        else
+
+        // `a` is finite and lies in `[2^-30, 20.0)`, so `exponent >= -82` and
+        // `exponent + 1 + fractionBits >= 175 > 0`: `u = 2a` is exact in fixed point.
+        let mantissa, exponent = decompose (abs x)
+        let u = mantissa <<< (exponent + 1 + fractionBits)
+
+        let k = u / lnTwo
+        let r = u - k * lnTwo
+        let expU = expSmall r <<< int k
+        let value = divFixed (expU - scale) (expU + scale)
+        let magnitude = roundToDouble value -fractionBits
+
+        // Oddness is required by IEEE 754-2019 clause 9.2 for roundTiesToEven.
+        if Double.IsNegative x then -magnitude else magnitude
