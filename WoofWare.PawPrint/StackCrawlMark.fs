@@ -194,7 +194,7 @@ module StackCrawlMark =
         let rec walk (remaining : int) (found : MethodState option) (passed : int) (frame : MethodState) : MethodState =
             if remaining < 0 then
                 failwith
-                    $"%s{operation}: walked more than %d{thread.MethodStates.Count} frames, the number live, without reaching one that has no caller; the return chain from %O{markFrame} does not terminate. This is an interpreter bug."
+                    $"%s{operation}: walked more than %d{thread.LiveFrameCount} frames, the number live, without reaching one that has no caller; the return chain from %O{markFrame} does not terminate. This is an interpreter bug."
 
             refuseIfFiltering frame
 
@@ -236,7 +236,7 @@ module StackCrawlMark =
             else
                 walk (remaining - 1) (Some caller) (passed + 1) caller
 
-        walk thread.MethodStates.Count None 0 start
+        walk thread.LiveFrameCount None 0 start
 
     /// <summary>
     /// The frame CoreCLR's <c>MethodBase_GetCurrentMethod</c> answers with, where
@@ -283,7 +283,7 @@ module StackCrawlMark =
         let rec walk (remaining : int) (frame : MethodState) : MethodState =
             if remaining < 0 then
                 failwith
-                    $"%s{operation}: walked more than %d{thread.MethodStates.Count} frames, the number live, without leaving the delegate stubs above %O{markFrame}. This is an interpreter bug."
+                    $"%s{operation}: walked more than %d{thread.LiveFrameCount} frames, the number live, without leaving the delegate stubs above %O{markFrame}. This is an interpreter bug."
 
             match frame.ReturnState with
             | None ->
@@ -312,7 +312,7 @@ module StackCrawlMark =
             else
                 caller
 
-        walk thread.MethodStates.Count start
+        walk thread.LiveFrameCount start
 
     /// <summary>
     /// Whether <paramref name="markFrame" /> is <paramref name="frame" /> or one of its callers.
@@ -340,4 +340,4 @@ module StackCrawlMark =
             | None -> false
             | Some returnState -> walk (remaining - 1) returnState.JumpTo
 
-        walk thread.MethodStates.Count frame
+        walk thread.LiveFrameCount frame

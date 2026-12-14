@@ -35,22 +35,11 @@ module TestSyncBlockMonitor =
 
     /// ThreadState placeholder: monitor transitions only touch `Status`,
     /// so a frame-less stub is sufficient. `ActiveMethodState` is set to
-    /// a sentinel FrameId that does not appear in the empty MethodStates
-    /// map; any code path that tries to dereference it would crash the
+    /// a sentinel FrameId with no live frames; any code path that tries to
+    /// dereference it would crash the
     /// test loudly, which is the correct response if the monitor module
     /// ever started reaching for frames.
-    let private stubThreadState (status : ThreadStatus) : ThreadState =
-        {
-            MethodStates = Map.empty
-            YieldDebt = Set.empty
-            NextFrameId = 0
-            ActiveMethodState = FrameId -1
-            Status = status
-            IsBackground = false
-            IsRaisingForeignException = false
-            InWaitSleepJoin = false
-            Name = None
-        }
+    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.frameless status
 
     let private withThreads (threads : ThreadId list) (state : IlMachineState) : IlMachineState =
         let threadMap =
@@ -711,7 +700,7 @@ module TestSyncBlockMonitor =
 
     /// Snapshot of just the parts of `IlMachineState` that
     /// `applySpuriousWakeups` is allowed to touch. ThreadState as a whole
-    /// is not equality-comparable (it embeds MethodStates with structural
+    /// is not equality-comparable (it embeds frame state with structural
     /// non-equality), so we compare what we care about explicitly.
     let private wakeupVisibleState (state : IlMachineState) =
         let blocks = HeapObserver.syncBlocks state.ManagedHeap

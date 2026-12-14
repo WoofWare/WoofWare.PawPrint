@@ -177,7 +177,7 @@ module StackFrameCapture =
             =
             if remaining < 0 then
                 failwith
-                    $"StackFrameCapture.ofThread: walked more than %d{thread.MethodStates.Count} frames, the number live, without reaching one that has no caller; the return chain from frame %O{thread.ActiveMethodState} does not terminate. This is an interpreter bug."
+                    $"StackFrameCapture.ofThread: walked more than %d{thread.LiveFrameCount} frames, the number live, without reaching one that has no caller; the return chain from frame %O{thread.ActiveMethodState} does not terminate. This is an interpreter bug."
 
             // A filter body runs during the *search* pass, so the frames between the throw and this
             // one have not been unwound: `ExceptionDispatching.firstPass` moves the active frame
@@ -227,4 +227,4 @@ module StackFrameCapture =
             | Some caller -> walk (remaining - 1) acc caller returnState.CallSiteIlOpIndex
 
         let active = thread.MethodState
-        walk thread.MethodStates.Count [] active active.IlOpIndex
+        walk thread.LiveFrameCount [] active active.IlOpIndex

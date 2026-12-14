@@ -67,7 +67,7 @@ module AbstractMachine =
                 match state.ThreadState |> Map.tryFind thread with
                 | None -> state
                 | Some threadState ->
-                    match threadState.MethodStates |> Map.tryFind threadState.ActiveMethodState with
+                    match ThreadState.tryGetFrame threadState.ActiveMethodState threadState with
                     | None -> state
                     | Some _ ->
                         state

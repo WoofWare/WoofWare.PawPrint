@@ -203,7 +203,7 @@ module GuestLocation =
         // frame id and so cannot cycle, but this runs on a failure path, where looping forever
         // would destroy the diagnostic that brought us here rather than merely degrade it.
         let rec walk (framesOut : int) (frame : MethodState) : GuestThreadPosition =
-            if framesOut > thread.MethodStates.Count then
+            if framesOut > thread.LiveFrameCount then
                 GuestThreadPosition.Unattributed activeFrame
             else
 
@@ -276,24 +276,29 @@ module GuestLocation =
     /// </para>
     /// </remarks>
     let attributionOffsets (thread : ThreadState) : Map<FrameId, int> =
+        let frames = ThreadState.liveFrames thread
+
         let callSites =
-            thread.MethodStates
-            |> Map.toSeq
+            frames
             |> Seq.choose (fun (_, frame) ->
                 frame.ReturnState
                 |> Option.map (fun returnState -> returnState.JumpTo, returnState.CallSiteIlOpIndex)
             )
             |> Map.ofSeq
 
-        thread.MethodStates
-        |> Map.map (fun frameId frame ->
-            if frameId = thread.ActiveMethodState then
-                reportableOffset thread.Status frame
-            else
-                match Map.tryFind frameId callSites with
-                | Some callSite -> callSite
-                | None -> frame.IlOpIndex
+        frames
+        |> Seq.map (fun (frameId, frame) ->
+            let offset =
+                if frameId = thread.ActiveMethodState then
+                    reportableOffset thread.Status frame
+                else
+                    match Map.tryFind frameId callSites with
+                    | Some callSite -> callSite
+                    | None -> frame.IlOpIndex
+
+            frameId, offset
         )
+        |> Map.ofSeq
 
     /// <summary>
     /// Where every thread that has not terminated is. Terminated threads are omitted: they are
