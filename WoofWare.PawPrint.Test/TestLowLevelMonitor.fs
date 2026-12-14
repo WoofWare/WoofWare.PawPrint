@@ -12,8 +12,7 @@ open WoofWare.PawPrint
 /// machine that backs the `SystemNative_LowLevelMonitor_*` QCalls.
 /// The state machine is exercised in isolation through a stub
 /// `IlMachineState`: we never need a real method-state for these tests,
-/// so each ThreadState carries no live frames and its
-/// `ActiveMethodState` is a sentinel — the monitor module only reads and
+/// so each ThreadState carries no live frames — the monitor module only reads and
 /// writes `Status`, the `LowLevelMonitors` registry, and
 /// `NextLowLevelMonitorId`.
 [<TestFixture>]
@@ -32,12 +31,10 @@ module TestLowLevelMonitor =
         IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
     /// ThreadState placeholder: monitor transitions only touch `Status`,
-    /// so a frame-less stub is sufficient. `ActiveMethodState` is set to
-    /// a sentinel FrameId with no live frames; any code path that tries to
-    /// dereference it would crash the
-    /// test loudly, which is the correct response if the monitor module
-    /// ever started reaching for frames.
-    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.frameless status
+    /// so a frameless stub is sufficient. Any code path that tries to
+    /// read an active frame crashes the test loudly, which is the correct
+    /// response if the monitor module ever started reaching for frames.
+    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.framelessStub status
 
     let private withThreads (threads : ThreadId list) (state : IlMachineState) : IlMachineState =
         let threadMap =

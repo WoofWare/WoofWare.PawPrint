@@ -42,8 +42,8 @@ module TestWaitHandle =
 
     /// Frame-less thread stub; wait-handle transitions only read/write
     /// `Status`, so any code path that tried to dereference a frame
-    /// crashes on the sentinel `ActiveMethodState`.
-    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.frameless status
+    /// crashes loudly on the frameless thread.
+    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.framelessStub status
 
     let private withThreads (threads : ThreadId list) (state : IlMachineState) : IlMachineState =
         let threadMap =
