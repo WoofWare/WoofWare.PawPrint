@@ -9,4 +9,4 @@ The `-C <worktree>` must be the absolute path of the worktree you are working in
 When you're reviewing code, please only say things like "None of these are blockers; ship it" if your findings really are pretty trivial.
 We're trying for a high standard of correctness in this project, and latent bugs or error-prone phrasings *are* bad.
 
-I think this project is super exciting! Real deterministic simulation and reproduction; all flakiness shall be banished!
+I think this project is super exciting! Real deterministic simulation and reproduction!

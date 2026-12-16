@@ -96,6 +96,7 @@ There are two distinct kinds of OS divergence. Do not conflate them.
 * If a field name begins with an underscore (like `_LoadedAssemblies`), do not mutate it directly. Only mutate it via whatever intermediate methods have been defined for that purpose (like `WithLoadedAssembly`).
 * I know LLMs often love the words "load-bearing" and "seam", but those words are very general; please use more specific descriptions instead.
 * When writing docstrings, put only what's relevant to a *caller* on the docstring. If a caller doesn't need to know it, it should be an inline comment instead.
+* A measurement (a count, a size, a timing) may go in an inline comment, but not in a docstring. A misleading comment is worse than no comment: when a change makes one false, correct it or delete it in that change.
 * No backward-looking or one-time review-focused narrative comments. For example, don't describe what the code used to look like (that's why Git exists!), and don't discuss alternative counterfactual implementations.
 
 ## Architecture guidelines
@@ -108,8 +109,9 @@ When you find yourself making an architectural decision, please come up with at 
 "Genuinely different" means structurally different approaches, not adjacent variants of the same idea.
 Consider not just correctness on the immediate use case but also blast radius if the choice turns out wrong, reversibility, and how much information each option preserves for downstream consumers.
 
-For non-trivial choices, write the option set down (in a plan doc or in chat) and confirm with the user before touching code.
-If you are unsure, stop and ask rather than guess.
+For non-trivial choices, write the option set down.
+When Patrick is in the loop on the decision, put the options to him and confirm before touching code.
+Otherwise choose, and record the options and the reason for the choice in the PR description (and in the plan doc, if the work has one), so that the decision can be reviewed and revisited.
 
 Example: bit-twiddling on provenance-tracked pointers in unsafe C# is a recurring instance of this kind of decision.
 Options range from synthesising a bit pattern eagerly (smallest implementation cost, largest loss of information), to maintaining an AST of the transformations performed on a logical set of bits (largest cost, most information preserved), to a middle ground that waits until the last moment before materialising bits.
@@ -131,7 +133,7 @@ For example, add a manual implementation of `System.Type.get_IsGenericType` if `
 You will often find that "obvious" end-to-end tests will fail for annoying reasons, like "something deep in the BCL is calling out to unmanaged code" or "we haven't yet implemented some apparently-unrelated IL opcode".
 If this happens, the right strategy is to make incremental progress only: don't head down the rabbithole, but instead try writing a test that specifically captures only what you've just improved, without needing extra implementation work.
 We really want to keep changes in small, reviewable chunks; leaving tests in the `unimplemented` category is fine if they're not yet passing, because it means we won't forget about them.
-If you find you really do need to implement a dependency, please consider whether we can implement the dependency *first*, getting that PR'ed into main before continuing, because that's greatly preferable; either way, stop and ask me what to do, because I never intend you to implement more than one feature at once.
+If you find you really do need to implement a dependency, implement the dependency *first*, as its own PR into main, before continuing: a PR never carries more than one feature. If Patrick is in the loop, tell him before starting on the dependency.
 
 ### Git and PR workflow
 
