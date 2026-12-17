@@ -13,6 +13,8 @@ using System;
 //
 // The NaN case checks float.IsNaN; the bit-exact specification of NaN sign, payload and quietening
 // lives in TestDeterministicMath.fs.
+// Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs
+// fails it rather than passing every ordered comparison.
 //
 // Every failure code below is distinct and stays under 128.
 public static class MathFExp
@@ -38,7 +40,7 @@ public static class MathFExp
     {
         // expf overflows above ln(FLT_MAX) ≈ 88.72; 88 is finite and 89 is not.
         float nearTop = MathF.Exp(88.0f);
-        if (float.IsInfinity(nearTop) || nearTop < 1.6e38f) return 10;
+        if (!float.IsFinite(nearTop) || !(nearTop >= 1.6e38f)) return 10;
         if (!float.IsPositiveInfinity(MathF.Exp(89.0f))) return 11;
         if (!float.IsPositiveInfinity(MathF.Exp(float.MaxValue))) return 12;
 
@@ -81,7 +83,7 @@ public static class MathFExp
         {
             float expected = MathF.ScaleB(1.0f, k);
             float actual = MathF.Exp(k * Ln2);
-            if (MathF.Abs(actual / expected - 1.0f) > 1e-4f) return 30;
+            if (!(MathF.Abs(actual / expected - 1.0f) <= 1e-4f)) return 30;
         }
 
         return 0;
@@ -95,22 +97,22 @@ public static class MathFExp
         {
             float a = values[i];
 
-            if (MathF.Abs(MathF.Exp(a) * MathF.Exp(-a) - 1.0f) > 1e-6f) return 40;
+            if (!(MathF.Abs(MathF.Exp(a) * MathF.Exp(-a) - 1.0f) <= 1e-6f)) return 40;
 
             for (int j = 0; j < values.Length; j++)
             {
                 float b = values[j];
                 float lhs = MathF.Exp(a + b);
                 float rhs = MathF.Exp(a) * MathF.Exp(b);
-                if (MathF.Abs(lhs / rhs - 1.0f) > 1e-5f) return 41;
+                if (!(MathF.Abs(lhs / rhs - 1.0f) <= 1e-5f)) return 41;
             }
 
             // The float function agrees with the double one to within a float's precision.
             double wide = Math.Exp(a);
-            if (Math.Abs(MathF.Exp(a) / wide - 1.0) > 1e-7) return 42;
+            if (!(Math.Abs(MathF.Exp(a) / wide - 1.0) <= 1e-7)) return 42;
         }
 
-        if (MathF.Abs(MathF.Exp(1.0f) - 2.7182817f) > 1e-6f) return 43;
+        if (!(MathF.Abs(MathF.Exp(1.0f) - 2.7182817f) <= 1e-6f)) return 43;
 
         return 0;
     }

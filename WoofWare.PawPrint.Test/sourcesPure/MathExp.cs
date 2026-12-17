@@ -14,6 +14,8 @@ using System;
 //
 // The NaN case checks double.IsNaN; the bit-exact specification of NaN sign, payload and
 // quietening lives in TestDeterministicMath.fs.
+// Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs
+// fails it rather than passing every ordered comparison.
 //
 // Every failure code below is distinct and stays under 128. A process exit code is eight bits, so a
 // code of 256 would reach the harness as 0 and a wrong answer would read as success; and codes from
@@ -41,7 +43,7 @@ public static class MathExp
     {
         // exp overflows above ln(DBL_MAX) ≈ 709.78; 709 is finite and 710 is not.
         double nearTop = Math.Exp(709.0);
-        if (double.IsInfinity(nearTop) || nearTop < 8.2e307) return 10;
+        if (!double.IsFinite(nearTop) || !(nearTop >= 8.2e307)) return 10;
         if (!double.IsPositiveInfinity(Math.Exp(710.0))) return 11;
         if (!double.IsPositiveInfinity(Math.Exp(double.MaxValue))) return 12;
 
@@ -85,7 +87,7 @@ public static class MathExp
         {
             double expected = Math.ScaleB(1.0, k);
             double actual = Math.Exp(k * Ln2);
-            if (Math.Abs(actual / expected - 1.0) > 1e-12) return 30;
+            if (!(Math.Abs(actual / expected - 1.0) <= 1e-12)) return 30;
         }
 
         return 0;
@@ -100,11 +102,11 @@ public static class MathExp
             double a = values[i];
 
             // exp(a) exp(-a) = 1.
-            if (Math.Abs(Math.Exp(a) * Math.Exp(-a) - 1.0) > 1e-14) return 40;
+            if (!(Math.Abs(Math.Exp(a) * Math.Exp(-a) - 1.0) <= 1e-14)) return 40;
 
             // exp(log(y)) = y, tying `Math.Exp` to `Math.Log`.
             double y = Math.Abs(a) + 0.5;
-            if (Math.Abs(Math.Exp(Math.Log(y)) / y - 1.0) > 1e-14) return 41;
+            if (!(Math.Abs(Math.Exp(Math.Log(y)) / y - 1.0) <= 1e-14)) return 41;
 
             for (int j = 0; j < values.Length; j++)
             {
@@ -113,13 +115,13 @@ public static class MathExp
                 // exp(a + b) = exp(a) exp(b).
                 double lhs = Math.Exp(a + b);
                 double rhs = Math.Exp(a) * Math.Exp(b);
-                if (Math.Abs(lhs / rhs - 1.0) > 1e-13) return 42;
+                if (!(Math.Abs(lhs / rhs - 1.0) <= 1e-13)) return 42;
             }
         }
 
         // e itself, and the identity exp(1)^2 = exp(2).
-        if (Math.Abs(Math.Exp(1.0) - 2.718281828459045) > 1e-15) return 43;
-        if (Math.Abs(Math.Exp(1.0) * Math.Exp(1.0) / Math.Exp(2.0) - 1.0) > 1e-15) return 44;
+        if (!(Math.Abs(Math.Exp(1.0) - 2.718281828459045) <= 1e-15)) return 43;
+        if (!(Math.Abs(Math.Exp(1.0) * Math.Exp(1.0) / Math.Exp(2.0) - 1.0) <= 1e-15)) return 44;
 
         return 0;
     }
