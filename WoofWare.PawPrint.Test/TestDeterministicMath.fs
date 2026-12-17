@@ -745,23 +745,23 @@ module TestDeterministicMath =
         Check.One (roundingConfig, Prop.forAll (Arb.fromGen genFloat32AndShift) property)
 
     [<Test>]
-    let ``exp2 inverts log2`` () : unit =
-        // log2 carries far more precision than a double, so composing the two must land
+    let ``exp2 inverts log2Fixed`` () : unit =
+        // log2Fixed carries far more precision than a double, so composing the two must land
         // back on exactly the input. This pins the whole fixed-point pipeline (the atanh
         // series, the ln 2 constant, the exponential series and the final rounding)
         // without needing any oracle beyond the input itself.
         let property (x : float) : bool =
-            DeterministicMath.exp2 (DeterministicMath.log2 x) = x
+            DeterministicMath.exp2 (DeterministicMath.log2Fixed x) = x
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genPositiveFiniteDouble) property)
 
     [<Test>]
-    let ``log2 is exact on powers of two`` () : unit =
+    let ``log2Fixed is exact on powers of two`` () : unit =
         // Powers of two are the inputs on which the range reduction must produce an atanh
         // argument of exactly zero; if it does not, `Math.Pow(2.0, n)` stops being exact.
         let property (exponent : int) : bool =
             let x = DeterministicMath.roundToDouble BigInteger.One exponent
-            DeterministicMath.log2 x = (BigInteger exponent <<< DeterministicMath.fractionBits)
+            DeterministicMath.log2Fixed x = (BigInteger exponent <<< DeterministicMath.fractionBits)
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.choose (-1074, 1023))) property)
 
@@ -4421,16 +4421,16 @@ module TestDeterministicMath =
 
         aboveLowerMidpoint && belowUpperMidpoint
 
-    /// The two widths `exp` is offered at: `Math.Exp` and `MathF.Exp`.
+    /// The two widths a function is offered at: `System.Math`'s binary64 and `System.MathF`'s binary32.
     [<RequireQualifiedAccess>]
-    type private ExpWidth =
+    type private Width =
         | Binary64
         | Binary32
 
-    let private layoutOfWidth (width : ExpWidth) : BinaryLayout =
+    let private layoutOfWidth (width : Width) : BinaryLayout =
         match width with
-        | ExpWidth.Binary64 -> binary64Layout
-        | ExpWidth.Binary32 -> binary32Layout
+        | Width.Binary64 -> binary64Layout
+        | Width.Binary32 -> binary32Layout
 
     /// `x` as a float32, for an `x` that is one exactly.
     let private asSingle (x : float) : float32 =
@@ -4443,16 +4443,16 @@ module TestDeterministicMath =
 
     /// PawPrint's `exp x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a
     /// float32 value.
-    let private pawPrintExp (width : ExpWidth) (x : float) : bool * BigInteger =
+    let private pawPrintExp (width : Width) (x : float) : bool * BigInteger =
         match width with
-        | ExpWidth.Binary64 -> doubleSignAndMagnitude (DeterministicMath.exp x)
-        | ExpWidth.Binary32 -> singleSignAndMagnitude (DeterministicMath.expSingle (asSingle x))
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.exp x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.expSingle (asSingle x))
 
     /// The host's `Math.Exp` or `MathF.Exp`, as `pawPrintExp`.
-    let private hostExp (width : ExpWidth) (x : float) : bool * BigInteger =
+    let private hostExp (width : Width) (x : float) : bool * BigInteger =
         match width with
-        | ExpWidth.Binary64 -> doubleSignAndMagnitude (Math.Exp x)
-        | ExpWidth.Binary32 -> singleSignAndMagnitude (MathF.Exp (asSingle x))
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Exp x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Exp (asSingle x))
 
     /// The arguments at which the results of `exp` in a format change character. Approximate, from the
     /// host's `Math.Log`: they only classify and generate arguments, and never judge an answer.
@@ -4472,7 +4472,7 @@ module TestDeterministicMath =
             RoundsToZero : float
         }
 
-    let private expLandmarks (width : ExpWidth) : ExpLandmarks =
+    let private expLandmarks (width : Width) : ExpLandmarks =
         let layout = layoutOfWidth width
         let bias = (1 <<< (layout.ExponentBits - 1)) - 1
         let lnTwo = Math.Log 2.0
@@ -4551,7 +4551,7 @@ module TestDeterministicMath =
         ]
 
     /// Finite arguments of `exp` that are values of `width`, weighted evenly across every `ExpRegion`.
-    let private genExpArgument (width : ExpWidth) : Gen<float> =
+    let private genExpArgument (width : Width) : Gen<float> =
         let landmarks = expLandmarks width
         let p = landmarks.Precision
 
@@ -4605,11 +4605,11 @@ module TestDeterministicMath =
         Gen.oneof regions
         |> Gen.map (fun x ->
             match width with
-            | ExpWidth.Binary64 -> x
-            | ExpWidth.Binary32 -> float (float32 x)
+            | Width.Binary64 -> x
+            | Width.Binary32 -> float (float32 x)
         )
 
-    let private checkExpIsCorrectlyRounded (width : ExpWidth) : unit =
+    let private checkExpIsCorrectlyRounded (width : Width) : unit =
         let landmarks = expLandmarks width
         let layout = layoutOfWidth width
 
@@ -4624,28 +4624,28 @@ module TestDeterministicMath =
 
     [<Test>]
     let ``exp is correctly rounded`` () : unit =
-        checkExpIsCorrectlyRounded ExpWidth.Binary64
+        checkExpIsCorrectlyRounded Width.Binary64
 
     [<Test>]
     let ``expSingle is correctly rounded`` () : unit =
-        checkExpIsCorrectlyRounded ExpWidth.Binary32
+        checkExpIsCorrectlyRounded Width.Binary32
 
     /// Arguments of `width` that a random draw is unlikely to produce: each landmark and the doubles or
     /// float32s around it, every multiple of ln 2 across the range (where the exponent of the result
     /// steps), every power of two, the ends of the range, and the bounds of `DeterministicMath`'s
     /// fixed-point band for `exp2` at `±1024` and `-1080` in base 2.
-    let private expBoundaryArguments (width : ExpWidth) : float list =
+    let private expBoundaryArguments (width : Width) : float list =
         let landmarks = expLandmarks width
         let lnTwo = Math.Log 2.0
 
         let step (direction : int) (x : float) : float =
             match width with
-            | ExpWidth.Binary64 ->
+            | Width.Binary64 ->
                 if direction > 0 then
                     Math.BitIncrement x
                 else
                     Math.BitDecrement x
-            | ExpWidth.Binary32 ->
+            | Width.Binary32 ->
                 float (
                     if direction > 0 then
                         MathF.BitIncrement (float32 x)
@@ -4656,8 +4656,8 @@ module TestDeterministicMath =
         let neighbourhood (radius : int) (x : float) : float list =
             let x =
                 match width with
-                | ExpWidth.Binary64 -> x
-                | ExpWidth.Binary32 -> float (float32 x)
+                | Width.Binary64 -> x
+                | Width.Binary32 -> float (float32 x)
 
             let up = List.scan (fun v _ -> step 1 v) x [ 1..radius ]
             let down = List.scan (fun v _ -> step -1 v) x [ 1..radius ] |> List.tail
@@ -4665,8 +4665,8 @@ module TestDeterministicMath =
 
         let maxValue, epsilon =
             match width with
-            | ExpWidth.Binary64 -> Double.MaxValue, Double.Epsilon
-            | ExpWidth.Binary32 -> float Single.MaxValue, float Single.Epsilon
+            | Width.Binary64 -> Double.MaxValue, Double.Epsilon
+            | Width.Binary32 -> float Single.MaxValue, float Single.Epsilon
 
         let p = landmarks.Precision
 
@@ -4705,7 +4705,7 @@ module TestDeterministicMath =
         ()
         : unit
         =
-        [ ExpWidth.Binary64 ; ExpWidth.Binary32 ]
+        [ Width.Binary64 ; Width.Binary32 ]
         |> List.collect (fun width ->
             let layout = layoutOfWidth width
 
@@ -4725,7 +4725,7 @@ module TestDeterministicMath =
     let ``the exp oracle rejects the neighbours of the right answer`` () : unit =
         // `isCorrectlyRoundedExpIn` is what every other exp test leans on, so check it is not vacuous: of a
         // correctly rounded answer and its neighbours in the grid, it accepts exactly the answer.
-        for width in [ ExpWidth.Binary64 ; ExpWidth.Binary32 ] do
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
             let layout = layoutOfWidth width
             let top = infinityBits layout
 
@@ -4755,11 +4755,11 @@ module TestDeterministicMath =
             DeterministicMath.expSingle (asSingle smaller)
             <= DeterministicMath.expSingle (asSingle larger)
 
-        let pairs (width : ExpWidth) : Arbitrary<float * float> =
+        let pairs (width : Width) : Arbitrary<float * float> =
             Arb.fromGen (Gen.zip (genExpArgument width) (genExpArgument width))
 
-        Check.One (propertyConfig, Prop.forAll (pairs ExpWidth.Binary64) property)
-        Check.One (propertyConfig, Prop.forAll (pairs ExpWidth.Binary32) propertySingle)
+        Check.One (propertyConfig, Prop.forAll (pairs Width.Binary64) property)
+        Check.One (propertyConfig, Prop.forAll (pairs Width.Binary32) propertySingle)
 
     [<Test>]
     let ``exp agrees with the host libm to within one ulp`` () : unit =
@@ -4769,7 +4769,7 @@ module TestDeterministicMath =
         let property (x : float) : bool =
             ulpDistance (DeterministicMath.exp x) (Math.Exp x) <= 1.0
 
-        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genExpArgument ExpWidth.Binary64)) property)
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genExpArgument Width.Binary64)) property)
 
     [<Test>]
     let ``expSingle agrees with the host libm to within one ulp`` () : unit =
@@ -4778,20 +4778,20 @@ module TestDeterministicMath =
         // one ulp out on 170 648 arguments (as at 0x1.fefe02p-16, where it is 0.50000006 ulp from exact)
         // and never more.
         let property (x : float) : bool =
-            let pawPrintNegative, pawPrintBits = pawPrintExp ExpWidth.Binary32 x
-            let hostNegative, hostBits = hostExp ExpWidth.Binary32 x
+            let pawPrintNegative, pawPrintBits = pawPrintExp Width.Binary32 x
+            let hostNegative, hostBits = hostExp Width.Binary32 x
 
             not pawPrintNegative
             && not hostNegative
             && BigInteger.Abs (pawPrintBits - hostBits) <= BigInteger.One
 
-        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genExpArgument ExpWidth.Binary32)) property)
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genExpArgument Width.Binary32)) property)
 
     [<Test>]
     let ``exp is a pure function of its argument`` () : unit =
         let property (x : float) : bool =
-            pawPrintExp ExpWidth.Binary64 x = pawPrintExp ExpWidth.Binary64 x
-            && pawPrintExp ExpWidth.Binary32 (float (float32 x)) = pawPrintExp ExpWidth.Binary32 (float (float32 x))
+            pawPrintExp Width.Binary64 x = pawPrintExp Width.Binary64 x
+            && pawPrintExp Width.Binary32 (float (float32 x)) = pawPrintExp Width.Binary32 (float (float32 x))
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
 

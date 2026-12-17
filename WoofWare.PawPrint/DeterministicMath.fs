@@ -324,8 +324,8 @@ module DeterministicMath =
         let s = ofRatio (mantissa - denominator) (mantissa + denominator)
         e, BigInteger 2 * atanh s
 
-    /// log2 of a strictly positive finite `x`, in fixed point.
-    let internal log2 (x : float) : BigInteger =
+    /// log2 of a strictly positive finite `x`, in fixed point with `fractionBits` fractional bits, unrounded.
+    let internal log2Fixed (x : float) : BigInteger =
         let e, lnMantissa = reduceForLogarithm x
 
         // A power of two takes s = 0 exactly, so log2 comes out exactly integral there.
@@ -363,7 +363,7 @@ module DeterministicMath =
     /// separately from `pow` so that the accuracy of this path — the one every
     /// non-integer exponent takes — can be measured against an exact reference.
     let internal powOfPositiveViaLogarithm (x : float) (y : float) : float =
-        let logarithm = log2 x
+        let logarithm = log2Fixed x
 
         // Multiply by `y` exactly: `y` is a dyadic rational, so this is an integer
         // multiply and a shift.
