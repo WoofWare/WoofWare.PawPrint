@@ -1249,3 +1249,15 @@ module DeterministicMath =
 
         // Oddness is required by IEEE 754-2019 clause 9.2 for roundTiesToEven.
         if Double.IsNegative x then -magnitude else magnitude
+
+    /// A float32 as a double: exact on a number, and on a NaN quiet with the NaN's sign and payload.
+    let internal widenSingle (x : float32) : float =
+        failwith $"TODO: DeterministicMath.widenSingle is not implemented (argument %f{x})"
+
+    /// The exponential function, with the semantics of IEEE 754-2019 `exp` / C17 F.10.3.1.
+    let exp (x : float) : float =
+        failwith $"TODO: DeterministicMath.exp is not implemented (argument %.17g{x})"
+
+    /// `exp` at binary32, with the semantics of C17 `expf`.
+    let expSingle (x : float32) : float32 =
+        failwith $"TODO: DeterministicMath.expSingle is not implemented (argument %.9g{x})"
