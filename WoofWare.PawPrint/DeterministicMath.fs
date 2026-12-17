@@ -158,6 +158,11 @@ module DeterministicMath =
         let result = float rounded * twoPow ulpExponent
         if isNegative then -result else result
 
+    /// The float32 nearest to the exact value `mantissa * 2^exponent`, breaking ties to even,
+    /// saturating to an infinity on overflow and to a zero of the mantissa's sign on underflow.
+    let internal roundToSingle (mantissa : BigInteger) (exponent : int) : float32 =
+        failwith $"TODO: roundToSingle %O{mantissa} %d{exponent} is not implemented"
+
     /// A strictly positive finite `x` as `m * 2^e` with `m` in [sqrt(1/2), sqrt 2), returned as
     /// `(e, ln m)` with `ln m` in fixed point. Centring `m` on 1 rather than taking it from
     /// [1, 2) is what keeps `ln m` small exactly when `ln x` is: an `x` just below 1 comes out
