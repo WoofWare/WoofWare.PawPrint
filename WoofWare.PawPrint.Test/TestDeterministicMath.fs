@@ -3339,6 +3339,399 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
+    /// The sign of `a - atanh((y1 + y2) / 2)`, for a strictly positive finite `a` and adjacent
+    /// doubles `0.0 <= y1 < y2 <= 1.0`. Computed as the sign of `2a - ln((1 + m) / (1 - m))` at
+    /// `referenceBits` fractional bits using `referenceLnTwo` and an `atanh` series — deliberately
+    /// sharing neither the exponential series nor `DeterministicMath.lnTwo` with
+    /// `DeterministicMath.tanh`.
+    ///
+    /// Fails rather than guessing when the two are too close to tell apart at this precision.
+    let private compareWithAtanh (a : float) (y1 : float) (y2 : float) : int =
+        // For every midpoint `m <= 1 - 2^-54`, `atanh m <= (1/2) ln(2^55 - 1) < 19.1`, so any
+        // `a >= 100.0` is strictly larger without having to shift a huge exponent by `referenceBits`.
+        if a >= 100.0 then
+            1
+        else
+
+        // One octave below the smallest subnormal so both endpoints and their midpoint are exact
+        // integer counts of `2^(fixedPoint - 1)`.
+        let fixedPoint = -1080
+        let p = atExponent fixedPoint y1 + atExponent fixedPoint y2
+        let d = BigInteger.One <<< (-fixedPoint + 1)
+
+        // (1 + m) / (1 - m) = (d + p) / (d - p) = num / den > 1.
+        let num = d + p
+        let den = d - p
+
+        // Factor out `2^e` so `num / (den * 2^e)` lies in `[1/sqrt(2), sqrt(2))`.
+        let mutable e = int (num.GetBitLength ()) - int (den.GetBitLength ())
+
+        if num < (den <<< e) then
+            e <- e - 1
+
+        let denPow = den <<< e
+
+        if num * num >= ((denPow * denPow) <<< 1) then
+            e <- e + 1
+
+        let denScaled = den <<< e
+        let q = ((num - denScaled) <<< referenceBits) / (num + denScaled)
+        let qSquared = referenceMultiply q q
+
+        // atanh(q) = q + q^3/3 + q^5/5 + ..., with |q| < (sqrt 2 - 1)/(sqrt 2 + 1) ≈ 0.172.
+        let mutable term = q
+        let mutable atanhQ = BigInteger.Zero
+        let mutable k = 1
+
+        while not term.IsZero do
+            atanhQ <- atanhQ + term / BigInteger k
+            term <- referenceMultiply term qSquared
+            k <- k + 2
+
+        let twoAtanhM = BigInteger e * referenceLnTwo + (atanhQ <<< 1)
+        let mantissa, exponent = DeterministicMath.decompose a
+        let twoAFixed = mantissa <<< (exponent + 1 + referenceBits)
+        let difference = twoAFixed - twoAtanhM
+
+        if BigInteger.Abs difference <= (BigInteger.One <<< (referenceBits - 1300)) then
+            failwith
+                $"compareWithAtanh: %.17g{a} is within 2^-1301 of atanh((%.17g{y1} + %.17g{y2}) / 2); the reference cannot decide"
+
+        difference.Sign
+
+    /// Whether `y` is the double nearest to `tanh x` for a finite non-zero `x`, decided by
+    /// bracketing `|x|` between `atanh` of the two midpoints around `|y|` (or only the lower
+    /// midpoint when `|y| = 1.0`, since `tanh |x| < 1` always).
+    ///
+    /// No tie can occur: `tanh x` is transcendental for every finite non-zero double `x` by
+    /// Lindemann–Weierstrass.
+    let private isCorrectlyRoundedTanh (x : float) (y : float) : bool =
+        if not (Double.IsFinite y) || Double.IsNegative y <> Double.IsNegative x then
+            false
+        else
+
+        let a = abs x
+        let c = abs y
+
+        c > 0.0
+        && c <= 1.0
+        && compareWithAtanh a (Math.BitDecrement c) c > 0
+        && (c = 1.0 || compareWithAtanh a c (Math.BitIncrement c) < 0)
+
+    /// Where in the finite non-zero doubles a `tanh` argument lies, covering each branch and
+    /// boundary of `DeterministicMath.tanh`.
+    [<RequireQualifiedAccess>]
+    type private TanhRegion =
+        /// Below the smallest normal: subnormals answered by the small-argument shortcut.
+        | Subnormal
+        /// `[2^-1022, 2^-32)`: small normals answered by the small-argument shortcut.
+        | SmallNormal
+        /// `[2^-32, 2^-24]`: straddles both `smallTanhThreshold = 2^-30` and the true
+        /// `tanh(x) < x` rounding crossover near `cbrt(6) * 2^-27`.
+        | NearSmallThreshold
+        /// `(2^-24, ln 2 / 2)`: fixed-point path with `k = 0` (`r = 2|x|` exact).
+        | ZeroReduction
+        /// `(ln 2 / 2, 18.5]`: fixed-point path with `k >= 1`.
+        | PositiveReduction
+        /// `(18.5, 20.5]`: straddles both the true saturation crossover near `19.061547` and
+        /// `largeTanhThreshold = 20.0`.
+        | NearSaturation
+        /// Above `20.5`: saturates to `±1.0`.
+        | Saturated
+
+    let private classifyTanhArgument (x : float) : TanhRegion =
+        let a = abs x
+        let bits = BitConverter.DoubleToInt64Bits a
+        let biasedExponent = int ((bits >>> 52) &&& 0x7FFL)
+
+        if biasedExponent = 0 then
+            TanhRegion.Subnormal
+        elif a < Math.ScaleB (1.0, -32) then
+            TanhRegion.SmallNormal
+        elif a <= Math.ScaleB (1.0, -24) then
+            TanhRegion.NearSmallThreshold
+        elif a <= 0.34657359027997264 then
+            // 0.34657359027997264 < ln(2) / 2 < Math.BitIncrement 0.34657359027997264, so `<=`
+            // is the exact `k = 0` boundary.
+            TanhRegion.ZeroReduction
+        elif a <= 18.5 then
+            TanhRegion.PositiveReduction
+        elif a <= 20.5 then
+            TanhRegion.NearSaturation
+        else
+            TanhRegion.Saturated
+
+    /// Non-zero finite doubles of both signs, weighted across every `TanhRegion`.
+    let private genTanhArgument : Gen<float> =
+        let withSign (magnitude : Gen<float>) : Gen<float> =
+            gen {
+                let! m = magnitude
+                let! negative = Gen.elements [ false ; true ]
+                return if negative then -m else m
+            }
+
+        let subnormal =
+            gen {
+                let! fraction = Gen.choose64 (1L, 0xF_FFFF_FFFF_FFFFL)
+                return BitConverter.Int64BitsToDouble fraction
+            }
+
+        let smallNormal =
+            gen {
+                let! biasedExponent = Gen.choose (1, 1023 - 33)
+                let! fraction = Gen.choose64 (0L, 0xF_FFFF_FFFF_FFFFL)
+                return BitConverter.Int64BitsToDouble ((int64 biasedExponent <<< 52) ||| fraction)
+            }
+
+        let nearSmallThreshold =
+            gen {
+                let! biasedExponent = Gen.choose (1023 - 32, 1023 - 25)
+                let! fraction = Gen.choose64 (0L, 0xF_FFFF_FFFF_FFFFL)
+                return BitConverter.Int64BitsToDouble ((int64 biasedExponent <<< 52) ||| fraction)
+            }
+
+        let zeroReduction =
+            gen {
+                let! biasedExponent = Gen.choose (1023 - 24, 1023 - 2)
+                let! fraction = Gen.choose64 (0L, 0xF_FFFF_FFFF_FFFFL)
+                return BitConverter.Int64BitsToDouble ((int64 biasedExponent <<< 52) ||| fraction)
+            }
+
+        let positiveReduction =
+            gen {
+                // Uniformly over [0.35, 18.5] via 52-bit fractions.
+                let! u = Gen.choose64 (0L, (1L <<< 52) - 1L)
+                return 0.35 + (float u / float (1L <<< 52)) * 18.15
+            }
+
+        let nearSaturation =
+            gen {
+                let! u = Gen.choose64 (0L, (1L <<< 52) - 1L)
+                return 18.5 + (float u / float (1L <<< 52)) * 2.0
+            }
+
+        let saturated =
+            let justAboveNearSaturation =
+                gen {
+                    let! u = Gen.choose64 (0L, (1L <<< 52) - 1L)
+                    return 20.5 + (float u / float (1L <<< 52)) * 11.5
+                }
+
+            let large =
+                gen {
+                    let! biasedExponent = Gen.choose (1023 + 5, 2046)
+                    let! fraction = Gen.choose64 (0L, 0xF_FFFF_FFFF_FFFFL)
+                    return BitConverter.Int64BitsToDouble ((int64 biasedExponent <<< 52) ||| fraction)
+                }
+
+            Gen.frequency [ 1, justAboveNearSaturation ; 3, large ]
+
+        Gen.frequency
+            [
+                1, subnormal
+                1, smallNormal
+                1, nearSmallThreshold
+                1, zeroReduction
+                2, positiveReduction
+                2, nearSaturation
+                1, saturated
+            ]
+        |> withSign
+
+    [<Test>]
+    let ``tanh is correctly rounded`` () : unit =
+        let property (cover : TanhRegion -> unit) (x : float) : bool =
+            cover (classifyTanhArgument x)
+            isCorrectlyRoundedTanh x (DeterministicMath.tanh x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen genTanhArgument) property
+
+        [
+            TanhRegion.Subnormal
+            TanhRegion.SmallNormal
+            TanhRegion.NearSmallThreshold
+            TanhRegion.ZeroReduction
+            TanhRegion.PositiveReduction
+            TanhRegion.NearSaturation
+            TanhRegion.Saturated
+        ]
+        |> List.choose (fun region ->
+            let count = coverage.Count region
+
+            if count >= 25 then
+                None
+            else
+                Some $"the fixed sample reached %A{region} only %d{count} times, under the floor of 25"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``tanh is correctly rounded at the thresholds, powers of two and ends of the range`` () : unit =
+        let withNeighbours (x : float) : float list =
+            [ Math.BitDecrement x ; x ; Math.BitIncrement x ]
+
+        let powersOfTwo = [ -1074 .. 1023 ] |> List.map (fun k -> Math.ScaleB (1.0, k))
+
+        // Half-multiples of ln 2 where `k = floor(2|x| / ln 2)` steps from `k - 1` to `k`.
+        let halfLnTwoMultiples =
+            [ 1..57 ]
+            |> List.collect (fun k -> withNeighbours (float k * 0.34657359027997264))
+
+        let boundaries =
+            [
+                Double.Epsilon
+                2.2250738585072014e-308
+                // `smallTanhThreshold` = 2^-30.
+                Math.ScaleB (1.0, -30)
+                // Where `x - tanh x` crosses half an ulp below `x`: in `(2^-27, 2^-26)` half an
+                // ulp is `2^-80`, so `x^3 / 3 = 2^-80` gives `cbrt(6) * 2^-27 ≈ 1.3538603431225864e-8`.
+                Math.ScaleB (1.0, -27)
+                1.3538603431225864e-8
+                Math.ScaleB (1.0, -26)
+                // Where `tanh x` crosses `1 - 2^-54`: (1/2) ln(2^55 - 1) ≈ 19.061547465398496.
+                19.061547465398496
+                // `largeTanhThreshold` = 20.0.
+                20.0
+                Double.MaxValue
+            ]
+            |> List.collect withNeighbours
+            |> List.filter (fun x -> Double.IsFinite x && x > 0.0)
+
+        let positives = powersOfTwo @ halfLnTwoMultiples @ boundaries
+        let arguments = positives @ (positives |> List.map (fun x -> -x))
+
+        arguments
+        |> List.choose (fun x ->
+            let actual = DeterministicMath.tanh x
+
+            if isCorrectlyRoundedTanh x actual then
+                None
+            else
+                Some
+                    $"tanh(%.17g{x}) = %.17g{actual} (bits %016x{BitConverter.DoubleToUInt64Bits actual}) is not correctly rounded"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the tanh oracle rejects the neighbours of the right answer`` () : unit =
+        let property (x : float) : bool =
+            let y = DeterministicMath.tanh x
+
+            isCorrectlyRoundedTanh x y
+            && not (isCorrectlyRoundedTanh x (Math.BitIncrement y))
+            && not (isCorrectlyRoundedTanh x (Math.BitDecrement y))
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genTanhArgument) property)
+
+    [<Test>]
+    let ``tanh is odd`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an odd operation to be exactly odd under
+        // roundTiesToEven, including ±0.
+        let property (x : float) : bool =
+            let atNeg = BitConverter.DoubleToUInt64Bits (DeterministicMath.tanh -x)
+            atNeg = BitConverter.DoubleToUInt64Bits (-(DeterministicMath.tanh x))
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
+
+    [<Test>]
+    let ``tanh stays within the unit interval`` () : unit =
+        let property (x : float) : bool =
+            let result = DeterministicMath.tanh x
+            result >= -1.0 && result <= 1.0
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
+
+    [<Test>]
+    let ``tanh is monotone`` () : unit =
+        let property (a : float, b : float) : bool =
+            let smaller, larger = if a <= b then a, b else b, a
+
+            DeterministicMath.tanh smaller <= DeterministicMath.tanh larger
+            && DeterministicMath.tanh a <= DeterministicMath.tanh (Math.BitIncrement a)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.zip genTanhArgument genTanhArgument)) property)
+
+    [<Test>]
+    let ``tanh agrees with the host libm to within two ulps`` () : unit =
+        // A coarse sanity check rather than a specification: the host's `tanh` is not guaranteed
+        // correctly rounded, so where the two disagree PawPrint is expected to be nearer to the
+        // exact value, as `tanh is correctly rounded` asserts.
+        let property (x : float) : bool =
+            ulpDistance (DeterministicMath.tanh x) (Math.Tanh x) <= 2.0
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genTanhArgument) property)
+
+    [<Test>]
+    let ``tanh is a pure function of its argument`` () : unit =
+        let property (x : float) : bool =
+            let first = BitConverter.DoubleToUInt64Bits (DeterministicMath.tanh x)
+            first = BitConverter.DoubleToUInt64Bits (DeterministicMath.tanh x)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
+
+    /// The IEEE 754-2019 / C17 F.10.2.6 `tanh` special cases, as a table of (x, expected bits).
+    let private tanhSpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+        let positiveNaN = 0x7FF8000000000000UL
+        let negativeNaN = 0xFFF8000000000000UL
+        let positiveZero = 0x0000000000000000UL
+        let negativeZero = 0x8000000000000000UL
+        let one = 0x3FF0000000000000UL
+        let minusOne = 0xBFF0000000000000UL
+
+        [
+            // tanh(±0) = ±0: sign of zero is specified.
+            0.0, positiveZero
+            -0.0, negativeZero
+            // tanh(±infinity) = ±1.
+            infinity, one
+            -infinity, minusOne
+            // Saturation at large magnitudes and identity at subnormals.
+            20.0, one
+            -20.0, minusOne
+            Double.MaxValue, one
+            Double.MinValue, minusOne
+            Double.Epsilon, 0x0000000000000001UL
+            -Double.Epsilon, 0x8000000000000001UL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling.
+            nan, negativeNaN
+            ofBits 0x7FF8000000000000UL, positiveNaN
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    [<Test>]
+    let ``tanh matches the C99 special cases`` () : unit =
+        tanhSpecialCases
+        |> List.choose (fun (x, expected) ->
+            let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.tanh x)
+
+            if actual = expected then
+                None
+            else
+                Some $"tanh(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the host agrees about the tanh special cases`` () : unit =
+        // No table of permitted alternatives accompanies this one: darwin-arm64, linux-x64 and
+        // linux-arm64 all match PawPrint bit-for-bit on every row, including all seven NaN shapes.
+        tanhSpecialCases
+        |> List.choose (fun (x, expected) ->
+            let host = BitConverter.DoubleToUInt64Bits (Math.Tanh x)
+
+            if host = expected then
+                None
+            else
+                Some $"host tanh(%.17g{x}): expected bits %016x{expected}, got %016x{host}"
+        )
+        |> reportFailures
+
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.
     let private genAnyDouble : Gen<float> =
