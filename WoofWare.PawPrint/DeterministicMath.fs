@@ -160,12 +160,22 @@ module DeterministicMath =
         let isNegative = mantissa.Sign < 0
         let magnitude = BigInteger.Abs mantissa
 
-        // The exact value lies in [2^valueExponent, 2^(valueExponent + 1)).
-        let valueExponent = int (magnitude.GetBitLength ()) - 1 + exponent
+        // The exact value lies in [2^valueExponent, 2^(valueExponent + 1)). In `int64`, so that an
+        // `exponent` near either end of `int` cannot wrap when the bit length is added to it.
+        let valueExponent = magnitude.GetBitLength () - 1L + int64 exponent
 
-        if valueExponent >= format.OverflowExponent then
+        if valueExponent >= int64 format.OverflowExponent then
             isNegative, RoundedMagnitude.Infinity
+        elif valueExponent < int64 (format.MinUlpExponent - 1) then
+            // Below 2^(MinUlpExponent - 1), half the smallest subnormal, so strictly nearer zero.
+            // Deciding that here also keeps `shift` below from growing with a hugely negative
+            // `exponent`, which would build a `half` of that many bits.
+            isNegative, RoundedMagnitude.Zero
         else
+
+        // In [MinUlpExponent - 1, OverflowExponent - 1] now, so it fits in an `int`; and `shift` below
+        // is at most the mantissa's bit length.
+        let valueExponent = int valueExponent
 
         // The exponent of the last bit the result can represent: one ulp of a normal at
         // this magnitude, or the fixed ulp of the subnormal range, whichever is coarser.
