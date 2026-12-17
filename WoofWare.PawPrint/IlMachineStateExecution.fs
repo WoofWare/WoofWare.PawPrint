@@ -1455,10 +1455,30 @@ module IlMachineStateExecution =
                         $"TODO: %s{MethodOwner.describe methodToCall.Owner}::%s{methodToCall.Name} is synchronized, but its frame runs a VM stub (%b{body.VmStub.IsSome}) or has runtime async's calling convention (%b{body.AsyncFrame.IsSome}); PawPrint holds a synchronized method's monitor only round a method's own IL body with the ordinary calling convention, and what CoreCLR does with the others is unmeasured"
                 | _ -> ()
 
+                // Prime the frame's cached stack shape on a hit in `state.StackShapes`, leaving a
+                // miss `Unresolved` so analysis still runs lazily on the body's first executed
+                // instruction (a frame whose prologue throws never runs an instruction).
+                let stackShape =
+                    match methodToCall.Body with
+                    | MethodBody.Il _ ->
+                        match StackShapeKey.ofMethod methodToCall with
+                        | None -> FrameStackShape.NotAnalysed
+                        | Some key ->
+                            match Map.tryFind key state.StackShapes with
+                            | Some shape -> FrameStackShape.Analysed shape
+                            | None -> FrameStackShape.Unresolved
+                    | MethodBody.InternalCall
+                    | MethodBody.PInvoke
+                    | MethodBody.RuntimeProvided _
+                    | MethodBody.Abstract
+                    | MethodBody.MissingIl
+                    | MethodBody.AsyncIl _ -> FrameStackShape.Unresolved
+
                 state,
                 { frame with
                     VmStub = body.VmStub
                     AsyncFrame = body.AsyncFrame
+                    StackShape = stackShape
                 }
             | Error toLoad ->
                 let state' =

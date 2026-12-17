@@ -554,55 +554,39 @@ module StackShapeOfMethod =
                 | _ -> false
             )
 
-    /// Apply the body's stack shape to the frame about to execute an instruction, computing the
-    /// shape on the body's first execution, which is the moment CoreCLR would JIT it. A float32
-    /// arriving in a slot the analysis promotes is widened to double, as CoreCLR's importer casts
-    /// it on arrival at a join it has typed as double. In a Debug build the runtime stack must
-    /// then have the analysis's depth for the instruction, with a float of the analysis's width
-    /// in every slot it says is a float and in no other. An instruction the analysis found
-    /// invalid on every path stops the run rather than executing, as does a join whose width
-    /// depends on a branch the JIT may fold, and a float32 entering a block the analysis could
-    /// not type.
-    let beforeInstruction
+    let private computeShape
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (frame : MethodState)
+        : StackShape
+        =
+        match frame.VmStub, frame.ExecutingMethod with
+        // A stub stands in for one `MethodDesc` alone, so the key, which names it, is
+        // the stub's whichever frame of it asks.
+        | Some stub, MethodInfo.Metadata (_, facts, _) ->
+            analyseStub baseClassTypes state frame.ExecutingMethod facts stub
+        | None, MethodInfo.Metadata (_, facts, variant) -> analyseMetadata state frame.ExecutingMethod facts variant
+        | Some _, MethodInfo.Synthesised _ ->
+            failwith
+                $"BUG: %O{frame.ExecutingMethod} is synthesised, but its frame runs a stub the runtime emits in place of a declared method's body"
+        | None, MethodInfo.Synthesised (_, SynthesisedMethod.DynamicMethod handle) ->
+            analyseDynamic baseClassTypes state handle
+        | None, MethodInfo.Synthesised (_, SynthesisedMethod.StructMarshalStub)
+        | None, MethodInfo.Synthesised (_, SynthesisedMethod.MulticastDelegateInvokeStub) ->
+            failwith "BUG: StackShapeKey.ofMethod gave a synthesised non-dynamic body a stack-shape key"
+
+    let private applyShape
         (thread : ThreadId)
+        (frame : MethodState)
+        (shape : StackShape)
         (state : IlMachineState)
         : IlMachineState
         =
-        let frame = state.ThreadState.[thread].MethodState
-
-        match StackShapeKey.ofMethod frame.ExecutingMethod with
-        | None -> state
-        | Some key ->
-
-        let shape, state =
-            match Map.tryFind key state.StackShapes with
-            | Some shape -> shape, state
-            | None ->
-                let shape =
-                    match frame.VmStub, frame.ExecutingMethod with
-                    // A stub stands in for one `MethodDesc` alone, so the key, which names it, is
-                    // the stub's whichever frame of it asks.
-                    | Some stub, MethodInfo.Metadata (_, facts, _) ->
-                        analyseStub baseClassTypes state frame.ExecutingMethod facts stub
-                    | None, MethodInfo.Metadata (_, facts, variant) ->
-                        analyseMetadata state frame.ExecutingMethod facts variant
-                    | Some _, MethodInfo.Synthesised _ ->
-                        failwith
-                            $"BUG: %O{frame.ExecutingMethod} is synthesised, but its frame runs a stub the runtime emits in place of a declared method's body"
-                    | None, MethodInfo.Synthesised (_, SynthesisedMethod.DynamicMethod handle) ->
-                        analyseDynamic baseClassTypes state handle
-                    | None, MethodInfo.Synthesised (_, SynthesisedMethod.StructMarshalStub)
-                    | None, MethodInfo.Synthesised (_, SynthesisedMethod.MulticastDelegateInvokeStub) ->
-                        failwith "BUG: StackShapeKey.ofMethod gave a synthesised non-dynamic body a stack-shape key"
-
-                shape,
-                { state with
-                    Globals =
-                        { state.Globals with
-                            StackShapes = Map.add key shape state.StackShapes
-                        }
-                }
+        // Computed on demand so the hot path allocates nothing for diagnostic formatting.
+        let describeKey () : string =
+            match StackShapeKey.ofMethod frame.ExecutingMethod with
+            | Some key -> $"%O{key}"
+            | None -> $"%O{frame.ExecutingMethod}"
 
         // An untyped offset that execution carries on through, unless a float32 enters a block
         // there.
@@ -610,7 +594,7 @@ module StackShapeOfMethod =
             match untypedSpilledSingle shape frame.IlOpIndex frame.EvaluationStack.Values with
             | Some slot ->
                 failwith
-                    $"stack shape: %s{frame.ExecutingMethod.Name} (%O{key}) is entering the block at offset %d{frame.IlOpIndex} with a float32 in slot %d{slot} from the top, but the analysis could not type that block, so whether CoreCLR widens the float32 there is undecided"
+                    $"stack shape: %s{frame.ExecutingMethod.Name} (%s{describeKey ()}) is entering the block at offset %d{frame.IlOpIndex} with a float32 in slot %d{slot} from the top, but the analysis could not type that block, so whether CoreCLR widens the float32 there is undecided"
             | None -> state
 
         match Map.tryFind frame.IlOpIndex shape.Entry with
@@ -631,19 +615,19 @@ module StackShapeOfMethod =
                 // CoreCLR may or may not widen a float32 here, depending on whether it folded
                 // the branch; carrying on with either width could diverge from it.
                 failwith
-                    $"stack shape: %s{frame.ExecutingMethod.Name} (%O{key}) is executing offset %d{frame.IlOpIndex}, a join where a float32 meets a double whose width depends on whether the JIT folds the branch at offset %d{branch}, which PawPrint does not model"
+                    $"stack shape: %s{frame.ExecutingMethod.Name} (%s{describeKey ()}) is executing offset %d{frame.IlOpIndex}, a join where a float32 meets a double whose width depends on whether the JIT folds the branch at offset %d{branch}, which PawPrint does not model"
             | Some error ->
                 // An instruction that cannot run on any path: CoreCLR's importer refuses it when
                 // it imports it, which is at the latest when control reaches it.
                 failwith
-                    $"stack shape: %s{frame.ExecutingMethod.Name} (%O{key}) is executing offset %d{frame.IlOpIndex}, which is invalid IL: %O{error}"
+                    $"stack shape: %s{frame.ExecutingMethod.Name} (%s{describeKey ()}) is executing offset %d{frame.IlOpIndex}, which is invalid IL: %O{error}"
             | None ->
                 if shape.Reachable.Contains frame.IlOpIndex then
                     // Reachable only through an offset the analysis could not type.
                     untyped ()
                 else
                     failwith
-                        $"stack shape: %s{frame.ExecutingMethod.Name} (%O{key}) is executing offset %d{frame.IlOpIndex}, which the analysis found unreachable"
+                        $"stack shape: %s{frame.ExecutingMethod.Name} (%s{describeKey ()}) is executing offset %d{frame.IlOpIndex}, which the analysis found unreachable"
         | Some expected ->
 
         // The cast CoreCLR's importer inserts on a float32 predecessor of a slot it has typed as
@@ -679,7 +663,7 @@ module StackShapeOfMethod =
 
             if List.length actual <> expected.Length then
                 failwith
-                    $"stack shape: %s{frame.ExecutingMethod.Name} (%O{key}) at offset %d{frame.IlOpIndex} has %d{List.length actual} value(s) on its evaluation stack, but the analysis expects %d{expected.Length} (%O{expected}); the stack is %O{actual}"
+                    $"stack shape: %s{frame.ExecutingMethod.Name} (%s{describeKey ()}) at offset %d{frame.IlOpIndex} has %d{List.length actual} value(s) on its evaluation stack, but the analysis expects %d{expected.Length} (%O{expected}); the stack is %O{actual}"
 
             // A float of the analysis's width where it says a float, and no float anywhere else.
             List.zip actual expected
@@ -694,7 +678,84 @@ module StackShapeOfMethod =
 
                 if not agrees then
                     failwith
-                        $"stack shape: %s{frame.ExecutingMethod.Name} (%O{key}) at offset %d{frame.IlOpIndex} has %O{value} in slot %d{slot} from the top, but the analysis says %O{shape}; the stack is %O{actual}, expected %O{expected}"
+                        $"stack shape: %s{frame.ExecutingMethod.Name} (%s{describeKey ()}) at offset %d{frame.IlOpIndex} has %O{value} in slot %d{slot} from the top, but the analysis says %O{shape}; the stack is %O{actual}, expected %O{expected}"
             )
 
         state
+
+    /// Apply the body's stack shape to the frame about to execute an instruction, computing the
+    /// shape on the body's first execution, which is the moment CoreCLR would JIT it. A float32
+    /// arriving in a slot the analysis promotes is widened to double, as CoreCLR's importer casts
+    /// it on arrival at a join it has typed as double. In a Debug build the runtime stack must
+    /// then have the analysis's depth for the instruction, with a float of the analysis's width
+    /// in every slot it says is a float and in no other. An instruction the analysis found
+    /// invalid on every path stops the run rather than executing, as does a join whose width
+    /// depends on a branch the JIT may fold, and a float32 entering a block the analysis could
+    /// not type.
+    let beforeInstruction
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (thread : ThreadId)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        let frame = state.ThreadState.[thread].MethodState
+
+#if DEBUG
+        match frame.StackShape with
+        | FrameStackShape.Analysed shape ->
+            match StackShapeKey.ofMethod frame.ExecutingMethod with
+            | Some key ->
+                match Map.tryFind key state.StackShapes with
+                | Some cached when obj.ReferenceEquals (shape, cached) -> ()
+                | Some _ ->
+                    failwith
+                        $"BUG: frame %s{frame.ExecutingMethod.Name} (%O{key}) cached a different StackShape instance than state.StackShapes"
+                | None ->
+                    failwith
+                        $"BUG: frame %s{frame.ExecutingMethod.Name} (%O{key}) cached a StackShape, but state.StackShapes has no entry for it"
+            | None ->
+                failwith
+                    $"BUG: frame %O{frame.ExecutingMethod} cached a StackShape, but StackShapeKey.ofMethod returned None"
+        | FrameStackShape.NotAnalysed ->
+            match StackShapeKey.ofMethod frame.ExecutingMethod with
+            | None -> ()
+            | Some key ->
+                failwith
+                    $"BUG: frame %s{frame.ExecutingMethod.Name} (%O{key}) cached FrameStackShape.NotAnalysed, but StackShapeKey.ofMethod returned Some"
+        | FrameStackShape.Unresolved -> ()
+#endif
+
+        match frame.StackShape with
+        | FrameStackShape.Analysed shape -> applyShape thread frame shape state
+        | FrameStackShape.NotAnalysed -> state
+        | FrameStackShape.Unresolved ->
+            match StackShapeKey.ofMethod frame.ExecutingMethod with
+            | None ->
+                IlMachineState.mapFrame
+                    thread
+                    state.ThreadState.[thread].ActiveMethodState
+                    (MethodState.withStackShape FrameStackShape.NotAnalysed)
+                    state
+            | Some key ->
+                let shape, state =
+                    match Map.tryFind key state.StackShapes with
+                    | Some shape -> shape, state
+                    | None ->
+                        let shape = computeShape baseClassTypes state frame
+
+                        shape,
+                        { state with
+                            Globals =
+                                { state.Globals with
+                                    StackShapes = Map.add key shape state.StackShapes
+                                }
+                        }
+
+                let state =
+                    IlMachineState.mapFrame
+                        thread
+                        state.ThreadState.[thread].ActiveMethodState
+                        (MethodState.withStackShape (FrameStackShape.Analysed shape))
+                        state
+
+                applyShape thread frame shape state
