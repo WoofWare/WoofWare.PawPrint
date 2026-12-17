@@ -1376,3 +1376,11 @@ module DeterministicMath =
     /// rounded once, straight to binary32.
     let expSingle (x : float32) : float32 =
         unroundedToSingle (expUnrounded (widenSingle x))
+
+    /// Not yet implemented.
+    let log2 (x : float) : float =
+        failwith $"DeterministicMath.log2 is not yet implemented (argument %.17g{x})"
+
+    /// Not yet implemented.
+    let log2Single (x : float32) : float32 =
+        failwith $"DeterministicMath.log2Single is not yet implemented (argument %.9g{x})"
