@@ -433,15 +433,13 @@ type OnSuspension =
     /// The caller suspends too, making a continuation of its own, which `flags` describe.
     | CallerSuspends of flags : SuspendedCallFlags
 
-/// Whether a frame has resolved its body's `StackShape` from `RuntimeGlobals.StackShapes`.
+/// What a frame running IL knows of its body's stack shape (`StackShapeOfMethod`).
 [<RequireQualifiedAccess>]
 type FrameStackShape =
-    /// The frame has not yet looked up or computed its body's stack shape.
+    /// The frame has not looked its body's shape up yet.
     | Unresolved
-    /// The frame runs a body that has no stack shape (a runtime-synthesised non-dynamic body).
-    | NotAnalysed
-    /// The frame runs an analysed body whose stack shape is `shape`.
-    | Analysed of shape : StackShape
+    /// The shape `RuntimeGlobals.StackShapes` holds for the frame's body.
+    | Resolved of shape : StackShape
 
 type MethodReturnState =
     {
@@ -537,11 +535,10 @@ and MethodState =
         /// describing its suspension otherwise. `AsyncHelpers.AsyncCallContinuation()` reads and
         /// clears it; a frame must not call anything else, or return, while it is non-null.
         AsyncCallContinuation : ManagedHeapAddress option
-        /// The body's cached stack shape for this frame, resolved from `RuntimeGlobals.StackShapes`
-        /// at frame creation on a cache hit or on the frame's first executed instruction on a miss.
-        /// Neither `ExecutingMethod` nor `VmStub` changes after a frame is created, and a body's
-        /// shape is never invalidated once computed, so a resolved value stays valid for the
-        /// lifetime of the frame.
+        /// What this frame knows of its body's stack shape. Once `Resolved`, it is the very shape
+        /// `RuntimeGlobals.StackShapes` holds for `ExecutingMethod`, which therefore must not change
+        /// for the life of the frame. `RuntimeSetup.CheckFrameStackShapes` checks it at every
+        /// instruction.
         StackShape : FrameStackShape
     }
 
@@ -688,7 +685,7 @@ and MethodState =
             NativeLocals = locals
         }
 
-    /// Cache the resolved stack shape for this frame's body. See `StackShape`.
+    /// `state`, knowing `shape` of its body's stack shape.
     static member withStackShape (shape : FrameStackShape) (state : MethodState) : MethodState =
         { state with
             StackShape = shape

@@ -178,6 +178,7 @@
     <Compile Include="TestControlFlow.fs" />
     <Compile Include="TestJitImport.fs" />
     <Compile Include="TestStackShapeDynamicScope.fs" />
+    <Compile Include="TestFrameStackShapeCache.fs" />
     <Compile Include="TestNullaryIlOp.fs" />
     <Compile Include="TestByrefAlignmentAgainstHost.fs" />
     <Compile Include="TestIlDecoding.fs" />

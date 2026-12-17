@@ -1455,24 +1455,26 @@ module IlMachineStateExecution =
                         $"TODO: %s{MethodOwner.describe methodToCall.Owner}::%s{methodToCall.Name} is synchronized, but its frame runs a VM stub (%b{body.VmStub.IsSome}) or has runtime async's calling convention (%b{body.AsyncFrame.IsSome}); PawPrint holds a synchronized method's monitor only round a method's own IL body with the ordinary calling convention, and what CoreCLR does with the others is unmeasured"
                 | _ -> ()
 
-                // Prime the frame's cached stack shape on a hit in `state.StackShapes`, leaving a
-                // miss `Unresolved` so analysis still runs lazily on the body's first executed
-                // instruction (a frame whose prologue throws never runs an instruction).
+                // A frame made once its body's shape is analysed starts out knowing it. One made
+                // before resolves it at its first instruction, which is when the body is analysed:
+                // after any `.cctor` its prologue runs, and never if the prologue throws.
                 let stackShape =
                     match methodToCall.Body with
                     | MethodBody.Il _ ->
-                        match StackShapeKey.ofMethod methodToCall with
-                        | None -> FrameStackShape.NotAnalysed
-                        | Some key ->
-                            match Map.tryFind key state.StackShapes with
-                            | Some shape -> FrameStackShape.Analysed shape
-                            | None -> FrameStackShape.Unresolved
+                        match Map.tryFind (StackShapeKey.ofIlMethod methodToCall) state.StackShapes with
+                        | Some shape -> FrameStackShape.Resolved shape
+                        | None -> FrameStackShape.Unresolved
+                    // A frame that runs no IL never asks.
                     | MethodBody.InternalCall
                     | MethodBody.PInvoke
                     | MethodBody.RuntimeProvided _
-                    | MethodBody.Abstract
-                    | MethodBody.MissingIl
-                    | MethodBody.AsyncIl _ -> FrameStackShape.Unresolved
+                    | MethodBody.Abstract -> FrameStackShape.Unresolved
+                    | MethodBody.MissingIl ->
+                        failwith
+                            $"BUG: making a frame of %s{MethodOwner.describe methodToCall.Owner}::%s{methodToCall.Name} to run a missing IL body, which frameBody refuses"
+                    | MethodBody.AsyncIl _ ->
+                        failwith
+                            $"BUG: making a frame of %s{MethodOwner.describe methodToCall.Owner}::%s{methodToCall.Name} to run runtime-async IL, which frameBody gives a frame only as an IL body"
 
                 state,
                 { frame with

@@ -59,6 +59,11 @@ type RuntimeSetup =
         /// depends on it: a hit answers what a miss would have, which is what this checks. On in a
         /// Debug build, so that every Debug run of the suite checks every hit.
         CheckCallSiteTargetHits : bool
+        /// Whether each IL instruction checks that its frame's resolved stack shape
+        /// (`MethodState.StackShape`) is the very one `RuntimeGlobals.StackShapes` holds for the
+        /// frame's method, and fails the run unless it is. Nothing a guest can see depends on it. On
+        /// in a Debug build, so that every Debug run of the suite checks every instruction.
+        CheckFrameStackShapes : bool
     }
 
 /// The runtime's tables behind what it hands the guest by handle or by identity: the type,
@@ -210,7 +215,8 @@ type RuntimeGlobals =
         /// cleared.
         HasWrappedNonException : bool
         /// The stack shape of every IL body that has executed, keyed by definition, computed on
-        /// the body's first execution. See `StackShapeOfMethod`.
+        /// the body's first execution. See `StackShapeOfMethod`. An entry is never replaced, so a
+        /// frame may keep the shape it found here (`MethodState.StackShape`).
         StackShapes : Map<StackShapeKey, StackShape>
         /// Memo of `CallSiteBinding.bindCall` for each `call` site that bound to a method: a call
         /// site binds its token the same way every time it executes, so it binds it once.
