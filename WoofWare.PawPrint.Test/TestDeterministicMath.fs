@@ -145,6 +145,601 @@ module TestDeterministicMath =
         DeterministicMath.roundToDouble BigInteger.One -1076 |> shouldEqual 0.0
         DeterministicMath.roundToDouble BigInteger.Zero 0 |> shouldEqual 0.0
 
+    /// An IEEE 754 binary interchange format, described only by its field widths, so that the
+    /// rounding oracle below derives every boundary of the format from the encoding rather than
+    /// sharing a constant with the implementation.
+    type private BinaryLayout =
+        {
+            FractionBits : int
+            ExponentBits : int
+        }
+
+    let private binary32Layout : BinaryLayout =
+        {
+            FractionBits = 23
+            ExponentBits = 8
+        }
+
+    let private binary64Layout : BinaryLayout =
+        {
+            FractionBits = 52
+            ExponentBits = 11
+        }
+
+    /// The bit pattern of positive infinity.
+    let private infinityBits (layout : BinaryLayout) : BigInteger =
+        ((BigInteger.One <<< layout.ExponentBits) - BigInteger.One)
+        <<< layout.FractionBits
+
+    /// The exact value of a non-negative bit pattern of `layout`, as `(n, e)` with value `n * 2^e`, where
+    /// `2^e` is one ulp at that pattern. `infinityBits` reads as 2^(emax + 1), where the finite values
+    /// would go on if the exponent range did: IEEE 754 §4.3.1 rounds to infinity exactly the values
+    /// that would round to that point, which, like infinity's bit pattern, is even.
+    let private gridValue (layout : BinaryLayout) (bits : BigInteger) : BigInteger * int =
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let biased = int (bits >>> layout.FractionBits)
+        let fraction = bits &&& ((BigInteger.One <<< layout.FractionBits) - BigInteger.One)
+
+        if biased = 0 then
+            fraction, 1 - bias - layout.FractionBits
+        else
+            fraction ||| (BigInteger.One <<< layout.FractionBits), biased - bias - layout.FractionBits
+
+    /// Compares `a * 2^aExponent` with `b * 2^bExponent` exactly.
+    let private compareDyadic (a : BigInteger, aExponent : int) (b : BigInteger, bExponent : int) : int =
+        let common = min aExponent bExponent
+        BigInteger.Compare (a <<< (aExponent - common), b <<< (bExponent - common))
+
+    /// `a * 2^aExponent - b * 2^bExponent`, exactly.
+    let private subtractDyadic (a : BigInteger, aExponent : int) (b : BigInteger, bExponent : int) : BigInteger * int =
+        let common = min aExponent bExponent
+        (a <<< (aExponent - common)) - (b <<< (bExponent - common)), common
+
+    /// The exact point halfway between two dyadic values.
+    let private midpointDyadic (a : BigInteger, aExponent : int) (b : BigInteger, bExponent : int) : BigInteger * int =
+        let common = min aExponent bExponent
+        (a <<< (aExponent - common)) + (b <<< (bExponent - common)), common - 1
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is
+    /// `mantissa * 2^exponent` rounded to nearest, ties to even: the exact magnitude lies between the
+    /// midpoints with the pattern's neighbours, and on one of them only if the pattern is even. A zero
+    /// mantissa must give a positive zero, and any other the mantissa's sign. This shares nothing with
+    /// `DeterministicMath`'s rounding: it never computes a rounded value, only compares the exact one
+    /// with points of the format's grid.
+    let private isCorrectlyRoundedIn
+        (layout : BinaryLayout)
+        (mantissa : BigInteger, exponent : int)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        let top = infinityBits layout
+
+        if magnitudeBits.Sign < 0 || magnitudeBits > top then
+            false
+        elif mantissa.IsZero then
+            not isNegative && magnitudeBits.IsZero
+        elif isNegative <> (mantissa.Sign < 0) then
+            false
+        else
+
+        let exact = BigInteger.Abs mantissa, exponent
+        let here = gridValue layout magnitudeBits
+
+        let aboveLowerMidpoint =
+            magnitudeBits.IsZero
+            || (let c =
+                    compareDyadic (midpointDyadic (gridValue layout (magnitudeBits - BigInteger.One)) here) exact
+
+                c < 0 || (c = 0 && magnitudeBits.IsEven))
+
+        let belowUpperMidpoint =
+            magnitudeBits = top
+            || (let c =
+                    compareDyadic exact (midpointDyadic here (gridValue layout (magnitudeBits + BigInteger.One)))
+
+                c < 0 || (c = 0 && magnitudeBits.IsEven))
+
+        aboveLowerMidpoint && belowUpperMidpoint
+
+    let private singleSignAndMagnitude (x : float32) : bool * BigInteger =
+        let bits = BitConverter.SingleToUInt32Bits x
+        (bits >>> 31) = 1u, BigInteger (bits &&& 0x7FFF_FFFFu)
+
+    let private doubleSignAndMagnitude (x : float) : bool * BigInteger =
+        let bits = BitConverter.DoubleToUInt64Bits x
+        (bits >>> 63) = 1UL, BigInteger (bits &&& 0x7FFF_FFFF_FFFF_FFFFUL)
+
+    /// A uniform draw from [0, 2^bits).
+    let private genBelowPowerOfTwo (bits : int) : Gen<BigInteger> =
+        gen {
+            let! bytes = Gen.arrayOfLength ((bits + 7) / 8) (Gen.choose (0, 255) |> Gen.map byte)
+            // The trailing zero byte keeps the little-endian two's-complement reading non-negative.
+            let magnitude = BigInteger (Array.append bytes [| 0uy |])
+            return magnitude &&& ((BigInteger.One <<< bits) - BigInteger.One)
+        }
+
+    /// A finite non-negative bit pattern of `layout`, weighted towards the places where rounding into
+    /// the format changes character: zero and the smallest subnormals, the subnormal range, either side
+    /// of the smallest normal, the all-ones significand at the top of each binade, and the largest
+    /// finite values.
+    let private genFiniteMagnitudeBits (layout : BinaryLayout) : Gen<BigInteger> =
+        let smallestNormal = BigInteger.One <<< layout.FractionBits
+        let largestFinite = infinityBits layout - BigInteger.One
+        let largestFiniteBiased = (1 <<< layout.ExponentBits) - 2
+        let upTo (n : int) : Gen<BigInteger> = Gen.choose (0, n) |> Gen.map BigInteger
+
+        Gen.frequency
+            [
+                1, upTo 4
+                2, genBelowPowerOfTwo layout.FractionBits
+                3, upTo 3 |> Gen.map (fun k -> smallestNormal - BigInteger 2 + k)
+                2,
+                Gen.choose (1, largestFiniteBiased)
+                |> Gen.map (fun biased ->
+                    ((BigInteger biased + BigInteger.One) <<< layout.FractionBits) - BigInteger.One
+                )
+                3, upTo 2 |> Gen.map (fun k -> largestFinite - k)
+                3,
+                genBelowPowerOfTwo (layout.FractionBits + layout.ExponentBits)
+                |> Gen.map (fun bits -> bits % (largestFinite + BigInteger.One))
+            ]
+
+    /// An exact `(mantissa, exponent)` of either sign, mostly between two neighbouring values of `layout`
+    /// at a fraction of the way across that is zero, one half, a few units of 2^-q either side of a half,
+    /// or q random bits (for q up to 200, so that mantissas run far wider than a double's); otherwise far
+    /// beyond the largest finite value or below half the smallest subnormal. Up to eight trailing zero bits
+    /// are added, so that the mantissa is not always the shortest name for its value.
+    let private genExactValue (layout : BinaryLayout) : Gen<BigInteger * int> =
+        let betweenNeighbours =
+            gen {
+                let! bits = genFiniteMagnitudeBits layout
+                // The next pattern up is `(n + 1) * 2^ulpExponent`, across a binade boundary too.
+                let n, ulpExponent = gridValue layout bits
+                let! q = Gen.choose (1, 200)
+                let half = BigInteger.One <<< (q - 1)
+                let! nudge = Gen.choose (1, 4) |> Gen.map BigInteger
+
+                let! fraction =
+                    Gen.frequency
+                        [
+                            1, Gen.constant BigInteger.Zero
+                            2, Gen.constant half
+                            2, Gen.constant (half - BigInteger.Min (nudge, half))
+                            2, Gen.constant (half + BigInteger.Min (nudge, half - BigInteger.One))
+                            3, genBelowPowerOfTwo q
+                        ]
+
+                return (n <<< q) + fraction, ulpExponent - q
+            }
+
+        let outOfRange =
+            gen {
+                let! width = Gen.choose (1, 300)
+                let! low = genBelowPowerOfTwo (width - 1)
+                let overflowExponent = 1 <<< (layout.ExponentBits - 1)
+                let smallestSubnormalExponent = 2 - overflowExponent - layout.FractionBits
+
+                let! topBitExponent =
+                    Gen.oneof
+                        [
+                            Gen.choose (overflowExponent, overflowExponent + 64)
+                            Gen.choose (smallestSubnormalExponent - 64, smallestSubnormalExponent - 2)
+                        ]
+
+                return low ||| (BigInteger.One <<< (width - 1)), topBitExponent - (width - 1)
+            }
+
+        gen {
+            let! magnitude, exponent = Gen.frequency [ 5, betweenNeighbours ; 1, outOfRange ]
+            let! trailingZeros = Gen.choose (0, 8)
+            let! negative = Gen.elements [ false ; true ]
+            let mantissa = magnitude <<< trailingZeros
+            return (if negative then -mantissa else mantissa), exponent - trailingZeros
+        }
+
+    /// What kind of rounding an exact value and the pattern it rounded to exercise. A case has at most one
+    /// of the regions `Underflow` to `Overflow`, and any of the others.
+    [<RequireQualifiedAccess>]
+    type private RoundingCase =
+        /// A nonzero value that rounds to zero.
+        | Underflow
+        | Subnormal
+        /// A value below the smallest normal that rounds up to it.
+        | CarryIntoNormal
+        /// A value below a normal power of two that rounds up to it: the carry out of an all-ones
+        /// significand into the next binade.
+        | CarryIntoBinade
+        | Normal
+        | LargestFinite
+        /// A value below 2^(emax + 1) that rounds to infinity.
+        | CarryIntoInfinity
+        /// A value at or above 2^(emax + 1).
+        | Overflow
+        /// Exactly halfway between the result and a neighbour.
+        | Tie
+        /// Within 2^-20 ulp of a midpoint with a neighbour, but not on it.
+        | NearTie
+        | Negative
+        /// A mantissa wider than a double's significand.
+        | WideMantissa
+
+    let private classifyRounding
+        (layout : BinaryLayout)
+        (mantissa : BigInteger, exponent : int)
+        (magnitudeBits : BigInteger)
+        : RoundingCase list
+        =
+        let top = infinityBits layout
+        let smallestNormal = BigInteger.One <<< layout.FractionBits
+        let exact = BigInteger.Abs mantissa, exponent
+        let here = gridValue layout magnitudeBits
+        let isBelowResult = compareDyadic exact here < 0
+
+        let region =
+            if mantissa.IsZero then
+                []
+            elif magnitudeBits.IsZero then
+                [ RoundingCase.Underflow ]
+            elif magnitudeBits < smallestNormal then
+                [ RoundingCase.Subnormal ]
+            elif magnitudeBits = smallestNormal && isBelowResult then
+                [ RoundingCase.CarryIntoNormal ]
+            elif magnitudeBits = top then
+                [
+                    (if isBelowResult then
+                         RoundingCase.CarryIntoInfinity
+                     else
+                         RoundingCase.Overflow)
+                ]
+            elif magnitudeBits = top - BigInteger.One then
+                [ RoundingCase.LargestFinite ]
+            elif (magnitudeBits &&& (smallestNormal - BigInteger.One)).IsZero && isBelowResult then
+                [ RoundingCase.CarryIntoBinade ]
+            else
+                [ RoundingCase.Normal ]
+
+        let midpoints =
+            [
+                if magnitudeBits.Sign > 0 then
+                    yield midpointDyadic (gridValue layout (magnitudeBits - BigInteger.One)) here
+                if magnitudeBits < top then
+                    yield midpointDyadic here (gridValue layout (magnitudeBits + BigInteger.One))
+            ]
+
+        let distances =
+            midpoints
+            |> List.map (fun midpoint ->
+                let difference, differenceExponent = subtractDyadic exact midpoint
+                BigInteger.Abs difference, differenceExponent
+            )
+
+        let nearness =
+            if mantissa.IsZero then
+                []
+            elif distances |> List.exists (fun (d, _) -> d.IsZero) then
+                [ RoundingCase.Tie ]
+            elif
+                distances
+                |> List.exists (fun d -> compareDyadic d (BigInteger.One, snd here - 20) <= 0)
+            then
+                [ RoundingCase.NearTie ]
+            else
+                []
+
+        [
+            yield! region
+            yield! nearness
+            if mantissa.Sign < 0 then
+                yield RoundingCase.Negative
+            if mantissa.GetBitLength () > 53L then
+                yield RoundingCase.WideMantissa
+        ]
+
+    /// Fails, naming every case under its floor, unless `coverage` reached each `(case, floor)` at least
+    /// `floor` times.
+    let private requireCoverage (coverage : Coverage<RoundingCase>) (floors : (RoundingCase * int) list) : unit =
+        let shortfalls =
+            floors
+            |> List.choose (fun (case, floor) ->
+                let count = coverage.Count case
+
+                if count >= floor then
+                    None
+                else
+                    Some $"the fixed sample reached %A{case} only %d{count} times, under the floor of %d{floor}"
+            )
+
+        if not shortfalls.IsEmpty then
+            failwith (String.concat "\n" shortfalls)
+
+    let private roundingConfig : Config = Config.QuickThrowOnFailure.WithMaxTest 2000
+
+    [<Test>]
+    let ``roundToSingle is correctly rounded`` () : unit =
+        let property (cover : RoundingCase -> unit) (mantissa : BigInteger, exponent : int) : bool =
+            let result = DeterministicMath.roundToSingle mantissa exponent
+            let signAndMagnitude = singleSignAndMagnitude result
+
+            classifyRounding binary32Layout (mantissa, exponent) (snd signAndMagnitude)
+            |> List.iter cover
+
+            isCorrectlyRoundedIn binary32Layout (mantissa, exponent) signAndMagnitude
+
+        let coverage =
+            CoverageSample.check roundingConfig (Arb.fromGen (genExactValue binary32Layout)) property
+
+        requireCoverage
+            coverage
+            [
+                RoundingCase.Underflow, 40
+                RoundingCase.Subnormal, 40
+                RoundingCase.CarryIntoNormal, 20
+                RoundingCase.CarryIntoBinade, 40
+                RoundingCase.Normal, 40
+                RoundingCase.LargestFinite, 20
+                RoundingCase.CarryIntoInfinity, 20
+                RoundingCase.Overflow, 40
+                RoundingCase.Tie, 40
+                RoundingCase.NearTie, 40
+                RoundingCase.Negative, 40
+                RoundingCase.WideMantissa, 40
+            ]
+
+    [<Test>]
+    let ``roundToDouble agrees with the same oracle`` () : unit =
+        let property (cover : RoundingCase -> unit) (mantissa : BigInteger, exponent : int) : bool =
+            let result = DeterministicMath.roundToDouble mantissa exponent
+            let signAndMagnitude = doubleSignAndMagnitude result
+
+            classifyRounding binary64Layout (mantissa, exponent) (snd signAndMagnitude)
+            |> List.iter cover
+
+            isCorrectlyRoundedIn binary64Layout (mantissa, exponent) signAndMagnitude
+
+        let coverage =
+            CoverageSample.check roundingConfig (Arb.fromGen (genExactValue binary64Layout)) property
+
+        requireCoverage
+            coverage
+            [
+                RoundingCase.Underflow, 40
+                RoundingCase.Subnormal, 40
+                RoundingCase.CarryIntoNormal, 20
+                RoundingCase.CarryIntoBinade, 40
+                RoundingCase.Normal, 40
+                RoundingCase.LargestFinite, 20
+                RoundingCase.CarryIntoInfinity, 20
+                RoundingCase.Overflow, 40
+                RoundingCase.Tie, 40
+                RoundingCase.NearTie, 40
+                RoundingCase.Negative, 40
+                RoundingCase.WideMantissa, 40
+            ]
+
+    [<Test>]
+    let ``the binary32 rounding oracle accepts exactly one of the result and its neighbours`` () : unit =
+        // Were the oracle vacuous, it would accept a neighbour too; were it too strict, it would reject
+        // every candidate and the test above could not pass. The other sign is rejected outright.
+        let property (mantissa : BigInteger, exponent : int) : bool =
+            let isNegative, magnitudeBits =
+                singleSignAndMagnitude (DeterministicMath.roundToSingle mantissa exponent)
+
+            let candidates =
+                [
+                    magnitudeBits - BigInteger.One
+                    magnitudeBits
+                    magnitudeBits + BigInteger.One
+                ]
+                |> List.filter (fun bits -> bits.Sign >= 0 && bits <= infinityBits binary32Layout)
+
+            let accepted =
+                candidates
+                |> List.filter (fun bits -> isCorrectlyRoundedIn binary32Layout (mantissa, exponent) (isNegative, bits))
+
+            accepted = [ magnitudeBits ]
+            && not (isCorrectlyRoundedIn binary32Layout (mantissa, exponent) (not isNegative, magnitudeBits))
+
+        Check.One (roundingConfig, Prop.forAll (Arb.fromGen (genExactValue binary32Layout)) property)
+
+    [<Test>]
+    let ``rounding saturates for every exponent out of range, however extreme`` () : unit =
+        // An exponent near either end of `int` must not wrap when the mantissa's width is added to it.
+        let genCase : Gen<BigInteger * int> =
+            gen {
+                let! width = Gen.choose (1, 64)
+                let! low = genBelowPowerOfTwo (width - 1)
+                let! negative = Gen.elements [ false ; true ]
+
+                let! exponent =
+                    Gen.oneof
+                        [
+                            Gen.choose (Int32.MinValue, -1200)
+                            Gen.choose (1200, Int32.MaxValue)
+                            Gen.elements [ Int32.MinValue ; Int32.MinValue + 1 ; Int32.MaxValue - 1 ; Int32.MaxValue ]
+                        ]
+
+                let magnitude = low ||| (BigInteger.One <<< (width - 1))
+                return (if negative then -magnitude else magnitude), exponent
+            }
+
+        let property (mantissa : BigInteger, exponent : int) : bool =
+            let negative = mantissa.Sign < 0
+            let single = DeterministicMath.roundToSingle mantissa exponent
+            let double = DeterministicMath.roundToDouble mantissa exponent
+
+            let expectedSingle, expectedDouble =
+                match exponent > 0, negative with
+                | true, false -> infinityf, infinity
+                | true, true -> -infinityf, -infinity
+                | false, false -> 0.0f, 0.0
+                | false, true ->
+                    BitConverter.UInt32BitsToSingle 0x8000_0000u,
+                    BitConverter.UInt64BitsToDouble 0x8000_0000_0000_0000UL
+
+            BitConverter.SingleToUInt32Bits single = BitConverter.SingleToUInt32Bits expectedSingle
+            && BitConverter.DoubleToUInt64Bits double = BitConverter.DoubleToUInt64Bits expectedDouble
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 500, Prop.forAll (Arb.fromGen genCase) property)
+
+    [<Test>]
+    let ``roundToSingle at the edges of binary32`` () : unit =
+        let bitsOf (mantissa : BigInteger) (exponent : int) : uint32 =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.roundToSingle mantissa exponent)
+
+        let twoTo (k : int) : BigInteger = BigInteger.One <<< k
+
+        // The largest float32 is (2^24 - 1) * 2^104. Half an ulp above it, (2^25 - 1) * 2^103, is a tie
+        // that IEEE 754 sends to infinity; anything less goes to the largest float32.
+        bitsOf (twoTo 25 - BigInteger.One) 103 |> shouldEqual 0x7F80_0000u
+        bitsOf (-(twoTo 25 - BigInteger.One)) 103 |> shouldEqual 0xFF80_0000u
+        bitsOf (twoTo 26 - BigInteger 3) 102 |> shouldEqual 0x7F7F_FFFFu
+
+        bitsOf (((twoTo 25 - BigInteger.One) <<< 103) - BigInteger.One) 0
+        |> shouldEqual 0x7F7F_FFFFu
+        // 2^128 - 16 is below 2^128 but far above the tie.
+        bitsOf (twoTo 124 - BigInteger.One) 4 |> shouldEqual 0x7F80_0000u
+        bitsOf BigInteger.One 128 |> shouldEqual 0x7F80_0000u
+
+        // 2^-150 is half the smallest subnormal: a tie, to the even zero, keeping the sign.
+        bitsOf BigInteger.One -150 |> shouldEqual 0x0000_0000u
+        bitsOf BigInteger.MinusOne -150 |> shouldEqual 0x8000_0000u
+        bitsOf BigInteger.MinusOne -2000 |> shouldEqual 0x8000_0000u
+        bitsOf (twoTo 100 + BigInteger.One) -250 |> shouldEqual 0x0000_0001u
+        bitsOf (BigInteger 3) -150 |> shouldEqual 0x0000_0002u
+
+        // Half an ulp above the largest subnormal is a tie with the smallest normal, whose significand
+        // is the even one; just below it stays subnormal.
+        bitsOf (twoTo 24 - BigInteger.One) -150 |> shouldEqual 0x0080_0000u
+        bitsOf (twoTo 25 - BigInteger 3) -151 |> shouldEqual 0x007F_FFFFu
+
+        // The carry out of an all-ones significand: 2^24 - 1/2 rounds up to 2^24, whose ulp is 2.
+        bitsOf (twoTo 25 - BigInteger.One) -1 |> shouldEqual 0x4B80_0000u
+        bitsOf (twoTo 24 + BigInteger.One) 0 |> shouldEqual 0x4B80_0000u
+        bitsOf (twoTo 24 + BigInteger 3) 0 |> shouldEqual 0x4B80_0002u
+
+        bitsOf BigInteger.Zero 0 |> shouldEqual 0x0000_0000u
+
+    /// A double within three ulps of the exact midpoint between two neighbouring float32s, of either
+    /// sign: where a conversion that rounded through some intermediate width would go wrong.
+    let private genNearSingleMidpoint : Gen<float> =
+        gen {
+            let! bits = genFiniteMagnitudeBits binary32Layout
+
+            let asDouble (pattern : BigInteger) : float =
+                if pattern = infinityBits binary32Layout then
+                    // 2^128, from its bits.
+                    BitConverter.UInt64BitsToDouble ((1023UL + 128UL) <<< 52)
+                else
+                    float (BitConverter.UInt32BitsToSingle (uint32 pattern))
+
+            // Two neighbouring float32s sum to at most 25 significant bits, well inside a double's
+            // exponent range, so the sum and the halving are both exact.
+            let midpoint = (asDouble bits + asDouble (bits + BigInteger.One)) / 2.0
+            let! steps = Gen.choose (-3, 3)
+            let! negative = Gen.elements [ false ; true ]
+
+            let d =
+                BitConverter.Int64BitsToDouble (BitConverter.DoubleToInt64Bits midpoint + int64 steps)
+
+            return if negative then -d else d
+        }
+
+    [<Test>]
+    let ``roundToSingle agrees with the host's conversion of every double`` () : unit =
+        // The host's double-to-float32 conversion is IEEE 754's round-to-nearest-even on x64 and arm64
+        // alike, so on a double's exact value it is a second oracle. Zero is left out: `decompose`
+        // gives -0.0 the mantissa 0, which carries no sign.
+        let property (cover : RoundingCase -> unit) (d : float) : bool =
+            let mantissa, exponent = DeterministicMath.decompose d
+            let result = DeterministicMath.roundToSingle mantissa exponent
+
+            classifyRounding binary32Layout (mantissa, exponent) (snd (singleSignAndMagnitude result))
+            |> List.iter cover
+
+            BitConverter.SingleToUInt32Bits result = BitConverter.SingleToUInt32Bits (float32 d)
+
+        let doubles =
+            Gen.frequency [ 1, genFiniteDouble ; 2, genNearSingleMidpoint ]
+            |> Gen.filter (fun d -> d <> 0.0)
+
+        let coverage = CoverageSample.check roundingConfig (Arb.fromGen doubles) property
+
+        requireCoverage
+            coverage
+            [
+                RoundingCase.Underflow, 40
+                RoundingCase.Subnormal, 40
+                RoundingCase.Normal, 40
+                RoundingCase.CarryIntoInfinity, 10
+                RoundingCase.Overflow, 40
+                RoundingCase.Tie, 40
+                RoundingCase.NearTie, 40
+                RoundingCase.Negative, 40
+            ]
+
+    [<Test>]
+    let ``roundToSingle is monotone in the exact value`` () : unit =
+        let genPair : Gen<(BigInteger * int) * (BigInteger * int)> =
+            Gen.frequency
+                [
+                    1, Gen.zip (genExactValue binary32Layout) (genExactValue binary32Layout)
+                    // Values a few units of the input's last place apart, so that pairs straddle midpoints.
+                    2,
+                    gen {
+                        let! mantissa, exponent = genExactValue binary32Layout
+                        let! delta = Gen.choose (-3, 3)
+                        return (mantissa, exponent), (mantissa + BigInteger delta, exponent)
+                    }
+                ]
+
+        let property ((m1 : BigInteger, e1 : int), (m2 : BigInteger, e2 : int)) : bool =
+            let signedCompare =
+                let common = min e1 e2
+                BigInteger.Compare (m1 <<< (e1 - common), m2 <<< (e2 - common))
+
+            let r1 = DeterministicMath.roundToSingle m1 e1
+            let r2 = DeterministicMath.roundToSingle m2 e2
+
+            if signedCompare <= 0 then r1 <= r2 else r1 >= r2
+
+        Check.One (roundingConfig, Prop.forAll (Arb.fromGen genPair) property)
+
+    [<Test>]
+    let ``roundToSingle is odd`` () : unit =
+        let property (mantissa : BigInteger, exponent : int) : bool =
+            let positive =
+                BitConverter.SingleToUInt32Bits (DeterministicMath.roundToSingle mantissa exponent)
+
+            let negated =
+                BitConverter.SingleToUInt32Bits (DeterministicMath.roundToSingle (-mantissa) exponent)
+
+            mantissa.IsZero || negated = (positive ^^^ 0x8000_0000u)
+
+        Check.One (roundingConfig, Prop.forAll (Arb.fromGen (genExactValue binary32Layout)) property)
+
+    [<Test>]
+    let ``roundToSingle is the identity on float32 values`` () : unit =
+        let genFloat32AndShift : Gen<uint32 * int> =
+            Gen.zip
+                (gen {
+                    let! bits = genFiniteMagnitudeBits binary32Layout
+                    let! negative = Gen.elements [ 0u ; 0x8000_0000u ]
+                    return uint32 bits ||| negative
+                })
+                (Gen.choose (0, 64))
+
+        let property (bits : uint32, shift : int) : bool =
+            let isNegative, magnitudeBits =
+                singleSignAndMagnitude (BitConverter.UInt32BitsToSingle bits)
+
+            let n, exponent = gridValue binary32Layout magnitudeBits
+            let mantissa = (if isNegative then -n else n) <<< shift
+            let expected = if n.IsZero then 0u else bits
+
+            BitConverter.SingleToUInt32Bits (DeterministicMath.roundToSingle mantissa (exponent - shift)) = expected
+
+        Check.One (roundingConfig, Prop.forAll (Arb.fromGen genFloat32AndShift) property)
+
     [<Test>]
     let ``exp2 inverts log2`` () : unit =
         // log2 carries far more precision than a double, so composing the two must land
