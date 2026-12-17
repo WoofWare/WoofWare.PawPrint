@@ -542,6 +542,46 @@ module TestDeterministicMath =
         Check.One (roundingConfig, Prop.forAll (Arb.fromGen (genExactValue binary32Layout)) property)
 
     [<Test>]
+    let ``rounding saturates for every exponent out of range, however extreme`` () : unit =
+        // An exponent near either end of `int` must not wrap when the mantissa's width is added to it.
+        let genCase : Gen<BigInteger * int> =
+            gen {
+                let! width = Gen.choose (1, 64)
+                let! low = genBelowPowerOfTwo (width - 1)
+                let! negative = Gen.elements [ false ; true ]
+
+                let! exponent =
+                    Gen.oneof
+                        [
+                            Gen.choose (Int32.MinValue, -1200)
+                            Gen.choose (1200, Int32.MaxValue)
+                            Gen.elements [ Int32.MinValue ; Int32.MinValue + 1 ; Int32.MaxValue - 1 ; Int32.MaxValue ]
+                        ]
+
+                let magnitude = low ||| (BigInteger.One <<< (width - 1))
+                return (if negative then -magnitude else magnitude), exponent
+            }
+
+        let property (mantissa : BigInteger, exponent : int) : bool =
+            let negative = mantissa.Sign < 0
+            let single = DeterministicMath.roundToSingle mantissa exponent
+            let double = DeterministicMath.roundToDouble mantissa exponent
+
+            let expectedSingle, expectedDouble =
+                match exponent > 0, negative with
+                | true, false -> infinityf, infinity
+                | true, true -> -infinityf, -infinity
+                | false, false -> 0.0f, 0.0
+                | false, true ->
+                    BitConverter.UInt32BitsToSingle 0x8000_0000u,
+                    BitConverter.UInt64BitsToDouble 0x8000_0000_0000_0000UL
+
+            BitConverter.SingleToUInt32Bits single = BitConverter.SingleToUInt32Bits expectedSingle
+            && BitConverter.DoubleToUInt64Bits double = BitConverter.DoubleToUInt64Bits expectedDouble
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 500, Prop.forAll (Arb.fromGen genCase) property)
+
+    [<Test>]
     let ``roundToSingle at the edges of binary32`` () : unit =
         let bitsOf (mantissa : BigInteger) (exponent : int) : uint32 =
             BitConverter.SingleToUInt32Bits (DeterministicMath.roundToSingle mantissa exponent)
