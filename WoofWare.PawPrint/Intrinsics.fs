@@ -2202,6 +2202,57 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "Math", "Exp" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
+            // Declared as `Math.Log` above is: `[Intrinsic]` + `MethodImplOptions.InternalCall` with no
+            // IL body (Math.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to the
+            // platform C library's `exp`, which is not correctly rounded everywhere either; so
+            // `DeterministicMath.exp` computes it from integer arithmetic alone.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"Math.Exp: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toDouble f
+                | _ -> failwith $"Math.Exp: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.exp argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Exp" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Exp(float)` is declared as `Math.Exp(double)` is (MathF.CoreCLR.cs in the pinned
+            // runtime source), and lowered to the C library's `expf`. `DeterministicMath.expSingle`
+            // rounds the exact exponential once, straight to binary32, rather than narrowing the double
+            // `Math.Exp` would give.
+            //
+            // The argument is taken at its own width: `EvalStackFloat.toSingle` hands back a `Single`'s
+            // exact bits, a signalling NaN included, and narrows a `Double` the stack holds as any store
+            // to a float32 location does. `expSingle` widens it to the double its core takes by bits,
+            // not by the host's conversion.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Exp: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Exp: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.expSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Sqrt" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared the same way as the three above -- `[Intrinsic]` +
             // `MethodImplOptions.InternalCall`, no IL body -- so it likewise has no IL to run.
