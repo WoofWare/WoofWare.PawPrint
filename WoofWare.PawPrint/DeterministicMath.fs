@@ -109,13 +109,52 @@ module DeterministicMath =
         else
             BitConverter.UInt64BitsToDouble (1UL <<< (k + 1074))
 
-    /// The double nearest to the exact value `mantissa * 2^exponent`, breaking ties to
-    /// even, saturating to an infinity on overflow and to a zero on underflow. This is the
-    /// single place where precision is lost, which is what lets the callers above reason
-    /// about correct rounding by an error budget alone.
-    let internal roundToDouble (mantissa : BigInteger) (exponent : int) : float =
+    /// What rounding an exact value into an IEEE 754 binary format depends on.
+    type private BinaryFormat =
+        {
+            /// Significand bits, counting the implicit leading one.
+            Precision : int
+            /// The smallest subnormal is 2^MinUlpExponent, which is also one ulp of every
+            /// subnormal and of the smallest binade of normals.
+            MinUlpExponent : int
+            /// Every finite value of the format is strictly below 2^OverflowExponent.
+            OverflowExponent : int
+        }
+
+    let private binary64 : BinaryFormat =
+        {
+            Precision = 53
+            MinUlpExponent = -1074
+            OverflowExponent = 1024
+        }
+
+    let private binary32 : BinaryFormat =
+        {
+            Precision = 24
+            MinUlpExponent = -149
+            OverflowExponent = 128
+        }
+
+    /// The magnitude of an exact value, rounded to a `BinaryFormat`.
+    [<RequireQualifiedAccess>]
+    type private RoundedMagnitude =
+        | Zero
+        | Infinity
+        /// `significand * 2^ulpExponent`, a finite nonzero value of the format, with `significand`
+        /// in [1, 2^Precision] and `ulpExponent` in [MinUlpExponent, OverflowExponent - Precision].
+        | Finite of significand : BigInteger * ulpExponent : int
+
+    /// The value of `format` nearest to the exact value `mantissa * 2^exponent`, breaking ties to
+    /// even, saturating to an infinity on overflow and to a zero on underflow: whether it is
+    /// negative, and its magnitude. A zero mantissa is not negative.
+    let private roundToFormat
+        (format : BinaryFormat)
+        (mantissa : BigInteger)
+        (exponent : int)
+        : bool * RoundedMagnitude
+        =
         if mantissa.IsZero then
-            0.0
+            false, RoundedMagnitude.Zero
         else
 
         let isNegative = mantissa.Sign < 0
@@ -124,14 +163,14 @@ module DeterministicMath =
         // The exact value lies in [2^valueExponent, 2^(valueExponent + 1)).
         let valueExponent = int (magnitude.GetBitLength ()) - 1 + exponent
 
-        if valueExponent >= 1024 then
-            // Every double is strictly below 2^1024.
-            if isNegative then -infinity else infinity
+        if valueExponent >= format.OverflowExponent then
+            isNegative, RoundedMagnitude.Infinity
         else
 
         // The exponent of the last bit the result can represent: one ulp of a normal at
         // this magnitude, or the fixed ulp of the subnormal range, whichever is coarser.
-        let ulpExponent = max (valueExponent - 52) -1074
+        let ulpExponent = max (valueExponent - (format.Precision - 1)) format.MinUlpExponent
+
         let shift = ulpExponent - exponent
 
         let rounded =
@@ -149,19 +188,53 @@ module DeterministicMath =
                     truncated
 
         if rounded.IsZero then
-            if isNegative then -0.0 else 0.0
+            isNegative, RoundedMagnitude.Zero
+        // Rounding up can carry `rounded` to 2^Precision, one bit wider than a significand; that
+        // names the next power of two, which is finite unless it is 2^OverflowExponent.
+        elif int (rounded.GetBitLength ()) - 1 + ulpExponent >= format.OverflowExponent then
+            isNegative, RoundedMagnitude.Infinity
         else
+            isNegative, RoundedMagnitude.Finite (rounded, ulpExponent)
 
-        // `rounded` is at most 2^53 and so converts exactly; `ulpExponent` is in
-        // [-1074, 971] here, so `twoPow` is in range and the product is a single exact
-        // IEEE multiply (or an overflow to infinity, which is the right answer).
-        let result = float rounded * twoPow ulpExponent
+    /// The double nearest to the exact value `mantissa * 2^exponent`, breaking ties to
+    /// even, saturating to an infinity on overflow and to a zero of the mantissa's sign on
+    /// underflow (positive for a zero mantissa). This is the single place where precision is
+    /// lost, which is what lets the callers above reason about correct rounding by an error
+    /// budget alone.
+    let internal roundToDouble (mantissa : BigInteger) (exponent : int) : float =
+        let isNegative, magnitude = roundToFormat binary64 mantissa exponent
+
+        let result =
+            match magnitude with
+            | RoundedMagnitude.Zero -> 0.0
+            | RoundedMagnitude.Infinity -> infinity
+            | RoundedMagnitude.Finite (significand, ulpExponent) ->
+                // `significand` is at most 2^53 and so converts exactly; `ulpExponent` is in
+                // [-1074, 971], so `twoPow` is in range, and the product is a double, so the
+                // multiply is exact.
+                float significand * twoPow ulpExponent
+
         if isNegative then -result else result
 
     /// The float32 nearest to the exact value `mantissa * 2^exponent`, breaking ties to even,
-    /// saturating to an infinity on overflow and to a zero of the mantissa's sign on underflow.
+    /// saturating to an infinity on overflow and to a zero of the mantissa's sign on underflow
+    /// (positive for a zero mantissa). It rounds once, straight to binary32: rounding to a double
+    /// first and then to float32 would round twice, and get some values one ulp wrong.
     let internal roundToSingle (mantissa : BigInteger) (exponent : int) : float32 =
-        failwith $"TODO: roundToSingle %O{mantissa} %d{exponent} is not implemented"
+        let isNegative, magnitude = roundToFormat binary32 mantissa exponent
+
+        let result =
+            match magnitude with
+            | RoundedMagnitude.Zero -> 0.0f
+            | RoundedMagnitude.Infinity -> infinityf
+            | RoundedMagnitude.Finite (significand, ulpExponent) ->
+                // Neither step rounds, so neither the host's rounding mode nor how it converts can
+                // change the answer. `significand` is at most 2^24 and `ulpExponent` is in
+                // [-149, 104], so the double product is exact as `roundToDouble`'s is; and it is a
+                // binary32 value, so narrowing it to `float32` is exact too.
+                float32 (float significand * twoPow ulpExponent)
+
+        if isNegative then -result else result
 
     /// A strictly positive finite `x` as `m * 2^e` with `m` in [sqrt(1/2), sqrt 2), returned as
     /// `(e, ln m)` with `ln m` in fixed point. Centring `m` on 1 rather than taking it from
