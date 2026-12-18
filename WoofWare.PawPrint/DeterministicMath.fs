@@ -2583,3 +2583,13 @@ module DeterministicMath =
     /// narrowing the double `cbrt` gives would happen to agree at every float32.
     let cbrtSingle (x : float32) : float32 =
         unroundedToSingle (cbrtUnrounded (widenSingle x))
+
+    /// `x * y + z` rounded once to binary64. Not yet implemented.
+    let fusedMultiplyAdd (x : float) (y : float) (z : float) : float =
+        failwith
+            $"TODO: DeterministicMath.fusedMultiplyAdd is not implemented yet (called at bits %016x{BitConverter.DoubleToUInt64Bits x}, %016x{BitConverter.DoubleToUInt64Bits y}, %016x{BitConverter.DoubleToUInt64Bits z})"
+
+    /// `x * y + z` rounded once to binary32. Not yet implemented.
+    let fusedMultiplyAddSingle (x : float32) (y : float32) (z : float32) : float32 =
+        failwith
+            $"TODO: DeterministicMath.fusedMultiplyAddSingle is not implemented yet (called at bits %08x{BitConverter.SingleToUInt32Bits x}, %08x{BitConverter.SingleToUInt32Bits y}, %08x{BitConverter.SingleToUInt32Bits z})"

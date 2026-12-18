@@ -13682,6 +13682,955 @@ module TestDeterministicMath =
 
         doubles @ singles |> reportFailures
 
+    /// The exact value of `x`, a finite value of `width`, as `(mantissa, exponent)` with the sign on the mantissa. Read
+    /// from `x`'s bit pattern at that width by `gridValue`, so that it shares nothing with `DeterministicMath.decompose`.
+    let private exactOfWidth (width : Width) (x : float) : BigInteger * int =
+        let n, e = gridValue (layoutOfWidth width) (BigInteger (magnitudePatternOf width x))
+        (if Double.IsNegative x then -n else n), e
+
+    /// `x * y + z` exactly, for finite values `x`, `y` and `z` of `width`, as `(mantissa, exponent)`.
+    let private exactFma (width : Width) (x : float, y : float, z : float) : BigInteger * int =
+        let mx, ex = exactOfWidth width x
+        let my, ey = exactOfWidth width y
+        let mz, ez = exactOfWidth width z
+        let productExponent = ex + ey
+        let common = min productExponent ez
+        ((mx * my) <<< (productExponent - common)) + (mz <<< (ez - common)), common
+
+    /// Whether the value of `width` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `x * y + z`
+    /// rounded once, to nearest with ties to even, for finite values `x`, `y` and `z` of `width`. `exactFma` forms the
+    /// sum exactly, and `isCorrectlyRoundedIn` compares it with the midpoints the claimed value makes with its
+    /// neighbours, so nothing here computes a rounded value. A non-zero sum keeps its sign through the rounding, even
+    /// where it rounds to a zero. An exact zero sum has its sign fixed by IEEE 754-2019 §6.3 under roundTiesToEven: it
+    /// is `-0` only when `x * y` and `z` are both zeros of negative sign, and `+0` otherwise, a product that cancels `z`
+    /// exactly included.
+    let private isCorrectlyRoundedFmaIn
+        (width : Width)
+        (x : float, y : float, z : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        if not (Double.IsFinite x && Double.IsFinite y && Double.IsFinite z) then
+            failwith $"isCorrectlyRoundedFmaIn: (%.17g{x}, %.17g{y}, %.17g{z}) is not finite"
+
+        let sum = exactFma width (x, y, z)
+
+        if (fst sum).IsZero then
+            let productIsNegativeZero =
+                (x = 0.0 || y = 0.0) && (Double.IsNegative x <> Double.IsNegative y)
+
+            magnitudeBits.IsZero
+            && isNegative = (productIsNegativeZero && Double.IsNegative z)
+        else
+            isCorrectlyRoundedIn (layoutOfWidth width) sum (isNegative, magnitudeBits)
+
+    /// PawPrint's `x * y + z` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x`, `y` and `z` must be
+    /// float32 values.
+    let private pawPrintFma (width : Width) (x : float, y : float, z : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.fusedMultiplyAdd x y z)
+        | Width.Binary32 ->
+            singleSignAndMagnitude (DeterministicMath.fusedMultiplyAddSingle (asSingle x) (asSingle y) (asSingle z))
+
+    /// The host's `Math.FusedMultiplyAdd` or `MathF.FusedMultiplyAdd`, as `pawPrintFma`.
+    let private hostFma (width : Width) (x : float, y : float, z : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.FusedMultiplyAdd (x, y, z))
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.FusedMultiplyAdd (asSingle x, asSingle y, asSingle z))
+
+    /// Which kind of finite triple `genFmaCase` drew.
+    [<RequireQualifiedAccess>]
+    type private FmaRegion =
+        /// Each operand any value of the width: its biased exponent uniform, subnormals included, and then the bit length
+        /// of its significand uniform, so that short significands, whose products are exact, are drawn as often as long
+        /// ones.
+        | AnyValues
+        /// `z` within three places along the bit patterns of `-(x * y)` rounded to the width, so that the sum cancels down
+        /// to the product's rounding error or a few ulps of it.
+        | Cancellation
+        /// `x * y` in the subnormal range or below it, down to the smallest product of two values of the width, and `z` a
+        /// zero, a subnormal, or a value cancelling the product: the result is subnormal or zero, and only the final
+        /// rounding makes it so.
+        | TinyResult
+        /// `x * y` within a binade of the overflow threshold, and `z` within a few binades of the largest finite value, of
+        /// either sign.
+        | Overflow
+        /// `x` and `y` with odd significands whose product has one or two bits more than the width holds, so that `x * y`
+        /// is a midpoint or a quarter of an ulp from one; and `z` a zero, for an exact tie, or a value far below half an
+        /// ulp of the product, which decides it.
+        | NearTie
+        /// `x * y` below half an ulp of `z`, from just under it down to the smallest product: only a sticky bit separates
+        /// the sum from `z`, or from a midpoint next to it.
+        | StickyProduct
+        /// `z` of the opposite sign to `x * y` and between half and all of its magnitude, so that leading bits cancel.
+        | PartialCancellation
+
+    let private everyFmaRegion : FmaRegion list =
+        [
+            FmaRegion.AnyValues
+            FmaRegion.Cancellation
+            FmaRegion.TinyResult
+            FmaRegion.Overflow
+            FmaRegion.NearTie
+            FmaRegion.StickyProduct
+            FmaRegion.PartialCancellation
+        ]
+
+    /// A non-negative value of `width` whose significand has `bits` bits, the top one set and the rest uniform, scaled so
+    /// that its top bit is 2^`topExponent`, and rounded to the width: so a subnormal, a zero or an infinity when the scale
+    /// is out of the normal range.
+    let private genScaledOfWidth (width : Width) (bits : int) (topExponent : int) : Gen<float> =
+        gen {
+            let! low = genBelowPowerOfTwo (bits - 1)
+            return nearestOfWidth width ((BigInteger.One <<< (bits - 1)) ||| low, topExponent - (bits - 1))
+        }
+
+    /// A non-negative value of `width`, its biased exponent uniform with subnormals included, and then the number of
+    /// fraction bits it uses uniform: at a normal exponent they lead the fraction, and among the subnormals they are the
+    /// whole of it, so that every bit length is drawn as often.
+    let private genUniformMagnitudeOfWidth (width : Width) : Gen<float> =
+        let layout = layoutOfWidth width
+
+        gen {
+            let! biased = Gen.choose (0, (1 <<< layout.ExponentBits) - 2)
+            let! bits = Gen.choose (0, layout.FractionBits)
+            let! fraction = genBelowPowerOfTwo bits
+
+            let fraction =
+                if biased = 0 then
+                    fraction
+                else
+                    fraction <<< (layout.FractionBits - bits)
+
+            return ofMagnitudePattern width ((uint64 biased <<< layout.FractionBits) ||| uint64 fraction)
+        }
+
+    /// A finite triple of values of `width`, tagged with the `FmaRegion` it was drawn from, each region equally often.
+    /// Each region draws magnitudes and the sign of `z` relative to `x * y`; then `x` and `y` take random signs, and `z`
+    /// follows the product's, which keeps that relation.
+    let private genFmaCase (width : Width) : Gen<FmaRegion * (float * float * float)> =
+        let layout = layoutOfWidth width
+        let p = layout.FractionBits + 1
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let emin = 1 - bias
+        let minUlpExponent = emin - layout.FractionBits
+        let largest = ofMagnitudePattern width (magnitudePatternOf width infinity - 1UL)
+
+        let withSign (negative : bool) (v : float) : float = if negative then -v else v
+
+        /// `x * y` rounded to the width, for non-negative values `x` and `y`.
+        let roundedProduct (x : float) (y : float) : float =
+            let mx, ex = exactOfWidth width x
+            let my, ey = exactOfWidth width y
+            nearestOfWidth width (mx * my, ex + ey)
+
+        /// A top exponent for `x` and one for `y` summing to `t`, `x`'s uniform among those that leave both in
+        /// [minUlpExponent, emax], for `t` at least `emin + minUlpExponent`.
+        let splitExponent (t : int) : Gen<int * int> =
+            gen {
+                let! ex = Gen.choose (max emin (t - bias), min bias (t - minUlpExponent))
+                return ex, t - ex
+            }
+
+        let anyValues =
+            gen {
+                let! x = genUniformMagnitudeOfWidth width
+                let! y = genUniformMagnitudeOfWidth width
+                let! z = genUniformMagnitudeOfWidth width
+                let! zNegative = Gen.elements [ false ; true ]
+                return x, y, withSign zNegative z
+            }
+
+        let cancellation =
+            gen {
+                let! ex = Gen.choose (-bias / 2, bias / 2)
+                let! ey = Gen.choose (-bias / 2, bias / 2)
+                let! x = genScaledOfWidth width p ex
+                let! y = genScaledOfWidth width p ey
+                let! steps = Gen.choose (-3, 3)
+                return x, y, -(stepPattern width steps (roundedProduct x y))
+            }
+
+        let tinyResult =
+            gen {
+                let! t =
+                    Gen.oneof
+                        [
+                            Gen.choose (minUlpExponent - p - 2, emin + 2)
+                            Gen.choose (emin + minUlpExponent, emin + 2)
+                        ]
+
+                let! ex, ey = splitExponent t
+                let! x = genScaledOfWidth width p ex
+                let! bitsY = Gen.choose (1, p)
+                let! y = genScaledOfWidth width bitsY ey
+                let! steps = Gen.choose (-2, 2)
+                let! subnormalBits = Gen.choose (0, layout.FractionBits)
+                let! subnormal = genBelowPowerOfTwo subnormalBits
+                let! zNegative = Gen.elements [ false ; true ]
+
+                let! z =
+                    Gen.elements
+                        [
+                            withSign zNegative 0.0
+                            withSign zNegative (ofMagnitudePattern width (uint64 subnormal))
+                            -(stepPattern width steps (roundedProduct x y))
+                        ]
+
+                return x, y, z
+            }
+
+        let overflow =
+            gen {
+                let! t = Gen.choose (bias - 1, bias + 1)
+                let! ex = Gen.choose (t - bias, bias)
+                let! x = genScaledOfWidth width p ex
+                let! y = genScaledOfWidth width p (t - ex)
+                let! steps = Gen.choose (0, 3)
+                let! below = Gen.choose (0, p)
+                let! scaled = genScaledOfWidth width p (bias - below)
+                let! zNegative = Gen.elements [ false ; true ]
+                let! z = Gen.elements [ stepPattern width -steps largest ; scaled ]
+                return x, y, withSign zNegative z
+            }
+
+        let nearTie =
+            gen {
+                let! bx = Gen.choose (2, p)
+                let by = p + 2 - bx
+                let! a = genOddOfBits bx
+                let! b = genOddOfBits by
+                let! ex = Gen.choose (-bias / 2, bias / 2)
+                let! ey = Gen.choose (-bias / 2, bias / 2)
+                let x = nearestOfWidth width (a, ex - (bx - 1))
+                let y = nearestOfWidth width (b, ey - (by - 1))
+                // The product's top bit is 2^(ex + ey) or 2^(ex + ey + 1), so half an ulp of it is at least
+                // 2^(ex + ey - p); the nudge is at most a quarter of that.
+                let! below = Gen.choose (2, 3 * p)
+                let! zNegative = Gen.elements [ false ; true ]
+
+                let! z =
+                    Gen.frequency
+                        [
+                            2, Gen.constant 0.0
+                            3,
+                            Gen.constant (
+                                withSign zNegative (nearestOfWidth width (BigInteger.One, ex + ey - p - below))
+                            )
+                        ]
+
+                return x, y, z
+            }
+
+        let stickyProduct =
+            gen {
+                let! ez = Gen.choose (emin + 2 * p, bias)
+                let! z = genScaledOfWidth width p ez
+                // Half an ulp of `z` is 2^(ez - p); the product's top bit is `gap` binades below that, and never below the
+                // smallest product.
+                let! gap = Gen.oneof [ Gen.choose (1, 3 * p) ; Gen.choose (1, ez - p - (emin + minUlpExponent)) ]
+
+                let! ex, ey = splitExponent (ez - p - gap)
+                let! x = genScaledOfWidth width p ex
+                let! bitsY = Gen.choose (1, p)
+                let! y = genScaledOfWidth width bitsY ey
+                let! zNegative = Gen.elements [ false ; true ]
+                return x, y, withSign zNegative z
+            }
+
+        let partialCancellation =
+            gen {
+                let! ex = Gen.choose (-bias / 2, bias / 2)
+                let! ey = Gen.choose (-bias / 2, bias / 2)
+                let! x = genScaledOfWidth width p ex
+                let! y = genScaledOfWidth width p ey
+                // At most one binade's worth of patterns below the product: between half of it and all of it.
+                let! steps = Gen.choose64 (1L, 1L <<< layout.FractionBits)
+                let pattern = magnitudePatternOf width (roundedProduct x y)
+                return x, y, -(ofMagnitudePattern width (pattern - uint64 steps))
+            }
+
+        let regions =
+            [
+                FmaRegion.AnyValues, anyValues
+                FmaRegion.Cancellation, cancellation
+                FmaRegion.TinyResult, tinyResult
+                FmaRegion.Overflow, overflow
+                FmaRegion.NearTie, nearTie
+                FmaRegion.StickyProduct, stickyProduct
+                FmaRegion.PartialCancellation, partialCancellation
+            ]
+
+        gen {
+            let! region, (x, y, z) =
+                Gen.oneof (
+                    regions
+                    |> List.map (fun (region, g) -> g |> Gen.map (fun triple -> region, triple))
+                )
+
+            let! xNegative = Gen.elements [ false ; true ]
+            let! yNegative = Gen.elements [ false ; true ]
+            return region, (withSign xNegative x, withSign yNegative y, withSign (xNegative <> yNegative) z)
+        }
+        |> Gen.filter (fun (_, (x, y, z)) -> Double.IsFinite x && Double.IsFinite y && Double.IsFinite z)
+
+    let private checkFmaIsCorrectlyRounded (width : Width) : unit =
+        let property (cover : FmaRegion -> unit) (region : FmaRegion, triple : float * float * float) : bool =
+            cover region
+            isCorrectlyRoundedFmaIn width triple (pawPrintFma width triple)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genFmaCase width)) property
+
+        requireCoverage coverage (everyFmaRegion |> List.map (fun region -> region, 40))
+
+    [<Test>]
+    let ``fusedMultiplyAdd is correctly rounded`` () : unit =
+        checkFmaIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``fusedMultiplyAddSingle is correctly rounded`` () : unit =
+        checkFmaIsCorrectlyRounded Width.Binary32
+
+    [<Test>]
+    let ``the fma oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedFmaIn` is what every other fma test leans on, so check it is not vacuous: of a correctly
+        // rounded answer, the patterns either side of it in the order of the reals, and its negation, it accepts exactly
+        // the answer. Next to a zero the neighbours are the smallest subnormals of either sign, and the negation of a zero
+        // is the zero of the other sign, whose sign §6.3 fixes.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+
+            let property (_ : FmaRegion, triple : float * float * float) : bool =
+                let answer = pawPrintFma width triple
+                let below, above = signedNeighbours layout answer
+
+                let wrong =
+                    [
+                        yield! Option.toList below
+                        yield! Option.toList above
+                        yield not (fst answer), snd answer
+                    ]
+
+                isCorrectlyRoundedFmaIn width triple answer
+                && wrong
+                   |> List.forall (fun wrong -> not (isCorrectlyRoundedFmaIn width triple wrong))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genFmaCase width)) property)
+
+    [<Test>]
+    let ``fusedMultiplyAdd commutes in its multiplicands, at both widths`` () : unit =
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (_ : FmaRegion, (x : float, y : float, z : float)) : bool =
+                pawPrintFma width (x, y, z) = pawPrintFma width (y, x, z)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genFmaCase width)) property)
+
+    [<Test>]
+    let ``negating a multiplicand and the addend negates a non-zero fusedMultiplyAdd, at both widths`` () : unit =
+        // Rounding to nearest is symmetric, so the magnitude is unchanged and a non-zero result changes sign, an underflow
+        // to zero included. An exact zero sum is the exception: §6.3 makes it +0 both ways unless both terms are zeros of
+        // negative sign, so only its magnitude is compared.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (_ : FmaRegion, (x : float, y : float, z : float)) : bool =
+                let isNegative, magnitudeBits = pawPrintFma width (x, y, z)
+                let negatedSign, negatedMagnitude = pawPrintFma width (-x, y, -z)
+
+                let exactIsZero = (fst (exactFma width (x, y, z))).IsZero
+
+                negatedMagnitude = magnitudeBits
+                && (exactIsZero || negatedSign = not isNegative)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genFmaCase width)) property)
+
+    [<Test>]
+    let ``fusedMultiplyAdd is monotone in its addend`` () : unit =
+        // Correct rounding of a function increasing in `z` gives a non-decreasing one; the next value up from `z` is the
+        // likeliest to be reordered.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (z : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement z
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle z))
+
+            let property (_ : FmaRegion, (x : float, y : float, z : float)) : bool =
+                let above = nextUp z
+
+                not (Double.IsFinite above)
+                || orderedPattern (pawPrintFma width (x, y, z))
+                   <= orderedPattern (pawPrintFma width (x, y, above))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genFmaCase width)) property)
+
+    [<Test>]
+    let ``fusedMultiplyAdd agrees with the host bit for bit on every finite triple`` () : unit =
+        // IEEE 754-2019 §5.4.1 requires fusedMultiplyAdd to be correctly rounded, and every route real .NET takes is: the
+        // JIT expands the call to Arm's `fmadd` or, with AVX2, x86's `vfmadd`, and otherwise reaches the C library's
+        // `fma`. Measured against MPFR over the same regions as `genFmaCase`: macOS/Arm's `fma` and `fmaf`, and glibc's on
+        // x86-64, 2.40 and 2.44, with the hardware instruction and with its software fallback forced, agreed on every one
+        // of four million double triples and twenty million float32 triples, zeros' signs included.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (_ : FmaRegion, triple : float * float * float) : bool =
+                pawPrintFma width triple = hostFma width triple
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genFmaCase width)) property)
+
+    [<Test>]
+    let ``fusedMultiplyAdd is a pure function of its arguments`` () : unit =
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (_ : FmaRegion, triple : float * float * float) : bool =
+                pawPrintFma width triple = pawPrintFma width triple
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genFmaCase width)) property)
+
+    /// IEEE 754-2019 / C17 F.10.10.1 `fma` cases at binary64, as (x, y, z, expected bits): the signs of exact zero sums
+    /// (§6.3), products that underflow only at the final rounding, overflow and its edge, exact ties and the sticky bits
+    /// that decide near-ties, the invalid products, and NaN operands.
+    let private fmaSpecialCases : (float * float * float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+        let pow2 (k : int) : float = Math.ScaleB (1.0, k)
+
+        [
+            // An exact zero sum is +0 unless both terms are zeros of negative sign; a product that cancels `z` exactly
+            // gives +0 whatever the signs.
+            0.0, 1.0, 0.0, 0x0000000000000000UL
+            -0.0, 1.0, -0.0, 0x8000000000000000UL
+            0.0, -1.0, -0.0, 0x8000000000000000UL
+            -0.0, -1.0, -0.0, 0x0000000000000000UL
+            0.0, 1.0, -0.0, 0x0000000000000000UL
+            -0.0, 1.0, 0.0, 0x0000000000000000UL
+            1.0, 1.0, -1.0, 0x0000000000000000UL
+            -1.0, 1.0, 1.0, 0x0000000000000000UL
+            -3.0, -5.0, -15.0, 0x0000000000000000UL
+            // A zero product leaves `z` exactly, whatever its size.
+            0.0, Double.MaxValue, Double.Epsilon, 0x0000000000000001UL
+            -0.0, 1.0, -Double.Epsilon, 0x8000000000000001UL
+            // A tiny product underflows only at the final rounding, keeping its own sign: 2^-1200 rounds to +0, and
+            // `-2^-1200 + 0` to -0; added to the smallest subnormal it leaves it.
+            pow2 -600, pow2 -600, -0.0, 0x0000000000000000UL
+            -(pow2 -600), pow2 -600, 0.0, 0x8000000000000000UL
+            pow2 -600, pow2 -600, -Double.Epsilon, 0x8000000000000001UL
+            pow2 -600, -(pow2 -600), Double.Epsilon, 0x0000000000000001UL
+            // 2^-1075 is half the smallest subnormal: a tie, which goes to the even zero; a little more goes up.
+            pow2 -538, pow2 -537, 0.0, 0x0000000000000000UL
+            -(pow2 -538), pow2 -537, 0.0, 0x8000000000000000UL
+            1.5 * pow2 -538, pow2 -537, 0.0, 0x0000000000000001UL
+            // The product's rounding error, which `x * y + z` in two roundings loses: 0.1 * 10 is 1 + 2^-54 exactly.
+            0.1, 10.0, -1.0, 0x3C90000000000000UL
+            // (1 + 2^-26)(1 + 2^-27) is 1 + 2^-26 + 2^-27 + 2^-53, a midpoint whose lower neighbour is even; a sticky bit of
+            // 2^-200 either way decides it. (1 + 3 * 2^-27)(1 + 2^-26) is 1 + 5 * 2^-27 + 2^-52 + 2^-53, a midpoint whose
+            // lower neighbour is odd.
+            ofBits 0x3FF0000004000000UL, ofBits 0x3FF0000002000000UL, 0.0, 0x3FF0000006000000UL
+            ofBits 0x3FF0000004000000UL, ofBits 0x3FF0000002000000UL, pow2 -200, 0x3FF0000006000001UL
+            ofBits 0x3FF0000004000000UL, ofBits 0x3FF0000002000000UL, -(pow2 -200), 0x3FF0000006000000UL
+            ofBits 0x3FF0000004000000UL, ofBits 0x3FF0000002000000UL, Double.Epsilon, 0x3FF0000006000001UL
+            ofBits 0x3FF0000006000000UL, ofBits 0x3FF0000004000000UL, 0.0, 0x3FF000000A000002UL
+            ofBits 0x3FF0000006000000UL, ofBits 0x3FF0000004000000UL, -Double.Epsilon, 0x3FF000000A000001UL
+            // Overflow: the largest finite value plus half an ulp of it (2^970) is a midpoint whose upper neighbour is
+            // 2^1024, which rounds to infinity; a little less stays finite.
+            Double.MaxValue, 2.0, -Double.MaxValue, 0x7FEFFFFFFFFFFFFFUL
+            Double.MaxValue, 2.0, 0.0, 0x7FF0000000000000UL
+            Double.MaxValue, 1.0, pow2 970, 0x7FF0000000000000UL
+            Double.MaxValue, 1.0, ofBits 0x7C8FFFFFFFFFFFFFUL, 0x7FEFFFFFFFFFFFFFUL
+            -Double.MaxValue, 1.0, -(pow2 970), 0xFFF0000000000000UL
+            // Infinities.
+            infinity, 1.0, 1.0, 0x7FF0000000000000UL
+            -infinity, -2.0, 5.0, 0x7FF0000000000000UL
+            1.0, 1.0, -infinity, 0xFFF0000000000000UL
+            infinity, 1.0, infinity, 0x7FF0000000000000UL
+            infinity, -1.0, -infinity, 0xFFF0000000000000UL
+            Double.MaxValue, Double.MaxValue, -infinity, 0xFFF0000000000000UL
+            // F.10.10.1: an infinite times a zero, or an exact infinity plus the opposite infinity, is invalid. The NaN is
+            // generated, and PawPrint's is the positive quiet one, as everywhere else.
+            0.0, infinity, 1.0, 0x7FF8000000000000UL
+            infinity, -0.0, 1.0, 0x7FF8000000000000UL
+            infinity, 0.0, infinity, 0x7FF8000000000000UL
+            infinity, 1.0, -infinity, 0x7FF8000000000000UL
+            -infinity, 1.0, infinity, 0x7FF8000000000000UL
+            -infinity, -1.0, -infinity, 0x7FF8000000000000UL
+            // A lone NaN operand comes back with its sign and payload, quieted. `Double.NaN` is the negative quiet NaN.
+            nan, 1.0, 1.0, 0xFFF8000000000000UL
+            1.0, nan, 1.0, 0xFFF8000000000000UL
+            1.0, 1.0, nan, 0xFFF8000000000000UL
+            ofBits 0x7FF0000000000123UL, 0.0, infinity, 0x7FF8000000000123UL
+            infinity, ofBits 0xFFF8000000000123UL, -infinity, 0xFFF8000000000123UL
+            0.0, 0.0, ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+            // ... including where the product is an infinite times a zero.
+            0.0, infinity, ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            infinity, 0.0, nan, 0xFFF8000000000000UL
+            -0.0, -infinity, ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            // Several NaN operands that quieten to the same NaN.
+            nan, nan, nan, 0xFFF8000000000000UL
+            ofBits 0x7FF0000000000123UL, ofBits 0x7FF8000000000123UL, 1.0, 0x7FF8000000000123UL
+            2.0, ofBits 0xFFF8000000000AAAUL, ofBits 0xFFF0000000000AAAUL, 0xFFF8000000000AAAUL
+        ]
+
+    /// `fmaSpecialCases` at binary32.
+    let private fmaSingleSpecialCases : (float32 * float32 * float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+        let pow2 (k : int) : float32 = MathF.ScaleB (1.0f, k)
+
+        [
+            0.0f, 1.0f, 0.0f, 0x00000000u
+            -0.0f, 1.0f, -0.0f, 0x80000000u
+            0.0f, -1.0f, -0.0f, 0x80000000u
+            -0.0f, -1.0f, -0.0f, 0x00000000u
+            0.0f, 1.0f, -0.0f, 0x00000000u
+            -0.0f, 1.0f, 0.0f, 0x00000000u
+            1.0f, 1.0f, -1.0f, 0x00000000u
+            -3.0f, -5.0f, -15.0f, 0x00000000u
+            0.0f, Single.MaxValue, Single.Epsilon, 0x00000001u
+            pow2 -80, pow2 -80, -0.0f, 0x00000000u
+            -(pow2 -80), pow2 -80, 0.0f, 0x80000000u
+            pow2 -80, pow2 -80, -Single.Epsilon, 0x80000001u
+            pow2 -75, pow2 -75, 0.0f, 0x00000000u
+            -(pow2 -75), pow2 -75, 0.0f, 0x80000000u
+            1.5f * pow2 -75, pow2 -75, 0.0f, 0x00000001u
+            // 0.1f * 10 is 1 + 2^-26 exactly.
+            0.1f, 10.0f, -1.0f, 0x32800000u
+            // (1 + 2^-12)(1 + 2^-12) is 1 + 2^-11 + 2^-24, a midpoint whose lower neighbour is even.
+            ofBits 0x3F800800u, ofBits 0x3F800800u, 0.0f, 0x3F801000u
+            ofBits 0x3F800800u, ofBits 0x3F800800u, pow2 -100, 0x3F801001u
+            ofBits 0x3F800800u, ofBits 0x3F800800u, -(pow2 -100), 0x3F801000u
+            Single.MaxValue, 2.0f, -Single.MaxValue, 0x7F7FFFFFu
+            Single.MaxValue, 2.0f, 0.0f, 0x7F800000u
+            Single.MaxValue, 1.0f, pow2 103, 0x7F800000u
+            Single.MaxValue, 1.0f, ofBits 0x72FFFFFFu, 0x7F7FFFFFu
+            infinityf, 1.0f, 1.0f, 0x7F800000u
+            1.0f, 1.0f, -infinityf, 0xFF800000u
+            infinityf, -1.0f, -infinityf, 0xFF800000u
+            Single.MaxValue, Single.MaxValue, -infinityf, 0xFF800000u
+            0.0f, infinityf, 1.0f, 0x7FC00000u
+            infinityf, -0.0f, 1.0f, 0x7FC00000u
+            infinityf, 1.0f, -infinityf, 0x7FC00000u
+            -infinityf, -1.0f, -infinityf, 0x7FC00000u
+            nanf, 1.0f, 1.0f, 0xFFC00000u
+            1.0f, nanf, 1.0f, 0xFFC00000u
+            1.0f, 1.0f, nanf, 0xFFC00000u
+            ofBits 0x7F800123u, 0.0f, infinityf, 0x7FC00123u
+            0.0f, 0.0f, ofBits 0x7F800001u, 0x7FC00001u
+            0.0f, infinityf, ofBits 0x7FC00123u, 0x7FC00123u
+            infinityf, 0.0f, nanf, 0xFFC00000u
+            -0.0f, -infinityf, ofBits 0xFF800123u, 0xFFC00123u
+            nanf, nanf, nanf, 0xFFC00000u
+            ofBits 0x7F800123u, ofBits 0x7FC00123u, 1.0f, 0x7FC00123u
+        ]
+
+    [<Test>]
+    let ``fusedMultiplyAdd matches the IEEE 754 and C17 special cases`` () : unit =
+        let doubles =
+            fmaSpecialCases
+            |> List.choose (fun (x, y, z, expected) ->
+                let actual =
+                    BitConverter.DoubleToUInt64Bits (DeterministicMath.fusedMultiplyAdd x y z)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"fusedMultiplyAdd(%.17g{x}, %.17g{y}, %.17g{z}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            fmaSingleSpecialCases
+            |> List.choose (fun (x, y, z, expected) ->
+                let actual =
+                    BitConverter.SingleToUInt32Bits (DeterministicMath.fusedMultiplyAddSingle x y z)
+
+                if actual = expected then
+                    None
+                else
+                    let bits (v : float32) : uint32 = BitConverter.SingleToUInt32Bits v
+
+                    Some
+                        $"fusedMultiplyAddSingle(bits %08x{bits x}, %08x{bits y}, %08x{bits z}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the fma special-case tables agree with the oracle wherever the operands are finite`` () : unit =
+        let doubles =
+            fmaSpecialCases
+            |> List.filter (fun (x, y, z, _) -> Double.IsFinite x && Double.IsFinite y && Double.IsFinite z)
+            |> List.choose (fun (x, y, z, expected) ->
+                if
+                    isCorrectlyRoundedFmaIn
+                        Width.Binary64
+                        (x, y, z)
+                        (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects fusedMultiplyAdd(%.17g{x}, %.17g{y}, %.17g{z}) = bits %016x{expected}"
+            )
+
+        let singles =
+            fmaSingleSpecialCases
+            |> List.filter (fun (x, y, z, _) -> Single.IsFinite x && Single.IsFinite y && Single.IsFinite z)
+            |> List.choose (fun (x, y, z, expected) ->
+                if
+                    isCorrectlyRoundedFmaIn
+                        Width.Binary32
+                        (float x, float y, float z)
+                        (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects fusedMultiplyAddSingle(%.9g{x}, %.9g{y}, %.9g{z}) = bits %08x{expected}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    /// The answer a host may give to a row of an fma special-case table other than PawPrint's, if any, measured, given
+    /// the width's positive and negative quiet NaNs. An invalid product with no NaN operand
+    /// generates a NaN, which is the negative quiet NaN on x86-64, from `vfmadd` and from glibc's `fma` alike, and the
+    /// positive one on Arm. And an infinite times a zero plus a *quiet* NaN gives Arm's positive quiet NaN on macOS/Arm,
+    /// from `fmadd` and from the C library's `fma` alike, where x86-64 returns the NaN operand; IEEE 754-2019 §6.2.3 asks
+    /// that the operand's payload be kept, and leaves the rest open.
+    let private fmaHostAlternative<'bits when 'bits : equality>
+        (isNaN : 'bits -> bool)
+        (isZero : 'bits -> bool)
+        (isInfinite : 'bits -> bool)
+        (isQuiet : 'bits -> bool)
+        (quietNaN : 'bits)
+        (negativeQuietNaN : 'bits)
+        (x : 'bits, y : 'bits, z : 'bits)
+        : 'bits option
+        =
+        let invalidProduct = (isZero x && isInfinite y) || (isInfinite x && isZero y)
+
+        if not (isNaN x || isNaN y || isNaN z) then
+            // With no NaN operand, the answer is a NaN only when it is generated.
+            Some negativeQuietNaN
+        elif invalidProduct && isNaN z && isQuiet z then
+            Some quietNaN
+        else
+            None
+
+    [<Test>]
+    let ``the host agrees about the fma special cases`` () : unit =
+        let doubleBits (v : float) : uint64 = BitConverter.DoubleToUInt64Bits v
+
+        let doubleAlternative =
+            fmaHostAlternative
+                (fun b -> Double.IsNaN (BitConverter.UInt64BitsToDouble b))
+                (fun b -> b &&& 0x7FFF_FFFF_FFFF_FFFFUL = 0UL)
+                (fun b -> b &&& 0x7FFF_FFFF_FFFF_FFFFUL = 0x7FF0_0000_0000_0000UL)
+                (fun b -> b &&& 0x0008_0000_0000_0000UL <> 0UL)
+                0x7FF8_0000_0000_0000UL
+                0xFFF8_0000_0000_0000UL
+
+        let doubles =
+            fmaSpecialCases
+            |> List.choose (fun (x, y, z, expected) ->
+                let host = doubleBits (Math.FusedMultiplyAdd (x, y, z))
+
+                let permitted =
+                    if Double.IsNaN (BitConverter.UInt64BitsToDouble expected) then
+                        expected
+                        :: Option.toList (doubleAlternative (doubleBits x, doubleBits y, doubleBits z))
+                    else
+                        [ expected ]
+
+                if List.contains host permitted then
+                    None
+                else
+                    let permitted = permitted |> List.map (sprintf "%016x") |> String.concat " or "
+
+                    Some
+                        $"host Math.FusedMultiplyAdd(bits %016x{doubleBits x}, %016x{doubleBits y}, %016x{doubleBits z}): expected bits %s{permitted}, got %016x{host}"
+            )
+
+        let singleBits (v : float32) : uint32 = BitConverter.SingleToUInt32Bits v
+
+        let singleAlternative =
+            fmaHostAlternative
+                (fun b -> Single.IsNaN (BitConverter.UInt32BitsToSingle b))
+                (fun b -> b &&& 0x7FFF_FFFFu = 0u)
+                (fun b -> b &&& 0x7FFF_FFFFu = 0x7F80_0000u)
+                (fun b -> b &&& 0x0040_0000u <> 0u)
+                0x7FC0_0000u
+                0xFFC0_0000u
+
+        let singles =
+            fmaSingleSpecialCases
+            |> List.choose (fun (x, y, z, expected) ->
+                let host = singleBits (MathF.FusedMultiplyAdd (x, y, z))
+
+                let permitted =
+                    if Single.IsNaN (BitConverter.UInt32BitsToSingle expected) then
+                        expected
+                        :: Option.toList (singleAlternative (singleBits x, singleBits y, singleBits z))
+                    else
+                        [ expected ]
+
+                if List.contains host permitted then
+                    None
+                else
+                    let permitted = permitted |> List.map (sprintf "%08x") |> String.concat " or "
+
+                    Some
+                        $"host MathF.FusedMultiplyAdd(bits %08x{singleBits x}, %08x{singleBits y}, %08x{singleBits z}): expected bits %s{permitted}, got %08x{host}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    /// The triple with `nan` at operand position `position` (0, 1 or 2), and `a` and `b` in the other two, in order.
+    let private placeNaN (position : int) (nan : 'a) (a : 'a, b : 'a) : 'a * 'a * 'a =
+        match position with
+        | 0 -> nan, a, b
+        | 1 -> a, nan, b
+        | _ -> a, b, nan
+
+    [<Test>]
+    let ``fusedMultiplyAdd returns a lone NaN operand quieted, with its sign and payload, at both widths`` () : unit =
+        // The other two operands are any bit patterns but NaNs, so that a NaN addend meets an infinite times a zero too.
+        let notNaNDouble =
+            Gen.two (Gen.choose (Int32.MinValue, Int32.MaxValue))
+            |> Gen.map (fun (high, low) ->
+                BitConverter.UInt64BitsToDouble ((uint64 (uint32 high) <<< 32) ||| uint64 (uint32 low))
+            )
+            |> Gen.filter (fun v -> not (Double.IsNaN v))
+
+        let specialDouble = Gen.elements [ 0.0 ; -0.0 ; infinity ; -infinity ; 1.0 ]
+
+        let doubleGen =
+            gen {
+                let! nanBits = genDoubleNaNBits
+                let! position = Gen.choose (0, 2)
+                let! a = Gen.oneof [ notNaNDouble ; specialDouble ]
+                let! b = Gen.oneof [ notNaNDouble ; specialDouble ]
+                return nanBits, position, a, b
+            }
+
+        let doubleProperty (nanBits : uint64, position : int, a : float, b : float) : bool =
+            let x, y, z = placeNaN position (BitConverter.UInt64BitsToDouble nanBits) (a, b)
+
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.fusedMultiplyAdd x y z) = (nanBits
+                                                                                          ||| 0x0008_0000_0000_0000UL)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen doubleGen) doubleProperty)
+
+        let notNaNSingle =
+            Gen.choose (Int32.MinValue, Int32.MaxValue)
+            |> Gen.map (fun bits -> BitConverter.UInt32BitsToSingle (uint32 bits))
+            |> Gen.filter (fun v -> not (Single.IsNaN v))
+
+        let specialSingle = Gen.elements [ 0.0f ; -0.0f ; infinityf ; -infinityf ; 1.0f ]
+
+        let singleGen =
+            gen {
+                let! nanBits = genSingleNaNBits
+                let! position = Gen.choose (0, 2)
+                let! a = Gen.oneof [ notNaNSingle ; specialSingle ]
+                let! b = Gen.oneof [ notNaNSingle ; specialSingle ]
+                return nanBits, position, a, b
+            }
+
+        let singleProperty (nanBits : uint32, position : int, a : float32, b : float32) : bool =
+            let x, y, z = placeNaN position (BitConverter.UInt32BitsToSingle nanBits) (a, b)
+
+            BitConverter.SingleToUInt32Bits (DeterministicMath.fusedMultiplyAddSingle x y z) = (nanBits ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen singleGen) singleProperty)
+
+    [<Test>]
+    let ``fusedMultiplyAdd returns several NaN operands that quieten alike as that NaN, at both widths`` () : unit =
+        // Each NaN operand independently signalling or quiet, with one sign and payload between them.
+        let doubleGen =
+            gen {
+                let! nanBits = genDoubleNaNBits
+                let! signalling = Gen.listOfLength 3 (Gen.elements [ false ; true ])
+                let! isNaN = Gen.listOfLength 3 (Gen.elements [ false ; true ])
+                let! other = Gen.elements [ 0.0 ; -0.0 ; infinity ; 1.5 ; -3.0 ]
+                return nanBits, signalling, isNaN, other
+            }
+            |> Gen.filter (fun (nanBits, _, isNaN, _) ->
+                List.length (List.filter id isNaN) >= 2
+                && nanBits &&& 0x0007_FFFF_FFFF_FFFFUL <> 0UL
+            )
+
+        let doubleProperty (nanBits : uint64, signalling : bool list, isNaN : bool list, other : float) : bool =
+            let operand (i : int) : float =
+                if isNaN.[i] then
+                    let quiet = nanBits ||| 0x0008_0000_0000_0000UL
+
+                    BitConverter.UInt64BitsToDouble (
+                        if signalling.[i] then
+                            quiet &&& ~~~0x0008_0000_0000_0000UL
+                        else
+                            quiet
+                    )
+                else
+                    other
+
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.fusedMultiplyAdd (operand 0) (operand 1) (operand 2)) = (nanBits
+                                                                                                                        ||| 0x0008_0000_0000_0000UL)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen doubleGen) doubleProperty)
+
+        let singleGen =
+            gen {
+                let! nanBits = genSingleNaNBits
+                let! signalling = Gen.listOfLength 3 (Gen.elements [ false ; true ])
+                let! isNaN = Gen.listOfLength 3 (Gen.elements [ false ; true ])
+                let! other = Gen.elements [ 0.0f ; -0.0f ; infinityf ; 1.5f ; -3.0f ]
+                return nanBits, signalling, isNaN, other
+            }
+            |> Gen.filter (fun (nanBits, _, isNaN, _) ->
+                List.length (List.filter id isNaN) >= 2 && nanBits &&& 0x003F_FFFFu <> 0u
+            )
+
+        let singleProperty (nanBits : uint32, signalling : bool list, isNaN : bool list, other : float32) : bool =
+            let operand (i : int) : float32 =
+                if isNaN.[i] then
+                    let quiet = nanBits ||| 0x0040_0000u
+
+                    BitConverter.UInt32BitsToSingle (if signalling.[i] then quiet &&& ~~~0x0040_0000u else quiet)
+                else
+                    other
+
+            BitConverter.SingleToUInt32Bits (
+                DeterministicMath.fusedMultiplyAddSingle (operand 0) (operand 1) (operand 2)
+            ) = (nanBits ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen singleGen) singleProperty)
+
+    [<Test>]
+    let ``fusedMultiplyAdd refuses NaN operands that quieten differently, at both widths`` () : unit =
+        // Real .NET's answer there depends on how the call was compiled: Arm's `fmadd` prefers a signalling NaN and then
+        // the addend, and takes the multiplicands in the order the JIT or the C library put them, which differ; x86's
+        // `vfmadd` takes them in the order of its encoding form, which register allocation picks.
+        let refuses (f : unit -> unit) : bool =
+            try
+                f ()
+                false
+            with e ->
+                e.Message.Contains "NaN operands that quieten differently"
+
+        let doubleGen =
+            gen {
+                let! a = genDoubleNaNBits
+                let! b = genDoubleNaNBits
+                let! third = Gen.oneof [ genDoubleNaNBits ; Gen.constant 0x3FF0_0000_0000_0000UL ]
+                let! order = Gen.choose (0, 5)
+                return a, b, third, order
+            }
+            |> Gen.filter (fun (a, b, _, _) -> a ||| 0x0008_0000_0000_0000UL <> (b ||| 0x0008_0000_0000_0000UL))
+
+        let permute (order : int) (a : 'a, b : 'a, c : 'a) : 'a * 'a * 'a =
+            match order with
+            | 0 -> a, b, c
+            | 1 -> a, c, b
+            | 2 -> b, a, c
+            | 3 -> b, c, a
+            | 4 -> c, a, b
+            | _ -> c, b, a
+
+        let doubleProperty (a : uint64, b : uint64, third : uint64, order : int) : bool =
+            let x, y, z =
+                permute order (a, b, third)
+                |> fun (x, y, z) ->
+                    BitConverter.UInt64BitsToDouble x,
+                    BitConverter.UInt64BitsToDouble y,
+                    BitConverter.UInt64BitsToDouble z
+
+            refuses (fun () -> DeterministicMath.fusedMultiplyAdd x y z |> ignore)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen doubleGen) doubleProperty)
+
+        let singleGen =
+            gen {
+                let! a = genSingleNaNBits
+                let! b = genSingleNaNBits
+                let! third = Gen.oneof [ genSingleNaNBits ; Gen.constant 0x3F80_0000u ]
+                let! order = Gen.choose (0, 5)
+                return a, b, third, order
+            }
+            |> Gen.filter (fun (a, b, _, _) -> a ||| 0x0040_0000u <> (b ||| 0x0040_0000u))
+
+        let singleProperty (a : uint32, b : uint32, third : uint32, order : int) : bool =
+            let x, y, z =
+                permute order (a, b, third)
+                |> fun (x, y, z) ->
+                    BitConverter.UInt32BitsToSingle x,
+                    BitConverter.UInt32BitsToSingle y,
+                    BitConverter.UInt32BitsToSingle z
+
+            refuses (fun () -> DeterministicMath.fusedMultiplyAddSingle x y z |> ignore)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen singleGen) singleProperty)
+
+    /// Triples of float32s, as bit patterns, at which narrowing the correctly rounded double `x * y + z` to float32
+    /// rounds twice and lands a ulp from the correctly rounded float32, with that float32. In each the exact value lies
+    /// within half a double ulp of a float32 midpoint, so the double is that midpoint and narrowing it breaks the tie to
+    /// even, the wrong way. `(1 + 2^-12)^2 + 2^-80` is the textbook one; the rest come from searching fifty million
+    /// triples drawn as `genFmaCase` draws them against MPFR, which found 451 801, nearly all with a product one or two
+    /// bits wider than a float32 and a power-of-two addend, and some with an addend that is not one.
+    let private fmaSingleDoubleRoundingWitnesses : (uint32 * uint32 * uint32 * uint32) list =
+        [
+            0x3F800800u, 0x3F800800u, 0x17800000u, 0x3F801001u
+            0xBAEB9CE6u, 0x3AC00000u, 0x8A000000u, 0xB630B5ADu
+            0x4D0AF000u, 0x439F5400u, 0xA6800000u, 0x512CF14Du
+            0x2F8A4800u, 0x3A9C2800u, 0x02000000u, 0x2AA8B2F7u
+            0x3C828000u, 0x453C3980u, 0x8D800000u, 0x423FE69Fu
+            0xA9600000u, 0x7466CA34u, 0x303C73F9u, 0xDE49F0EDu
+            0xF186CBD2u, 0xBE600000u, 0xB5000000u, 0x706BE4AFu
+            // A subnormal addend.
+            0xB820C500u, 0xBB628000u, 0x00200000u, 0x340E3E4Du
+            0xB40FB93Du, 0x30400000u, 0x00040000u, 0xA4D795DBu
+        ]
+
+    /// Each witness at the four sign patterns that keep `x * y` and `z` in the same relation, with its answer's sign.
+    let private fmaSingleDoubleRoundingCases : (float32 * float32 * float32 * uint32) list =
+        fmaSingleDoubleRoundingWitnesses
+        |> List.collect (fun (x, y, z, expected) ->
+            let x = BitConverter.UInt32BitsToSingle x
+            let y = BitConverter.UInt32BitsToSingle y
+            let z = BitConverter.UInt32BitsToSingle z
+
+            [
+                x, y, z, expected
+                -x, y, -z, expected ^^^ 0x8000_0000u
+                x, -y, -z, expected ^^^ 0x8000_0000u
+                -x, -y, z, expected
+            ]
+        )
+
+    [<Test>]
+    let ``fusedMultiplyAddSingle rounds once where narrowing the double would round twice`` () : unit =
+        fmaSingleDoubleRoundingCases
+        |> List.choose (fun (x, y, z, expected) ->
+            let bits (v : float32) : uint32 = BitConverter.SingleToUInt32Bits v
+            let triple = float x, float y, float z
+            let actual = bits (DeterministicMath.fusedMultiplyAddSingle x y z)
+            let expectedValue = BitConverter.UInt32BitsToSingle expected
+            // The double nearest `x * y + z`, which the oracle confirms, narrows to something else.
+            let narrowed = bits (float32 (Math.FusedMultiplyAdd (float x, float y, float z)))
+
+            if not (isCorrectlyRoundedFmaIn Width.Binary32 triple (singleSignAndMagnitude expectedValue)) then
+                Some
+                    $"the oracle rejects fusedMultiplyAddSingle(bits %08x{bits x}, %08x{bits y}, %08x{bits z}) = bits %08x{expected}"
+            elif
+                not (
+                    isCorrectlyRoundedFmaIn
+                        Width.Binary64
+                        triple
+                        (doubleSignAndMagnitude (Math.FusedMultiplyAdd (float x, float y, float z)))
+                )
+            then
+                Some $"the host's double fma at bits %08x{bits x}, %08x{bits y}, %08x{bits z} is not correctly rounded"
+            elif narrowed = expected then
+                Some $"bits %08x{bits x}, %08x{bits y}, %08x{bits z} is not a double-rounding witness"
+            elif actual <> expected then
+                Some
+                    $"fusedMultiplyAddSingle(bits %08x{bits x}, %08x{bits y}, %08x{bits z}): expected bits %08x{expected}, got %08x{actual}"
+            else
+                None
+        )
+        |> reportFailures
+
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.
     let private genAnyDouble : Gen<float> =
