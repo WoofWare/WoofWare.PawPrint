@@ -31,6 +31,8 @@ public static class MathFusedMultiplyAdd
         if (!IsNegativeZero(Math.FusedMultiplyAdd(0.0, -1.0, -0.0))) return 3;
         if (!IsPositiveZero(Math.FusedMultiplyAdd(-0.0, -1.0, -0.0))) return 4;
         if (!IsPositiveZero(Math.FusedMultiplyAdd(0.0, 1.0, -0.0))) return 5;
+        if (!IsNegativeZero(Math.FusedMultiplyAdd(1.0, -0.0, -0.0))) return 14;
+        if (!IsNegativeZero(Math.FusedMultiplyAdd(-double.MaxValue, 0.0, -0.0))) return 15;
         // A product that cancels the addend exactly gives +0, whatever the signs.
         if (!IsPositiveZero(Math.FusedMultiplyAdd(1.0, 1.0, -1.0))) return 6;
         if (!IsPositiveZero(Math.FusedMultiplyAdd(-3.0, -5.0, -15.0))) return 7;

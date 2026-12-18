@@ -14027,6 +14027,35 @@ module TestDeterministicMath =
             Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genFmaCase width)) property)
 
     [<Test>]
+    let ``fusedMultiplyAdd with a zero multiplicand is correctly rounded and agrees with the host, at both widths``
+        ()
+        : unit
+        =
+        // `genFmaCase` draws no zeros. Here either multiplicand is a zero and the other any finite value, and `z` is a
+        // zero half the time, all of random sign, so that every sign of an exact zero sum (§6.3) is reached with the zero
+        // in either position.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let genCase : Gen<float * float * float> =
+                gen {
+                    let! other = genUniformMagnitudeOfWidth width
+                    let! z = Gen.oneof [ genUniformMagnitudeOfWidth width ; Gen.constant 0.0 ]
+                    let! zeroFirst = Gen.elements [ true ; false ]
+                    let! zeroNegative = Gen.elements [ true ; false ]
+                    let! otherNegative = Gen.elements [ true ; false ]
+                    let! zNegative = Gen.elements [ true ; false ]
+                    let zero = if zeroNegative then -0.0 else 0.0
+                    let other = if otherNegative then -other else other
+                    let z = if zNegative then -z else z
+                    return if zeroFirst then (zero, other, z) else (other, zero, z)
+                }
+
+            let property (triple : float * float * float) : bool =
+                let answer = pawPrintFma width triple
+                isCorrectlyRoundedFmaIn width triple answer && answer = hostFma width triple
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen genCase) property)
+
+    [<Test>]
     let ``negating a multiplicand and the addend negates a non-zero fusedMultiplyAdd, at both widths`` () : unit =
         // Rounding to nearest is symmetric, so the magnitude is unchanged and a non-zero result changes sign, an underflow
         // to zero included. An exact zero sum is the exception: §6.3 makes it +0 both ways unless both terms are zeros of
@@ -14099,6 +14128,9 @@ module TestDeterministicMath =
             -0.0, -1.0, -0.0, 0x0000000000000000UL
             0.0, 1.0, -0.0, 0x0000000000000000UL
             -0.0, 1.0, 0.0, 0x0000000000000000UL
+            1.0, -0.0, -0.0, 0x8000000000000000UL
+            -Double.MaxValue, 0.0, -0.0, 0x8000000000000000UL
+            -1.0, -0.0, -0.0, 0x0000000000000000UL
             1.0, 1.0, -1.0, 0x0000000000000000UL
             -1.0, 1.0, 1.0, 0x0000000000000000UL
             -3.0, -5.0, -15.0, 0x0000000000000000UL
@@ -14177,6 +14209,9 @@ module TestDeterministicMath =
             -0.0f, -1.0f, -0.0f, 0x00000000u
             0.0f, 1.0f, -0.0f, 0x00000000u
             -0.0f, 1.0f, 0.0f, 0x00000000u
+            1.0f, -0.0f, -0.0f, 0x80000000u
+            -Single.MaxValue, 0.0f, -0.0f, 0x80000000u
+            -1.0f, -0.0f, -0.0f, 0x00000000u
             1.0f, 1.0f, -1.0f, 0x00000000u
             -3.0f, -5.0f, -15.0f, 0x00000000u
             0.0f, Single.MaxValue, Single.Epsilon, 0x00000001u
