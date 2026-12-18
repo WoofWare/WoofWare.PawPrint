@@ -43,6 +43,12 @@ type UnnamedNative =
     /// but `MethodBody` reads it as an `InternalCall`, so a name given here would disagree with every
     /// reader of `MethodBody`. No compiler emits one, and no supported framework declares one.
     | InternalCallWithImport
+    /// A P/Invoke that is a generic method or is declared on a generic type, which CoreCLR refuses to
+    /// load (`BFA_BAD_PLACE_FOR_GENERIC_METHOD`, `vm/methodtablebuilder.cpp`).
+    | GenericPInvoke
+    /// Flagged `UnmanagedExport` as well as `PinvokeImpl`, which CoreCLR does not bind as a P/Invoke
+    /// (`IsReallyMdPinvokeImpl`, `vm/class.h`).
+    | UnmanagedExport
 
 [<RequireQualifiedAccess>]
 module NativeIdentity =
@@ -62,6 +68,18 @@ module NativeIdentity =
         match definition.Body, definition.TryNativeImport with
         // `vm/dllimport.cpp` marks a P/Invoke a QCall only when CoreLib declares it, and compares the
         // library's name with `strcmp`.
+        | MethodBody.PInvoke, Some _ when
+            definition.Signature.GenericParameterCount <> 0
+            || not declaringType.Generics.IsEmpty
+            ->
+            Error UnnamedNative.GenericPInvoke
+        | MethodBody.PInvoke, Some _ when
+            definition.TryMetadata
+            |> Option.exists (fun facts ->
+                facts.MethodAttributes.HasFlag System.Reflection.MethodAttributes.UnmanagedExport
+            )
+            ->
+            Error UnnamedNative.UnmanagedExport
         | MethodBody.PInvoke, Some import ->
             if inCoreLib && import.ModuleName = "QCall" then
                 Ok (NativeIdentity.CoreLib (TabulatedNative.QCall import.EntryPointName))

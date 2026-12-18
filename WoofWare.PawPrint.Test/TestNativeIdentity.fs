@@ -356,6 +356,24 @@ module TestNativeIdentity =
         // bind it as an FCall.
         definePInvokeAlsoInternalCall natives "Static" "libSomething" "static_function" [| typeof<int> |]
 
+        (definePInvoke natives "GenericImport" "libSomething" "generic_function").DefineGenericParameters [| "T" |]
+        |> ignore<GenericTypeParameterBuilder[]>
+
+        natives.DefinePInvokeMethod (
+            "Exported",
+            "libSomething",
+            "exported_function",
+            staticMethod
+            ||| MethodAttributes.PinvokeImpl
+            ||| MethodAttributes.UnmanagedExport,
+            CallingConventions.Standard,
+            typeof<Void>,
+            [||],
+            CallingConvention.Cdecl,
+            CharSet.Ansi
+        )
+        |> ignore<MethodBuilder>
+
         let nested =
             natives.DefineNestedType ("Nested", TypeAttributes.NestedPublic ||| TypeAttributes.Class)
 
@@ -368,6 +386,9 @@ module TestNativeIdentity =
         |> ignore<GenericTypeParameterBuilder[]>
 
         defineInternalCall genericType "InGeneric" staticMethod |> ignore<MethodBuilder>
+
+        definePInvoke genericType "ImportInGeneric" "libSomething" "in_generic_function"
+        |> ignore<MethodBuilder>
 
         let stringType =
             modul.DefineType ("System.String", TypeAttributes.Public ||| TypeAttributes.Class)
@@ -402,7 +423,10 @@ module TestNativeIdentity =
         // The P/Invokes flagged `InternalCall` too are the case under test only while the reader takes
         // them for `InternalCall`s.
         for method in corelib.Methods.Values do
-            if method.TryNativeImport.IsSome && not (method.Name.StartsWith "To") then
+            if
+                method.TryNativeImport.IsSome
+                && (method.Name.StartsWith "Both" || method.Name = "Static")
+            then
                 match method.Body with
                 | MethodBody.InternalCall -> ()
                 | _ -> failwith $"%s{method.Name} was not read as an InternalCall"
@@ -426,6 +450,9 @@ module TestNativeIdentity =
                     "System.Natives::Static", Error UnnamedNative.InternalCallWithImport
                     ".Nested::InNested", Error UnnamedNative.InternalCallOnNestedType
                     "System.GenericNatives`1::InGeneric", Error UnnamedNative.InternalCallOnGenericType
+                    "System.GenericNatives`1::ImportInGeneric", Error UnnamedNative.GenericPInvoke
+                    "System.Natives::GenericImport", Error UnnamedNative.GenericPInvoke
+                    "System.Natives::Exported", Error UnnamedNative.UnmanagedExport
                     "System.String::.ctor", Ok NativeIdentity.StringConstructor
                     "System.String::.ctor", Ok NativeIdentity.StringConstructor
                 ]
@@ -450,6 +477,9 @@ module TestNativeIdentity =
                     "System.Natives::Static", Error UnnamedNative.InternalCallWithImport
                     ".Nested::InNested", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.GenericNatives`1::InGeneric", Error UnnamedNative.InternalCallOutsideCoreLib
+                    "System.GenericNatives`1::ImportInGeneric", Error UnnamedNative.GenericPInvoke
+                    "System.Natives::GenericImport", Error UnnamedNative.GenericPInvoke
+                    "System.Natives::Exported", Error UnnamedNative.UnmanagedExport
                     "System.String::.ctor", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.String::.ctor", Error UnnamedNative.InternalCallOutsideCoreLib
                 ]
