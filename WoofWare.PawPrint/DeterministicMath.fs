@@ -1247,6 +1247,10 @@ module DeterministicMath =
     /// places, not to relax the bound.
     let cos (x : float) : float = unroundedToDouble (cosUnrounded x)
 
+    /// The cosine at binary32.
+    let cosSingle (x : float32) : float32 =
+        failwith "TODO: DeterministicMath.cosSingle is not implemented yet"
+
     /// Below this magnitude `sin x` is answered by `x` itself rather than by the reduction
     /// and the series.
     ///

@@ -8137,6 +8137,565 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
+    /// The sign of `cos |x| - m`, for a finite non-zero double `x` and a dyadic `m = n * 2^e` of either sign.
+    /// `|x| = k pi + rho` for `k` the integer nearest `|x| / pi` and `rho` in [-pi/2, pi/2], so `cos |x|` is
+    /// `(-1)^k cos rho`. On that interval `cos rho` lies in [0, 1], is 0 only at `rho = ±pi/2` and 1 only at
+    /// `rho = 0`, and falls as `|rho|` grows; neither end is reached, `|x|` being a non-zero rational and so never a
+    /// multiple of pi/2. So with `m' = (-1)^k m` this is `(-1)^k` where `m' <= 0`, `-(-1)^k` where `m' >= 1`, and
+    /// `(-1)^k` times the sign of `acos m' - |rho|` between. `rho` is `reduceModuloHalfTurn`'s, off by under
+    /// 2^-1560; `acos m'` is `atan(sqrt(1 - m'^2) / m')`, by `referenceAtanOfRatio` over a square root floored at
+    /// `tanOracleBits x + 24` places, which moves the ratio, and so the arctangent, by under 2^-(bits + 24), since
+    /// `m'` is a positive multiple of 2^e. So at `tanOracleBits x` places the difference is off by under
+    /// 2^-(bits - 14), and this fails rather than guessing when it is within 2^-(bits - 100). Computes no cosine:
+    /// Euler's pi and his arctangent series, neither of which `DeterministicMath.cos` uses.
+    let private compareCosWith (x : float) (n : BigInteger, e : int) : int =
+        if x = 0.0 || not (Double.IsFinite x) then
+            failwith $"compareCosWith: %.17g{x} is zero or not finite"
+
+        let bits = tanOracleBits x
+        let reduced, k = reduceModuloHalfTurn x
+        let parity = if k.IsEven then 1 else -1
+        // m' = n' 2^e.
+        let n' = if k.IsEven then n else -n
+
+        if n'.Sign <= 0 then
+            parity
+        elif e >= 0 || n' >= (BigInteger.One <<< -e) then
+            -parity
+        else
+
+        let b = BigInteger.One <<< -e
+        let shift = bits + 24
+        let root = DeterministicMath.integerSqrt ((b * b - n' * n') <<< (2 * shift))
+        let acosOfM = referenceAtanOfRatio bits root (n' <<< shift)
+
+        let difference = acosOfM - (BigInteger.Abs reduced >>> (tanReferencePiBits - bits))
+
+        if BigInteger.Abs difference <= (BigInteger.One <<< 100) then
+            failwith
+                $"compareCosWith: cos |%.17g{x}| is too near %O{n} * 2^%d{e} for the reference to decide; the gap is under 2^-%d{bits - 100}"
+
+        parity * difference.Sign
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `cos x`
+    /// rounded to nearest, for a finite double `x`. Decided without computing any cosine. `cos` is even, so the
+    /// answer depends on `|x|` alone, and C17 F.10.1.5 gives `cos(±0) = 1`. Otherwise the value claimed is the
+    /// nearest exactly when `cos |x|` lies between the midpoints it makes with its neighbours, which `gridValue`
+    /// and `midpointDyadic` form exactly and `compareCosWith` places; the midpoint with infinity is where IEEE 754
+    /// starts rounding to it.
+    ///
+    /// No tie can occur, so the bracketing is strict: for a non-zero rational `x`, `e^(ix)` is transcendental
+    /// (Lindemann–Weierstrass), and a rational `cos x = c` would make it `c ± i sqrt(1 - c^2)`, which is algebraic.
+    let private isCorrectlyRoundedCosIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        if magnitudeBits.Sign < 0 || magnitudeBits > infinityBits layout then
+            false
+        elif x = 0.0 then
+            not isNegative
+            && compareDyadic (gridValue layout magnitudeBits) (BigInteger.One, 0) = 0
+        else
+
+        let claimed = isNegative, magnitudeBits
+        let here = signedGridValue layout claimed
+        let below, above = signedNeighbours layout claimed
+
+        let aboveLowerMidpoint =
+            match below with
+            | None -> true
+            | Some neighbour -> compareCosWith x (midpointDyadic (signedGridValue layout neighbour) here) > 0
+
+        aboveLowerMidpoint
+        && (
+            match above with
+            | None -> true
+            | Some neighbour -> compareCosWith x (midpointDyadic here (signedGridValue layout neighbour)) < 0
+        )
+
+    /// PawPrint's `cos x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a float32
+    /// value.
+    let private pawPrintCos (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.cos x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.cosSingle (asSingle x))
+
+    /// The host's `Math.Cos` or `MathF.Cos`, as `pawPrintCos`.
+    let private hostCos (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Cos x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Cos (asSingle x))
+
+    /// Where a finite `cos` argument lies, for a result of a given width with `p` significand bits. Only `|x|`
+    /// matters, `cos` being even. Below 1/2 the regions are `TanRegion`'s boundaries read for `cos`: `cos x`
+    /// rounds to 1 until `x^2 / 2` reaches half an ulp of the value below 1, 2^-(p + 1), at `|x| = 2^-(p/2)`.
+    [<RequireQualifiedAccess>]
+    type private CosRegion =
+        /// A zero or a subnormal of the width.
+        | Subnormal
+        /// A normal below 2^-(p/2 + 2): `1 - cos x` is under a sixteenth of an ulp of the value below 1, so the
+        /// answer is 1.
+        | RoundsToOne
+        /// `|x|` in [2^-(p/2 + 2), 2^-(p/2 - 3)]: straddles where `cos x` first rounds to something other than 1.
+        | LeavingOne
+        /// Above that, below 1/2.
+        | Small
+        /// From 1/2, within 2^-(p - p/2 - 4) of an odd multiple of pi/2, as for `TanRegion.NearPole`: `|cos x|` is
+        /// small, and the reduced argument has cancelled.
+        | NearZero
+        /// From 1/2, within that of a non-zero multiple of pi: `|cos x|` is near 1.
+        | NearExtremum
+        /// From 1/2 and below 2^10, and neither of those.
+        | Moderate
+        /// From 2^10 to the largest finite value, and neither of those.
+        | Huge
+
+    let private everyCosRegion : CosRegion list =
+        [
+            CosRegion.Subnormal
+            CosRegion.RoundsToOne
+            CosRegion.LeavingOne
+            CosRegion.Small
+            CosRegion.NearZero
+            CosRegion.NearExtremum
+            CosRegion.Moderate
+            CosRegion.Huge
+        ]
+
+    let private classifyCosArgument (width : Width) (x : float) : CosRegion =
+        match classifyTanArgument width x with
+        | TanRegion.Subnormal -> CosRegion.Subnormal
+        | TanRegion.FirstTermOnly -> CosRegion.RoundsToOne
+        | TanRegion.LeavingFirstTerm -> CosRegion.LeavingOne
+        | TanRegion.Small -> CosRegion.Small
+        | TanRegion.NearPole -> CosRegion.NearZero
+        | TanRegion.NearZero -> CosRegion.NearExtremum
+        | TanRegion.Moderate -> CosRegion.Moderate
+        | TanRegion.Huge -> CosRegion.Huge
+
+    /// `genTanArgument`'s draws, which weight `CosRegion`'s regions evenly because `classifyCosArgument` is
+    /// `classifyTanArgument` renamed: an odd multiple of pi/2 is a pole of `tan` and a zero of `cos`, and a
+    /// multiple of pi a zero of `tan` and an extremum of `cos`.
+    let private genCosArgument (width : Width) : Gen<float> = genTanArgument width
+
+    let private checkCosIsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : CosRegion -> unit) (x : float) : bool =
+            cover (classifyCosArgument width x)
+            isCorrectlyRoundedCosIn layout x (pawPrintCos width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genCosArgument width)) property
+
+        requireCoverage coverage (everyCosRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``cos is correctly rounded`` () : unit =
+        checkCosIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``cosSingle is correctly rounded`` () : unit =
+        checkCosIsCorrectlyRounded Width.Binary32
+
+    [<Test>]
+    let ``cos is correctly rounded at each binade's value nearest a multiple of pi/2, at both widths`` () : unit =
+        // Where the reduced argument is nearest zero or nearest a quarter-turn, so where `cos` is nearest zero, or
+        // nearest ±1: every one of them, rather than a sample.
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            nearestToQuarterTurns width
+            |> List.collect (fun (m, e, _) ->
+                let x = DeterministicMath.roundToDouble m e
+                [ x ; -x ]
+            )
+            |> List.choose (fun x ->
+                let actual = pawPrintCos width x
+
+                if isCorrectlyRoundedCosIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} cos(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    /// Arguments of `width` that a random draw is unlikely to produce, each with its negation: two places either
+    /// side of the value nearest each of the first 64 multiples of pi/2; four either side of 1/2, of the value
+    /// nearest pi/4, and of each argument where `cos x` crosses one of the first eight midpoints below 1; every
+    /// power of two up to 2^10 with its neighbours; the subnormals next to zero and to the smallest normal; and the
+    /// ends of the range.
+    let private cosBoundaryArguments (width : Width) : float list =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+
+        let neighbourhood (radius : int) (x : float) : float list =
+            let x = nearestOfWidth width (DeterministicMath.decompose x)
+            [ -radius .. radius ] |> List.map (fun steps -> stepPattern width steps x)
+
+        let quarterTurns =
+            [ 1..64 ]
+            |> List.collect (fun j ->
+                neighbourhood 2 (nearestOfWidth width (BigInteger j * tanReferencePi, -(tanReferencePiBits + 1)))
+            )
+
+        // Below 1 the values of the width are 2^-p apart, so the j-th midpoint below 1 is `1 - (2j + 1) 2^-(p + 1)`,
+        // which `cos x ≈ 1 - x^2 / 2` crosses near `x = sqrt((2j + 1) 2^-p)`.
+        let leavingOne =
+            [ 0..7 ]
+            |> List.collect (fun j -> neighbourhood 4 (Math.Sqrt (float (2 * j + 1) * Math.ScaleB (1.0, -p))))
+
+        let powersOfTwo =
+            [ 1 - bias - layout.FractionBits .. 10 ]
+            |> List.collect (fun k -> neighbourhood 1 (Math.ScaleB (1.0, k)))
+
+        let maxValue, epsilon, minNormal =
+            match width with
+            | Width.Binary64 -> Double.MaxValue, Double.Epsilon, Math.ScaleB (1.0, -1022)
+            | Width.Binary32 -> float Single.MaxValue, float Single.Epsilon, Math.ScaleB (1.0, -126)
+
+        let others =
+            neighbourhood 4 0.5
+            @ neighbourhood 4 (nearestOfWidth width (tanReferencePi, -(tanReferencePiBits + 2)))
+            @ neighbourhood 4 epsilon
+            @ neighbourhood 4 minNormal
+            @ [ maxValue ; stepPattern width -1 maxValue ]
+
+        quarterTurns @ leavingOne @ powersOfTwo @ others
+        |> List.filter (fun x -> Double.IsFinite x && x > 0.0)
+        |> List.collect (fun x -> [ x ; -x ])
+        |> List.distinct
+
+    [<Test>]
+    let ``cos is correctly rounded near multiples of pi/2, where it leaves 1, at powers of two and ends of the range``
+        ()
+        : unit
+        =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            cosBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintCos width x
+
+                if isCorrectlyRoundedCosIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} cos(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the cos oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedCosIn` is what every other cos test at binary32 leans on, so check it is not vacuous: of
+        // a correctly rounded answer, the patterns either side of it in the order of the reals, and its negation, it
+        // accepts exactly the answer.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+
+            let property (x : float) : bool =
+                let answer = pawPrintCos width x
+                let below, above = signedNeighbours layout answer
+
+                let wrong =
+                    [
+                        yield! Option.toList below
+                        yield! Option.toList above
+                        yield not (fst answer), snd answer
+                    ]
+
+                isCorrectlyRoundedCosIn layout x answer
+                && wrong |> List.forall (fun wrong -> not (isCorrectlyRoundedCosIn layout x wrong))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genCosArgument width)) property)
+
+    [<Test>]
+    let ``cos is even, bit for bit, at both widths`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an operation defined by an even function to be even, for every rounding
+        // attribute, so `-x` may change no bit of the result.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                pawPrintCos width -x = pawPrintCos width x
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genCosArgument width)) property)
+
+    [<Test>]
+    let ``cos is at most 1 in magnitude, and positive below 1.5, at both widths`` () : unit =
+        // `|cos x| <= 1`, a value of the format, so rounding cannot carry the answer past it; and `cos x` is positive
+        // on (-pi/2, pi/2), which holds 1.5 with room for any rounding (cos 1.5 is about 0.07).
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let one = BigInteger (magnitudePatternOf width 1.0)
+
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintCos width x
+                magnitudeBits <= one && (abs x >= 1.5 || not isNegative)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genCosArgument width)) property)
+
+    [<Test>]
+    let ``cos is monotone between 0 and pi, at both widths`` () : unit =
+        // Correct rounding of a function decreasing on [0, pi] is non-increasing there. Each draw checks the pair of
+        // adjacent magnitudes most likely to be reordered, and a pair of draws, when they lie inside [0, 3].
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (x : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement x
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle x))
+
+            let property (a : float, b : float) : bool =
+                let a = abs a
+                let b = abs b
+                let above = nextUp a
+
+                let adjacent =
+                    above > 3.0
+                    || orderedPattern (pawPrintCos width above) <= orderedPattern (pawPrintCos width a)
+
+                let smaller, larger = if a <= b then a, b else b, a
+
+                let drawn =
+                    larger > 3.0
+                    || orderedPattern (pawPrintCos width larger)
+                       <= orderedPattern (pawPrintCos width smaller)
+
+                adjacent && drawn
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genCosArgument width) (genCosArgument width))) property
+            )
+
+    [<Test>]
+    let ``cosSingle agrees with the host libm to within one ulp`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
+        // `cosSingle is correctly rounded` asserts. Measured against MPFR on every non-negative finite float32: glibc's
+        // `cosf` on x86-64, 2.40 and 2.44 alike, was one ulp out on 14 104 821 of them, never more.
+        let property (x : float) : bool =
+            BigInteger.Abs (
+                orderedPattern (pawPrintCos Width.Binary32 x)
+                - orderedPattern (hostCos Width.Binary32 x)
+            )
+            <= BigInteger.One
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genCosArgument Width.Binary32)) property)
+
+    [<Test>]
+    let ``cosSingle is 1 on every float32 up to 2^-12 in magnitude, and not at the next`` () : unit =
+        // `cos x > 1 - x^2 / 2` for `x <> 0`, so wherever `|x| <= 2^-12`, `cos x` is above 1 - 2^-25, the midpoint
+        // between 1 and the float32 below it, and rounds to 1. At the next float32, `x = 2^-12 + 2^-35`,
+        // `cos x < 1 - x^2 / 2 + x^4 / 24 = 1 - 2^-25 - 2^-47 - 2^-71 + x^4 / 24`, and `x^4 / 24` is under 2^-52, so
+        // `cos x` lies below that midpoint, and well above the next, and rounds to 1 - 2^-24. `cosSingle` takes no
+        // shortcut here: the reduction and the series find both answers, so this checks them at the threshold of
+        // the width, which `cos` at binary64, whose threshold is near 2^-26.5, never reaches.
+        let genTinySingle : Gen<float32> =
+            gen {
+                let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
+                // Biased exponent 114 is the binade [2^-13, 2^-12). Drawing the exponent first, then the fraction,
+                // reaches every binade, the subnormals included.
+                let! biasedExponent = Gen.choose (0, 114)
+                let! fraction = Gen.choose (0, 0x7F_FFFF)
+                return BitConverter.UInt32BitsToSingle (sign ||| (uint32 biasedExponent <<< 23) ||| uint32 fraction)
+            }
+
+        let property (x : float32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.cosSingle x) = 0x3F80_0000u
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genTinySingle) property)
+
+        [
+            0x3980_0000u, 0x3F80_0000u
+            0xB980_0000u, 0x3F80_0000u
+            0x3980_0001u, 0x3F7F_FFFFu
+            0xB980_0001u, 0x3F7F_FFFFu
+        ]
+        |> List.choose (fun (bits, expected) ->
+            let actual =
+                BitConverter.SingleToUInt32Bits (DeterministicMath.cosSingle (BitConverter.UInt32BitsToSingle bits))
+
+            if actual = expected then
+                None
+            else
+                Some $"cosSingle(bits %08x{bits}): expected bits %08x{expected}, got %08x{actual}"
+        )
+        |> reportFailures
+
+    /// The IEEE 754-2019 / C17 F.10.1.5 `cos` special cases at binary32, and finite values every libm measured
+    /// rounds correctly, as (x, expected bits).
+    let private cosSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            // cos(±0) is 1, exactly (C17 F.10.1.5).
+            0.0f, 0x3F800000u
+            -0.0f, 0x3F800000u
+            // An infinite argument names no point on the circle: a domain error, and the NaN generated for it is
+            // the positive quiet NaN, as for `cos`, `sin` and `tan`.
+            infinityf, 0x7FC00000u
+            -infinityf, 0x7FC00000u
+            // The smallest subnormals and the smallest normal; 2^-12, where the interval around zero on which the
+            // cosine rounds to 1 ends, either side of zero; and the float32 next above 2^-12, whose cosine does not.
+            Single.Epsilon, 0x3F800000u
+            -Single.Epsilon, 0x3F800000u
+            ofBits 0x00800000u, 0x3F800000u
+            ofBits 0x39800000u, 0x3F800000u
+            ofBits 0xB9800000u, 0x3F800000u
+            ofBits 0x39800001u, 0x3F7FFFFFu
+            ofBits 0xB9800001u, 0x3F7FFFFFu
+            // From MPFR, at 1, at pi/2, pi, 3 pi/2 and 2 pi as float32 rounds them, and at the largest finite value.
+            1.0f, 0x3F0A5140u
+            -1.0f, 0x3F0A5140u
+            ofBits 0x3FC90FDBu, 0xB33BBD2Eu
+            ofBits 0xBFC90FDBu, 0xB33BBD2Eu
+            ofBits 0x40490FDBu, 0xBF800000u
+            ofBits 0x4096CBE4u, 0x324CDE2Eu
+            ofBits 0x40C90FDBu, 0x3F800000u
+            Single.MaxValue, 0x3F5A5F96u
+            -Single.MaxValue, 0x3F5A5F96u
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Single.NaN` is the
+            // *negative* quiet NaN.
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``cosSingle matches the special cases`` () : unit =
+        cosSingleSpecialCases
+        |> List.choose (fun (x, expected) ->
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.cosSingle x)
+
+            if actual = expected then
+                None
+            else
+                Some
+                    $"cosSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the cosSingle special-case table agrees with the oracle wherever the argument is finite`` () : unit =
+        cosSingleSpecialCases
+        |> List.filter (fun (x, _) -> Single.IsFinite x)
+        |> List.choose (fun (x, expected) ->
+            let claimed = singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected)
+
+            if isCorrectlyRoundedCosIn binary32Layout (float x) claimed then
+                None
+            else
+                Some
+                    $"the oracle rejects cosSingle(bits %08x{BitConverter.SingleToUInt32Bits x}) = bits %08x{expected}"
+        )
+        |> reportFailures
+
+    /// Where a host libm may answer a row of `cosSingleSpecialCases` other than as PawPrint does, as (x bits,
+    /// permitted host bits). IEEE 754-2019 clause 6.3 does not specify the sign of a NaN result, so every row here
+    /// differs from PawPrint's only in that.
+    let private cosSingleHostAlternatives : Map<uint32, uint32> =
+        [
+            // The NaN generated for an infinite argument is the hardware's: glibc reaches it through arithmetic on
+            // the infinity rather than by naming a bit pattern, and x86 makes such a NaN the negative one.
+            // macOS/Arm gives the positive one. Measured, with glibc 2.40 and 2.44 on x86-64.
+            BitConverter.SingleToUInt32Bits infinityf, 0xFFC00000u
+            BitConverter.SingleToUInt32Bits -infinityf, 0xFFC00000u
+            // macOS/Arm's `cosf` clears the sign of a NaN argument, keeping its payload, as its `cos` does.
+            0xFFC00000u, 0x7FC00000u
+            0xFFC00123u, 0x7FC00123u
+            0xFF800123u, 0x7FC00123u
+        ]
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the cosSingle special cases`` () : unit =
+        cosSingleSpecialCases
+        |> List.map (fun (x, expected) ->
+            BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Cos x)
+        )
+        |> hostSpecialCaseFailures "MathF.Cos" cosSingleHostAlternatives (sprintf "%08x")
+        |> reportFailures
+
+    [<Test>]
+    let ``cosSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        let property (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.cosSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                    ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
+
+    [<Test>]
+    let ``cosSingle rounds once at the four float32s whose correctly rounded double cos is a binary32 midpoint``
+        ()
+        : unit
+        =
+        // An exhaustive MPFR search of the non-negative float32s found exactly four arguments whose cosine, correctly
+        // rounded to binary64, is a binary32 midpoint. At `0x1.3170fp+63` and `0x1.2b9622p+67` narrowing breaks the
+        // tie to the even neighbour, a ulp from the right answer: with their negations, the only float32s where
+        // narrowing the double result would be wrong. At `0x1.887814p+51` and `0x1.96344ep+117` the tie happens to
+        // break the right way. As (x bits, the correctly rounded float32 bits, the correctly rounded double bits,
+        // whether narrowing that double misses).
+        [
+            0x5F18_B878u, 0x3F7F14BBu, 0x3FEFE29770000000UL, true
+            0x6115_CB11u, 0x3F78142Fu, 0x3FEF0285D0000000UL, true
+            0x5944_3C0Au, 0x3F425F62u, 0x3FE84BEC50000000UL, false
+            0x7A4B_1A27u, 0x3F7C54DAu, 0x3FEF8A9B50000000UL, false
+        ]
+        |> List.collect (fun (bits, single, double, narrowingMisses) ->
+            // `cos` is even, so the negation has the same answers.
+            [
+                bits, single, double, narrowingMisses
+                bits ^^^ 0x8000_0000u, single, double, narrowingMisses
+            ]
+        )
+        |> List.collect (fun (bits, expectedSingle, expectedDouble, narrowingMisses) ->
+            let x = BitConverter.UInt32BitsToSingle bits
+            let single = BitConverter.SingleToUInt32Bits (DeterministicMath.cosSingle x)
+            let double = BitConverter.DoubleToUInt64Bits (DeterministicMath.cos (float x))
+
+            let narrowed =
+                BitConverter.SingleToUInt32Bits (float32 (BitConverter.UInt64BitsToDouble expectedDouble))
+
+            [
+                if single <> expectedSingle then
+                    $"cosSingle(bits %08x{bits}): expected bits %08x{expectedSingle}, got %08x{single}"
+                if double <> expectedDouble then
+                    $"cos(bits %08x{bits}): expected bits %016x{expectedDouble}, got %016x{double}"
+                if (narrowed <> expectedSingle) <> narrowingMisses then
+                    $"narrowing cos(bits %08x{bits}) gave bits %08x{narrowed}, against %08x{expectedSingle}"
+                if
+                    not (
+                        isCorrectlyRoundedCosIn
+                            binary32Layout
+                            (float x)
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expectedSingle))
+                    )
+                then
+                    $"the oracle rejects cosSingle(bits %08x{bits}) = bits %08x{expectedSingle}"
+                if
+                    not (
+                        isCorrectlyRoundedCosIn
+                            binary64Layout
+                            (float x)
+                            (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expectedDouble))
+                    )
+                then
+                    $"the oracle rejects cos(bits %08x{bits}) = bits %016x{expectedDouble}"
+            ]
+        )
+        |> reportFailures
+
     /// `(sin m, cos m)` with `bits` fractional bits, for a dyadic `m = n * 2^e` in [0, 2] with `e >= -bits`, by
     /// their Taylor series summed term by term. `m` is exact at `bits` places and `m^2` is floored; each term is
     /// the last times `m^2 / ((j + 1)(j + 2))`, at most two thirds, and is truncated twice, so it carries an error
