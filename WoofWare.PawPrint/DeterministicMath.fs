@@ -1435,3 +1435,106 @@ module DeterministicMath =
     /// straight to binary32.
     let log2Single (x : float32) : float32 =
         unroundedToSingle (log2Unrounded (widenSingle x))
+
+    /// At or above this magnitude `sinh x` is answered by an infinity of the sign of `x` rather than by the
+    /// fixed-point exponential. `sinh 1024 > e^1024 / 4 > 2^1475`, far past binary64's largest finite value
+    /// (below 2^1024) and binary32's (below 2^128), so rounding would give the same infinity at either width.
+    /// It is a bound on the work, not a threshold of overflow: both widths overflow well below it, near
+    /// `1025 ln 2 ≈ 710.48` and `129 ln 2 ≈ 89.42`, and there the rounding decides.
+    let private largeSinhThreshold : float = 1024.0
+
+    /// `sinh x`, unrounded; see `sinh` for the accuracy argument.
+    let private sinhUnrounded (x : float) : Unrounded =
+        // No case of C17 F.10.2.5 overrides a NaN operand, so as for `cos` no separate signalling test is
+        // needed: `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x || abs x >= largeSinhThreshold then
+            Unrounded.Infinity (Double.IsNegative x)
+        elif x = 0.0 then
+            // F.10.2.5 gives sinh(±0) = ±0. A `Dyadic` zero would lose the sign.
+            Unrounded.Zero (Double.IsNegative x)
+        else
+
+        // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa; both branches below build
+        // the result as a multiple of the mantissa's sign, which is what makes it exactly odd once rounded.
+        let mantissa, exponent = decompose x
+
+        if abs x < 1.0 then
+            // sinh x = x S, with S = sum over j >= 0 of x^(2j) / (2j + 1)!: no cancellation, so the result is
+            // as accurate relative to itself as S is, however small x is. x^2 is floored to fixed point; below
+            // 2^-128 that is zero, S is exactly 1, and the result is x itself.
+            let squared = mantissa * mantissa
+            let shift = 2 * exponent + fractionBits
+
+            let xSquared = if shift >= 0 then squared <<< shift else squared >>> -shift
+
+            let mutable term = scale
+            let mutable series = BigInteger.Zero
+            let mutable k = 1
+
+            while not term.IsZero do
+                series <- series + term
+                term <- mulFixed term xSquared / BigInteger ((k + 1) * (k + 2))
+                k <- k + 2
+
+            Unrounded.Dyadic (mantissa * series, exponent - fractionBits)
+        else
+
+        // |x| in [1, 1024): `exponent` is at least -52, so the shift is left and |x| is exact in fixed point.
+        // e^|x| = 2^(|x| / ln 2) = 2^k e^r, with r = f ln 2 for the fractional part f of |x| / ln 2, as in
+        // `exp2Unrounded`; and k is in [1, 1477].
+        let t = divFixed (BigInteger.Abs mantissa <<< (exponent + fractionBits)) lnTwo
+        let integerPart = t >>> fractionBits
+        let expR = expSmall (mulFixed (t - (integerPart <<< fractionBits)) lnTwo)
+        let k = int integerPart
+
+        // sinh |x| = (2^k e^r - 2^-k e^-r) / 2 = (e^r 2^(2k) - e^-r) * 2^(-k - 1), each term in fixed point.
+        let magnitude = (expR <<< (2 * k)) - divFixed scale expR
+
+        Unrounded.Dyadic ((if mantissa.Sign < 0 then -magnitude else magnitude), -fractionBits - k - 1)
+
+    /// The hyperbolic sine of `x`, with the semantics of IEEE 754-2019 `sinh` / C17 F.10.2.5 — which is what
+    /// CoreCLR's `Math.Sinh` inherits from the platform C library. `sinhSingle` is the same function at
+    /// binary32.
+    ///
+    /// sinh(±0) is ±0, sinh(±infinity) is ±infinity, and a NaN comes back quieted with its sign and payload.
+    /// Nothing else is special-cased at either width: overflow comes out of the one rounding step, apart from
+    /// arguments beyond `largeSinhThreshold`, whose comment argues, for both widths, that rounding would give
+    /// the same infinity; and a tiny argument comes back as itself because that is what its value rounds to.
+    /// The result is exactly odd at both widths, since its magnitude is computed from `|x|` alone and rounding
+    /// to nearest is symmetric, as IEEE 754-2019 clause 9.2 requires under roundTiesToEven.
+    ///
+    /// Accuracy, at either width. Below 1, `sinh x = x S` with `S` the series `sum x^(2j) / (2j + 1)!`, which
+    /// has no cancellation in it: `x^2` is floored to fixed point, off by under 2^-256, and each of the at most
+    /// thirty terms is truncated twice, so that with every term at most a sixth of the last `S` is off by under
+    /// 2^-249 on a value of at least 1. The result is `x` times that, exactly, so it is within a relative 2^-249
+    /// of `sinh x` whatever the magnitude of `x`, subnormals included.
+    ///
+    /// From 1, `sinh |x| = (E - 1/E) / 2` with `E = e^|x|`, as `exp` computes it: `|x|` is exact in fixed
+    /// point, and the exponent actually taken is within `2 * 2^-256 + k 2^-247` of it, `k` being at most 1477
+    /// and `lnTwo` off from ln 2 by under 2^-247; that is under 2^-236, and `expSmall` adds under 2^-249 on a
+    /// value of at least 1, so `E` is within a relative 2^-235. `1/E` inherits that, and its truncation adds
+    /// under 2^-255. Then the difference is off by under 2^-235 `(E + 1/E) / 2`, which is
+    /// 2^-235 `cosh x`, and relative to `sinh |x|` that is 2^-235 `coth |x|`, at most 2^-235 `coth 1`, under
+    /// 2^-234.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `sinh x` lies
+    /// within 2^-234 relative of a rounding boundary of that format: a midpoint between two neighbours, or the
+    /// threshold of overflow. It never lies exactly on one. Every such boundary is a dyadic rational, and for
+    /// a non-zero rational `x`, `e^x` is transcendental by Lindemann–Weierstrass, so `sinh x` is not rational:
+    /// were it `s`, `e^x` would be a root of `t^2 - 2 s t - 1`. Whether some argument comes within the bound of
+    /// a boundary is the table maker's dilemma, which an error budget alone cannot settle. Heuristically: below
+    /// 2^-28 at binary64 (2^-14 at binary32) `sinh x` is within a sixteenth of an ulp of `x`, a value of the
+    /// format, so nearly half an ulp from any midpoint; the 2^57 or so doubles from there to the overflow have a
+    /// window of 2^-234 relative against a midpoint spacing of at least 2^-53, so expect under 2^-122 of them,
+    /// and of such float32s far fewer.
+    let sinh (x : float) : float = unroundedToDouble (sinhUnrounded x)
+
+    /// The hyperbolic sine at binary32, with the semantics of C17 `sinhf` (F.10.2.5) — which is what CoreCLR's
+    /// `MathF.Sinh` inherits from the platform C library. The special cases and the accuracy argument are
+    /// `sinh`'s: the argument is widened exactly, and the same unrounded value is rounded once, straight to
+    /// binary32. Narrowing the double `sinh` gives instead would be one ulp wrong at `±0x1.250bfep-11`, where
+    /// `sinh x` lies so near a binary32 midpoint that the correctly rounded double is that midpoint.
+    let sinhSingle (x : float32) : float32 =
+        unroundedToSingle (sinhUnrounded (widenSingle x))
