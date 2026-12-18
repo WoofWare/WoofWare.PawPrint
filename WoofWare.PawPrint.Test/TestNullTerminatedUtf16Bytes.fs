@@ -100,7 +100,7 @@ module TestNullTerminatedUtf16Bytes =
                 Feature.Nul
                 Feature.HighByteSet
             ] do
-            coverage.Count feature |> shouldBeGreaterThan 0
+            coverage.Count feature |> shouldBeGreaterThan 20
 
     [<Test>]
     let ``an unpaired surrogate is copied as its own code unit`` () : unit =
