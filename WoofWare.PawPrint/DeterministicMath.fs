@@ -692,6 +692,10 @@ module DeterministicMath =
 
         current
 
+    /// The integer cube root of a non-negative `n`. Not yet implemented.
+    let internal integerCbrt (n : BigInteger) : BigInteger =
+        failwith $"DeterministicMath.integerCbrt: not yet implemented, called with %O{n}"
+
     /// How far `sqrt` widens the mantissa before taking its integer square root. Two
     /// constraints: it must be even, so that halving the exponent that comes with it stays
     /// exact; and it must leave the root wider than the 54 significant bits a rounding
@@ -2474,3 +2478,11 @@ module DeterministicMath =
     /// binary64 is a binary32 midpoint, so narrowing the double `atanh` gives would happen to agree at every float32.
     let atanhSingle (x : float32) : float32 =
         unroundedToSingle (atanhUnrounded (widenSingle x))
+
+    /// The cube root of `x`. Not yet implemented.
+    let cbrt (x : float) : float =
+        failwith $"DeterministicMath.cbrt: not yet implemented, called with %.17g{x}"
+
+    /// The cube root at binary32. Not yet implemented.
+    let cbrtSingle (x : float32) : float32 =
+        failwith $"DeterministicMath.cbrtSingle: not yet implemented, called with %.9g{x}"

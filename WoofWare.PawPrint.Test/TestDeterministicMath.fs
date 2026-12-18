@@ -12927,6 +12927,749 @@ module TestDeterministicMath =
 
         doubles @ singles |> reportFailures
 
+    [<Test>]
+    let ``integerCbrt brackets its argument`` () : unit =
+        // The defining property, and the only thing `cbrt` assumes of it.
+        let property (n : BigInteger) : bool =
+            let r = DeterministicMath.integerCbrt n
+            let next = r + BigInteger.One
+            r.Sign >= 0 && r * r * r <= n && n < next * next * next
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genWideInteger) property)
+
+    [<Test>]
+    let ``integerCbrt is exact on cubes and their neighbours`` () : unit =
+        // A cube is where `cbrt`'s sticky bit must come out zero, and one below a cube is where a root one too large
+        // would show; a random draw almost never lands on either.
+        let property (r : BigInteger) : bool =
+            let cube = r * r * r
+
+            DeterministicMath.integerCbrt cube = r
+            && DeterministicMath.integerCbrt (cube + BigInteger.One) = (if r.IsZero then BigInteger.One else r)
+            && (r.IsZero
+                || DeterministicMath.integerCbrt (cube - BigInteger.One) = r - BigInteger.One)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genWideInteger) property)
+
+    [<Test>]
+    let ``integerCbrt agrees with counting up to 70 000`` () : unit =
+        // Every small value, against the root found by stepping through the cubes one at a time.
+        let mutable root = BigInteger.Zero
+
+        [ 0..70000 ]
+        |> List.choose (fun n ->
+            let n = BigInteger n
+            let next = root + BigInteger.One
+
+            if next * next * next <= n then
+                root <- next
+
+            let actual = DeterministicMath.integerCbrt n
+
+            if actual = root then
+                None
+            else
+                Some $"integerCbrt %O{n}: expected %O{root}, got %O{actual}"
+        )
+        |> reportFailures
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `cbrt x`
+    /// rounded to nearest, for a finite double `x`. Decided without computing any cube root: `cbrt` is odd, so the
+    /// answer carries the sign of `x`, a zero's included, as C17 F.10.4.1 asks of `cbrt(±0)`; and cubing is increasing,
+    /// so the magnitude is the nearest exactly when `|x|` lies between the cubes of the midpoints the pattern makes with
+    /// its neighbours. `gridValue` and `midpointDyadic` form each midpoint exactly, and its cube is compared with `|x|`
+    /// in `BigInteger`. The bottom of the grid has no lower midpoint; infinity, at the top, has no upper one, and its
+    /// lower one is far above the cube root of every double.
+    ///
+    /// When the pattern's value `y` is itself the cube root, `|x| = y^3` lies strictly between those cubes, so an exact
+    /// result is accepted exactly when it is exact.
+    ///
+    /// No tie can occur when `x` is a value of `layout`, and this fails rather than guess if one does. A midpoint below
+    /// the smallest normal of either format cubes to under 2^-378, below every non-zero float32 and far below every
+    /// non-zero double. Any other is `k 2^f` with `k` odd of `p + 1` bits, `p` the format's precision, so its cube is
+    /// `k^3 2^(3f)` with `k^3` odd and at least 2^(3p), of at least `3p + 1` bits; but a value of the format is an odd
+    /// integer of at most `p` bits times a power of two.
+    let private isCorrectlyRoundedCbrtIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        if not (Double.IsFinite x) then
+            failwith $"isCorrectlyRoundedCbrtIn: %.17g{x} is not finite"
+
+        let top = infinityBits layout
+
+        if
+            isNegative <> Double.IsNegative x
+            || magnitudeBits.Sign < 0
+            || magnitudeBits > top
+        then
+            false
+        elif x = 0.0 then
+            magnitudeBits.IsZero
+        else
+
+        let a = DeterministicMath.decompose (abs x)
+        let here = gridValue layout magnitudeBits
+
+        // The sign of `|x| - m^3`, for `m` the midpoint of `here` and the value whose pattern is `neighbour`.
+        let compareWithCubeOfMidpoint (neighbour : BigInteger) : int =
+            let n, e = midpointDyadic (gridValue layout neighbour) here
+
+            match compareDyadic a (n * n * n, 3 * e) with
+            | 0 ->
+                failwith
+                    $"isCorrectlyRoundedCbrtIn: %.17g{x} is the cube of the midpoint %O{n} * 2^%d{e}, which cannot happen"
+            | c -> c
+
+        (magnitudeBits.IsZero
+         || compareWithCubeOfMidpoint (magnitudeBits - BigInteger.One) > 0)
+        && (magnitudeBits = top
+            || compareWithCubeOfMidpoint (magnitudeBits + BigInteger.One) < 0)
+
+    /// PawPrint's `cbrt x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a float32
+    /// value.
+    let private pawPrintCbrt (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.cbrt x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.cbrtSingle (asSingle x))
+
+    /// The host's `Math.Cbrt` or `MathF.Cbrt`, as `pawPrintCbrt`.
+    let private hostCbrt (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Cbrt x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Cbrt (asSingle x))
+
+    /// Which kind of finite `cbrt` argument `genCbrtCase` drew. Only `|x|` matters, `cbrt` being odd; and every
+    /// non-zero argument has a normal result at both widths, so the regions are about where the answer lies relative to
+    /// the grid rather than about the size of `x`.
+    [<RequireQualifiedAccess>]
+    type private CbrtRegion =
+        /// A zero or a subnormal of the width, with the bit length of its pattern uniform, so that patterns of few
+        /// significant bits, whose integer cube roots are the narrowest, are drawn as often as wide ones.
+        | Subnormal
+        /// A normal, with its binary exponent uniform over the whole normal range.
+        | Normal
+        /// `y^3` for a value `y` of the width with at most a third of the width's significant bits, so that the cube
+        /// is a value too: the answer is `y`, exactly.
+        | ExactCube
+        /// One to four places along the bit patterns from an exact cube: the answer is next to a value of the width,
+        /// rounding to it, but is not it.
+        | NextToExactCube
+        /// Within two places of the value nearest the cube of a midpoint between two values of the width: the answer
+        /// lies within about an ulp of that midpoint.
+        | NearMidpointCube
+
+    let private everyCbrtRegion : CbrtRegion list =
+        [
+            CbrtRegion.Subnormal
+            CbrtRegion.Normal
+            CbrtRegion.ExactCube
+            CbrtRegion.NextToExactCube
+            CbrtRegion.NearMidpointCube
+        ]
+
+    /// An odd integer of exactly `bits` bits, uniform among them.
+    let private genOddOfBits (bits : int) : Gen<BigInteger> =
+        if bits = 1 then
+            Gen.constant BigInteger.One
+        else
+            genBelowPowerOfTwo (bits - 1)
+            |> Gen.map (fun low -> (BigInteger.One <<< (bits - 1)) ||| low ||| BigInteger.One)
+
+    /// An argument of `cbrt` that is a value of `width`, of either sign, tagged with the `CbrtRegion` it was drawn
+    /// from, each region equally often.
+    let private genCbrtCase (width : Width) : Gen<CbrtRegion * float> =
+        let layout = layoutOfWidth width
+        let p = layout.FractionBits + 1
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let minUlpExponent = 1 - bias - layout.FractionBits
+
+        // Zeros included.
+        let subnormal =
+            gen {
+                let! bits = Gen.choose (0, layout.FractionBits)
+                let! pattern = Gen.choose64 (0L, (1L <<< bits) - 1L)
+                return ofMagnitudePattern width (uint64 pattern)
+            }
+
+        let normal =
+            gen {
+                let! biased = Gen.choose (1, 2 * bias)
+                let! fraction = Gen.choose64 (0L, (1L <<< layout.FractionBits) - 1L)
+                return ofMagnitudePattern width ((uint64 biased <<< layout.FractionBits) ||| uint64 fraction)
+            }
+
+        // `n^3 2^(3f)` with `n` odd of at most p/3 bits, so that `n^3` has at most `p`; `3f` at least the exponent of
+        // the smallest subnormal and the cube below 2^(emax + 1). (Integer division truncates towards zero, which is
+        // the ceiling of the negative quotient and the floor of the positive one.)
+        let exactCube =
+            gen {
+                let! bits = Gen.choose (1, p / 3)
+                let! n = genOddOfBits bits
+                let! f = Gen.choose (minUlpExponent / 3, (bias + 1 - p) / 3)
+                return nearestOfWidth width (n * n * n, 3 * f)
+            }
+
+        let nextToExactCube =
+            gen {
+                let! cube = exactCube
+                let! steps = Gen.choose (1, 4)
+                let! down = Gen.elements [ false ; true ]
+                return stepPattern width (if down then -steps else steps) cube
+            }
+
+        // `m^3 2^(3f)` with `m` odd of p + 1 bits, a midpoint between two values of p bits once scaled, rounded to the
+        // width; `f` keeps the cube, of 3p + 1 to 3p + 3 bits, among the normals.
+        let nearMidpointCube =
+            gen {
+                let! m = genOddOfBits (p + 1)
+                let! f = Gen.choose ((1 - bias - 3 * p) / 3, (bias - 3 * p - 3) / 3)
+                let! steps = Gen.choose (-2, 2)
+                return stepPattern width steps (nearestOfWidth width (m * m * m, 3 * f))
+            }
+
+        let regions =
+            [
+                CbrtRegion.Subnormal, subnormal
+                CbrtRegion.Normal, normal
+                CbrtRegion.ExactCube, exactCube
+                CbrtRegion.NextToExactCube, nextToExactCube
+                CbrtRegion.NearMidpointCube, nearMidpointCube
+            ]
+
+        gen {
+            let! region, magnitude =
+                Gen.oneof (regions |> List.map (fun (region, g) -> g |> Gen.map (fun x -> region, x)))
+
+            let! negative = Gen.elements [ false ; true ]
+            return region, (if negative then -magnitude else magnitude)
+        }
+
+    let private checkCbrtIsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : CbrtRegion -> unit) (region : CbrtRegion, x : float) : bool =
+            cover region
+            isCorrectlyRoundedCbrtIn layout x (pawPrintCbrt width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genCbrtCase width)) property
+
+        requireCoverage coverage (everyCbrtRegion |> List.map (fun region -> region, 60))
+
+    [<Test>]
+    let ``cbrt is correctly rounded`` () : unit =
+        checkCbrtIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``cbrtSingle is correctly rounded`` () : unit =
+        checkCbrtIsCorrectlyRounded Width.Binary32
+
+    [<Test>]
+    let ``cbrt is exact on exact cubes, at both widths`` () : unit =
+        // `y^3` for a value `y` with at most a third of the width's significant bits is a value of the width too, and
+        // its cube root is `y` itself, not merely the value nearest it; a random draw almost never lands on one.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+            let p = layout.FractionBits + 1
+            let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+            let minUlpExponent = 1 - bias - layout.FractionBits
+
+            let gen =
+                gen {
+                    let! bits = Gen.choose (1, p / 3)
+                    let! n = genOddOfBits bits
+                    let! f = Gen.choose (minUlpExponent / 3, (bias + 1 - p) / 3)
+                    let! negative = Gen.elements [ false ; true ]
+                    return n, f, negative
+                }
+
+            let property (n : BigInteger, f : int, negative : bool) : bool =
+                let root = nearestOfWidth width (n, f)
+                let cube = nearestOfWidth width (n * n * n, 3 * f)
+                let sign (v : float) : float = if negative then -v else v
+                pawPrintCbrt width (sign cube) = (negative, BigInteger (magnitudePatternOf width root))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen gen) property)
+
+    /// Arguments of `width` a random draw is unlikely to produce, each with its negation: every power of two the width
+    /// holds, whose cube root is exact when the exponent is a multiple of 3, with a neighbour either side; the cubes of
+    /// the integers 1 to 64, with two neighbours either side; the subnormals next to zero and to the smallest normal;
+    /// and the largest values.
+    let private cbrtBoundaryArguments (width : Width) : float list =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let minUlpExponent = 1 - bias - layout.FractionBits
+
+        let neighbourhood (radius : int) (x : float) : float list =
+            [ -radius .. radius ] |> List.map (fun steps -> stepPattern width steps x)
+
+        let powersOfTwo =
+            [ minUlpExponent..bias ]
+            |> List.collect (fun k -> neighbourhood 1 (nearestOfWidth width (BigInteger.One, k)))
+
+        let integerCubes =
+            [ 1..64 ]
+            |> List.collect (fun n -> neighbourhood 2 (nearestOfWidth width (BigInteger (n * n * n), 0)))
+
+        let epsilon, minNormal =
+            match width with
+            | Width.Binary64 -> Double.Epsilon, Math.ScaleB (1.0, -1022)
+            | Width.Binary32 -> float Single.Epsilon, Math.ScaleB (1.0, -126)
+
+        let largest = ofMagnitudePattern width (magnitudePatternOf width infinity - 1UL)
+
+        powersOfTwo
+        @ integerCubes
+        @ neighbourhood 4 epsilon
+        @ neighbourhood 4 minNormal
+        @ neighbourhood 4 largest
+        |> List.filter Double.IsFinite
+        |> List.collect (fun x -> [ x ; -x ])
+        |> List.distinct
+
+    [<Test>]
+    let ``cbrt is correctly rounded at powers of two, integer cubes and the ends of the range`` () : unit =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            cbrtBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintCbrt width x
+
+                if isCorrectlyRoundedCbrtIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} cbrt(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the cbrt oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedCbrtIn` is what every other cbrt test leans on, so check it is not vacuous: of a correctly
+        // rounded answer, the patterns either side of it in the order of the reals, and its negation, it accepts
+        // exactly the answer. Next to a zero the neighbours are the smallest subnormals of either sign.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+
+            let property (_ : CbrtRegion, x : float) : bool =
+                let answer = pawPrintCbrt width x
+                let below, above = signedNeighbours layout answer
+
+                let wrong =
+                    [
+                        yield! Option.toList below
+                        yield! Option.toList above
+                        yield not (fst answer), snd answer
+                    ]
+
+                isCorrectlyRoundedCbrtIn layout x answer
+                && wrong
+                   |> List.forall (fun wrong -> not (isCorrectlyRoundedCbrtIn layout x wrong))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genCbrtCase width)) property)
+
+    [<Test>]
+    let ``cbrt is odd, bit for bit, at both widths`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an operation defined by an odd function to be odd under roundTiesToEven, so
+        // the sign is the only bit `-x` may change.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (_ : CbrtRegion, x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintCbrt width x
+                pawPrintCbrt width -x = (not isNegative, magnitudeBits)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genCbrtCase width)) property)
+
+    [<Test>]
+    let ``cbrt keeps its argument's sign and lies between it and 1, at both widths`` () : unit =
+        // `x < cbrt x < 1` for x in (0, 1), and `1 < cbrt x < x` above 1; `x` and 1 are values of the format, so
+        // rounding cannot take the answer past either.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let one = BigInteger (magnitudePatternOf width 1.0)
+
+            let property (_ : CbrtRegion, x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintCbrt width x
+                let own = BigInteger (magnitudePatternOf width x)
+
+                isNegative = Double.IsNegative x
+                && magnitudeBits >= BigInteger.Min (own, one)
+                && magnitudeBits <= BigInteger.Max (own, one)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genCbrtCase width)) property)
+
+    [<Test>]
+    let ``cbrt is monotone`` () : unit =
+        // Correct rounding of an increasing function gives a non-decreasing one. Adjacent arguments are the pairs most
+        // likely to be reordered, so each draw checks one such pair too.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (x : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement x
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle x))
+
+            let property ((_ : CbrtRegion, a : float), (_ : CbrtRegion, b : float)) : bool =
+                let smaller, larger = if a <= b then a, b else b, a
+                let above = nextUp a
+
+                orderedPattern (pawPrintCbrt width smaller)
+                <= orderedPattern (pawPrintCbrt width larger)
+                && (not (Double.IsFinite above)
+                    || orderedPattern (pawPrintCbrt width a)
+                       <= orderedPattern (pawPrintCbrt width above))
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genCbrtCase width) (genCbrtCase width))) property
+            )
+
+    [<Test>]
+    let ``cbrt agrees with the host libm to within three ulps at binary64 and one at binary32`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as `cbrt is
+        // correctly rounded` asserts. Measured against MPFR: glibc's `cbrt` on x86-64, 2.40 and 2.44 alike, was one ulp out
+        // on 2 899 366 of six million doubles spread over the same kinds of argument as `genCbrtCase`'s, two on 365 910 and
+        // three on 4 664, and 2.44's never more than three on 120 million more; macOS/Arm's was one ulp out on 387 237 of
+        // the six million, never more. glibc 2.44's and macOS/Arm's `cbrtf` were correctly rounded on every finite
+        // float32, and glibc 2.40's one ulp out on 453 492 162 of the 4.28 billion, never more.
+        for width, bound in [ Width.Binary64, 3 ; Width.Binary32, 1 ] do
+            let property (_ : CbrtRegion, x : float) : bool =
+                BigInteger.Abs (orderedPattern (pawPrintCbrt width x) - orderedPattern (hostCbrt width x))
+                <= BigInteger bound
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genCbrtCase width)) property)
+
+    [<Test>]
+    let ``cbrt is a pure function of its argument`` () : unit =
+        let property (_ : CbrtRegion, x : float) : bool =
+            let single = float (float32 x)
+
+            pawPrintCbrt Width.Binary64 x = pawPrintCbrt Width.Binary64 x
+            && (not (Double.IsFinite single)
+                || pawPrintCbrt Width.Binary32 single = pawPrintCbrt Width.Binary32 single)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genCbrtCase Width.Binary64)) property)
+
+    /// The IEEE 754-2019 / C17 F.10.4.1 `cbrt` special cases at binary64, and a few answers on which every libm
+    /// measured agrees with MPFR, as (x, expected bits).
+    let private cbrtSpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+
+        [
+            // cbrt(±0) is ±0, and cbrt(±infinity) is ±infinity: the signs are specified.
+            0.0, 0x0000000000000000UL
+            -0.0, 0x8000000000000000UL
+            infinity, 0x7FF0000000000000UL
+            -infinity, 0xFFF0000000000000UL
+            // Exact cubes.
+            1.0, 0x3FF0000000000000UL
+            -1.0, 0xBFF0000000000000UL
+            8.0, 0x4000000000000000UL
+            -8.0, 0xC000000000000000UL
+            // Irrational answers, correctly rounded: cbrt 3, cbrt(1/2), and at the smallest normal and the largest
+            // values.
+            3.0, 0x3FF7137449123EF6UL
+            0.5, 0x3FE965FEA53D6E3DUL
+            Math.ScaleB (1.0, -1022), 0x2AA428A2F98D728BUL
+            Double.MaxValue, 0x554428A2F98D728BUL
+            Double.MinValue, 0xD54428A2F98D728BUL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Double.NaN` is the
+            // *negative* quiet NaN.
+            nan, 0xFFF8000000000000UL
+            ofBits 0x7FF8000000000000UL, 0x7FF8000000000000UL
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    /// The same cases at binary32, as (x, expected bits), with the answers at the smallest subnormals, the largest
+    /// subnormal and 2, on which every libm measured agrees at this width.
+    let private cbrtSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            0.0f, 0x00000000u
+            -0.0f, 0x80000000u
+            infinityf, 0x7F800000u
+            -infinityf, 0xFF800000u
+            1.0f, 0x3F800000u
+            -1.0f, 0xBF800000u
+            8.0f, 0x40000000u
+            -8.0f, 0xC0000000u
+            27.0f, 0x40400000u
+            Single.Epsilon, 0x26A14518u
+            -Single.Epsilon, 0xA6A14518u
+            ofBits 0x00000008u, 0x27214518u
+            ofBits 0x007FFFFFu, 0x2A7FFFFFu
+            MathF.ScaleB (1.0f, -126), 0x2A800000u
+            2.0f, 0x3FA14518u
+            3.0f, 0x3FB89BA2u
+            0.5f, 0x3F4B2FF5u
+            Single.MaxValue, 0x54CB2FF5u
+            Single.MinValue, 0xD4CB2FF5u
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``cbrt matches the C99 special cases`` () : unit =
+        let doubles =
+            cbrtSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.cbrt x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"cbrt(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            cbrtSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.cbrtSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"cbrtSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the cbrt special-case tables agree with the oracle wherever the argument is finite`` () : unit =
+        // The tables give the irrational answers as literal bits, from MPFR; check every finite row against
+        // `isCorrectlyRoundedCbrtIn` rather than trusting the transcription.
+        let doubles =
+            cbrtSpecialCases
+            |> List.filter (fun (x, _) -> Double.IsFinite x)
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedCbrtIn
+                        binary64Layout
+                        x
+                        (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects cbrt(%.17g{x}) = bits %016x{expected}"
+            )
+
+        let singles =
+            cbrtSingleSpecialCases
+            |> List.filter (fun (x, _) -> Single.IsFinite x)
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedCbrtIn
+                        binary32Layout
+                        (float x)
+                        (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects cbrtSingle(%.9g{x}) = bits %08x{expected}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    /// Where a host libm may answer a row of `cbrtSpecialCases` other than as PawPrint does, as (x bits, permitted host
+    /// bits): macOS/Arm's `cbrt` hands a signalling NaN back unquieted. Measured; every libm measured agrees with every
+    /// other row.
+    let private cbrtHostAlternatives : Map<uint64, uint64> =
+        cbrtSpecialCases
+        |> List.map (fun (x, _) -> BitConverter.DoubleToUInt64Bits x)
+        |> List.filter (fun bits ->
+            Double.IsNaN (BitConverter.UInt64BitsToDouble bits)
+            && bits &&& 0x0008000000000000UL = 0UL
+        )
+        |> List.map (fun bits -> bits, bits)
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the cbrt special cases`` () : unit =
+        let doubles =
+            cbrtSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.DoubleToUInt64Bits x, expected, BitConverter.DoubleToUInt64Bits (Math.Cbrt x)
+            )
+            |> hostSpecialCaseFailures "Math.Cbrt" cbrtHostAlternatives (sprintf "%016x")
+
+        let singles =
+            cbrtSingleSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Cbrt x)
+            )
+            |> hostSpecialCaseFailures "MathF.Cbrt" Map.empty (sprintf "%08x")
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``cbrt returns every NaN quieted, with its sign and payload, at both widths`` () : unit =
+        let doubleProperty (bits : uint64) : bool =
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.cbrt (BitConverter.UInt64BitsToDouble bits)) = (bits
+                                                                                                               ||| 0x0008_0000_0000_0000UL)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genDoubleNaNBits) doubleProperty)
+
+        let singleProperty (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.cbrtSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                     ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) singleProperty)
+
+    /// Subnormal doubles `m 2^-1074` whose cube root exceeds a binary64 midpoint by under 2^-64 of itself, found by
+    /// searching every `m` up to 2^26 with GMP's integer root, as (x bits, expected bits). The value of the format just
+    /// below each midpoint is even, so an answer that took the root for the midpoint itself and broke the tie to even
+    /// would round down to it, where the right answer rounds up. A random draw finds none.
+    let private cbrtNearMidpointAnswers : (uint64 * uint64) list =
+        [
+            0x0000000000004E6EUL, 0x29DB2DEE53871E8FUL
+            0x00000000000A46F9UL, 0x29F5EA086B581B3DUL
+            0x000000000010FCC3UL, 0x29F9E91436015661UL
+            0x0000000000129A9FUL, 0x29FAB52732D8B86DUL
+            0x000000000018EBE2UL, 0x29FD70FB9EF3DC23UL
+            0x00000000001D6079UL, 0x29FF19BF155ECD71UL
+            0x00000000001E6CD3UL, 0x29FF77574C02AE0BUL
+            0x00000000003FF782UL, 0x2A0427BEADFED51DUL
+            0x00000000004D4572UL, 0x2A0577306743B5D5UL
+            0x00000000005AE012UL, 0x2A06A8686AF2B413UL
+            0x000000000065E9ECUL, 0x2A078A592811A165UL
+        ]
+
+    [<Test>]
+    let ``cbrt is correctly rounded where its value is within 2^-64 above a midpoint`` () : unit =
+        let failures =
+            cbrtNearMidpointAnswers
+            |> List.collect (fun (xBits, expected) ->
+                [
+                    xBits, expected
+                    xBits ||| 0x8000000000000000UL, expected ||| 0x8000000000000000UL
+                ]
+            )
+            |> List.choose (fun (xBits, expected) ->
+                let x = BitConverter.UInt64BitsToDouble xBits
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.cbrt x)
+
+                if
+                    not (
+                        isCorrectlyRoundedCbrtIn
+                            binary64Layout
+                            x
+                            (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expected))
+                    )
+                then
+                    Some $"the oracle rejects cbrt(bits %016x{xBits}) = bits %016x{expected}"
+                elif actual <> expected then
+                    Some $"cbrt(bits %016x{xBits}): expected bits %016x{expected}, got %016x{actual}"
+                else
+                    None
+            )
+
+        failures |> reportFailures
+
+    /// Answers from MPFR that the special-case tables leave out, because the host is held to those as well, as
+    /// (x, expected bits). glibc's `cbrt`, 2.40 and 2.44 alike, misses each of these by one to three ulps: exact cubes
+    /// (27, the smallest subnormal, `0x1.bp+481`, `-0x1p-804` and `-0x1.5be76fa620001p-637`), the largest subnormal,
+    /// 2, and two arguments at which it was measured three ulps out; macOS/Arm's is a ulp out at `0x1.4194f461e6ec3p+684`.
+    let private cbrtPinnedAnswers : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+
+        [
+            27.0, 0x4008000000000000UL
+            Double.Epsilon, 0x2990000000000000UL
+            ofBits 0x0000000000000008UL, 0x29A0000000000000UL
+            ofBits 0x5E0B000000000000UL, 0x49F8000000000000UL
+            ofBits 0x0DB0000000000000UL, 0x2F30000000000000UL
+            ofBits 0x1825BE76FA620001UL, 0x32AC220000000000UL
+            ofBits 0x000FFFFFFFFFFFFFUL, 0x2AA428A2F98D728AUL
+            2.0, 0x3FF428A2F98D728BUL
+            ofBits 0x00064D3836C11E1DUL, 0x2A9D8D9E6942ADF6UL
+            ofBits 0x6AB4194F461E6EC3UL, 0x4E31438A6B573896UL
+        ]
+        |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ||| 0x8000000000000000UL ])
+
+    /// `cbrtPinnedAnswers` at binary32: glibc 2.40's `cbrtf` is a ulp out at the subnormals `0x1.58p-141` and
+    /// `0x1.04p-140`.
+    let private cbrtSinglePinnedAnswers : (float32 * uint32) list =
+        [
+            BitConverter.UInt32BitsToSingle 0x00000158u, 0x280D3F87u
+            BitConverter.UInt32BitsToSingle 0x00000208u, 0x28221B02u
+        ]
+        |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ||| 0x80000000u ])
+
+    [<Test>]
+    let ``cbrt is correctly rounded at exact cubes and where hosts were measured out`` () : unit =
+        let doubles =
+            cbrtPinnedAnswers
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.cbrt x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"cbrt(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            cbrtSinglePinnedAnswers
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.cbrtSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"cbrtSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the pinned cbrt answers agree with the oracle`` () : unit =
+        // Check each transcription from MPFR against `isCorrectlyRoundedCbrtIn` rather than trusting it.
+        let doubles =
+            cbrtPinnedAnswers
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedCbrtIn
+                        binary64Layout
+                        x
+                        (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects cbrt(%.17g{x}) = bits %016x{expected}"
+            )
+
+        let singles =
+            cbrtSinglePinnedAnswers
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedCbrtIn
+                        binary32Layout
+                        (float x)
+                        (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects cbrtSingle(%.9g{x}) = bits %08x{expected}"
+            )
+
+        doubles @ singles |> reportFailures
+
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.
     let private genAnyDouble : Gen<float> =
