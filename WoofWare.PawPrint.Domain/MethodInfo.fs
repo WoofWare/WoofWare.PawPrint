@@ -1538,7 +1538,11 @@ module MethodInfo =
         //
         // This is the kind of method CoreCLR makes of the row if it loads the declaring type. Which
         // declarations it refuses to load (a generic native method, a virtual P/Invoke, ...) is not
-        // decided here: that depends on the module and on the rest of the type.
+        // decided here: that depends on the module and on the rest of the type. Some of those
+        // checks read the `PinvokeImpl` flag whether or not the method is a P/Invoke, so a row
+        // flagged `PinvokeImpl` that is not a P/Invoke with an import is refused here rather than
+        // classified, lest it run as IL in a type CoreCLR would not load. No supported framework
+        // declares one.
         let reallyPInvoke =
             methodAttrs.HasFlag MethodAttributes.PinvokeImpl
             && not (methodAttrs.HasFlag MethodAttributes.UnmanagedExport)
@@ -1561,17 +1565,18 @@ module MethodInfo =
                 None
 
         let body : MethodBody =
-            if reallyPInvoke || implAttrs.HasFlag MethodImplAttributes.InternalCall then
+            if methodAttrs.HasFlag MethodAttributes.PinvokeImpl then
                 match nativeImport with
                 | Some _ -> MethodBody.PInvoke
-                | None when reallyPInvoke ->
-                    // With no `ImplMap` row, CoreCLR makes this an FCall or a P/Invoke with no
-                    // import; with a row whose scope is nil, a P/Invoke it cannot bind.
-                    // `MetadataReader` cannot tell the two apart.
-                    failwith
-                        $"%s{describe ()}: flagged PinvokeImpl with no import whose scope is a module, which CoreCLR binds to no library"
-                | None when methodDef.RelativeVirtualAddress = 0 -> MethodBody.InternalCall
                 | None ->
+                    // `MetadataReader` answers no import alike for a row flagged `UnmanagedExport`,
+                    // one with no `ImplMap` row, and one whose `ImplMap` row's scope is nil.
+                    failwith
+                        $"%s{describe ()}: flagged PinvokeImpl but not a P/Invoke with an import whose scope is a module; refused rather than classified, since CoreCLR's load checks treat it as a P/Invoke"
+            elif implAttrs.HasFlag MethodImplAttributes.InternalCall then
+                if methodDef.RelativeVirtualAddress = 0 then
+                    MethodBody.InternalCall
+                else
                     failwith
                         $"%s{describe ()}: flagged InternalCall with an RVA and no import, which CoreCLR makes a P/Invoke bound to no library"
             elif implAttrs.HasFlag MethodImplAttributes.Runtime then

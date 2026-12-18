@@ -323,19 +323,17 @@ module TestFabricatedNativeKind =
         shapes
         |> Seq.map (fun shape -> TestCaseData(shape).SetName $"native kind of {shape}")
 
-    /// Domain refuses a row flagged `PinvokeImpl` with no visible import even where CoreCLR makes
-    /// an FCall of it, because `MetadataReader` cannot tell a missing `ImplMap` row from one whose
-    /// scope is nil.
+    /// Domain refuses every row flagged `PinvokeImpl` that is not a P/Invoke with an import, even
+    /// where CoreCLR makes an FCall or an IL method of it, because some of CoreCLR's checks on
+    /// whether to load the type read that flag alone.
     let private refusedConservatively (shape : Shape) : bool =
-        shape.PinvokeImpl && not shape.UnmanagedExport && not shape.ImplMap
+        shape.PinvokeImpl && (shape.UnmanagedExport || not shape.ImplMap)
 
     /// Rows whose kind Domain cannot represent: CoreCLR makes a P/Invoke with no library of an
-    /// `InternalCall` with an IL body that is not a P/Invoke. Real .NET refuses to load each of
+    /// `InternalCall` with an IL body and no `PinvokeImpl` flag. Real .NET refuses to load each of
     /// these outside CoreLib, so the comparison with it cannot see whether Domain refuses them.
     let private unrepresentable (shape : Shape) : bool =
-        shape.InternalCall
-        && shape.IlBody
-        && not (shape.PinvokeImpl && not shape.UnmanagedExport && shape.ImplMap)
+        shape.InternalCall && shape.IlBody && not shape.PinvokeImpl
 
     [<TestCaseSource(nameof shapeCases)>]
     let ``Domain makes of a method row the kind of method CoreCLR makes of it`` (shape : Shape) : unit =
