@@ -2081,9 +2081,10 @@ module DeterministicMath =
     /// a relative 2^-256, and `T = atanSeries(t^2)` with `t^2` floored, off by under 2^-256, which moves `T` by under a
     /// third of that; `atanSeries` adds under 2^-249.5 on a value of at least 1 - 1/192. So the product, formed exactly,
     /// is within a relative 2^-249.4 of `asin x`, whatever the magnitude of `x`, subnormals included. Where `t` is in
-    /// (1/8, 1], it is `atanOfFixed t`, off by under 2^-248 plus the 2^-256 in `t`, on a value of at least
-    /// atan(1/8) > 2^-3.02: a relative 2^-245.8. Above, it is pi/2 - `atanOfFixed`(1/t), off by under that and the
-    /// floored pi/2's 2^-256, on a value of at least pi/4: a relative 2^-248.4. `D` is exact however near 1 `|x|` lies,
+    /// (1/8, 1], it is `atanOfFixed t`, which its own argument puts within 136 units of 2^-256 of `atan` of the `t` it is
+    /// given, and whose slope is at most 1, so the unit in `t` adds one more: under 137 units, under 2^-248.8, on a
+    /// value of at least atan(1/8) > 2^-3.02, a relative 2^-245.8. Above, it is pi/2 - `atanOfFixed`(1/t), off by under
+    /// those 137 units and the floored pi/2's one, under 2^-248.8, on a value of at least pi/4: a relative 2^-248.4. `D` is exact however near 1 `|x|` lies,
     /// so the square-root singularity there costs nothing: `1/t` is small, and its error absolute.
     ///
     /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `asin x` lies within

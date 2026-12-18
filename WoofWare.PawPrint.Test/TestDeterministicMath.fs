@@ -9392,8 +9392,8 @@ module TestDeterministicMath =
     /// Where an `asin` argument in [-1, 1] lies, for a result of a given width with `p` significand bits, `half` being
     /// `p / 2` rounded down. Only `|x|` matters, `asin` being odd. `asin x - x` is about `x^3 / 6`, which first
     /// reaches half an ulp of `x` near `|x| = 2^-(p/2)`. Towards 1, `asin x` is `pi/2 - sqrt(2 (1 - |x|))` to first
-    /// order, so the last `2^half` values below 1 take results spread over the last `2^(half/2)` or so ulps below
-    /// pi/2.
+    /// order: the last `2^half` values below 1, which reach `1 - 2^(half - p)`, take results spread over the last
+    /// `2^((p + half - 1) / 2)` or so ulps below pi/2, which are `2^(1 - p)` apart.
     [<RequireQualifiedAccess>]
     type private AsinRegion =
         /// A zero or a subnormal of the width.
@@ -9409,7 +9409,7 @@ module TestDeterministicMath =
         | Moderate
         /// [1/2, 1 - 2^(half - p)].
         | UpperHalf
-        /// Within `2^half` ulps of 1, below it: `1 - x^2` keeps under `half + 1` significant bits.
+        /// Within `2^half` ulps of 1, below it: `1 - x^2` is under 2^(half + 1 - p).
         | NearOne
         /// 1 itself, where `asin` is pi/2.
         | One
