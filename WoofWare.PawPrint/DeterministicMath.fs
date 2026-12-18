@@ -1555,10 +1555,64 @@ module DeterministicMath =
     let sinhSingle (x : float32) : float32 =
         unroundedToSingle (sinhUnrounded (widenSingle x))
 
-    /// Not yet implemented.
-    let cosh (x : float) : float =
-        failwith $"DeterministicMath.cosh is not yet implemented (argument %.17g{x})"
+    /// `cosh x`, unrounded; see `cosh` for the accuracy argument.
+    let private coshUnrounded (x : float) : Unrounded =
+        // No case of C17 F.10.2.4 overrides a NaN operand, so as for `cos` no separate signalling test is
+        // needed: `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x || abs x >= largeHyperbolicThreshold then
+            // F.10.2.4 gives cosh(±infinity) = +infinity, whatever the sign.
+            Unrounded.Infinity false
+        else
 
-    /// Not yet implemented.
+        // Both branches below read `x` only through `|x|`, which is what makes the result exactly even.
+        let mantissa, exponent = decompose x
+
+        if abs x < 1.0 then
+            // cosh x = `hyperbolicSeries 0`. At x = ±0 the square is exactly zero and the series exactly 1, the
+            // value F.10.2.4 gives cosh(±0).
+            Unrounded.Dyadic (hyperbolicSeries 0 (mantissa, exponent), -fractionBits)
+        else
+
+        let expR, k = expOfMagnitude (mantissa, exponent)
+
+        // cosh |x| = (2^k e^r + 2^-k e^-r) / 2 = (e^r 2^(2k) + e^-r) * 2^(-k - 1), each term in fixed point.
+        Unrounded.Dyadic ((expR <<< (2 * k)) + divFixed scale expR, -fractionBits - k - 1)
+
+    /// The hyperbolic cosine of `x`, with the semantics of IEEE 754-2019 `cosh` / C17 F.10.2.4 — which is what
+    /// CoreCLR's `Math.Cosh` inherits from the platform C library. `coshSingle` is the same function at
+    /// binary32.
+    ///
+    /// cosh(±0) is 1, cosh(±infinity) is +infinity, and a NaN comes back quieted with its sign and payload.
+    /// Nothing else is special-cased at either width: overflow comes out of the one rounding step, apart from
+    /// arguments beyond `largeHyperbolicThreshold`, whose comment argues, for both widths, that rounding would
+    /// give the same infinity; and a tiny argument gives 1 because that is what its value rounds to. The result
+    /// is exactly even at both widths, since it is computed from `|x|` alone, as IEEE 754-2019 clause 9.2
+    /// requires for every rounding attribute.
+    ///
+    /// Accuracy, at either width. Below 1, `cosh x` is `hyperbolicSeries 0`, which has no cancellation in it,
+    /// and is off by under 2^-248 on a value of at least 1. From 1, `cosh |x| = (E + 1/E) / 2` with
+    /// `E = e^|x|`, which `expOfMagnitude` gives within a relative 2^-235; `1/E` inherits that, and its
+    /// truncation adds under 2^-255. Both terms are positive, so their sum is within a relative 2^-235 of its
+    /// value, plus the truncation, which is under 2^-234 in all.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `cosh x` lies
+    /// within 2^-234 relative of a rounding boundary of that format: a midpoint between two neighbours, or the
+    /// threshold of overflow. It never lies exactly on one. Every such boundary is a dyadic rational; `cosh 0`
+    /// is 1, which is none of them, and is computed exactly, as above; and for a non-zero rational `x`, `e^x`
+    /// is transcendental by Lindemann–Weierstrass, so `cosh x` is not rational: were it `c`, `e^x` would be a
+    /// root of `t^2 - 2 c t + 1`. Whether some argument comes within the bound of a boundary is the table
+    /// maker's dilemma, which an error budget alone cannot settle. Heuristically: below 2^-28 at binary64
+    /// (2^-14 at binary32) `cosh x` is within a thirty-second of an ulp of 1, which is a value of the format, so
+    /// nearly half an ulp from any midpoint; the 2^57 or so doubles from there to the overflow have a window of
+    /// 2^-234 relative either side of a midpoint against a midpoint spacing of at least 2^-53, so expect under
+    /// 2^-122 of them, and of such float32s far fewer.
+    let cosh (x : float) : float = unroundedToDouble (coshUnrounded x)
+
+    /// The hyperbolic cosine at binary32, with the semantics of C17 `coshf` (F.10.2.4) — which is what
+    /// CoreCLR's `MathF.Cosh` inherits from the platform C library. The special cases and the accuracy
+    /// argument are `cosh`'s: the argument is widened exactly, and the same unrounded value is rounded once,
+    /// straight to binary32.
     let coshSingle (x : float32) : float32 =
-        failwith $"DeterministicMath.coshSingle is not yet implemented (argument %.9g{x})"
+        unroundedToSingle (coshUnrounded (widenSingle x))

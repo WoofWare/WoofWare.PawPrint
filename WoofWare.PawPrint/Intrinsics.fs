@@ -2345,6 +2345,51 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "Math", "Cosh" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
+            // Declared as `Math.Sinh` above is, and lowered by the JIT to the platform C library's `cosh`,
+            // which is not correctly rounded everywhere either; so `DeterministicMath.cosh` computes it from
+            // integer arithmetic alone.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"Math.Cosh: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toDouble f
+                | _ -> failwith $"Math.Cosh: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.cosh argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Cosh" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Cosh(float)` is declared as `Math.Cosh(double)` is (MathF.CoreCLR.cs in the pinned
+            // runtime source), and lowered to the C library's `coshf`. `DeterministicMath.coshSingle`
+            // rounds the exact hyperbolic cosine once, straight to binary32, rather than narrowing the
+            // double `Math.Cosh` would give. The argument is taken at its own width, as for `MathF.Exp` above.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Cosh: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Cosh: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.coshSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Sqrt" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared the same way as the three above -- `[Intrinsic]` +
             // `MethodImplOptions.InternalCall`, no IL body -- so it likewise has no IL to run.
