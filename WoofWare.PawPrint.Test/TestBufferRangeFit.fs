@@ -238,6 +238,11 @@ class Program
         byte* small = stackalloc byte[4];
         if (SecureRandomBytes(small, 8) != -1) return 5;
         if (Marshal.GetLastPInvokeError() != 9) return 6;
+
+        // Nor does it matter that the count is more than a host array holds.
+        byte* big = (byte*)NativeMemory.Alloc((nuint)int.MaxValue);
+        if (SecureRandomBytes(big, int.MaxValue) != -1) return 7;
+        if (Marshal.GetLastPInvokeError() != 9) return 8;
         return 0;
 """
 
