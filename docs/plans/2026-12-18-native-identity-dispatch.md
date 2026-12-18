@@ -54,6 +54,10 @@ run the guest corpus and collect each `NativeDispatch.failUnimplemented`.
   `vm/qcallentrypoints.cpp`, without loading a library. A P/Invoke of `QCall` outside CoreLib is an ordinary P/Invoke
   of a library named `QCall`.
 * **Any other P/Invoke** is bound by loading the library its import names and looking up the entry point.
+* **A method flagged both `PinvokeImpl` and `InternalCall`** is a P/Invoke when it has an import:
+  `MethodTableBuilder` (`vm/methodtablebuilder.cpp`) asks `PInvoke::HasNAT_LAttribute` before it considers the
+  method an FCall. Domain's `MethodBody` reads such a method as an `InternalCall`, so the classifier decides by the
+  import, not by the body.
 
 ## The identity
 
@@ -77,7 +81,7 @@ Choices within it:
   (to `String.Ctor` with its parameters), and PawPrint implements every one in the same way, in `newobj`
   (`UnaryMetadataObjectOps`). Naming each overload would add signature equality across runtimes, whose CoreLibs
   have different assembly identities, for no reader that needs it.
-* **An FCall the identity cannot name is refused rather than approximated.** That covers an InternalCall outside
+* **An FCall the identity cannot name is refused rather than approximated.** That covers an InternalCall with no import outside
   CoreLib (CoreCLR refuses it too), one whose declaring type is nested or generic or which is itself generic, and two
   InternalCalls of one name on one type other than String's constructors. *Measured*: no supported CoreLib has any of
   the last three.
@@ -87,14 +91,27 @@ Choices within it:
 1. **`NativeIdentity` and its classifier in Semantics.** `NativeMethod.recognise` names CoreLib natives through it.
    Tests: every native of every assembly of each runtime's linux-x64 and osx-arm64 packs has an identity; each
    FCall identity names a class and method that `vm/ecalllist.h` binds; each QCall's entry point is one that
-   `vm/qcallentrypoints.cpp` lists; Roslyn-compiled P/Invokes classify by their import, including a `QCall` import
-   outside CoreLib.
-2. **The interpreter dispatches by identity.** Each `Native*` module exposes its handlers keyed by `NativeIdentity`;
-   `NativeDispatch` builds one map per runtime, refusing a key bound twice; handlers stop matching assembly, type and
-   name. A mechanical change in one PR, so that two dispatch mechanisms never coexist.
-3. **The survey.** A test that every key of each runtime's map names a native some assembly of that runtime declares
-   (no dead handlers), and a way to print the natives the framework declares that the map lacks. Whether that is an
-   IlDump command or an explicit test is decided then. It is not a checked-in file: every native implemented would
+   `vm/qcallentrypoints.cpp` lists, but for two that .NET 10's CoreLib declares and only NativeAOT implements;
+   fabricated images check each refusal, a P/Invoke flagged `InternalCall` too, and (generated) that a P/Invoke is
+   named by its import and is a QCall exactly when CoreLib imports from `QCall`.
+2. **The interpreter dispatches by identity, one module at a time.** Other agents keep implementing natives
+   throughout, so no stage may need them to stop. A single PR that rewrote every handler module would conflict with
+   every native implemented while it was in review, so the move is a migration whose half-migrated state only
+   shrinks:
+   1. *Add the keyed path.* `NativeDispatch` looks the executing method's `NativeIdentity` up in a map, which starts
+      empty, and falls back to today's `tryPick` list when the map has no entry. No handler moves, so nothing
+      conflicts with this PR. A key bound twice in the map is refused when the map is built.
+   2. *Move one `Native*` module per PR.* The module exposes its handlers keyed by `NativeIdentity`, its arms stop
+      matching assembly, type and name, and its entry leaves the fallback list. Such a PR conflicts only with a native
+      added to the same module meanwhile. A native added to a module that has not moved goes into that module as
+      today, and moves with it; one added to a module that has moved follows the keyed pattern there.
+   3. *Delete the fallback* once its list is empty, so that one dispatch mechanism remains.
+
+   The fallback list only ever loses entries, and nothing new needs to go into it, so the two mechanisms coexist for
+   a bounded time. Until step 3 lands, which natives PawPrint implements is still not fully listable.
+3. **The survey**, once stage 2's fallback is gone. A test that every key of each runtime's map names a native some
+   assembly of that runtime declares (no dead handlers), and a way to print the natives the framework declares that
+   the map lacks. Whether that is an IlDump command or an explicit test is decided then. It is not a checked-in file: every native implemented would
    change it, and concurrent branches would conflict on it.
 
 Not planned: a handler that implements a native for some inputs and refuses others (`failwith "TODO..."`, 20 of

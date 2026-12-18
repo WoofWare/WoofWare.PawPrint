@@ -65,7 +65,8 @@ module TestNativeIdentity =
         ConcurrentDictionary<SimulatedUnixFlavour, Lazy<Classified list>> ()
 
     /// Every native of every assembly of the runtime under test's pack of `flavour`. Each image is
-    /// dropped once classified, so that the whole pack is never held at once.
+    /// read past the process-lifetime parse cache and disposed once classified, so that the whole
+    /// pack is never held at once.
     let private nativesOf (flavour : SimulatedUnixFlavour) : Classified list =
         let directory = FrameworkUnderTest.requireFrameworkPackDirectory flavour
 
@@ -74,7 +75,9 @@ module TestNativeIdentity =
 
             [
                 for path in Directory.GetFiles (directory, "*.dll") |> Array.sort do
-                    yield! classifyAll (Assembly.readFile loggerFactory path)
+                    use stream = File.OpenRead path
+                    use assembly = Assembly.read loggerFactory (Some path) stream
+                    yield! classifyAll assembly
             ]
 
         packCache.GetOrAdd(flavour, (fun _ -> lazy (read ()))).Value
@@ -271,7 +274,13 @@ module TestNativeIdentity =
         m.SetImplementationFlags MethodImplAttributes.InternalCall
         m
 
-    let private definePInvoke (ty : TypeBuilder) (name : string) (library : string) (entryPoint : string) : unit =
+    let private definePInvoke
+        (ty : TypeBuilder)
+        (name : string)
+        (library : string)
+        (entryPoint : string)
+        : MethodBuilder
+        =
         ty.DefinePInvokeMethod (
             name,
             library,
@@ -283,7 +292,19 @@ module TestNativeIdentity =
             CallingConvention.Cdecl,
             CharSet.Ansi
         )
-        |> ignore<MethodBuilder>
+
+    /// A P/Invoke flagged `InternalCall` too. `MethodBody` reads it as an `InternalCall`, but CoreCLR
+    /// binds it as a P/Invoke, since it has an import (`MethodTableBuilder`,
+    /// `vm/methodtablebuilder.cpp`, through `PInvoke::HasNAT_LAttribute`).
+    let private definePInvokeAlsoInternalCall
+        (ty : TypeBuilder)
+        (name : string)
+        (library : string)
+        (entryPoint : string)
+        : unit
+        =
+        let m = definePInvoke ty name library entryPoint
+        m.SetImplementationFlags (m.GetMethodImplementationFlags () ||| MethodImplAttributes.InternalCall)
 
     /// An image named `assemblyName` declaring one native of each shape a CoreLib's natives can
     /// take, and of each that no supported CoreLib declares.
@@ -311,8 +332,13 @@ module TestNativeIdentity =
         generic.DefineGenericParameters [| "T" |]
         |> ignore<GenericTypeParameterBuilder[]>
 
-        definePInvoke natives "ToQCall" "QCall" "Some_QCall"
+        definePInvoke natives "ToQCall" "QCall" "Some_QCall" |> ignore<MethodBuilder>
+
         definePInvoke natives "ToLibrary" "libSomething" "some_function"
+        |> ignore<MethodBuilder>
+
+        definePInvokeAlsoInternalCall natives "BothToQCall" "QCall" "Both_QCall"
+        definePInvokeAlsoInternalCall natives "BothToLibrary" "libSomething" "both_function"
 
         let nested =
             natives.DefineNestedType ("Nested", TypeAttributes.NestedPublic ||| TypeAttributes.Class)
@@ -348,7 +374,17 @@ module TestNativeIdentity =
 
     [<Test>]
     let ``a fabricated CoreLib's natives are named as CoreCLR binds them, or refused`` () : unit =
-        identities (fabricate "System.Private.CoreLib")
+        let corelib = fabricate "System.Private.CoreLib"
+
+        // The P/Invokes flagged `InternalCall` too are the case under test only while the reader takes
+        // them for `InternalCall`s.
+        for method in corelib.Methods.Values do
+            if method.Name.StartsWith "Both" then
+                match method.Body with
+                | MethodBody.InternalCall -> ()
+                | _ -> failwith $"%s{method.Name} was not read as an InternalCall"
+
+        identities corelib
         |> shouldEqual (
             List.sortBy
                 fst
@@ -362,6 +398,8 @@ module TestNativeIdentity =
                     "System.Natives::Generic", Error UnnamedNative.GenericInternalCall
                     "System.Natives::ToQCall", Ok (NativeIdentity.CoreLib (TabulatedNative.QCall "Some_QCall"))
                     "System.Natives::ToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "some_function"))
+                    "System.Natives::BothToQCall", Ok (NativeIdentity.CoreLib (TabulatedNative.QCall "Both_QCall"))
+                    "System.Natives::BothToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "both_function"))
                     ".Nested::InNested", Error UnnamedNative.InternalCallOnNestedType
                     "System.GenericNatives`1::InGeneric", Error UnnamedNative.InternalCallOnGenericType
                     "System.String::.ctor", Ok NativeIdentity.StringConstructor
@@ -383,6 +421,8 @@ module TestNativeIdentity =
                     "System.Natives::Generic", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.Natives::ToQCall", Ok (NativeIdentity.PInvoke ("QCall", "Some_QCall"))
                     "System.Natives::ToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "some_function"))
+                    "System.Natives::BothToQCall", Ok (NativeIdentity.PInvoke ("QCall", "Both_QCall"))
+                    "System.Natives::BothToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "both_function"))
                     ".Nested::InNested", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.GenericNatives`1::InGeneric", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.String::.ctor", Error UnnamedNative.InternalCallOutsideCoreLib
@@ -429,7 +469,9 @@ module TestNativeIdentity =
                     .DefineType ("Imports", TypeAttributes.Public ||| TypeAttributes.Class)
 
             imports
-            |> List.iteri (fun i (library, entryPoint) -> definePInvoke ty $"M%d{i}" library entryPoint)
+            |> List.iteri (fun i (library, entryPoint) ->
+                definePInvoke ty $"M%d{i}" library entryPoint |> ignore<MethodBuilder>
+            )
 
             ty.CreateType () |> ignore<Type>
 

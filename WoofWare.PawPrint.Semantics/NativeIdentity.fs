@@ -54,18 +54,21 @@ module NativeIdentity =
 
         let inCoreLib = assembly.ThisAssemblyDefinition.Name.Name = corelib
 
-        match definition.Body with
-        | MethodBody.PInvoke ->
-            match definition.TryNativeImport with
-            | None ->
-                failwith
-                    $"BUG: %s{declaringType.Name}::%s{definition.Name} is a P/Invoke with no import, which reading the image should have refused"
-            // `vm/dllimport.cpp` marks a P/Invoke a QCall only when CoreLib declares it, and compares
-            // the library's name with `strcmp`.
-            | Some import when inCoreLib && import.ModuleName = "QCall" ->
+        match definition.Body, definition.TryNativeImport with
+        // `MethodTableBuilder` (`vm/methodtablebuilder.cpp`) binds a method with an import as a
+        // P/Invoke even when it is flagged `InternalCall` too, which `MethodBody` reads as an
+        // `InternalCall`. `vm/dllimport.cpp` marks a P/Invoke a QCall only when CoreLib declares
+        // it, and compares the library's name with `strcmp`.
+        | MethodBody.PInvoke, Some import
+        | MethodBody.InternalCall, Some import ->
+            if inCoreLib && import.ModuleName = "QCall" then
                 Ok (NativeIdentity.CoreLib (TabulatedNative.QCall import.EntryPointName))
-            | Some import -> Ok (NativeIdentity.PInvoke (import.ModuleName, import.EntryPointName))
-        | MethodBody.InternalCall ->
+            else
+                Ok (NativeIdentity.PInvoke (import.ModuleName, import.EntryPointName))
+        | MethodBody.PInvoke, None ->
+            failwith
+                $"BUG: %s{declaringType.Name}::%s{definition.Name} is a P/Invoke with no import, which reading the image should have refused"
+        | MethodBody.InternalCall, None ->
             if not inCoreLib then
                 Error UnnamedNative.InternalCallOutsideCoreLib
             elif declaringType.IsNested then
@@ -104,10 +107,10 @@ module NativeIdentity =
                         Ok (NativeIdentity.CoreLib (TabulatedNative.FCall (declaringTypeName, definition.Name)))
                     else
                         Ok (NativeIdentity.CoreLib (TabulatedNative.InstanceFCall (declaringTypeName, definition.Name)))
-        | MethodBody.Il _
-        | MethodBody.AsyncIl _
-        | MethodBody.Abstract
-        | MethodBody.MissingIl
-        | MethodBody.RuntimeProvided _ ->
+        | MethodBody.Il _, _
+        | MethodBody.AsyncIl _, _
+        | MethodBody.Abstract, _
+        | MethodBody.MissingIl, _
+        | MethodBody.RuntimeProvided _, _ ->
             failwith
                 $"BUG: NativeIdentity.ofMethod was given %s{declaringType.Name}::%s{definition.Name}, which is neither an InternalCall nor a P/Invoke"
