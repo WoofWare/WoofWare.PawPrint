@@ -448,20 +448,41 @@ static class Program
 
     let faults : string list = cases |> Map.keys |> List.ofSeq
 
+    /// How a guest here ends on the real runtime, as the tests here compare endings: by equality, so
+    /// without the stack overflow's report, which differs from run to run in its frame counts.
+    [<RequireQualifiedAccess>]
+    type private Ending =
+        /// The guest exited with this code.
+        | Exited of int
+        /// The guest overflowed its stack (`ObservedFatalError.StackOverflow`).
+        | StackOverflow
+        /// Any other ending, which no test here expects.
+        | Otherwise of RealRuntimeResult
+
+    let private endingOf (result : RealRuntimeResult) : Ending =
+        match result with
+        | RealRuntimeResult.NormalExit code -> Ending.Exited code
+        | RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, _) -> Ending.StackOverflow
+        | other -> Ending.Otherwise other
+
+    /// How the guest ends on the real runtime, run with these arguments.
+    let private runOnRealRuntime (args : string[]) (image : byte[]) : Ending =
+        RealRuntime.executeWithRealRuntime args image |> endingOf
+
     /// How the guest ends where what the VM runs from native code to make an exception raises the
     /// culture's exception, on the runtime under test (`ExceptionMaking.vmMakingRaise`), given that
     /// the culture fails on every read after.
-    let private vmMakingRaised () : RealRuntimeResult =
+    let private vmMakingRaised () : Ending =
         match ExceptionMaking.vmMakingRaise (FrameworkUnderTest.runtime ()) with
-        | VmMakingRaise.EscapesInPlace -> RealRuntimeResult.NormalExit 2
+        | VmMakingRaise.EscapesInPlace -> Ending.Exited 2
         // Preserving its stack trace reads the culture, which raises again, without end, until the
-        // stack overflows and the runtime aborts.
-        | VmMakingRaise.ThrownAgainPreservingTrace -> RealRuntimeResult.NormalExit 134
+        // stack overflows.
+        | VmMakingRaise.ThrownAgainPreservingTrace -> Ending.StackOverflow
 
     /// How the guest ends where what the VM runs from native code to make an exception raises the
     /// culture's exception, given that the culture fails only that once: the culture's exception
     /// escapes, on every runtime, whatever `ExceptionMaking.vmMakingRaise` says the VM runs first.
-    let private vmMakingRaisedOnce : RealRuntimeResult = RealRuntimeResult.NormalExit 2
+    let private vmMakingRaisedOnce : Ending = Ending.Exited 2
 
     /// The contract table's row for `String.FastAllocateString`.
     let private fastAllocateString : NativeContractRow =
@@ -475,23 +496,22 @@ static class Program
         let raised =
             fastAllocateString.Contract.Raises
             |> List.filter (fun name ->
-                RealRuntime.executeWithRealRuntime [| "Repeat" ; "named" ; name.FullName |] image.Value = RealRuntimeResult.NormalExit
-                    1
+                runOnRealRuntime [| "Repeat" ; "named" ; name.FullName |] image.Value = Ending.Exited 1
             )
 
         match raised with
         | [ name ] ->
             let nameless =
-                RealRuntime.executeWithRealRuntime [| "Repeat" ; "nameless" ; name.FullName |] image.Value
+                runOnRealRuntime [| "Repeat" ; "nameless" ; name.FullName |] image.Value
 
             match name.FullName with
             // Its constructor reads its message from the runtime's native resources, not the
             // culture's.
-            | "System.OutOfMemoryException" -> nameless |> shouldEqual (RealRuntimeResult.NormalExit 1)
+            | "System.OutOfMemoryException" -> nameless |> shouldEqual (Ending.Exited 1)
             | _ ->
                 nameless |> shouldEqual (vmMakingRaised ())
 
-                RealRuntime.executeWithRealRuntime [| "Repeat" ; "nameless-once" ; name.FullName |] image.Value
+                runOnRealRuntime [| "Repeat" ; "nameless-once" ; name.FullName |] image.Value
                 |> shouldEqual vmMakingRaisedOnce
         | raised ->
             failwith
@@ -502,18 +522,35 @@ static class Program
 
         let case = cases.[fault]
 
-        let run (mode : string) : RealRuntimeResult =
-            RealRuntime.executeWithRealRuntime [| fault ; mode ; case.Exception |] image.Value
+        let run (mode : string) : Ending =
+            runOnRealRuntime [| fault ; mode ; case.Exception |] image.Value
 
-        let expect (mode : string) (what : string) (expected : RealRuntimeResult) : unit =
+        // How the process ends where the VM's handler for a fault the CPU reported meets the
+        // culture's exception. Measured on macOS arm64 and Linux arm64, and on Linux x64 under
+        // Rosetta, for the null-reference faults; on x64 for a zero divisor too.
+        let endedByFault : Ending =
+            match FrameworkUnderTest.runtime () with
+            // The exception escapes the handler's native frames as a C++ `PAL_SEHException`, which
+            // nothing catches, so the C++ runtime aborts the process, printing no banner the
+            // oracle reads.
+            | EmulatedRuntime.Net10 -> Ending.Exited 134
+            // Preserving the stack trace of each exception the culture raises raises another.
+            | EmulatedRuntime.Net11 -> Ending.StackOverflow
+
+        let expect (mode : string) (what : string) (expected : Ending) : unit =
             match run mode with
             | actual when actual = expected -> ()
-            // SIGABRT: the VM's handler for a fault the CPU reported met the culture's exception.
-            | RealRuntimeResult.NormalExit 134 when case.MayEndProcess && mode <> "named" && mode <> "twice" -> ()
+            | actual when
+                actual = endedByFault
+                && case.MayEndProcess
+                && mode <> "named"
+                && mode <> "twice"
+                ->
+                ()
             | actual -> failwith $"%s{fault} (%s{mode}): expected %s{what}, %A{expected}; got %A{actual}"
 
         // The guest does raise this fault.
-        expect "named" "its own exception" (RealRuntimeResult.NormalExit 1)
+        expect "named" "its own exception" (Ending.Exited 1)
 
         // Where the CPU may report the fault, a constructor that raises once may end the process
         // too, so only a failure that recurs is told apart from that.
@@ -521,36 +558,32 @@ static class Program
             if not case.MayEndProcess then
                 expect (mode + "-once") what vmMakingRaisedOnce
 
-        let byConstructor (raised : RealRuntimeResult) : unit =
-            expect "twice" "a new exception each time" (RealRuntimeResult.NormalExit 4)
+        let byConstructor (raised : Ending) : unit =
+            expect "twice" "a new exception each time" (Ending.Exited 4)
 
-            expect
-                "after-constructor"
-                "nothing but the constructor to read the culture"
-                (RealRuntimeResult.NormalExit 1)
+            expect "after-constructor" "nothing but the constructor to read the culture" (Ending.Exited 1)
 
             match case.Exception with
             // Its constructor reads its message from the runtime's native resources, not the
             // culture's.
-            | "System.OutOfMemoryException" ->
-                expect "nameless" "a constructor that reads no culture" (RealRuntimeResult.NormalExit 1)
+            | "System.OutOfMemoryException" -> expect "nameless" "a constructor that reads no culture" (Ending.Exited 1)
             | _ ->
                 expect "nameless" "the culture's exception to do as the making says" raised
                 expectOnce "nameless" "the culture's exception"
 
         match case.Making.Force () with
-        | ExceptionMaking.ThrownByIl -> byConstructor (RealRuntimeResult.NormalExit 2)
+        | ExceptionMaking.ThrownByIl -> byConstructor (Ending.Exited 2)
         | ExceptionMaking.VmConstructor -> byConstructor (vmMakingRaised ())
         | ExceptionMaking.ResourceMessage ->
-            expect "twice" "a new exception each time" (RealRuntimeResult.NormalExit 4)
+            expect "twice" "a new exception each time" (Ending.Exited 4)
             expect "after-constructor" "the message lookup's raise to do as the making says" (vmMakingRaised ())
             expectOnce "after-constructor" "the message lookup's exception"
             expect "nameless" "the culture's exception to do as the making says" (vmMakingRaised ())
             expectOnce "nameless" "the culture's exception"
         // Running no managed code, the runtime never reads the culture.
         | ExceptionMaking.Preallocated ->
-            expect "twice" "the same exception each time" (RealRuntimeResult.NormalExit 1)
-            expect "nameless" "the exception itself" (RealRuntimeResult.NormalExit 1)
+            expect "twice" "the same exception each time" (Ending.Exited 1)
+            expect "nameless" "the exception itself" (Ending.Exited 1)
         | ExceptionMaking.InitializerFailure -> failwith $"%s{fault}: no case here raises a TypeInitializationException"
         | ExceptionMaking.TypeLoadConstructor -> failwith $"%s{fault}: no case here raises a TypeLoadException"
 
@@ -565,19 +598,19 @@ static class Program
         =
         let exceptionName, making = ExceptionMaking.unmanagedCallersOnlyDelegateTarget
 
-        let run (mode : string) : RealRuntimeResult =
-            RealRuntime.executeWithRealRuntime [| "UcoDelegate" ; mode ; exceptionName |] image.Value
+        let run (mode : string) : Ending =
+            runOnRealRuntime [| "UcoDelegate" ; mode ; exceptionName |] image.Value
 
         if UnmanagedCallersOnly.refusesDelegateTarget (FrameworkUnderTest.runtime ()) then
             making |> shouldEqual ExceptionMaking.ResourceMessage
-            run "named" |> shouldEqual (RealRuntimeResult.NormalExit 1)
-            run "twice" |> shouldEqual (RealRuntimeResult.NormalExit 4)
+            run "named" |> shouldEqual (Ending.Exited 1)
+            run "twice" |> shouldEqual (Ending.Exited 4)
             run "after-constructor" |> shouldEqual (vmMakingRaised ())
             run "after-constructor-once" |> shouldEqual vmMakingRaisedOnce
             run "nameless" |> shouldEqual (vmMakingRaised ())
             run "nameless-once" |> shouldEqual vmMakingRaisedOnce
         else
-            run "named" |> shouldEqual (RealRuntimeResult.NormalExit 0)
+            run "named" |> shouldEqual (Ending.Exited 0)
 
     /// CoreCLR refuses to compile an `[UnmanagedCallersOnly]` method whose signature needs
     /// marshalling with an exception it makes as `ExceptionMaking` says. The runtime under test
@@ -589,12 +622,12 @@ static class Program
         =
         let exceptionName, making = ExceptionMaking.unmanagedCallersOnlyInvalid
 
-        let run (mode : string) : RealRuntimeResult =
-            RealRuntime.executeWithRealRuntime [| "UcoInvalid" ; mode ; exceptionName |] image.Value
+        let run (mode : string) : Ending =
+            runOnRealRuntime [| "UcoInvalid" ; mode ; exceptionName |] image.Value
 
         making |> shouldEqual ExceptionMaking.ResourceMessage
-        run "named" |> shouldEqual (RealRuntimeResult.NormalExit 1)
-        run "twice" |> shouldEqual (RealRuntimeResult.NormalExit 4)
+        run "named" |> shouldEqual (Ending.Exited 1)
+        run "twice" |> shouldEqual (Ending.Exited 4)
 
         run "after-constructor" |> shouldEqual (vmMakingRaised ())
         run "after-constructor-once" |> shouldEqual vmMakingRaisedOnce
@@ -606,14 +639,12 @@ static class Program
         ()
         : unit
         =
-        let run (mode : string) : RealRuntimeResult =
-            RealRuntime.executeWithRealRuntime
-                [| "Wrap" ; mode ; "System.Runtime.CompilerServices.RuntimeWrappedException" |]
-                image.Value
+        let run (mode : string) : Ending =
+            runOnRealRuntime [| "Wrap" ; mode ; "System.Runtime.CompilerServices.RuntimeWrappedException" |] image.Value
 
         // The guest's `catch` is in a C# assembly, which sees the object wrapped.
-        run "named" |> shouldEqual (RealRuntimeResult.NormalExit 1)
-        run "twice" |> shouldEqual (RealRuntimeResult.NormalExit 4)
+        run "named" |> shouldEqual (Ending.Exited 1)
+        run "twice" |> shouldEqual (Ending.Exited 4)
 
         // The VM runs the constructor, which looks up its message, and what that raises is thrown
         // in the wrapper's place, as the VM does with what any making it runs raises.
@@ -784,7 +815,7 @@ static class Program
 
     /// How the binding guest, compiled against `providerBefore` and run against `providerAfter`,
     /// exits when it uses `failure` in each of `modes`, expecting the exception of this full name.
-    let private runBinding (failure : string) (exceptionName : string) (modes : string list) : RealRuntimeResult list =
+    let private runBinding (failure : string) (exceptionName : string) (modes : string list) : Ending list =
         let compiled =
             CrossAssemblyHarness.compileAssemblies [ providerBefore ; bindingGuest ]
 
@@ -797,7 +828,10 @@ static class Program
             let entryPath = Path.Combine (tempDir, "Binding.dll")
 
             modes
-            |> List.map (fun mode -> RealRuntime.executeAssemblyInPlace [| failure ; mode ; exceptionName |] entryPath)
+            |> List.map (fun mode ->
+                RealRuntime.executeAssemblyInPlace [| failure ; mode ; exceptionName |] entryPath
+                |> endingOf
+            )
         finally
             try
                 if Directory.Exists tempDir then
@@ -825,13 +859,7 @@ static class Program
         : unit
         =
         runBinding failure exceptionName [ "named" ; "twice" ; "nameless" ; "nameless-once" ]
-        |> shouldEqual
-            [
-                RealRuntimeResult.NormalExit 1
-                RealRuntimeResult.NormalExit 4
-                vmMakingRaised ()
-                vmMakingRaisedOnce
-            ]
+        |> shouldEqual [ Ending.Exited 1 ; Ending.Exited 4 ; vmMakingRaised () ; vmMakingRaisedOnce ]
 
     /// The escape analysis takes the runtime to make the `TypeLoadException` of a type that fails to
     /// bind by running its `(string, string, string, int)` constructor (`ExceptionMaking.TypeLoadConstructor`),
@@ -842,12 +870,7 @@ static class Program
         : unit
         =
         runBinding "Construct" "System.TypeLoadException" [ "named" ; "twice" ; "nameless" ]
-        |> shouldEqual
-            [
-                RealRuntimeResult.NormalExit 1
-                RealRuntimeResult.NormalExit 4
-                RealRuntimeResult.NormalExit 1
-            ]
+        |> shouldEqual [ Ending.Exited 1 ; Ending.Exited 4 ; Ending.Exited 1 ]
 
     /// Touches a type whose initializer throws an exception whose construction looks nothing up,
     /// under a current UI culture whose name cannot be read at all when its argument is "nameless",
@@ -932,24 +955,24 @@ static class Program
         for making in makings do
             making |> shouldEqual ExceptionMaking.InitializerFailure
 
-        let touch (culture : string) : RealRuntimeResult =
-            RealRuntime.executeWithRealRuntime [| culture |] initializerImage.Value
+        let touch (culture : string) : Ending =
+            runOnRealRuntime [| culture |] initializerImage.Value
 
         // The runtime wraps what the initializer raised.
-        touch "named" |> shouldEqual (RealRuntimeResult.NormalExit 1)
+        touch "named" |> shouldEqual (Ending.Exited 1)
 
         match ExceptionMaking.vmMakingRaise (FrameworkUnderTest.runtime ()) with
         | VmMakingRaise.EscapesInPlace ->
             // Making the wrapper looks up its message, and fails; the initializer's own exception
             // escapes in its place.
-            touch "once" |> shouldEqual (RealRuntimeResult.NormalExit 4)
+            touch "once" |> shouldEqual (Ending.Exited 4)
             // So it does again, but preserving the stack trace of that exception before raising it
             // looks up resources too, and what that raises escapes instead.
-            touch "nameless" |> shouldEqual (RealRuntimeResult.NormalExit 2)
+            touch "nameless" |> shouldEqual (Ending.Exited 2)
         | VmMakingRaise.ThrownAgainPreservingTrace ->
             // Throwing the initializer's exception again preserves its stack trace, which looks up
             // resources, and fails; the wrapper wraps what that raised instead.
-            touch "once" |> shouldEqual (RealRuntimeResult.NormalExit 5)
+            touch "once" |> shouldEqual (Ending.Exited 5)
             // Preserving the stack trace of what that raised fails too, without end, until the
-            // stack overflows and the runtime aborts.
-            touch "nameless" |> shouldEqual (RealRuntimeResult.NormalExit 134)
+            // stack overflows.
+            touch "nameless" |> shouldEqual Ending.StackOverflow

@@ -103,6 +103,9 @@ module TestUnmanagedCallersOnlyEntry =
         | RealRuntimeResult.Aborted (ObservedFatalError.FailFast, report) ->
             failwith
                 $"%s{sourceName}: the real runtime printed the `Process terminated.` banner, so it aborted with COR_E_FAILFAST rather than the execution-engine error a bad reverse-P/Invoke transition raises:\n%s{report}"
+        | RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, report) ->
+            failwith
+                $"%s{sourceName}: the real runtime overflowed the stack instead of refusing the UnmanagedCallersOnly transition:\n%s{report}"
         | RealRuntimeResult.NormalExit exitCode ->
             failwith
                 $"%s{sourceName}: the real runtime returned %d{exitCode} instead of aborting, so this guest no longer reaches the UnmanagedCallersOnly transition and no longer tests anything"
