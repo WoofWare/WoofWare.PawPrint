@@ -470,6 +470,7 @@
     <Compile Include="TestFabricatedUnaligned.fs" />
     <Compile Include="TestFabricatedArrayByrefAdd.fs" />
     <Compile Include="TestFabricatedCpblk.fs" />
+    <Compile Include="TestNullBlockOperationRefusals.fs" />
     <Compile Include="TestFabricatedRankOneArrayCast.fs" />
     <Compile Include="TestFabricatedUnsignedDivision.fs" />
     <Compile Include="TestFabricatedUnsignedOverflowPointer.fs" />

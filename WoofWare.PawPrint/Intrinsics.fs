@@ -3263,7 +3263,6 @@ module Intrinsics =
                 let operation = "SpanHelpers.Memmove"
 
                 executeSpanHelpersMemmove baseClassTypes currentThread advanceCaller operation state
-                |> IntrinsicResult.Completed
             | _ -> IntrinsicResult.Unrecognised
         | CorelibAssembly, "SpanHelpers", "ClearWithoutReferences" ->
             // `[Intrinsic] public static void ClearWithoutReferences(ref byte dest, nuint len)`
@@ -3284,7 +3283,6 @@ module Intrinsics =
                 let operation = "SpanHelpers.ClearWithoutReferences"
 
                 executeSpanHelpersClearWithoutReferences baseClassTypes currentThread advanceCaller operation state
-                |> IntrinsicResult.Completed
             | _ -> IntrinsicResult.Unrecognised
         | CorelibAssembly, "String", "op_Implicit" ->
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -4354,6 +4352,32 @@ module Intrinsics =
                 | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.ManagedPointer src)) ->
                     EvalStackValue.ManagedPointer (ManagedPointerSource.Byref src)
                 | other -> failwith $"Span`1.Clear expected _reference to be a managed byref, got %O{other}"
+
+            match reference with
+            // CoreLib scales `(uint)_length`, so a negative length, which
+            // `MemoryMarshal.CreateSpan` does not rule out, is a nonzero count as well.
+            | EvalStackValue.ManagedPointer ManagedPointerSource.Null when length <> 0 ->
+                // The receiver is popped and the PC has not been advanced, which is what a raise
+                // needs.
+                let state, containsReferences =
+                    IntrinsicHelpers.concreteTypeContainsReferences loggerFactory baseClassTypes state elementType
+
+                if containsReferences then
+                    // `ClearWithReferences` writes the highest addresses of a long range first
+                    // (SpanHelpers.cs), so the first address real .NET touches grows with the
+                    // length, and a fault far enough from null is a fatal access violation, not a
+                    // NullReferenceException. Measured on .NET 10.0.15 over a null
+                    // `Span<object>`: on osx-arm64 a NullReferenceException at 1, 7, 8, 64 and
+                    // 1024 elements and "Fatal error. System.AccessViolationException" at 8190
+                    // and each longer length tried; on linux-x64 a NullReferenceException at 1
+                    // element and the fatal error at 1024 and each longer length tried.
+                    failwith
+                        $"Span`1.Clear: refusing to clear %d{length} elements, of a type containing references, through a null reference: real .NET faults at an address that depends on the length, and so not always catchably"
+                else
+                    // `ClearWithoutReferences`'s answer, which is the same at every length; see
+                    // `executeSpanHelpersClearWithoutReferences`.
+                    IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
+            | _ ->
 
             let zero, state =
                 IlMachineState.cliTypeZeroOfHandle state baseClassTypes elementType
