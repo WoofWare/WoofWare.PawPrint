@@ -294,6 +294,33 @@ module NativeCall =
 
             loop 0 []
 
+    /// The bytes of `value` as a NUL-terminated `char*`: each of its UTF-16 code units as two
+    /// little-endian bytes, in order, then two zero bytes.
+    ///
+    /// Code units are copied, not encoded, so an unpaired surrogate comes out as itself. A NUL in
+    /// `value` is copied like any other code unit, and a reader scanning for the terminator stops
+    /// at it.
+    let internal nullTerminatedUtf16Bytes (value : string) : byte array =
+        let size = (value.Length + 1) * 2
+        let bytes = Array.zeroCreate<byte> size
+        let mutable at = 0
+
+        let appendCodeUnit (c : char) : unit =
+            bytes.[at] <- byte (uint16 c &&& 0xFFus)
+            bytes.[at + 1] <- byte (uint16 c >>> 8)
+            at <- at + 2
+
+        for c in value do
+            appendCodeUnit c
+
+        appendCodeUnit (char 0)
+
+        if at <> size then
+            failwith
+                $"NativeCall.nullTerminatedUtf16Bytes: wrote %d{at} bytes into a %d{size}-byte buffer for %d{value.Length} UTF-16 code units; this is an interpreter bug"
+
+        bytes
+
     /// Read exactly `length` UTF-16 code units from `ptr`, returning the resulting
     /// `string`. Counterpart to `readNullTerminatedUtf16` for callers whose source
     /// passes an explicit length alongside the pointer (e.g. the

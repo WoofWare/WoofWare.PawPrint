@@ -1102,14 +1102,14 @@ module NativeRuntimeAssembly =
         let int32Value (value : int) : EvalStackValue =
             EvalStackValue.Int32 (Int32Source.Verbatim value)
 
-        let nulTerminatedUtf16 (s : string) : byte[] =
-            System.Text.Encoding.Unicode.GetBytes (s + "\000")
-
         // `AssemblySpec::AssemblyNameInit`'s `NativeAssemblyNameParts`, over `BaseAssemblySpec::Init`'s
         // reading of the row.
         let nameParts (row : AssemblyRefRow) (state : IlMachineState) : ManagedPointerSource * IlMachineState =
-            let namePtr, state = stackBuffer (nulTerminatedUtf16 row.Name) state
-            let culturePtr, state = stackBuffer (nulTerminatedUtf16 row.Culture) state
+            let namePtr, state =
+                stackBuffer (NativeCall.nullTerminatedUtf16Bytes row.Name) state
+
+            let culturePtr, state =
+                stackBuffer (NativeCall.nullTerminatedUtf16Bytes row.Culture) state
 
             // `BaseAssemblySpec::Init` replaces the pointer the metadata API reports for an empty
             // key blob with `(PBYTE)1`, so the constructor sees a key of length zero rather than
