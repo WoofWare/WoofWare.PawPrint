@@ -10735,18 +10735,71 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
+    /// `sum over j >= 0 of u^j / (2j + first)!` in fixed point with `referenceBits` fractional bits, for `u` in fixed
+    /// point in [0, 1] and `first` of 1 or 2: with `u = m^2`, `sinh m / m` for `first = 1`, and `(cosh m - 1) / m^2`
+    /// for `first = 2`. Every term is positive and the first exact, and each of the at most hundred or so terms is
+    /// truncated twice, so the sum is off from that of the `u` given by under 2^-1390, on a value of at least 1/2.
+    let private referenceHyperbolicSeries (first : int) (u : BigInteger) : BigInteger =
+        if first <> 1 && first <> 2 then
+            failwith $"referenceHyperbolicSeries: first term index %d{first} is neither 1 nor 2"
+
+        let mutable term = referenceScale / BigInteger first
+        let mutable series = BigInteger.Zero
+        let mutable k = first
+
+        while not term.IsZero do
+            series <- series + term
+            term <- referenceMultiply term u / BigInteger ((k + 1) * (k + 2))
+            k <- k + 2
+
+        series
+
+    /// `m^2` for a dyadic `m = n * 2^e`, in fixed point with `referenceBits` fractional bits, floored.
+    let private referenceSquare (n : BigInteger, e : int) : BigInteger =
+        let shift = 2 * e + referenceBits
+        if shift >= 0 then (n * n) <<< shift else (n * n) >>> -shift
+
+    /// `e^m` and `e^-m` for a dyadic `m = n * 2^e` of at least 1 with no bits below 2^-`referenceBits`, as
+    /// `(up, down, exponent)` with `e^m ≈ up * 2^exponent` and `e^-m ≈ down * 2^exponent`. Both come from
+    /// `referenceExpOfFixed`, `m` being exact at `referenceBits` places, and are good to under 2^-1370 relative for `m`
+    /// below 1024, where `k`, the multiple of ln 2 taken out, is under 1480. `caller` names the function in a failure.
+    let private referenceExpAndInverse (caller : string) (n : BigInteger, e : int) : BigInteger * BigInteger * int =
+        if e + referenceBits < 0 then
+            failwith $"%s{caller}: %O{n} * 2^%d{e} has bits below 2^-%d{referenceBits}"
+
+        // e^m = expR * 2^(k - referenceBits), with k at least 2 since m is at least 1; and
+        // e^-m = 2^(referenceBits - k) / expR = (referenceScale^2 / expR) * 2^(-k - referenceBits).
+        let expR, k = referenceExpOfFixed (n <<< (e + referenceBits))
+        expR <<< (2 * k), (referenceScale * referenceScale) / expR, -referenceBits - k
+
+    /// The sign of `a * 2^aExponent - value * 2^valueExponent`, for a positive `value` known to far better than
+    /// 2^-1300 relative; `None` where the two are within 2^-1300 of each other relative to `value`, too close for that
+    /// knowledge to decide.
+    let private signAgainstReference
+        (a : BigInteger, aExponent : int)
+        (value : BigInteger, valueExponent : int)
+        : int option
+        =
+        let common = min aExponent valueExponent
+        let lhs = a <<< (aExponent - common)
+        let rhs = value <<< (valueExponent - common)
+        let difference = lhs - rhs
+
+        if BigInteger.Abs difference <= (rhs >>> 1300) then
+            None
+        else
+            Some difference.Sign
+
     /// The sign of `a - sinh(n * 2^e)`, for a finite non-negative double `a` and a strictly positive dyadic `n * 2^e`.
     /// `sinh` is evaluated on the test side, from its Taylor series below 1 and from `referenceExpOfFixed` above, neither
     /// of which shares anything with `DeterministicMath.asinh`'s logarithm or series; from 1024 up it exceeds every
     /// double, so the answer there is -1 without evaluating it.
     ///
-    /// Below 1, `sinh m = m S` with `S = sum m^(2j) / (2j + 1)!`: every term is positive, `m^2` is floored to
-    /// `referenceBits` places, and each of the at most hundred or so terms is truncated twice, so `S` is off by under
-    /// 2^-1390 on a value of at least 1, and `m S` is formed exactly, so is good to that relative to `sinh m` however
-    /// small `m` is. From 1, `sinh m = (E - 1/E) / 2` with `E = e^m` good to under 2^-1370 relative, since `m` is exact
-    /// at `referenceBits` places and `k`, the multiple of ln 2 taken out, is under 1480; the difference is then good
-    /// to `coth 1` times that, under 2^-1369. Fails rather than guessing when `a` is within 2^-1300 of `sinh m`
-    /// relative to it.
+    /// Below 1, `sinh m = m S` with `S = referenceHyperbolicSeries 1` of `m^2` floored, which moves `S` by under
+    /// 2^-1399, so `S` is off by under 2^-1390 on a value of at least 1, and `m S` is formed exactly, so is good to
+    /// that relative to `sinh m` however small `m` is. From 1, `sinh m = (E - 1/E) / 2` with `E = e^m` and `1/E` from
+    /// `referenceExpAndInverse`, each good to under 2^-1370 relative; the difference is then good to `coth 1` times
+    /// that, under 2^-1369. Fails rather than guessing when `a` is within 2^-1300 of `sinh m` relative to it.
     let private compareSinhWith (a : float) (n : BigInteger, e : int) : int =
         if n.Sign <= 0 then
             failwith $"compareSinhWith: %O{n} * 2^%d{e} is not strictly positive"
@@ -10762,41 +10815,16 @@ module TestDeterministicMath =
         // sinh m = value * 2^valueExponent.
         let value, valueExponent =
             if compareDyadic (n, e) (BigInteger.One, 0) < 0 then
-                let squared =
-                    let shift = 2 * e + referenceBits
-
-                    if shift >= 0 then (n * n) <<< shift else (n * n) >>> -shift
-
-                let mutable term = referenceScale
-                let mutable series = BigInteger.Zero
-                let mutable k = 1
-
-                while not term.IsZero do
-                    series <- series + term
-                    term <- referenceMultiply term squared / BigInteger ((k + 1) * (k + 2))
-                    k <- k + 2
-
-                n * series, e - referenceBits
+                n * referenceHyperbolicSeries 1 (referenceSquare (n, e)), e - referenceBits
             else
-                if e + referenceBits < 0 then
-                    failwith $"compareSinhWith: %O{n} * 2^%d{e} has bits below 2^-%d{referenceBits}"
+                let up, down, exponent = referenceExpAndInverse "compareSinhWith" (n, e)
+                up - down, exponent - 1
 
-                // e^m = expR * 2^(k - referenceBits), with k at least 2 since m is at least 1; and
-                // sinh m = (e^r 2^k - e^-r 2^-k) / 2 = (e^r 2^(2k) - e^-r) * 2^(-k - 1), each term in fixed point.
-                let expR, k = referenceExpOfFixed (n <<< (e + referenceBits))
-                (expR <<< (2 * k)) - (referenceScale * referenceScale) / expR, -referenceBits - k - 1
-
-        let mantissa, exponent = DeterministicMath.decompose a
-        let common = min exponent valueExponent
-        let lhs = mantissa <<< (exponent - common)
-        let rhs = value <<< (valueExponent - common)
-        let difference = lhs - rhs
-
-        if BigInteger.Abs difference <= (rhs >>> 1300) then
+        match signAgainstReference (DeterministicMath.decompose a) (value, valueExponent) with
+        | Some sign -> sign
+        | None ->
             failwith
                 $"compareSinhWith: %.17g{a} is within 2^-1300 of sinh(%O{n} * 2^%d{e}); the reference cannot decide"
-
-        difference.Sign
 
     /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `asinh x`
     /// rounded to nearest, for a finite double `x`. Decided without computing any logarithm or inverse hyperbolic
