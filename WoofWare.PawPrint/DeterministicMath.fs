@@ -1201,9 +1201,31 @@ module DeterministicMath =
         else
             trigSeries scale 0 rSquared
 
-    /// `evaluateReducedFixed`, rounded to binary64.
-    let private evaluateReduced (x : float) (isSine : bool) (r : BigInteger) : float =
-        roundToDouble (evaluateReducedFixed x isSine r) -fractionBits
+    /// `cos x`, unrounded; see `cos` for the accuracy argument.
+    let private cosUnrounded (x : float) : Unrounded =
+        // No case overrides a NaN operand, so unlike `pow` this needs no separate
+        // signalling test: `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            // A domain error: an infinite argument names no point on the circle.
+            Unrounded.NaN quietNaN
+        else
+
+        let quadrant, r = reduceModuloQuarterTurn x
+
+        // cos(k pi/2 + r) is cos(r), -sin(r), -cos(r), sin(r) as k runs through the
+        // residues mod 4.
+        let magnitude = evaluateReducedFixed x (quadrant % 2 = 1) r
+
+        // Quadrants 1 and 2 are the half-turn on which cosine is negative.
+        Unrounded.Dyadic (
+            (if quadrant = 1 || quadrant = 2 then
+                 -magnitude
+             else
+                 magnitude),
+            -fractionBits
+        )
 
     /// The cosine of `x` in radians, with the semantics of IEEE 754 / C99 `cos` — which is
     /// what CoreCLR's `Math.Cos` inherits from the platform C library.
@@ -1223,27 +1245,7 @@ module DeterministicMath =
     /// a bound two-and-a-half times weaker than that rather than trusting the claim: if it
     /// ever fires, the fix is to carry the reduced argument at more than `fractionBits`
     /// places, not to relax the bound.
-    let cos (x : float) : float =
-        // No case overrides a NaN operand, so unlike `pow` this needs no separate
-        // signalling test: `quieted` is the identity on a NaN that is already quiet.
-        if Double.IsNaN x then
-            quieted x
-        elif Double.IsInfinity x then
-            // A domain error: an infinite argument names no point on the circle.
-            quietNaN
-        else
-
-        let quadrant, r = reduceModuloQuarterTurn x
-
-        // cos(k pi/2 + r) is cos(r), -sin(r), -cos(r), sin(r) as k runs through the
-        // residues mod 4.
-        let magnitude = evaluateReduced x (quadrant % 2 = 1) r
-
-        // Quadrants 1 and 2 are the half-turn on which cosine is negative.
-        if quadrant = 1 || quadrant = 2 then
-            -magnitude
-        else
-            magnitude
+    let cos (x : float) : float = unroundedToDouble (cosUnrounded x)
 
     /// Below this magnitude `sin x` is answered by `x` itself rather than by the reduction
     /// and the series.
