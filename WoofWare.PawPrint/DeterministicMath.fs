@@ -1734,10 +1734,116 @@ module DeterministicMath =
     let tanSingle (x : float32) : float32 =
         unroundedToSingle (tanUnrounded (widenSingle x))
 
-    /// Not yet implemented.
-    let atan (x : float) : float =
-        failwith $"DeterministicMath.atan is not yet implemented (argument %.17g{x})"
+    /// `sum over k >= 0 of (-1)^k u^k / (2k + 1)` in fixed point, for `u` in [0, 1/64]: `atan t / t`, at `u = t^2`.
+    /// Each power of `u` is truncated, carrying an error under 1.02 units since `u` is at most 1/64, and each
+    /// contribution is truncated again, so each is off by under 2.02 units; the powers vanish after at most 44 of them,
+    /// so the sum is off by under 89 units, under 2^-249.5, on a value of at least 1 - 1/192.
+    let private atanSeries (u : BigInteger) : BigInteger =
+        let mutable power = scale
+        let mutable acc = BigInteger.Zero
+        let mutable k = 0
 
-    /// Not yet implemented.
+        while not power.IsZero do
+            let contribution = power / BigInteger (2 * k + 1)
+            acc <- (if k % 2 = 0 then acc + contribution else acc - contribution)
+            power <- mulFixed power u
+            k <- k + 1
+
+        acc
+
+    /// Below this magnitude `atan x` is `x` times `atanSeries` of `x^2`, from the exact argument, rather than going
+    /// through `atanOfFixed`'s fixed-point argument; it is the most `atanSeries` takes.
+    let private atanSeriesThreshold : float = 0.125
+
+    /// `atan t` in fixed point, for `t` in fixed point in [0, 1], off by under 2^-248.
+    ///
+    /// `atan t = 2 atan(t / (1 + sqrt(1 + t^2)))`: each such halving of the angle more than halves `t`, so at most three
+    /// bring 1 below `atanSeriesThreshold`, where `t atanSeries(t^2)` takes over. The square root is floored and the
+    /// quotient truncated, so a halving is off by under two units; the exact halving, `tan(atan(t) / 2)`, has slope at
+    /// most 1/2, so an error carried into it shrinks, and the halved `t` is off by under four units. `t^2` is then
+    /// off by under two, `atanSeries` by under 91, and their product, at most 1/8 times that plus `atanSeries` times
+    /// the error in `t` plus a truncation, by under 17; doubled once for each halving, under 136 units in all.
+    let private atanOfFixed (t : BigInteger) : BigInteger =
+        let mutable t = t
+        let mutable halvings = 0
+
+        while t > (scale >>> 3) do
+            t <- divFixed t (scale + integerSqrt (scale * scale + t * t))
+            halvings <- halvings + 1
+
+        mulFixed t (atanSeries (mulFixed t t)) <<< halvings
+
+    /// `atan x`, unrounded; see `atan` for the accuracy argument.
+    let private atanUnrounded (x : float) : Unrounded =
+        // No case of C17 F.10.1.3 overrides a NaN operand, so as for `cos` no separate signalling test is needed:
+        // `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            // F.10.1.3 gives atan(±infinity) = ±pi/2, which `pi` holds to `piBits` places.
+            Unrounded.Dyadic ((if Double.IsNegative x then -pi else pi), -(piBits + 1))
+        elif x = 0.0 then
+            // F.10.1.3 gives atan(±0) = ±0. A `Dyadic` zero would lose the sign.
+            Unrounded.Zero (Double.IsNegative x)
+        else
+
+        // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa; every branch below builds the
+        // result as a multiple of the mantissa's sign, and reads its magnitude from |x| alone, which is what makes it
+        // exactly odd once rounded.
+        let mantissa, exponent = decompose x
+
+        if abs x < atanSeriesThreshold then
+            // atan x = x T with T = `atanSeries` of x^2, which is floored to fixed point and is zero below 2^-128,
+            // where T is exactly 1 and the result is x itself.
+            Unrounded.Dyadic (mantissa * atanSeries (squaredToFixed (mantissa, exponent)), exponent - fractionBits)
+        else
+
+        // |x| is at least 1/8, so `exponent` is at least -55 and |x| is exact in fixed point.
+        let magnitude = BigInteger.Abs mantissa <<< (exponent + fractionBits)
+
+        let atMagnitude =
+            if magnitude <= scale then
+                atanOfFixed magnitude
+            else
+                // atan |x| = pi/2 - atan(1/|x|), and 1/|x| is truncated to fixed point; zero beyond 2^256.
+                (pi >>> (piBits + 1 - fractionBits)) - atanOfFixed (divFixed scale magnitude)
+
+        Unrounded.Dyadic ((if mantissa.Sign < 0 then -atMagnitude else atMagnitude), -fractionBits)
+
+    /// The arctangent of `x`, in radians, with the semantics of IEEE 754-2019 `atan` / C17 F.10.1.3 — which is what
+    /// CoreCLR's `Math.Atan` inherits from the platform C library. `atanSingle` is the same function at binary32.
+    ///
+    /// atan(±0) is ±0, atan(±infinity) is ±pi/2 correctly rounded, and a NaN comes back quieted with its sign and
+    /// payload. Nothing else is special-cased at either width: a tiny argument comes back as itself and a huge one as
+    /// pi/2 because that is what their values round to. The result is exactly odd at both widths, since its magnitude
+    /// is computed from `|x|` alone and rounding to nearest is symmetric, as IEEE 754-2019 clause 9.2 requires under
+    /// roundTiesToEven.
+    ///
+    /// Accuracy, at either width. Below 1/8, `atan x = x T` with `T` the series `sum (-1)^k x^(2k) / (2k + 1)`, `x`
+    /// exact: `x^2` is floored to fixed point, off by under 2^-256, which moves `T` by under a third of that, and
+    /// `atanSeries` adds under 2^-249.5 on a value of at least 0.99; so `T` is within a relative 2^-249, and the result
+    /// is `x` times it, exactly, whatever the magnitude of `x`, subnormals included. From 1/8 to 1, `|x|` is exact in
+    /// fixed point and `atanOfFixed` is off by under 2^-248 on a value of at least atan(1/8) > 2^-3.02: a relative
+    /// 2^-244.9. Above 1, `atan |x| = pi/2 - atan(1/|x|)`: `1/|x|` is truncated, off by under 2^-256, which moves its
+    /// arctangent by no more; `atanOfFixed` adds under 2^-248 and the floored pi/2 under 2^-256; so the result is off
+    /// by under 2^-247.9 on a value of at least pi/4, a relative 2^-247.5.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `atan x` lies within
+    /// 2^-244 relative of a midpoint between two values of that format. It never lies exactly on one. Every midpoint
+    /// is a non-zero dyadic rational `q`, and `atan x = q` would make `tan q = x` rational, which it is not: `2iq` is a
+    /// non-zero algebraic number, so `e^(2iq)` is transcendental by Lindemann–Weierstrass, and a rational `tan q = t`
+    /// would make it `(1 + it) / (1 - it)`, which is algebraic. pi/2, at the infinities, is irrational, and `pi` holds
+    /// it to far more places than either format's rounding can need. Whether some argument comes within the bound of
+    /// a midpoint is the table maker's dilemma, which an error budget alone cannot settle. Heuristically: below 2^-28
+    /// at binary64 (2^-14 at binary32) `atan x` is within a sixteenth of an ulp of `x`, a value of the format, so
+    /// nearly half an ulp from any midpoint; above 2^64 (2^32), it is within 2^-64 (2^-32) of pi/2, which lies 0.22
+    /// of an ulp from the nearest binary64 midpoint (0.13 from the nearest binary32 one); and the 2^63 or so doubles
+    /// between have a window of 2^-244 relative against a midpoint spacing of at least 2^-53, so expect under 2^-127
+    /// of them, and of such float32s far fewer.
+    let atan (x : float) : float = unroundedToDouble (atanUnrounded x)
+
+    /// The arctangent at binary32, with the semantics of C17 `atanf` (F.10.1.3) — which is what CoreCLR's `MathF.Atan`
+    /// inherits from the platform C library. The special cases and the accuracy argument are `atan`'s: the argument is
+    /// widened exactly, and the same unrounded value is rounded once, straight to binary32.
     let atanSingle (x : float32) : float32 =
-        failwith $"DeterministicMath.atanSingle is not yet implemented (argument %.9g{x})"
+        unroundedToSingle (atanUnrounded (widenSingle x))
