@@ -67,7 +67,8 @@ public unsafe class Program
                 "MemoryMarshal.CreateSpan(ref Unsafe.AsRef<byte>((void*)0x100000000UL), 1).CopyTo(new Span<byte>(null, 1));"
 
         exc.Message
-        |> shouldContainText "SpanHelpers.Memmove: refusing a copy between a null endpoint and the unmodelled address 0x100000000"
+        |> shouldContainText
+            "SpanHelpers.Memmove: refusing a copy between a null endpoint and the unmodelled address 0x100000000"
 
     [<Test>]
     let ``a copy from null to an unmodelled address is refused`` () : unit =
@@ -77,7 +78,8 @@ public unsafe class Program
                 "new Span<byte>(null, 1).CopyTo(MemoryMarshal.CreateSpan(ref Unsafe.AsRef<byte>((void*)0x100000000UL), 1));"
 
         exc.Message
-        |> shouldContainText "SpanHelpers.Memmove: refusing a copy between a null endpoint and the unmodelled address 0x100000000"
+        |> shouldContainText
+            "SpanHelpers.Memmove: refusing a copy between a null endpoint and the unmodelled address 0x100000000"
 
     [<Test>]
     let ``a clear of references through null is refused`` () : unit =
@@ -87,4 +89,5 @@ public unsafe class Program
                 "MemoryMarshal.CreateSpan(ref Unsafe.NullRef<object>(), 3).Clear();"
 
         exc.Message
-        |> shouldContainText "Span`1.Clear: refusing to clear 3 elements, of a type containing references, through a null reference"
+        |> shouldContainText
+            "Span`1.Clear: refusing to clear 3 elements, of a type containing references, through a null reference"
