@@ -7,7 +7,8 @@ open WoofWare.PawPrint
 
 /// The block operations through a null endpoint that PawPrint refuses, because real .NET's answer
 /// is a NullReferenceException the guest can catch at some lengths and a fatal access violation at
-/// others. The cases PawPrint answers are in `sourcesPure/SpanBlockOperationsOverNull.cs`.
+/// others, or depends on what lies beyond the storage the other endpoint names. The cases PawPrint
+/// answers are in `sourcesPure/SpanBlockOperationsOverNull.cs`.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestNullBlockOperationRefusals =
@@ -89,9 +90,58 @@ public unsafe class Program
                 "CopyFromOutsideStorageToNull.cs"
                 "long[] a = new long[1]; MemoryMarshal.CreateSpan(ref Unsafe.Add(ref a[0], int.MaxValue), 1).CopyTo(new Span<long>(null, 1));"
 
-        // The refusal is that of the read of the live endpoint's first byte.
-        exc.Message |> shouldContainText "array index 2147483647 >= length 1"
-        exc.Message |> shouldContainText "Buffer.Memmove"
+        exc.Message
+        |> shouldContainText
+            "SpanHelpers.Memmove: refusing a copy of 8 bytes from a source that does not lie within its storage to a null destination"
+
+    [<Test>]
+    let ``a copy to null from a source that runs past the end of its storage is refused`` () : unit =
+        // Real .NET reads all eight bytes before it writes to null, and seven of them are whatever
+        // follows the block.
+        let exc =
+            runRefused
+                "CopyFromStraddlingSourceToNull.cs"
+                "byte* p = (byte*)NativeMemory.AllocZeroed(16); new Span<long>(p + 15, 1).CopyTo(new Span<long>(null, 1));"
+
+        exc.Message
+        |> shouldContainText
+            "SpanHelpers.Memmove: refusing a copy of 8 bytes from a source that does not lie within its storage to a null destination"
+
+    [<Test>]
+    let ``a copy to null of more bytes than the interpreter can address is refused`` () : unit =
+        // Real .NET raises here, having read sixty bytes past the end of the array.
+        let exc =
+            runRefused
+                "CopyOfTwoGigabytesToNull.cs"
+                "byte[] live = new byte[4]; fixed (byte* p = live) { NativeMemory.Copy(p, null, 0x80000000u); }"
+
+        exc.Message
+        |> shouldContainText
+            "SpanHelpers.Memmove: byte count 2147483648 exceeds the interpreter Int32 byte-offset model"
+
+    [<Test>]
+    let ``a copy from null to a destination outside its storage is refused`` () : unit =
+        // Real .NET reads the destination's first byte before the null source once the copy is long
+        // enough to go to native code.
+        let exc =
+            runRefused
+                "CopyFromNullToOutsideStorage.cs"
+                "byte* p = (byte*)NativeMemory.AllocZeroed(16); NativeMemory.Copy(null, p + 16, 4);"
+
+        exc.Message
+        |> shouldContainText
+            "SpanHelpers.Memmove: refusing a copy from a null source to a destination whose first byte does not lie within its storage"
+
+    [<Test>]
+    let ``a copy to null from a freed native block is refused`` () : unit =
+        let exc =
+            runRefused
+                "CopyFromFreedBlockToNull.cs"
+                "byte* p = (byte*)NativeMemory.AllocZeroed(16); NativeMemory.Free(p); NativeMemory.Copy(p, null, 4);"
+
+        exc.Message
+        |> shouldContainText
+            "SpanHelpers.Memmove: refusing a copy of 4 bytes from a source that does not lie within its storage to a null destination"
 
     [<Test>]
     let ``a clear of references through null is refused`` () : unit =

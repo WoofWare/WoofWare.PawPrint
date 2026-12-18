@@ -1024,6 +1024,23 @@ module internal IntrinsicHelpers =
             (writableBlockSize operation size)
         |> CopyBlockOutcome.Copied
 
+    /// Whether the `byteCount` bytes at `ptr` are established to lie within the storage `ptr`
+    /// names, which is what makes reading them on real .NET certain not to fault. `Error` says
+    /// why not, for a refusal's message.
+    let private liesWithinItsStorage
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (ptr : ManagedPointerSource)
+        (byteCount : int)
+        : Result<unit, string>
+        =
+        match StorageLocation.byteRangeFit baseClassTypes state ptr byteCount with
+        | StorageLocation.ByteRangeFit.Fits -> Ok ()
+        | StorageLocation.ByteRangeFit.Escapes (storage, offset, extent) ->
+            Error $"%O{ptr} is at byte offset %d{offset} of %O{storage}, which is %d{extent} bytes long"
+        | StorageLocation.ByteRangeFit.Undecided ->
+            Error $"where %O{ptr} lies in its storage, or how far that storage extends, could not be established"
+
     let executeSpanHelpersMemmove
         (baseClassTypes : BaseClassTypes<_>)
         (currentThread : ThreadId)
@@ -1066,27 +1083,41 @@ module internal IntrinsicHelpers =
             // other way round from 2049.
             failwith
                 $"%s{operation}: refusing a copy between a null endpoint and the unmodelled address 0x%x{bits}: on real .NET whichever endpoint is touched first faults, catchably only if that is the null one, and which is first depends on the length and the platform"
-        | ManagedPointerSource.Null, _
-        | _, ManagedPointerSource.Null ->
-            // Real .NET raises a NullReferenceException the guest can catch for a null endpoint
-            // opposite a live one or another null, at every length: `Memmove` reads both
-            // endpoints itself before it hands a long copy to native code ("Implicit nullchecks",
-            // SpanHelpers.ByteMemOps.cs), and reads one even where the two are the same address,
-            // so there is no length above which the answer becomes a fatal fault instead
-            // (`docs/probes/null-block-operations/`). That includes a length the interpreter
-            // could never copy, which is why the count has not been narrowed yet.
-            //
-            // "Live" is checked, for the first byte: real .NET may touch the other endpoint
-            // before the null one, and dies if that faults. Reading it here refuses an endpoint
-            // PawPrint cannot read, such as a byref moved outside its storage.
-            match sourcePtr, destPtr with
-            | ManagedPointerSource.Byref live, _
-            | _, ManagedPointerSource.Byref live ->
-                IlMachineState.readManagedByref baseClassTypes state live |> ignore<CliType>
-            | _ -> ()
-
+        // Real .NET raises a NullReferenceException the guest can catch for a null endpoint, at
+        // every length, provided that whatever it touches of the other endpoint first is there to
+        // be touched: `Memmove` reads both endpoints itself before it hands a long copy to native
+        // code ("Implicit nullchecks", SpanHelpers.ByteMemOps.cs), and reads one even where the
+        // two are the same address, so there is no length above which the answer becomes a fatal
+        // fault instead (`docs/probes/null-block-operations/`). The three arms below differ in
+        // what that proviso covers.
+        | ManagedPointerSource.Null, ManagedPointerSource.Null ->
+            // Nothing else is touched, so this holds for a length the interpreter could never
+            // copy too, which is why the count is not narrowed here.
             IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
-        | _ ->
+        | ManagedPointerSource.Null, (ManagedPointerSource.Byref _ as destPtr) ->
+            // Every managed path reads the source before it writes, and faults there. The native
+            // path's null checks read the destination's first byte before the source's. So the
+            // destination's first byte is all that real .NET can touch, at any length, and the
+            // count is not narrowed here either.
+            match liesWithinItsStorage baseClassTypes state destPtr 1 with
+            | Ok () -> IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
+            | Error why ->
+                failwith
+                    $"%s{operation}: refusing a copy from a null source to a destination whose first byte does not lie within its storage: real .NET reads that byte before the null source once the copy goes to native code, and whether the read faults is then not PawPrint's to say (%s{why})"
+        | (ManagedPointerSource.Byref _ as sourcePtr), ManagedPointerSource.Null ->
+            // The managed paths, and the JIT's unrolling of a constant length, read from the
+            // source before their first write to the destination, and never outside the range
+            // being copied. How much of it they read depends on the length and the platform; the
+            // whole range is the bound that depends on neither.
+            let byteCount = checkedByteCount operation byteCountBits
+
+            match liesWithinItsStorage baseClassTypes state sourcePtr byteCount with
+            | Ok () -> IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
+            | Error why ->
+                failwith
+                    $"%s{operation}: refusing a copy of %d{byteCount} bytes from a source that does not lie within its storage to a null destination: real .NET reads from the source before it faults on the destination, and whether those reads fault is then not PawPrint's to say (%s{why})"
+        | (ManagedPointerSource.Byref _ | ManagedPointerSource.NativeIntPlaceholder _),
+          (ManagedPointerSource.Byref _ | ManagedPointerSource.NativeIntPlaceholder _) ->
 
         // Narrowed before the same-address shortcut below, so that a count the interpreter
         // cannot represent is refused whatever the endpoints are.

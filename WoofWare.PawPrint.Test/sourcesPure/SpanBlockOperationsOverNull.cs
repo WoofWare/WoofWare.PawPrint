@@ -233,6 +233,95 @@ public unsafe class Program
         return 0;
     }
 
+    // The live endpoint need not hold anything a typed read could return: a native block does not,
+    // and one that was never written has no values at all.
+    private static int NativeMemoryOppositeNull()
+    {
+        byte* zeroed = (byte*)NativeMemory.AllocZeroed(16);
+        byte* unwritten = (byte*)NativeMemory.Alloc(16);
+
+        try
+        {
+            try
+            {
+                NativeMemory.Copy(null, zeroed, 4);
+                return 60;
+            }
+            catch (NullReferenceException)
+            {
+            }
+
+            try
+            {
+                NativeMemory.Copy(zeroed, null, 4);
+                return 61;
+            }
+            catch (NullReferenceException)
+            {
+            }
+
+            // The whole block, and its last bytes alone.
+            try
+            {
+                NativeMemory.Copy(zeroed, null, 16);
+                return 62;
+            }
+            catch (NullReferenceException)
+            {
+            }
+
+            try
+            {
+                new Span<long>(zeroed + 8, 1).CopyTo(new Span<long>(null, 1));
+                return 63;
+            }
+            catch (NullReferenceException)
+            {
+            }
+
+            try
+            {
+                NativeMemory.Copy(null, unwritten, 16);
+                return 64;
+            }
+            catch (NullReferenceException)
+            {
+            }
+
+            try
+            {
+                NativeMemory.Copy(unwritten, null, 16);
+                return 65;
+            }
+            catch (NullReferenceException)
+            {
+            }
+
+            // A null source faults before the destination is written, so only the destination's
+            // first byte has to exist: here it is the block's last.
+            try
+            {
+                NativeMemory.Copy(null, zeroed + 15, 4);
+                return 66;
+            }
+            catch (NullReferenceException)
+            {
+            }
+
+            for (int i = 0; i < 16; i++)
+            {
+                if (zeroed[i] != 0) return 67;
+            }
+        }
+        finally
+        {
+            NativeMemory.Free(zeroed);
+            NativeMemory.Free(unwritten);
+        }
+
+        return 0;
+    }
+
     // A length no buffer could have still faults on the endpoint's first byte, not on the length.
     private static int NullEndpointOutranksAnImpossibleLength()
     {
@@ -244,15 +333,6 @@ public unsafe class Program
             {
                 NativeMemory.Copy(null, p, 0x80000000u);
                 return 50;
-            }
-            catch (NullReferenceException)
-            {
-            }
-
-            try
-            {
-                NativeMemory.Copy(p, null, 0x80000000u);
-                return 51;
             }
             catch (NullReferenceException)
             {
@@ -338,6 +418,8 @@ public unsafe class Program
         r = CopyOfWiderElementsFromNull();
         if (r != 0) return r;
         r = PointerEntryPoints();
+        if (r != 0) return r;
+        r = NativeMemoryOppositeNull();
         if (r != 0) return r;
         r = NullEndpointOutranksAnImpossibleLength();
         if (r != 0) return r;
