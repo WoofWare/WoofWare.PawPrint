@@ -334,6 +334,13 @@ module DeterministicMath =
         let s = ofRatio (mantissa - denominator) (mantissa + denominator)
         e, BigInteger 2 * atanh s
 
+    /// The natural logarithm of `x = mantissa * 2^exponent`, for any positive integer `mantissa`, in fixed point, as
+    /// `e ln 2 + ln m` from `reduceForLogarithm`: off by under `(|e| + 1) 2^-247`, `lnTwo` being off by under 2^-247
+    /// too. It is exactly zero at `x = 1`, where `e` and `ln m` both are.
+    let private lnOfDyadic (mantissa : BigInteger, exponent : int) : BigInteger =
+        let e, lnMantissa = reduceForLogarithm (mantissa, exponent)
+        BigInteger e * lnTwo + lnMantissa
+
     /// log2 of a strictly positive finite `x`, in fixed point with `fractionBits` fractional bits, unrounded.
     let internal log2Fixed (x : float) : BigInteger =
         let e, lnMantissa = reduceForLogarithm (decompose x)
@@ -610,11 +617,9 @@ module DeterministicMath =
             infinity
         else
 
-        let e, lnMantissa = reduceForLogarithm (decompose x)
-
         // x = 1 takes e = 0 and m = 1 exactly, so this is exactly zero there, and
         // `roundToDouble` gives the +0 that F.10.3.7 asks for.
-        roundToDouble ((BigInteger e * lnTwo) + lnMantissa) -fractionBits
+        roundToDouble (lnOfDyadic (decompose x)) -fractionBits
 
     /// ln 10 in fixed point, as `3 ln 2 + ln(5/4)` with `ln(5/4) = 2 atanh(1/9)`. `lnTwo` is off
     /// by under 2^-247 and the `atanh` series by under 2^-248, so this is off by under 2^-244.
@@ -658,8 +663,7 @@ module DeterministicMath =
             infinity
         else
 
-        let e, lnMantissa = reduceForLogarithm (decompose x)
-        roundToDouble (divFixed ((BigInteger e * lnTwo) + lnMantissa) lnTen) -fractionBits
+        roundToDouble (divFixed (lnOfDyadic (decompose x)) lnTen) -fractionBits
 
     /// The integer square root of a non-negative `n`: the greatest `r` with `r * r <= n`.
     let internal integerSqrt (n : BigInteger) : BigInteger =
@@ -2265,8 +2269,7 @@ module DeterministicMath =
 
         // asinh |x| = ln y = e ln 2 + ln m, with y = m 2^e and m in [sqrt(1/2), sqrt 2); y is above 1, so e is not
         // negative.
-        let e, lnMantissa = reduceForLogarithm (y, -fractionBits)
-        let atMagnitude = BigInteger e * lnTwo + lnMantissa
+        let atMagnitude = lnOfDyadic (y, -fractionBits)
 
         Unrounded.Dyadic ((if mantissa.Sign < 0 then -atMagnitude else atMagnitude), -fractionBits)
 
