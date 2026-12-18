@@ -101,11 +101,6 @@ module TestThreadStateFrames =
     let private int32 (v : int) : CliType =
         CliType.Numeric (CliNumericType.Int32 v)
 
-    let private withNoFrames (ts : ThreadState) : ThreadState =
-        { ts with
-            _Frames = LiveFrames.empty
-        }
-
     [<Test>]
     let ``a thread with no frames has no active frame and refuses every frame operation`` () : unit =
         let ts = FramelessThread.ofStatus ThreadStatus.Parked
@@ -369,7 +364,7 @@ module TestThreadStateFrames =
             (fun () -> ThreadState.removeFrame id0 tsAfterRemove)
 
     [<Test>]
-    let ``replaceFrames continues the frame ids, and a thread with no frames starts them again`` () : unit =
+    let ``replaceFrames gives a thread's first frame id 0, and later continues the ids`` () : unit =
         let f0 = makeFrame 7
         let f1 = makeFrame 8
         let f2 = makeFrame 9
@@ -395,15 +390,6 @@ module TestThreadStateFrames =
 
         (ThreadState.tryGetFrame (FrameId.FrameId 1) tsReplaced).IsNone
         |> shouldEqual true
-
-        let ts2 = withNoFrames tsReplaced
-
-        ts2.TryActiveMethodState |> shouldEqual None
-        ts2.LiveFrameCount |> shouldEqual 0
-        (ThreadState.liveFrames ts2).Length |> shouldEqual 0
-
-        (ThreadState.replaceFrames f0 ts2).ActiveMethodState
-        |> shouldEqual (FrameId.FrameId 0)
 
     // ---- the specification, and the property holding `ThreadState` to it ----
 
@@ -639,7 +625,7 @@ module TestThreadStateFrames =
             | SetArg (t, v) -> ThreadState.setArgument (fid t) 0us (int32 v) ts
             | SetActiveValue tag -> ThreadState.setActiveFrameValue (frame tag) ts
             | Replace tag -> ThreadState.replaceFrames (frame tag) ts
-            | Clear -> withNoFrames ts
+            | Clear -> FramelessThread.ofStatus ThreadStatus.Parked
             | PushEval v -> ThreadState.pushToActiveEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim v)) ts
             | PopEval -> ThreadState.popFromEvalStack ts |> snd
             | AdvancePc -> ThreadState.advanceProgramCounter ts

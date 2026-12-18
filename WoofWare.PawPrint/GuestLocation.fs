@@ -241,8 +241,8 @@ module GuestLocation =
     /// one.
     /// </summary>
     /// <remarks>
-    /// The same answer <c>attributionOffsets</c> gives for that one frame, without building a map
-    /// over the whole stack. Callers that want only the active frame — the thread summaries on
+    /// The same offset <c>attributedFrames</c> gives for that one frame, without walking the
+    /// whole stack. Callers that want only the active frame — the thread summaries on
     /// every state-bearing response — should use this: they are hit once per step, and a guest
     /// recursing deeply would otherwise make single-stepping cost time quadratic in stack depth.
     ///
@@ -253,8 +253,8 @@ module GuestLocation =
         reportableOffset thread.Status thread.MethodState
 
     /// <summary>
-    /// The IL offset at which each of <paramref name="thread" />'s live frames should be
-    /// attributed to source, keyed by frame.
+    /// Each of <paramref name="thread" />'s live frames, in ascending order of id, with the IL
+    /// offset at which it should be attributed to source.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -275,7 +275,7 @@ module GuestLocation =
     /// than raise.
     /// </para>
     /// </remarks>
-    let attributionOffsets (thread : ThreadState) : Map<FrameId, int> =
+    let attributedFrames (thread : ThreadState) : (FrameId * MethodState * int) array =
         let frames = ThreadState.liveFrames thread
 
         let callSites =
@@ -287,7 +287,7 @@ module GuestLocation =
             |> Map.ofSeq
 
         frames
-        |> Seq.map (fun (frameId, frame) ->
+        |> Array.map (fun (frameId, frame) ->
             let offset =
                 if frameId = thread.ActiveMethodState then
                     reportableOffset thread.Status frame
@@ -296,9 +296,8 @@ module GuestLocation =
                     | Some callSite -> callSite
                     | None -> frame.IlOpIndex
 
-            frameId, offset
+            frameId, frame, offset
         )
-        |> Map.ofSeq
 
     /// <summary>
     /// Where every thread that has not terminated is. Terminated threads are omitted: they are
