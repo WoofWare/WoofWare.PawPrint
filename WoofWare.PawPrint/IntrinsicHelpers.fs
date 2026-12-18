@@ -1022,7 +1022,7 @@ module internal IntrinsicHelpers =
         (advanceCaller : IlMachineState -> IlMachineState)
         (operation : string)
         (state : IlMachineState)
-        : IlMachineState
+        : IntrinsicResult
         =
         // `SpanHelpers.Memmove(ref byte dest, ref byte src, nuint len)` — stack
         // order: destination (arg0) pushed first, source (arg1), byteCount
@@ -1033,58 +1033,56 @@ module internal IntrinsicHelpers =
 
         let byteCount = byteCountOfStackValue operation byteCountArg
 
-        let state =
-            if byteCount = 0 then
-                state
-            else
-                // Accepts both strict managed byrefs and `NativeInt`-wrapped
-                // managed pointers (`ref *(byte*)ptr` patterns produced by
-                // `Marshal.StructureToPtr` / `Marshal.PtrToStructure` against
-                // `AllocHGlobal`'d memory; see Marshal.CoreCLR.cs:270, 295).
-                let sourcePtr = managedPointerOfPointerArgument operation sourceArg
-                let destPtr = managedPointerOfPointerArgument operation destArg
+        if byteCount = 0 then
+            // A zero-length copy must not dereference either endpoint.
+            state |> advanceCaller |> IntrinsicResult.Completed
+        else
 
-                // Real .NET raises a NullReferenceException the guest can catch for a null endpoint,
-                // at every length: `Memmove` reads both endpoints before it hands a long copy to
-                // native code ("Implicit nullchecks", SpanHelpers.ByteMemOps.cs), so there is no
-                // length above which the answer becomes a fatal fault instead
-                // (`docs/probes/null-block-operations/`). PawPrint does not raise it from here, as
-                // `executeCopyBlock` does for `cpblk`; it refuses.
-                match sourcePtr, destPtr with
-                | ManagedPointerSource.Null, _ -> failwith $"%s{operation}: refusing nonzero byte copy from null source"
-                | _, ManagedPointerSource.Null ->
-                    failwith $"%s{operation}: refusing nonzero byte copy to null destination"
-                | _ when sourcePtr = destPtr ->
-                    // CoreCLR's `SpanHelpers.Memmove` short-circuits perfectly
-                    // overlapping buffers (`Unsafe.AreSame(ref dest, ref src)`)
-                    // without copying — see SpanHelpers.ByteMemOps.cs:230. We
-                    // match that behaviour here so self-copies of spans whose
-                    // backing cells aren't byte-renderable (provenance-carrying
-                    // `NativeInt`s, field-projected residuals whose flat byte
-                    // offset is undecidable) don't trip the cell-aware path
-                    // for a copy that has no observable effect.
-                    state
-                | _ ->
+        // Accepts both strict managed byrefs and `NativeInt`-wrapped
+        // managed pointers (`ref *(byte*)ptr` patterns produced by
+        // `Marshal.StructureToPtr` / `Marshal.PtrToStructure` against
+        // `AllocHGlobal`'d memory; see Marshal.CoreCLR.cs:270, 295).
+        let sourcePtr = managedPointerOfPointerArgument operation sourceArg
+        let destPtr = managedPointerOfPointerArgument operation destArg
 
-                // The shared cell-aware primitive preserves non-byte-addressable
-                // cell shapes (object references, runtime pointers, value types
-                // containing those) and non-`Verbatim` numeric provenance (e.g.
-                // `TypeHandlePtr`-tagged `IntPtr`s) that the byte-walk fallback
-                // cannot serialise. `CellAwareCopyPolicy.Memmove` mirrors the
-                // BCL's overlap handling by walking backwards when src strictly
-                // precedes dest in the same flat byte storage, matching the
-                // intent of CoreCLR's `Memmove` (which P/Invokes into native
-                // memmove on overlap; see SpanHelpers.ByteMemOps.cs:37).
-                CellAwareMemOps.copy
-                    baseClassTypes
-                    operation
-                    CellAwareCopyPolicy.Memmove
-                    state
-                    destPtr
-                    sourcePtr
-                    byteCount
+        match sourcePtr, destPtr with
+        | ManagedPointerSource.Null, _
+        | _, ManagedPointerSource.Null ->
+            // Real .NET raises a NullReferenceException the guest can catch for a null endpoint,
+            // at every length: `Memmove` reads both endpoints itself before it hands a long copy
+            // to native code ("Implicit nullchecks", SpanHelpers.ByteMemOps.cs), and reads one
+            // even where the two are the same address, so there is no length above which the
+            // answer becomes a fatal fault instead (`docs/probes/null-block-operations/`).
+            //
+            // Both operands were converted before this match, so a null opposite an address
+            // PawPrint cannot model has already been refused, not answered here. Real .NET's
+            // short paths read the source first and its native path reads the destination
+            // first, so which fault that pairing gives depends on the length.
+            IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
+        | _ when sourcePtr = destPtr ->
+            // CoreCLR's `SpanHelpers.Memmove` short-circuits perfectly
+            // overlapping buffers (`Unsafe.AreSame(ref dest, ref src)`)
+            // without copying — see SpanHelpers.ByteMemOps.cs:230. We
+            // match that behaviour here so self-copies of spans whose
+            // backing cells aren't byte-renderable (provenance-carrying
+            // `NativeInt`s, field-projected residuals whose flat byte
+            // offset is undecidable) don't trip the cell-aware path
+            // for a copy that has no observable effect.
+            state |> advanceCaller |> IntrinsicResult.Completed
+        | _ ->
 
-        state |> advanceCaller
+        // The shared cell-aware primitive preserves non-byte-addressable
+        // cell shapes (object references, runtime pointers, value types
+        // containing those) and non-`Verbatim` numeric provenance (e.g.
+        // `TypeHandlePtr`-tagged `IntPtr`s) that the byte-walk fallback
+        // cannot serialise. `CellAwareCopyPolicy.Memmove` mirrors the
+        // BCL's overlap handling by walking backwards when src strictly
+        // precedes dest in the same flat byte storage, matching the
+        // intent of CoreCLR's `Memmove` (which P/Invokes into native
+        // memmove on overlap; see SpanHelpers.ByteMemOps.cs:37).
+        CellAwareMemOps.copy baseClassTypes operation CellAwareCopyPolicy.Memmove state destPtr sourcePtr byteCount
+        |> advanceCaller
+        |> IntrinsicResult.Completed
 
     let executeSpanHelpersClearWithoutReferences
         (baseClassTypes : BaseClassTypes<_>)
@@ -1092,7 +1090,7 @@ module internal IntrinsicHelpers =
         (advanceCaller : IlMachineState -> IlMachineState)
         (operation : string)
         (state : IlMachineState)
-        : IlMachineState
+        : IntrinsicResult
         =
         // `SpanHelpers.ClearWithoutReferences(ref byte dest, nuint len)` — stack
         // order: destination (arg0) pushed first, byteCount (arg1) on top.
@@ -1101,25 +1099,25 @@ module internal IntrinsicHelpers =
 
         let byteCount = byteCountOfStackValue operation byteCountArg
 
-        let state =
-            // CoreCLR returns immediately for `len == 0` (SpanHelpers.ByteMemOps.cs:248).
-            // Honouring that explicitly matters here rather than falling out of an empty
-            // loop: `Array.Clear` on a zero-length array hands us the byref to where
-            // element 0 *would* have been, which must never be dereferenced.
-            if byteCount = 0 then
-                state
-            else
-                // Accepts both strict managed byrefs and `NativeInt`-wrapped managed
-                // pointers, as `executeSpanHelpersMemmove` does; `NativeMemory.Clear`
-                // reaches this helper as `ref *(byte*)ptr` (NativeMemory.cs:51).
-                let destPtr = managedPointerOfPointerArgument operation destArg
+        // CoreCLR returns immediately for `len == 0` (SpanHelpers.ByteMemOps.cs:248).
+        // Honouring that explicitly matters here rather than falling out of an empty
+        // loop: `Array.Clear` on a zero-length array hands us the byref to where
+        // element 0 *would* have been, which must never be dereferenced.
+        if byteCount = 0 then
+            state |> advanceCaller |> IntrinsicResult.Completed
+        else
 
-                match destPtr with
-                | ManagedPointerSource.Null ->
-                    // As for `executeSpanHelpersMemmove`: real .NET raises a catchable
-                    // NullReferenceException at every length, because `ClearWithoutReferences`
-                    // reads the destination before its native path, and PawPrint refuses instead.
-                    failwith $"%s{operation}: refusing nonzero byte clear of null destination"
-                | _ -> CellAwareMemOps.clear baseClassTypes operation state destPtr byteCount
-
-        state |> advanceCaller
+        // Accepts both strict managed byrefs and `NativeInt`-wrapped managed
+        // pointers, as `executeSpanHelpersMemmove` does; `NativeMemory.Clear`
+        // reaches this helper as `ref *(byte*)ptr` (NativeMemory.cs:51).
+        match managedPointerOfPointerArgument operation destArg with
+        | ManagedPointerSource.Null ->
+            // As for `executeSpanHelpersMemmove`: real .NET raises a NullReferenceException the
+            // guest can catch, at every length, because `ClearWithoutReferences` writes or reads
+            // the destination's first byte itself before its native path
+            // (`docs/probes/null-block-operations/`).
+            IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
+        | destPtr ->
+            CellAwareMemOps.clear baseClassTypes operation state destPtr byteCount
+            |> advanceCaller
+            |> IntrinsicResult.Completed

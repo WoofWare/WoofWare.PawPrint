@@ -128,22 +128,28 @@ module internal IntrinsicHelpers =
     /// the shared cell-aware copy primitive with `Memmove` direction policy so cell-aligned
     /// ranges anchored on cell-aware roots preserve non-`Verbatim` numeric provenance (e.g.
     /// `TypeHandlePtr`-tagged `IntPtr`s) and non-byte-addressable cell shapes across the copy.
+    ///
+    /// A null endpoint with a nonzero length is `IntrinsicResult.RaiseException` with
+    /// NullReferenceException, as on real .NET; a zero length dereferences neither endpoint.
     val executeSpanHelpersMemmove :
         baseClassTypes : BaseClassTypes<DumpedAssembly> ->
         currentThread : ThreadId ->
         advanceCaller : (IlMachineState -> IlMachineState) ->
         operation : string ->
         state : IlMachineState ->
-            IlMachineState
+            IntrinsicResult
 
     /// Execute the `SpanHelpers.ClearWithoutReferences(ref byte, nuint)` JIT intrinsic. Routes
     /// through the shared cell-aware zeroing primitive, which preserves the CLI shape of each
     /// destination cell rather than scattering zero bytes across storage that may not be
     /// byte-addressable.
+    ///
+    /// A null destination with a nonzero length is `IntrinsicResult.RaiseException` with
+    /// NullReferenceException, as on real .NET; a zero length does not dereference it.
     val executeSpanHelpersClearWithoutReferences :
         baseClassTypes : BaseClassTypes<DumpedAssembly> ->
         currentThread : ThreadId ->
         advanceCaller : (IlMachineState -> IlMachineState) ->
         operation : string ->
         state : IlMachineState ->
-            IlMachineState
+            IntrinsicResult
