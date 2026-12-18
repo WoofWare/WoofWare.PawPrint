@@ -437,7 +437,11 @@ module TestDeterministicMath =
 
     /// Fails, naming every case under its floor, unless `coverage` reached each `(case, floor)` at least
     /// `floor` times.
-    let private requireCoverage (coverage : Coverage<RoundingCase>) (floors : (RoundingCase * int) list) : unit =
+    let private requireCoverage<'label when 'label : equality>
+        (coverage : Coverage<'label>)
+        (floors : ('label * int) list)
+        : unit
+        =
         let shortfalls =
             floors
             |> List.choose (fun (case, floor) ->
@@ -4326,6 +4330,619 @@ module TestDeterministicMath =
                 Some $"host tanh(%.17g{x}): expected bits %016x{expected}, got %016x{host}"
         )
         |> reportFailures
+
+    /// The natural logarithm of the strictly positive dyadic `n * 2^e`, with `referenceBits` fractional
+    /// bits, as `(e + j) ln 2 + 2 atanh((n - 2^j) / (n + 2^j))`, where `2^j` is the power of two that
+    /// leaves `n / 2^j` in [sqrt(1/2), sqrt 2). Built from `referenceLnTwo` and a series of its own, so
+    /// it shares neither the exponential series nor `DeterministicMath`'s value of ln 2 with
+    /// `DeterministicMath.exp`. Each of `referenceLnTwo` and the series is good to a few hundred units of
+    /// 2^-`referenceBits`, so for `|e + j|` up to a few thousand the result is good to under 2^-1370.
+    let private referenceLnOfDyadic (n : BigInteger, e : int) : BigInteger =
+        if n.Sign <= 0 then
+            failwith $"referenceLnOfDyadic: %O{n} * 2^%d{e} is not strictly positive"
+
+        // 2^j <= n < 2^(j + 1), and then one more if n / 2^j >= sqrt 2, which is n^2 >= 2^(2j + 1).
+        let j =
+            let floorLog = int (n.GetBitLength ()) - 1
+
+            if n * n >= (BigInteger.One <<< (2 * floorLog + 1)) then
+                floorLog + 1
+            else
+                floorLog
+
+        let power = BigInteger.One <<< j
+
+        // |q| < (sqrt 2 - 1) / (sqrt 2 + 1) ≈ 0.172, so each term is under a thirty-fourth of the last.
+        let q = ((n - power) <<< referenceBits) / (n + power)
+        let qSquared = referenceMultiply q q
+        let mutable term = q
+        let mutable atanhQ = BigInteger.Zero
+        let mutable k = 1
+
+        while not term.IsZero do
+            atanhQ <- atanhQ + term / BigInteger k
+            term <- referenceMultiply term qSquared
+            k <- k + 2
+
+        BigInteger (e + j) * referenceLnTwo + (atanhQ <<< 1)
+
+    /// `referenceLnOfDyadic` of each midpoint the exp oracle has needed. Most arguments share their
+    /// midpoints with many others (every tiny argument brackets 1, every overflowing one the overflow
+    /// threshold), and a logarithm costs about a millisecond.
+    let private referenceLnCache =
+        System.Collections.Concurrent.ConcurrentDictionary<struct (BigInteger * int), BigInteger> ()
+
+    /// The sign of `x - ln(n * 2^e)`, for a finite double `x` and a strictly positive dyadic `n * 2^e`.
+    /// Fails rather than guessing when the two are within 2^-1300 of each other, which
+    /// `referenceLnOfDyadic` is not accurate enough to resolve.
+    let private compareWithLn (x : float) (n : BigInteger, e : int) : int =
+        let lnValue =
+            referenceLnCache.GetOrAdd (struct (n, e), (fun (struct (n, e)) -> referenceLnOfDyadic (n, e)))
+
+        // Exact: the exponent of `x`'s last bit is at least -1074, above -referenceBits.
+        let difference = atExponent -referenceBits x - lnValue
+
+        if BigInteger.Abs difference <= (BigInteger.One <<< (referenceBits - 1300)) then
+            failwith $"compareWithLn: %.17g{x} is within 2^-1300 of ln(%O{n} * 2^%d{e}); the reference cannot decide"
+
+        difference.Sign
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is
+    /// `exp x` rounded to nearest, for a finite double `x`. Decided without computing any exponential:
+    /// since `exp` is increasing, the pattern is the nearest exactly when `x` lies between the natural
+    /// logarithms of the midpoints it makes with its neighbours, which `gridValue` and `midpointDyadic`
+    /// form exactly. The bottom of the grid has no lower midpoint, since `exp x` is positive; the top is
+    /// infinity, whose lower midpoint is where IEEE 754 starts rounding to it.
+    ///
+    /// No tie can occur, so the bracketing is strict. A midpoint is rational, and `exp x` is rational
+    /// only at `x = 0` (Lindemann–Weierstrass: `e^a` is transcendental for every non-zero algebraic `a`),
+    /// where it is 1, a value of every format.
+    let private isCorrectlyRoundedExpIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        let top = infinityBits layout
+
+        if isNegative || magnitudeBits.Sign < 0 || magnitudeBits > top then
+            false
+        else
+
+        let here = gridValue layout magnitudeBits
+
+        let aboveLowerMidpoint =
+            magnitudeBits.IsZero
+            || compareWithLn x (midpointDyadic (gridValue layout (magnitudeBits - BigInteger.One)) here) > 0
+
+        let belowUpperMidpoint =
+            magnitudeBits = top
+            || compareWithLn x (midpointDyadic here (gridValue layout (magnitudeBits + BigInteger.One))) < 0
+
+        aboveLowerMidpoint && belowUpperMidpoint
+
+    /// The two widths `exp` is offered at: `Math.Exp` and `MathF.Exp`.
+    [<RequireQualifiedAccess>]
+    type private ExpWidth =
+        | Binary64
+        | Binary32
+
+    let private layoutOfWidth (width : ExpWidth) : BinaryLayout =
+        match width with
+        | ExpWidth.Binary64 -> binary64Layout
+        | ExpWidth.Binary32 -> binary32Layout
+
+    /// `x` as a float32, for an `x` that is one exactly.
+    let private asSingle (x : float) : float32 =
+        let narrowed = float32 x
+
+        if Double.IsNaN x || float narrowed <> x then
+            failwith $"asSingle: %.17g{x} is not exactly a float32"
+
+        narrowed
+
+    /// PawPrint's `exp x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a
+    /// float32 value.
+    let private pawPrintExp (width : ExpWidth) (x : float) : bool * BigInteger =
+        match width with
+        | ExpWidth.Binary64 -> doubleSignAndMagnitude (DeterministicMath.exp x)
+        | ExpWidth.Binary32 -> singleSignAndMagnitude (DeterministicMath.expSingle (asSingle x))
+
+    /// The host's `Math.Exp` or `MathF.Exp`, as `pawPrintExp`.
+    let private hostExp (width : ExpWidth) (x : float) : bool * BigInteger =
+        match width with
+        | ExpWidth.Binary64 -> doubleSignAndMagnitude (Math.Exp x)
+        | ExpWidth.Binary32 -> singleSignAndMagnitude (MathF.Exp (asSingle x))
+
+    /// The arguments at which the results of `exp` in a format change character. Approximate, from the
+    /// host's `Math.Log`: they only classify and generate arguments, and never judge an answer.
+    type private ExpLandmarks =
+        {
+            /// Significand bits, counting the implicit one.
+            Precision : int
+            /// The largest exponent of a normal.
+            MaxExponent : int
+            /// The exponent of the smallest subnormal.
+            MinUlpExponent : int
+            /// `ln 2^(MaxExponent + 1)`: above about this, `exp x` overflows.
+            Overflow : float
+            /// `ln` of the smallest normal: below this, `exp x` is subnormal.
+            MinNormal : float
+            /// `ln` of half the smallest subnormal: below about this, `exp x` rounds to zero.
+            RoundsToZero : float
+        }
+
+    let private expLandmarks (width : ExpWidth) : ExpLandmarks =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let lnTwo = Math.Log 2.0
+
+        {
+            Precision = layout.FractionBits + 1
+            MaxExponent = bias
+            MinUlpExponent = 1 - bias - layout.FractionBits
+            Overflow = float (bias + 1) * lnTwo
+            MinNormal = float (1 - bias) * lnTwo
+            RoundsToZero = float (-bias - layout.FractionBits) * lnTwo
+        }
+
+    /// Where a finite `exp` argument lies, for a result of a given width.
+    [<RequireQualifiedAccess>]
+    type private ExpRegion =
+        /// `|x| < 2^-(p+2)`, zeros and subnormals included: `exp x` rounds to 1.
+        | Tiny
+        /// `|x|` in `[2^-(p+2), 2^-(p-2)]`: straddles where `exp x` first rounds to something other
+        /// than 1, near `2^-p` above zero and `-2^-(p+1)` below it.
+        | LeavingOne
+        /// `2^-(p-2) < |x| < 1`.
+        | Small
+        /// `1 <= x < Overflow - 2`: normal results above 1.
+        | ModeratePositive
+        /// Within 2 of `Overflow`: straddles the largest finite result.
+        | NearOverflow
+        /// Above `Overflow + 2`, to the largest finite argument: the result is infinite.
+        | Overflow
+        /// `MinNormal + 1 <= x <= -1`: normal results below 1.
+        | ModerateNegative
+        /// `RoundsToZero + 2 <= x < MinNormal + 1`: subnormal results, and the smallest normals.
+        | SubnormalResult
+        /// Within 2 of `RoundsToZero`: straddles the smallest subnormal result.
+        | NearUnderflow
+        /// Below `RoundsToZero - 2`, to the most negative finite argument: the result is zero.
+        | Underflow
+
+    let private classifyExpArgument (landmarks : ExpLandmarks) (x : float) : ExpRegion =
+        let a = abs x
+        let p = landmarks.Precision
+
+        if a < Math.ScaleB (1.0, -(p + 2)) then
+            ExpRegion.Tiny
+        elif a <= Math.ScaleB (1.0, -(p - 2)) then
+            ExpRegion.LeavingOne
+        elif a < 1.0 then
+            ExpRegion.Small
+        elif x > landmarks.Overflow + 2.0 then
+            ExpRegion.Overflow
+        elif x >= landmarks.Overflow - 2.0 then
+            ExpRegion.NearOverflow
+        elif x > 0.0 then
+            ExpRegion.ModeratePositive
+        elif x >= landmarks.MinNormal + 1.0 then
+            ExpRegion.ModerateNegative
+        elif x >= landmarks.RoundsToZero + 2.0 then
+            ExpRegion.SubnormalResult
+        elif x >= landmarks.RoundsToZero - 2.0 then
+            ExpRegion.NearUnderflow
+        else
+            ExpRegion.Underflow
+
+    let private everyExpRegion : ExpRegion list =
+        [
+            ExpRegion.Tiny
+            ExpRegion.LeavingOne
+            ExpRegion.Small
+            ExpRegion.ModeratePositive
+            ExpRegion.NearOverflow
+            ExpRegion.Overflow
+            ExpRegion.ModerateNegative
+            ExpRegion.SubnormalResult
+            ExpRegion.NearUnderflow
+            ExpRegion.Underflow
+        ]
+
+    /// Finite arguments of `exp` that are values of `width`, weighted evenly across every `ExpRegion`.
+    let private genExpArgument (width : ExpWidth) : Gen<float> =
+        let landmarks = expLandmarks width
+        let p = landmarks.Precision
+
+        let fraction : Gen<float> =
+            Gen.choose64 (0L, (1L <<< 52) - 1L)
+            |> Gen.map (fun u -> float u / float (1L <<< 52))
+
+        // A magnitude with binary exponent uniform in [lo, hi] and a uniform significand.
+        let logUniform (lo : int) (hi : int) : Gen<float> =
+            gen {
+                let! exponent = Gen.choose (lo, hi)
+                let! f = fraction
+                return Math.ScaleB (1.0 + f, exponent)
+            }
+
+        let uniform (lo : float) (hi : float) : Gen<float> =
+            fraction |> Gen.map (fun f -> lo + (hi - lo) * f)
+
+        let withEitherSign (magnitude : Gen<float>) : Gen<float> =
+            gen {
+                let! m = magnitude
+                let! negative = Gen.elements [ false ; true ]
+                return if negative then -m else m
+            }
+
+        // Below the largest binade, so that narrowing to float32 cannot round up to infinity.
+        let hugeMagnitude = logUniform 10 (landmarks.MaxExponent - 1)
+
+        let regions =
+            [
+                withEitherSign (logUniform landmarks.MinUlpExponent (-(p + 3)))
+                withEitherSign (logUniform (-(p + 2)) (-(p - 1)))
+                withEitherSign (logUniform (-(p - 2)) -1)
+                uniform 1.0 (landmarks.Overflow - 2.0)
+                uniform (landmarks.Overflow - 2.0) (landmarks.Overflow + 2.0)
+                Gen.oneof
+                    [
+                        uniform (landmarks.Overflow + 2.0) (landmarks.Overflow + 64.0)
+                        hugeMagnitude
+                    ]
+                uniform (landmarks.MinNormal + 1.0) -1.0
+                uniform (landmarks.RoundsToZero + 2.0) (landmarks.MinNormal + 1.0)
+                uniform (landmarks.RoundsToZero - 2.0) (landmarks.RoundsToZero + 2.0)
+                Gen.oneof
+                    [
+                        uniform (landmarks.RoundsToZero - 64.0) (landmarks.RoundsToZero - 2.0)
+                        hugeMagnitude |> Gen.map (fun m -> -m)
+                    ]
+            ]
+
+        Gen.oneof regions
+        |> Gen.map (fun x ->
+            match width with
+            | ExpWidth.Binary64 -> x
+            | ExpWidth.Binary32 -> float (float32 x)
+        )
+
+    let private checkExpIsCorrectlyRounded (width : ExpWidth) : unit =
+        let landmarks = expLandmarks width
+        let layout = layoutOfWidth width
+
+        let property (cover : ExpRegion -> unit) (x : float) : bool =
+            cover (classifyExpArgument landmarks x)
+            isCorrectlyRoundedExpIn layout x (pawPrintExp width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genExpArgument width)) property
+
+        requireCoverage coverage (everyExpRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``exp is correctly rounded`` () : unit =
+        checkExpIsCorrectlyRounded ExpWidth.Binary64
+
+    [<Test>]
+    let ``expSingle is correctly rounded`` () : unit =
+        checkExpIsCorrectlyRounded ExpWidth.Binary32
+
+    /// Arguments of `width` that a random draw is unlikely to produce: each landmark and the doubles or
+    /// float32s around it, every multiple of ln 2 across the range (where the exponent of the result
+    /// steps), every power of two, the ends of the range, and the bounds of `DeterministicMath`'s
+    /// fixed-point band for `exp2` at `±1024` and `-1080` in base 2.
+    let private expBoundaryArguments (width : ExpWidth) : float list =
+        let landmarks = expLandmarks width
+        let lnTwo = Math.Log 2.0
+
+        let step (direction : int) (x : float) : float =
+            match width with
+            | ExpWidth.Binary64 ->
+                if direction > 0 then
+                    Math.BitIncrement x
+                else
+                    Math.BitDecrement x
+            | ExpWidth.Binary32 ->
+                float (
+                    if direction > 0 then
+                        MathF.BitIncrement (float32 x)
+                    else
+                        MathF.BitDecrement (float32 x)
+                )
+
+        let neighbourhood (radius : int) (x : float) : float list =
+            let x =
+                match width with
+                | ExpWidth.Binary64 -> x
+                | ExpWidth.Binary32 -> float (float32 x)
+
+            let up = List.scan (fun v _ -> step 1 v) x [ 1..radius ]
+            let down = List.scan (fun v _ -> step -1 v) x [ 1..radius ] |> List.tail
+            up @ down
+
+        let maxValue, epsilon =
+            match width with
+            | ExpWidth.Binary64 -> Double.MaxValue, Double.Epsilon
+            | ExpWidth.Binary32 -> float Single.MaxValue, float Single.Epsilon
+
+        let p = landmarks.Precision
+
+        let landmarkNeighbourhoods =
+            [
+                landmarks.Overflow
+                landmarks.MinNormal
+                landmarks.RoundsToZero
+                float landmarks.MinUlpExponent * lnTwo
+                1024.0 * lnTwo
+                -1080.0 * lnTwo
+                Math.ScaleB (1.0, -p)
+                Math.ScaleB (1.0, -(p + 1))
+                -Math.ScaleB(1.0, -p)
+                -Math.ScaleB(1.0, -(p + 1))
+            ]
+            |> List.collect (neighbourhood 4)
+
+        let multiplesOfLnTwo =
+            [ landmarks.MinUlpExponent - 1 .. landmarks.MaxExponent + 1 ]
+            |> List.filter (fun k -> abs k <= 4 || k % 23 = 0)
+            |> List.collect (fun k -> neighbourhood 1 (float k * lnTwo))
+
+        let powersOfTwo =
+            [ landmarks.MinUlpExponent .. landmarks.MaxExponent ]
+            |> List.collect (fun k -> [ Math.ScaleB (1.0, k) ; -Math.ScaleB(1.0, k) ])
+
+        let ends = [ maxValue ; -maxValue ; epsilon ; -epsilon ]
+
+        landmarkNeighbourhoods @ multiplesOfLnTwo @ powersOfTwo @ ends
+        |> List.filter Double.IsFinite
+        |> List.distinct
+
+    [<Test>]
+    let ``exp is correctly rounded at the landmarks, multiples of ln 2, powers of two and ends of the range``
+        ()
+        : unit
+        =
+        [ ExpWidth.Binary64 ; ExpWidth.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            expBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintExp width x
+
+                if isCorrectlyRoundedExpIn layout x actual then
+                    None
+                else
+                    Some $"%A{width} exp(%.17g{x}) gave magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the exp oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedExpIn` is what every other exp test leans on, so check it is not vacuous: of a
+        // correctly rounded answer and its neighbours in the grid, it accepts exactly the answer.
+        for width in [ ExpWidth.Binary64 ; ExpWidth.Binary32 ] do
+            let layout = layoutOfWidth width
+            let top = infinityBits layout
+
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintExp width x
+
+                let neighbours =
+                    [ magnitudeBits - BigInteger.One ; magnitudeBits + BigInteger.One ]
+                    |> List.filter (fun bits -> bits.Sign >= 0 && bits <= top)
+
+                isCorrectlyRoundedExpIn layout x (isNegative, magnitudeBits)
+                && neighbours
+                   |> List.forall (fun bits -> not (isCorrectlyRoundedExpIn layout x (isNegative, bits)))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genExpArgument width)) property)
+
+    [<Test>]
+    let ``exp is monotone`` () : unit =
+        // Correct rounding of an increasing function gives a non-decreasing one.
+        let property (a : float, b : float) : bool =
+            let smaller, larger = if a <= b then a, b else b, a
+            DeterministicMath.exp smaller <= DeterministicMath.exp larger
+
+        let propertySingle (a : float, b : float) : bool =
+            let smaller, larger = if a <= b then a, b else b, a
+
+            DeterministicMath.expSingle (asSingle smaller)
+            <= DeterministicMath.expSingle (asSingle larger)
+
+        let pairs (width : ExpWidth) : Arbitrary<float * float> =
+            Arb.fromGen (Gen.zip (genExpArgument width) (genExpArgument width))
+
+        Check.One (propertyConfig, Prop.forAll (pairs ExpWidth.Binary64) property)
+        Check.One (propertyConfig, Prop.forAll (pairs ExpWidth.Binary32) propertySingle)
+
+    [<Test>]
+    let ``exp agrees with the host libm to within one ulp`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right,
+        // as `exp is correctly rounded` asserts. Measured against MPFR over six million arguments spread
+        // like `genExpArgument`'s, glibc 2.44's `exp` on x86-64 was never more than one ulp out.
+        let property (x : float) : bool =
+            ulpDistance (DeterministicMath.exp x) (Math.Exp x) <= 1.0
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genExpArgument ExpWidth.Binary64)) property)
+
+    [<Test>]
+    let ``expSingle agrees with the host libm to within one ulp`` () : unit =
+        // A sanity check rather than a specification, as for `exp`. glibc 2.44's `expf` is not correctly
+        // rounded: measured against MPFR over every finite float32, on x86-64 and on arm64 alike, it was
+        // one ulp out on 170 648 arguments (as at 0x1.fefe02p-16, where it is 0.50000006 ulp from exact)
+        // and never more.
+        let property (x : float) : bool =
+            let pawPrintNegative, pawPrintBits = pawPrintExp ExpWidth.Binary32 x
+            let hostNegative, hostBits = hostExp ExpWidth.Binary32 x
+
+            not pawPrintNegative
+            && not hostNegative
+            && BigInteger.Abs (pawPrintBits - hostBits) <= BigInteger.One
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genExpArgument ExpWidth.Binary32)) property)
+
+    [<Test>]
+    let ``exp is a pure function of its argument`` () : unit =
+        let property (x : float) : bool =
+            pawPrintExp ExpWidth.Binary64 x = pawPrintExp ExpWidth.Binary64 x
+            && pawPrintExp ExpWidth.Binary32 (float (float32 x)) = pawPrintExp ExpWidth.Binary32 (float (float32 x))
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
+
+    /// The IEEE 754-2019 / C17 F.10.3.1 `exp` special cases at binary64, as (x, expected bits).
+    let private expSpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+        let one = 0x3FF0000000000000UL
+
+        [
+            // exp(±0) = 1.
+            0.0, one
+            -0.0, one
+            // exp(+infinity) = +infinity and exp(-infinity) = +0.
+            infinity, 0x7FF0000000000000UL
+            -infinity, 0x0000000000000000UL
+            // Overflow and underflow at the ends of the range, and 1 at the smallest arguments.
+            Double.MaxValue, 0x7FF0000000000000UL
+            Double.MinValue, 0x0000000000000000UL
+            Double.Epsilon, one
+            -Double.Epsilon, one
+            // e, correctly rounded.
+            1.0, 0x4005BF0A8B145769UL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling.
+            nan, 0xFFF8000000000000UL
+            ofBits 0x7FF8000000000000UL, 0x7FF8000000000000UL
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    /// The same cases at binary32, as (x, expected bits).
+    let private expSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+        let one = 0x3F800000u
+
+        [
+            0.0f, one
+            -0.0f, one
+            infinityf, 0x7F800000u
+            -infinityf, 0x00000000u
+            Single.MaxValue, 0x7F800000u
+            Single.MinValue, 0x00000000u
+            Single.Epsilon, one
+            -Single.Epsilon, one
+            // e, correctly rounded to binary32.
+            1.0f, 0x402DF854u
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``exp matches the C99 special cases`` () : unit =
+        let doubles =
+            expSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.exp x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"exp(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            expSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.expSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"expSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the host agrees about the exp special cases`` () : unit =
+        let doubles =
+            expSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let host = BitConverter.DoubleToUInt64Bits (Math.Exp x)
+
+                if host = expected then
+                    None
+                else
+                    Some $"host exp(%.17g{x}): expected bits %016x{expected}, got %016x{host}"
+            )
+
+        let singles =
+            expSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let host = BitConverter.SingleToUInt32Bits (MathF.Exp x)
+
+                if host = expected then
+                    None
+                else
+                    Some
+                        $"host MathF.Exp(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{host}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``widenSingle is exact on numbers and quiets a NaN keeping its sign and payload`` () : unit =
+        // Over every float32 bit pattern: a number widens to the double of the same value, and a NaN to the
+        // quiet double NaN with the same sign whose payload is the float32's, shifted to the top.
+        let property (bits : uint32) : bool =
+            let x = BitConverter.UInt32BitsToSingle bits
+            let widened = BitConverter.DoubleToUInt64Bits (DeterministicMath.widenSingle x)
+
+            if Single.IsNaN x then
+                let sign = uint64 (bits >>> 31) <<< 63
+                let payload = uint64 (bits &&& 0x003F_FFFFu) <<< 29
+                widened = (sign ||| 0x7FF8_0000_0000_0000UL ||| payload)
+            else
+                widened = BitConverter.DoubleToUInt64Bits (float x)
+
+        let anyBits = Gen.choose64 (0L, int64 UInt32.MaxValue) |> Gen.map uint32
+
+        // Half the draws are NaNs, of either sign and either kind.
+        let nanBits =
+            gen {
+                let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
+                let! payload = Gen.choose (1, 0x7F_FFFF)
+                return sign ||| 0x7F80_0000u ||| uint32 payload
+            }
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.oneof [ anyBits ; nanBits ])) property)
+
+    [<Test>]
+    let ``expSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        let property (sign : bool, payload : int) : bool =
+            let bits =
+                (if sign then 0x8000_0000u else 0u)
+                ||| 0x7F80_0000u
+                ||| uint32 (max 1 (payload &&& 0x7F_FFFF))
+
+            BitConverter.SingleToUInt32Bits (DeterministicMath.expSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                    ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, property)
 
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.

@@ -246,6 +246,59 @@ module DeterministicMath =
 
         if isNegative then -result else result
 
+    /// A function's result before it is rounded to the width its caller asked for. Each function is
+    /// written once, from a double argument to one of these; `System.Math` rounds it to binary64 with
+    /// `unroundedToDouble` and `System.MathF` to binary32 with `unroundedToSingle`, so each width is
+    /// rounded once, from the value itself, and never by narrowing a rounded double. A float32 argument
+    /// reaches such a function through `widenSingle`.
+    [<RequireQualifiedAccess>]
+    type private Unrounded =
+        /// A NaN result, as the quiet double NaN to deliver.
+        | NaN of float
+        | Infinity of isNegative : bool
+        | Zero of isNegative : bool
+        /// `mantissa * 2^exponent`, to be rounded. Either the exact result, or a value its producer argues
+        /// is close enough to it that rounding the one to either width gives the same answer as
+        /// rounding the other.
+        | Dyadic of mantissa : BigInteger * exponent : int
+
+    /// `value` rounded to binary64.
+    let private unroundedToDouble (value : Unrounded) : float =
+        match value with
+        | Unrounded.NaN nan -> nan
+        | Unrounded.Infinity isNegative -> if isNegative then -infinity else infinity
+        | Unrounded.Zero isNegative -> if isNegative then -0.0 else 0.0
+        | Unrounded.Dyadic (mantissa, exponent) -> roundToDouble mantissa exponent
+
+    /// `value` rounded to binary32. A NaN keeps its sign, its quiet bit, and the top 22 bits of its
+    /// payload: for a NaN `widenSingle` produced, that is all of the float32's own payload, so a NaN
+    /// argument comes back as itself, quieted. This is done by bits, because converting a NaN is the
+    /// host CPU's business.
+    let private unroundedToSingle (value : Unrounded) : float32 =
+        match value with
+        | Unrounded.NaN nan ->
+            let bits = BitConverter.DoubleToUInt64Bits nan
+            let sign = uint32 (bits >>> 32) &&& 0x8000_0000u
+            let payload = uint32 (bits >>> 29) &&& 0x003F_FFFFu
+            BitConverter.UInt32BitsToSingle (sign ||| 0x7FC0_0000u ||| payload)
+        | Unrounded.Infinity isNegative -> if isNegative then -infinityf else infinityf
+        | Unrounded.Zero isNegative -> if isNegative then -0.0f else 0.0f
+        | Unrounded.Dyadic (mantissa, exponent) -> roundToSingle mantissa exponent
+
+    /// A float32 argument as the double the functions here take: the same value when it is a number,
+    /// and when it is a NaN the quiet double NaN with its sign and with its payload in the top bits of
+    /// the double's. Built from bits rather than by conversion, so that a signalling NaN's answer does
+    /// not depend on how the host CPU widens one.
+    let internal widenSingle (x : float32) : float =
+        if Single.IsNaN x then
+            let bits = uint64 (BitConverter.SingleToUInt32Bits x)
+            let sign = (bits &&& 0x8000_0000UL) <<< 32
+            let payload = (bits &&& 0x003F_FFFFUL) <<< 29
+            BitConverter.UInt64BitsToDouble (sign ||| 0x7FF8_0000_0000_0000UL ||| payload)
+        else
+            // Every float32 number is a double, and IEEE 754 makes widening it exact.
+            float x
+
     /// A strictly positive finite `x` as `m * 2^e` with `m` in [sqrt(1/2), sqrt 2), returned as
     /// `(e, ln m)` with `ln m` in fixed point. Centring `m` on 1 rather than taking it from
     /// [1, 2) is what keeps `ln m` small exactly when `ln x` is: an `x` just below 1 comes out
@@ -278,15 +331,22 @@ module DeterministicMath =
         // A power of two takes s = 0 exactly, so log2 comes out exactly integral there.
         (BigInteger e <<< fractionBits) + divFixed lnMantissa lnTwo
 
-    /// 2 raised to the fixed-point power `t`, rounded to a double.
-    let internal exp2 (t : BigInteger) : float =
-        // Bound the work before splitting `t`: `t` can legitimately be astronomically
-        // large (a base near 1 with a huge exponent), and everything outside this band
-        // rounds to an infinity or a zero regardless of its fractional part.
+    /// 2 raised to the fixed-point power `t`, unrounded. Inside the band below it is a `Dyadic` within a
+    /// relative 2^-246 of 2^t: writing `t = k + f`, the series argument is off from `f ln 2` by under
+    /// 2^-247 + 2^-256 (`lnTwo`'s error, and a truncation), and `expSmall` is off by under 2^-249 on a
+    /// value of at least 1. Outside the band it is the infinity or zero that 2^t rounds to at either
+    /// width.
+    let private exp2Unrounded (t : BigInteger) : Unrounded =
+        // Bound the work before splitting `t`: `t` can legitimately be astronomically large (a base near
+        // 1 with a huge exponent in `pow`, or `exp` of a huge argument), and everything outside this band
+        // rounds to an infinity or a zero, at binary64 and at binary32, whatever its fractional part.
+        // Above it 2^t >= 2^1024, which is past binary64's largest finite value and far past binary32's
+        // (below 2^128); below it 2^t < 2^-1080, under half the smallest subnormal of binary64 (2^-1075)
+        // and far under binary32's (2^-150). Inside the band, the rounding decides.
         if t >= BigInteger 1024 * scale then
-            infinity
+            Unrounded.Infinity false
         elif t < BigInteger -1080 * scale then
-            0.0
+            Unrounded.Zero false
         else
 
         // Arithmetic shift floors, which is what is wanted: `fraction` lands in [0, 1).
@@ -294,9 +354,10 @@ module DeterministicMath =
         let fraction = t - (integerPart <<< fractionBits)
 
         // 2^fraction = exp(fraction * ln 2), and the argument is in [0, ln 2).
-        let significand = expSmall (mulFixed fraction lnTwo)
+        Unrounded.Dyadic (expSmall (mulFixed fraction lnTwo), int integerPart - fractionBits)
 
-        roundToDouble significand (int integerPart - fractionBits)
+    /// 2 raised to the fixed-point power `t`, rounded to a double.
+    let internal exp2 (t : BigInteger) : float = unroundedToDouble (exp2Unrounded t)
 
     /// `x^y` for strictly positive finite `x` and finite `y`, via logarithms. Exposed
     /// separately from `pow` so that the accuracy of this path — the one every
@@ -1249,3 +1310,69 @@ module DeterministicMath =
 
         // Oddness is required by IEEE 754-2019 clause 9.2 for roundTiesToEven.
         if Double.IsNegative x then -magnitude else magnitude
+
+    /// `exp x`, unrounded; see `exp` for the accuracy argument.
+    let private expUnrounded (x : float) : Unrounded =
+        // No case of C17 F.10.3.1 overrides a NaN operand, so as for `cos` no separate signalling test is
+        // needed: `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsPositiveInfinity x then
+            Unrounded.Infinity false
+        elif Double.IsNegativeInfinity x then
+            Unrounded.Zero false
+        else
+
+        // `x` in fixed point, floored to a multiple of 2^-fractionBits. Exact for |x| of at least 2^-204;
+        // below that the flooring costs under 2^-256, which the accuracy argument on `exp` absorbs. A
+        // huge |x| gives a fixed-point value of up to about 1300 bits, and a quotient beyond
+        // `exp2Unrounded`'s band.
+        let mantissa, exponent = decompose x
+        let shift = exponent + fractionBits
+
+        let xFixed =
+            if shift >= 0 then
+                mantissa <<< shift
+            else
+                mantissa >>> -shift
+
+        // exp x = 2^(x / ln 2). At x = ±0 everything below is exactly zero, `expSmall` returns exactly 1,
+        // and so the result is the exact 1 that F.10.3.1 asks for.
+        exp2Unrounded (divFixed xFixed lnTwo)
+
+    /// The exponential function, with the semantics of IEEE 754-2019 `exp` / C17 F.10.3.1 — which is what
+    /// CoreCLR's `Math.Exp` inherits from the platform C library. `expSingle` is the same function at
+    /// binary32.
+    ///
+    /// exp(±0) is 1, exp(+infinity) is +infinity, exp(-infinity) is +0, and a NaN comes back quieted
+    /// with its sign and payload. Nothing else is special-cased: overflow, subnormal results and the
+    /// tail that rounds to zero all come out of the one rounding step, apart from arguments beyond the
+    /// band in `exp2Unrounded`, whose comment argues, for both widths, that rounding would give the same
+    /// infinity or zero.
+    ///
+    /// Accuracy, at either width: `x` is floored to fixed point, off by under 2^-256, and divided by
+    /// `lnTwo` (off from ln 2 by under 2^-247), the quotient truncated, giving `t`. `t = k + f` is split
+    /// exactly, `f lnTwo` is truncated to `r`, and the result is `expSmall r * 2^k`. Since
+    /// `r + k ln 2 = t lnTwo + k (ln 2 - lnTwo) - (f lnTwo - r)`, and `t lnTwo` is within 2^-256 of the
+    /// floored `x`, the exponent actually taken is within `3 * 2^-256 + |k| 2^-247` of `x`; inside the
+    /// band `|k|` is at most 1080, so that is under 2^-236, and it moves the result by a relative
+    /// 2^-236 or less. `expSmall`, on an argument in [0, ln 2), is off by under 2^-249 on a value of at
+    /// least 1. So the value handed to the rounding is within a relative 2^-235 of `exp x`.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `exp x` lies
+    /// within 2^-235 relative of a rounding boundary of that format: a midpoint between two neighbours,
+    /// half the smallest subnormal, or the threshold of overflow. It never lies exactly on one. Every
+    /// such boundary is a dyadic rational, and `exp x` is rational only at `x = 0`: every finite double
+    /// is rational, and by Lindemann–Weierstrass `e^x` is transcendental for every non-zero algebraic
+    /// `x`. At `x = 0` the result is computed exactly, as above. Whether some argument comes within the
+    /// bound of a boundary is the table maker's dilemma, which an error budget alone cannot settle;
+    /// heuristically, the expected number of such doubles is about 2^-120, and of such float32s far
+    /// fewer.
+    let exp (x : float) : float = unroundedToDouble (expUnrounded x)
+
+    /// The exponential function at binary32, with the semantics of C17 `expf` (F.10.3.1) — which is
+    /// what CoreCLR's `MathF.Exp` inherits from the platform C library. The special cases and the
+    /// accuracy argument are `exp`'s: the argument is widened exactly, and the same unrounded value is
+    /// rounded once, straight to binary32.
+    let expSingle (x : float32) : float32 =
+        unroundedToSingle (expUnrounded (widenSingle x))
