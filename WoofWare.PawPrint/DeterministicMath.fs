@@ -2012,10 +2012,94 @@ module DeterministicMath =
     let atan2Single (y : float32) (x : float32) : float32 =
         unroundedToSingle (atan2Unrounded (widenSingle y) (widenSingle x))
 
-    /// Not yet implemented.
-    let asin (x : float) : float =
-        failwith $"DeterministicMath.asin is not yet implemented (argument %.17g{x})"
+    /// `asin x`, unrounded; see `asin` for the accuracy argument.
+    let private asinUnrounded (x : float) : Unrounded =
+        // No case of C17 F.10.1.2 overrides a NaN operand, so as for `cos` no separate signalling test is needed:
+        // `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif abs x > 1.0 then
+            // A domain error, infinities included.
+            Unrounded.NaN quietNaN
+        elif x = 0.0 then
+            // F.10.1.2 gives asin(±0) = ±0. A `Dyadic` zero would lose the sign.
+            Unrounded.Zero (Double.IsNegative x)
+        elif abs x = 1.0 then
+            // asin(±1) = ±pi/2, which `pi` holds to `piBits` places.
+            Unrounded.Dyadic ((if Double.IsNegative x then -pi else pi), -(piBits + 1))
+        else
 
-    /// Not yet implemented.
+        // |x| = m 2^e exactly, with `m` positive and, |x| being below 1, `e` negative. Then x^2 = N 2^(2e) and
+        // 1 - x^2 = D 2^(2e) exactly, for the positive integers N = m^2 and D = 2^(-2e) - N; and asin |x| = atan t for
+        // t = |x| / sqrt(1 - x^2) = sqrt(N / D). Every branch below reads only these, and gives the result the sign of
+        // `x` last, which is what makes it exactly odd once rounded.
+        let mantissa, exponent = decompose x
+        let m = BigInteger.Abs mantissa
+        let n = m * m
+        let whole = BigInteger.One <<< (-2 * exponent)
+        let d = whole - n
+
+        let atMagnitude, resultExponent =
+            if BigInteger 65 * n <= whole then
+                // t is at most 1/8, as 64 N <= D, and can be as small as 2^-1074, so the result is formed relative to
+                // |x|: t = |x| R with R = 1/sqrt(1 - x^2) = sqrt(2^(-2e) / D), and atan t = t `atanSeries`(t^2) with
+                // t^2 = N / D, both floored to fixed point. The square root is of a floored quotient, which floors to
+                // what the root of the exact one would.
+                let r = integerSqrt ((whole <<< (2 * fractionBits)) / d)
+                let u = (n <<< fractionBits) / d
+                m * r * atanSeries u, exponent - 2 * fractionBits
+            elif BigInteger 2 * n <= whole then
+                // t in (1/8, 1], as N <= D: floored to fixed point, as above.
+                atanOfFixed (integerSqrt ((n <<< (2 * fractionBits)) / d)), -fractionBits
+            else
+                // asin |x| = pi/2 - atan(1/t), with 1/t = sqrt(D / N) in (0, 1) floored to fixed point. `D` is exact
+                // however near 1 |x| lies, which is what keeps the square-root singularity at 1 harmless.
+                (pi >>> (piBits + 1 - fractionBits))
+                - atanOfFixed (integerSqrt ((d <<< (2 * fractionBits)) / n)),
+                -fractionBits
+
+        Unrounded.Dyadic ((if mantissa.Sign < 0 then -atMagnitude else atMagnitude), resultExponent)
+
+    /// The arcsine of `x`, in radians in [-pi/2, pi/2], with the semantics of IEEE 754-2019 `asin` / C17 F.10.1.2 —
+    /// which is what CoreCLR's `Math.Asin` inherits from the platform C library. `asinSingle` is the same function at
+    /// binary32.
+    ///
+    /// asin(±0) is ±0, asin(±1) is ±pi/2 correctly rounded, an argument beyond 1 in magnitude, infinities included, is
+    /// a domain error and gives `quietNaN`, and a NaN comes back quieted with its sign and payload. IEEE 754-2019 clause
+    /// 6.2.3 leaves the NaN of a domain error open, and libms differ on it: measured, glibc's `asin` on x86-64, 2.40 and
+    /// 2.44 alike, gives `quietNaN` at either sign, as do glibc 2.40's and macOS/Arm's `asinf`; macOS/Arm's `asin` gives
+    /// it the sign of the argument, and glibc 2.44's `asinf` gives the negative quiet NaN. Nothing else is special-cased
+    /// at either width: a tiny argument comes back as itself because that is what its value rounds to. The result is
+    /// exactly odd at both widths, since its magnitude is computed from `|x|` alone and rounding to nearest is
+    /// symmetric, as IEEE 754-2019 clause 9.2 requires under roundTiesToEven.
+    ///
+    /// Accuracy, at either width. With `|x| = m 2^e`, both `x^2 = N 2^(2e)` and `1 - x^2 = D 2^(2e)` are exact integers
+    /// times a power of two, and `asin |x| = atan t` with `t = sqrt(N / D)`. Each square root below is of a quotient
+    /// floored to fixed point, and floors to what the root of the exact quotient would, so is off by under 2^-256.
+    ///
+    /// Where `t` is at most 1/8, the result is `|x| R T`, with `R = 1/sqrt(1 - x^2)` floored, at least 1 and so within
+    /// a relative 2^-256, and `T = atanSeries(t^2)` with `t^2` floored, off by under 2^-256, which moves `T` by under a
+    /// third of that; `atanSeries` adds under 2^-249.5 on a value of at least 1 - 1/192. So the product, formed exactly,
+    /// is within a relative 2^-249.4 of `asin x`, whatever the magnitude of `x`, subnormals included. Where `t` is in
+    /// (1/8, 1], it is `atanOfFixed t`, off by under 2^-248 plus the 2^-256 in `t`, on a value of at least
+    /// atan(1/8) > 2^-3.02: a relative 2^-245.8. Above, it is pi/2 - `atanOfFixed`(1/t), off by under that and the
+    /// floored pi/2's 2^-256, on a value of at least pi/4: a relative 2^-248.4. `D` is exact however near 1 `|x|` lies,
+    /// so the square-root singularity there costs nothing: `1/t` is small, and its error absolute.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `asin x` lies within
+    /// 2^-245 relative of a midpoint between two values of that format. It never lies exactly on one. Every midpoint is
+    /// a non-zero dyadic rational `q`. pi/2, at ±1, is irrational, and `pi` holds it to far more places than either
+    /// format's rounding can need. Otherwise `asin |x| = q` would make `sin q = |x|` rational, which it is not: `iq` is a
+    /// non-zero algebraic number, so `e^(iq)` is transcendental by Lindemann–Weierstrass, and a rational `sin q = s`
+    /// would make it `±sqrt(1 - s^2) + is`, which is algebraic. Whether some argument comes within the bound of a
+    /// midpoint is the table maker's dilemma, which an error budget alone cannot settle. Heuristically: below 2^-28 at
+    /// binary64 (2^-14 at binary32) `asin x` is within a sixteenth of an ulp of `x`, a value of the format, so nearly
+    /// half an ulp from any midpoint; and the 2^62 or so doubles between there and 1 have a window of 2^-245 relative
+    /// against a midpoint spacing of at least 2^-53, so expect under 2^-129 of them, and of such float32s far fewer.
+    let asin (x : float) : float = unroundedToDouble (asinUnrounded x)
+
+    /// The arcsine at binary32, with the semantics of C17 `asinf` (F.10.1.2) — which is what CoreCLR's `MathF.Asin`
+    /// inherits from the platform C library. The special cases and the accuracy argument are `asin`'s: the argument is
+    /// widened exactly, and the same unrounded value is rounded once, straight to binary32.
     let asinSingle (x : float32) : float32 =
-        failwith $"DeterministicMath.asinSingle is not yet implemented (argument %.9g{x})"
+        unroundedToSingle (asinUnrounded (widenSingle x))
