@@ -1435,3 +1435,11 @@ module DeterministicMath =
     /// straight to binary32.
     let log2Single (x : float32) : float32 =
         unroundedToSingle (log2Unrounded (widenSingle x))
+
+    /// Not yet implemented.
+    let sinh (x : float) : float =
+        failwith $"DeterministicMath.sinh is not yet implemented (argument %.17g{x})"
+
+    /// Not yet implemented.
+    let sinhSingle (x : float32) : float32 =
+        failwith $"DeterministicMath.sinhSingle is not yet implemented (argument %.9g{x})"

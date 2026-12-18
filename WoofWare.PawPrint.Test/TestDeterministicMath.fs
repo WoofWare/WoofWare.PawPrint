@@ -5564,6 +5564,568 @@ module TestDeterministicMath =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
 
+    /// How many fractional bits `referenceAsinhOfDyadic` carries `m + sqrt(m^2 + 1)` to before taking its
+    /// logarithm.
+    let private asinhArgumentBits : int = 1500
+
+    /// asinh of the strictly positive dyadic `n * 2^e`, with `referenceBits` fractional bits, as
+    /// `ln(m + sqrt(m^2 + 1))`: an exact integer square root, and `referenceLnOfDyadic`'s `atanh` series and
+    /// `referenceLnTwo`, none of which `DeterministicMath.sinh` uses. The logarithm's argument is floored to
+    /// `asinhArgumentBits` places, a relative error under 2^-1500 since it is at least 1, and it is under
+    /// 2^1026 for every midpoint either format has, so the result is good to under 2^-1370.
+    let private referenceAsinhOfDyadic (n : BigInteger, e : int) : BigInteger =
+        if n.Sign <= 0 then
+            failwith $"referenceAsinhOfDyadic: %O{n} * 2^%d{e} is not strictly positive"
+
+        if e + asinhArgumentBits < 0 then
+            failwith $"referenceAsinhOfDyadic: %O{n} * 2^%d{e} has bits below 2^-%d{asinhArgumentBits}"
+
+        let m = n <<< (e + asinhArgumentBits)
+
+        let root =
+            DeterministicMath.integerSqrt (m * m + (BigInteger.One <<< (2 * asinhArgumentBits)))
+
+        referenceLnOfDyadic (m + root, -asinhArgumentBits)
+
+    /// `referenceAsinhOfDyadic` of each midpoint the sinh oracle has needed, as `referenceLnCache` is for exp:
+    /// every overflowing argument brackets the same threshold.
+    let private referenceAsinhCache =
+        System.Collections.Concurrent.ConcurrentDictionary<struct (BigInteger * int), BigInteger> ()
+
+    /// The sign of `a - asinh(n * 2^e)`, for a finite double `a` and a strictly positive dyadic `n * 2^e`.
+    /// Fails rather than guessing when the two are within 2^-1300 of each other, which
+    /// `referenceAsinhOfDyadic` is not accurate enough to resolve.
+    let private compareWithAsinh (a : float) (n : BigInteger, e : int) : int =
+        let asinhValue =
+            referenceAsinhCache.GetOrAdd (struct (n, e), (fun (struct (n, e)) -> referenceAsinhOfDyadic (n, e)))
+
+        // Exact: the exponent of `a`'s last bit is at least -1074, above -referenceBits.
+        let difference = atExponent -referenceBits a - asinhValue
+
+        if BigInteger.Abs difference <= (BigInteger.One <<< (referenceBits - 1300)) then
+            failwith
+                $"compareWithAsinh: %.17g{a} is within 2^-1300 of asinh(%O{n} * 2^%d{e}); the reference cannot decide"
+
+        difference.Sign
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is
+    /// `sinh x` rounded to nearest, for a finite double `x`. Decided without computing any hyperbolic sine or
+    /// exponential. `sinh` is odd, so the answer carries the sign of `x`, a zero's included, as C17 F.10.2.5
+    /// asks of `sinh(±0)`; and it is increasing, so the magnitude is the nearest exactly when `|x|` lies
+    /// between the inverse hyperbolic sines of the midpoints the pattern makes with its neighbours, which
+    /// `gridValue` and `midpointDyadic` form exactly. The bottom of the grid has no lower midpoint; the top is
+    /// infinity, whose lower midpoint is where IEEE 754 starts rounding to it.
+    ///
+    /// No tie can occur, so the bracketing is strict. For a non-zero rational `x`, `e^x` is transcendental
+    /// (Lindemann–Weierstrass), and `sinh x = s` makes `e^x` a root of `t^2 - 2 s t - 1`, which it could not be
+    /// for a rational `s`.
+    let private isCorrectlyRoundedSinhIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        let top = infinityBits layout
+
+        if
+            isNegative <> Double.IsNegative x
+            || magnitudeBits.Sign < 0
+            || magnitudeBits > top
+        then
+            false
+        elif x = 0.0 then
+            magnitudeBits.IsZero
+        else
+
+        let a = abs x
+        let here = gridValue layout magnitudeBits
+
+        let aboveLowerMidpoint =
+            magnitudeBits.IsZero
+            || compareWithAsinh a (midpointDyadic (gridValue layout (magnitudeBits - BigInteger.One)) here) > 0
+
+        let belowUpperMidpoint =
+            magnitudeBits = top
+            || compareWithAsinh a (midpointDyadic here (gridValue layout (magnitudeBits + BigInteger.One))) < 0
+
+        aboveLowerMidpoint && belowUpperMidpoint
+
+    /// PawPrint's `sinh x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a
+    /// float32 value.
+    let private pawPrintSinh (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.sinh x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.sinhSingle (asSingle x))
+
+    /// The host's `Math.Sinh` or `MathF.Sinh`, as `pawPrintSinh`.
+    let private hostSinh (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Sinh x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Sinh (asSingle x))
+
+    /// A sign and magnitude pattern as a point on a line where adjacent values of the format are adjacent
+    /// integers, so that the difference of two is a count of ulps and their order is the order of the values.
+    let private orderedPattern (isNegative : bool, magnitudeBits : BigInteger) : BigInteger =
+        if isNegative then -magnitudeBits else magnitudeBits
+
+    /// Approximately where `sinh` overflows at `width`: `asinh 2^(emax + 1) ≈ (emax + 2) ln 2`, from the host's
+    /// `Math.Log`. It only classifies and generates arguments, and never judges an answer.
+    let private sinhOverflowLandmark (width : Width) : float =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        float (bias + 2) * Math.Log 2.0
+
+    /// Where a finite `sinh` argument lies, for a result of a given width with `p` significand bits. Only
+    /// `|x|` matters, since `sinh` is odd.
+    [<RequireQualifiedAccess>]
+    type private SinhRegion =
+        /// A zero or a subnormal of the width.
+        | Subnormal
+        /// A normal below 2^-(p/2 + 2): `sinh x - x`, about `x^3 / 6`, is under a sixteenth of an ulp of `x`.
+        | ReturnsArgument
+        /// `|x|` in [2^-(p/2 + 2), 2^-(p/2 - 3)]: straddles where `sinh x` first rounds to something other than
+        /// `x`, near `cbrt(3 ulp(x))`.
+        | LeavingArgument
+        /// Above that, below 1.
+        | Small
+        /// `1 <= |x| < Overflow - 2`.
+        | Moderate
+        /// Within 2 of `sinhOverflowLandmark`: straddles the largest finite result.
+        | NearOverflow
+        /// Above `sinhOverflowLandmark + 2`, to the largest finite argument: the result is infinite.
+        | Overflow
+
+    let private everySinhRegion : SinhRegion list =
+        [
+            SinhRegion.Subnormal
+            SinhRegion.ReturnsArgument
+            SinhRegion.LeavingArgument
+            SinhRegion.Small
+            SinhRegion.Moderate
+            SinhRegion.NearOverflow
+            SinhRegion.Overflow
+        ]
+
+    let private classifySinhArgument (width : Width) (x : float) : SinhRegion =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let half = (layout.FractionBits + 1) / 2
+        let overflow = sinhOverflowLandmark width
+        let a = abs x
+
+        if a < Math.ScaleB (1.0, 1 - bias) then
+            SinhRegion.Subnormal
+        elif a < Math.ScaleB (1.0, -(half + 2)) then
+            SinhRegion.ReturnsArgument
+        elif a <= Math.ScaleB (1.0, -(half - 3)) then
+            SinhRegion.LeavingArgument
+        elif a < 1.0 then
+            SinhRegion.Small
+        elif a < overflow - 2.0 then
+            SinhRegion.Moderate
+        elif a <= overflow + 2.0 then
+            SinhRegion.NearOverflow
+        else
+            SinhRegion.Overflow
+
+    /// Finite arguments of `sinh` that are values of `width`, of either sign, weighted evenly across every
+    /// `SinhRegion`.
+    let private genSinhArgument (width : Width) : Gen<float> =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let half = (layout.FractionBits + 1) / 2
+        let overflow = sinhOverflowLandmark width
+
+        let fraction : Gen<float> =
+            Gen.choose64 (0L, (1L <<< 52) - 1L)
+            |> Gen.map (fun u -> float u / float (1L <<< 52))
+
+        // A magnitude with binary exponent uniform in [lo, hi] and a uniform significand.
+        let logUniform (lo : int) (hi : int) : Gen<float> =
+            gen {
+                let! exponent = Gen.choose (lo, hi)
+                let! f = fraction
+                return Math.ScaleB (1.0 + f, exponent)
+            }
+
+        let uniform (lo : float) (hi : float) : Gen<float> =
+            fraction |> Gen.map (fun f -> lo + (hi - lo) * f)
+
+        // Zeros included, which are their own answers.
+        let subnormal =
+            Gen.choose64 (0L, (1L <<< layout.FractionBits) - 1L)
+            |> Gen.map (uint64 >> ofMagnitudePattern width)
+
+        let regions =
+            [
+                subnormal
+                logUniform (1 - bias) (-(half + 3))
+                logUniform (-(half + 2)) (-(half - 2))
+                logUniform (-(half - 3)) -1
+                uniform 1.0 (overflow - 2.0)
+                uniform (overflow - 2.0) (overflow + 2.0)
+                // Below the largest binade, so that narrowing to float32 cannot round up to infinity.
+                Gen.oneof [ uniform (overflow + 2.0) (overflow + 64.0) ; logUniform 10 (bias - 1) ]
+            ]
+
+        gen {
+            let! magnitude = Gen.oneof regions
+            let! negative = Gen.elements [ false ; true ]
+            let x = if negative then -magnitude else magnitude
+
+            return
+                match width with
+                | Width.Binary64 -> x
+                | Width.Binary32 -> float (float32 x)
+        }
+
+    let private checkSinhIsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : SinhRegion -> unit) (x : float) : bool =
+            cover (classifySinhArgument width x)
+            isCorrectlyRoundedSinhIn layout x (pawPrintSinh width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genSinhArgument width)) property
+
+        requireCoverage coverage (everySinhRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``sinh is correctly rounded`` () : unit =
+        checkSinhIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``sinhSingle is correctly rounded`` () : unit =
+        checkSinhIsCorrectlyRounded Width.Binary32
+
+    /// Arguments of `width` that a random draw is unlikely to produce, each with its negation: the values
+    /// around where `sinh` overflows and, in each binade near it, around where `sinh x` first rounds to
+    /// something other than `x`; one ulp either side of every multiple of ln 2 up to the overflow (four either
+    /// side of the first few and of every 23rd), where the exponent of `e^x` steps; every power of two up to
+    /// 2^10 with its neighbours, `1024` among them; the subnormals next to zero and to the smallest normal; and
+    /// the ends of the range.
+    let private sinhBoundaryArguments (width : Width) : float list =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+        let lnTwo = Math.Log 2.0
+
+        let step (direction : int) (x : float) : float =
+            match width with
+            | Width.Binary64 ->
+                if direction > 0 then
+                    Math.BitIncrement x
+                else
+                    Math.BitDecrement x
+            | Width.Binary32 ->
+                float (
+                    if direction > 0 then
+                        MathF.BitIncrement (float32 x)
+                    else
+                        MathF.BitDecrement (float32 x)
+                )
+
+        let neighbourhood (radius : int) (x : float) : float list =
+            let x =
+                match width with
+                | Width.Binary64 -> x
+                | Width.Binary32 -> float (float32 x)
+
+            let up = List.scan (fun v _ -> step 1 v) x [ 1..radius ]
+            let down = List.scan (fun v _ -> step -1 v) x [ 1..radius ] |> List.tail
+            up @ down
+
+        // In the binade [2^k, 2^(k+1)), `sinh x - x ≈ x^3 / 6` first reaches half an ulp, 2^(k - p), at
+        // `cbrt(3 * 2^(k - p + 1))`.
+        let leavingArgument =
+            [ -(p / 2 + 3) .. -(p / 2 - 3) ]
+            |> List.map (fun k -> Math.Cbrt (3.0 * Math.ScaleB (1.0, k - p + 1)))
+            |> List.collect (neighbourhood 4)
+
+        let multiplesOfLnTwo =
+            [ 1 .. bias + 3 ]
+            |> List.collect (fun k -> neighbourhood (if k <= 4 || k % 23 = 0 then 4 else 1) (float k * lnTwo))
+
+        let powersOfTwo =
+            [ 1 - bias - layout.FractionBits .. 10 ]
+            |> List.collect (fun k -> neighbourhood 1 (Math.ScaleB (1.0, k)))
+
+        let maxValue, epsilon, minNormal =
+            match width with
+            | Width.Binary64 -> Double.MaxValue, Double.Epsilon, Math.ScaleB (1.0, -1022)
+            | Width.Binary32 -> float Single.MaxValue, float Single.Epsilon, Math.ScaleB (1.0, -126)
+
+        let others =
+            neighbourhood 8 (sinhOverflowLandmark width)
+            @ neighbourhood 4 epsilon
+            @ neighbourhood 4 minNormal
+            @ [ maxValue ; step -1 maxValue ]
+
+        leavingArgument @ multiplesOfLnTwo @ powersOfTwo @ others
+        |> List.filter (fun x -> Double.IsFinite x && x > 0.0)
+        |> List.collect (fun x -> [ x ; -x ])
+        |> List.distinct
+
+    [<Test>]
+    let ``sinh is correctly rounded at the overflow, where it leaves its argument, at multiples of ln 2, powers of two and ends of the range``
+        ()
+        : unit
+        =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            sinhBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintSinh width x
+
+                if isCorrectlyRoundedSinhIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} sinh(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the sinh oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedSinhIn` is what every other sinh test leans on, so check it is not vacuous: of a
+        // correctly rounded answer, the patterns either side of it with the same sign, and its negation, it
+        // accepts exactly the answer.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+            let top = infinityBits layout
+
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintSinh width x
+
+                let wrong =
+                    [
+                        isNegative, magnitudeBits - BigInteger.One
+                        isNegative, magnitudeBits + BigInteger.One
+                        not isNegative, magnitudeBits
+                    ]
+                    |> List.filter (fun (_, bits) -> bits.Sign >= 0 && bits <= top)
+
+                isCorrectlyRoundedSinhIn layout x (isNegative, magnitudeBits)
+                && wrong
+                   |> List.forall (fun answer -> not (isCorrectlyRoundedSinhIn layout x answer))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinhArgument width)) property)
+
+    [<Test>]
+    let ``sinh is odd, bit for bit, at both widths`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an operation defined by an odd function to be odd under
+        // roundTiesToEven, so the sign is the only bit `-x` may change.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintSinh width x
+                pawPrintSinh width -x = (not isNegative, magnitudeBits)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinhArgument width)) property)
+
+    [<Test>]
+    let ``sinh moves away from zero, at both widths`` () : unit =
+        // `|sinh x| > |x|` for every x other than zero, and `|x|` is a value of the format, so rounding cannot
+        // bring the answer below it.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintSinh width x
+
+                isNegative = Double.IsNegative x
+                && magnitudeBits >= BigInteger (magnitudePatternOf width x)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinhArgument width)) property)
+
+    [<Test>]
+    let ``sinh is monotone`` () : unit =
+        // Correct rounding of an increasing function gives a non-decreasing one. Adjacent arguments are the
+        // pairs most likely to be reordered, so each draw checks one such pair too.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (x : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement x
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle x))
+
+            let property (a : float, b : float) : bool =
+                let smaller, larger = if a <= b then a, b else b, a
+                let above = nextUp a
+
+                orderedPattern (pawPrintSinh width smaller)
+                <= orderedPattern (pawPrintSinh width larger)
+                && (not (Double.IsFinite above)
+                    || orderedPattern (pawPrintSinh width a)
+                       <= orderedPattern (pawPrintSinh width above))
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genSinhArgument width) (genSinhArgument width))) property
+            )
+
+    [<Test>]
+    let ``sinh agrees with the host libm to within one ulp, at both widths`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
+        // `sinh is correctly rounded` asserts.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                BigInteger.Abs (orderedPattern (pawPrintSinh width x) - orderedPattern (hostSinh width x))
+                <= BigInteger.One
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinhArgument width)) property)
+
+    [<Test>]
+    let ``sinh is a pure function of its argument`` () : unit =
+        let property (x : float) : bool =
+            let single = float (float32 x)
+
+            pawPrintSinh Width.Binary64 x = pawPrintSinh Width.Binary64 x
+            && pawPrintSinh Width.Binary32 single = pawPrintSinh Width.Binary32 single
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
+
+    /// The IEEE 754-2019 / C17 F.10.2.5 `sinh` special cases at binary64, and a few exact answers, as
+    /// (x, expected bits).
+    let private sinhSpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+
+        [
+            // sinh(±0) is ±0, sinh(±infinity) is ±infinity: the signs are specified.
+            0.0, 0x0000000000000000UL
+            -0.0, 0x8000000000000000UL
+            infinity, 0x7FF0000000000000UL
+            -infinity, 0xFFF0000000000000UL
+            // The smallest subnormals are their own answers, and the largest doubles overflow.
+            Double.Epsilon, 0x0000000000000001UL
+            -Double.Epsilon, 0x8000000000000001UL
+            Double.MaxValue, 0x7FF0000000000000UL
+            Double.MinValue, 0xFFF0000000000000UL
+            // sinh 1 = (e - 1/e) / 2, correctly rounded.
+            1.0, 0x3FF2CD9FC44EB982UL
+            -1.0, 0xBFF2CD9FC44EB982UL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Double.NaN` is the
+            // *negative* quiet NaN.
+            nan, 0xFFF8000000000000UL
+            ofBits 0x7FF8000000000000UL, 0x7FF8000000000000UL
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    /// The same cases at binary32, as (x, expected bits).
+    let private sinhSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            0.0f, 0x00000000u
+            -0.0f, 0x80000000u
+            infinityf, 0x7F800000u
+            -infinityf, 0xFF800000u
+            Single.Epsilon, 0x00000001u
+            -Single.Epsilon, 0x80000001u
+            Single.MaxValue, 0x7F800000u
+            Single.MinValue, 0xFF800000u
+            // sinh 1, correctly rounded to binary32.
+            1.0f, 0x3F966CFEu
+            -1.0f, 0xBF966CFEu
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``sinh matches the C99 special cases`` () : unit =
+        let doubles =
+            sinhSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.sinh x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"sinh(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            sinhSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.sinhSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"sinhSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the host agrees about the sinh special cases`` () : unit =
+        // `sinh` never generates a NaN, and glibc 2.44 (x86-64) and macOS/Arm's libm both quieten a signalling
+        // one, so unlike the logarithms' tables this one admits no alternative answer. Measured.
+        let doubles =
+            sinhSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let host = BitConverter.DoubleToUInt64Bits (Math.Sinh x)
+
+                if host = expected then
+                    None
+                else
+                    Some $"host Math.Sinh(%.17g{x}): expected bits %016x{expected}, got %016x{host}"
+            )
+
+        let singles =
+            sinhSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let host = BitConverter.SingleToUInt32Bits (MathF.Sinh x)
+
+                if host = expected then
+                    None
+                else
+                    Some
+                        $"host MathF.Sinh(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{host}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``sinhSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        let property (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.sinhSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                     ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
+
+    [<Test>]
+    let ``sinhSingle rounds once, where narrowing the correctly rounded double would not`` () : unit =
+        // At this float32, sinh x lies just under the midpoint between x and the next float32 up, so close to it
+        // that the correctly rounded double is that midpoint; narrowing it breaks the tie to the even neighbour
+        // above, one ulp from the right answer, which is x itself. An exhaustive MPFR search over the positive
+        // float32s found no other such argument, so with its negation these are the only two.
+        let x = BitConverter.UInt32BitsToSingle 0x3A12_85FFu
+
+        for x in [ x ; -x ] do
+            let rounded = DeterministicMath.sinhSingle x
+            let narrowed = float32 (DeterministicMath.sinh (float x))
+
+            BitConverter.SingleToUInt32Bits rounded
+            |> shouldEqual (BitConverter.SingleToUInt32Bits x)
+
+            BitConverter.SingleToUInt32Bits narrowed
+            |> shouldEqual (BitConverter.SingleToUInt32Bits x + 1u)
+
+            isCorrectlyRoundedSinhIn binary32Layout (float x) (singleSignAndMagnitude rounded)
+            |> shouldEqual true
+
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.
     let private genAnyDouble : Gen<float> =
