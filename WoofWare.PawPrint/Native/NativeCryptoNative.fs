@@ -8,7 +8,8 @@ open System.Collections.Immutable
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
 /// `Interop.EVP.DigestAlgs.cs`), plus the `CryptoNative_EnsureOpenSslInitialized` call that
 /// `Interop.CryptoInitializer`'s class constructor makes before any of them (every other
-/// `Interop.Crypto` member is preceded by that class constructor).
+/// `Interop.Crypto` member is preceded by that class constructor), and
+/// `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`.
 ///
 /// Only SHA-256 is modelled. Both of the opaque pointers OpenSSL hands out are tagged
 /// `NativeIntSource` cases rather than numbers, so a guest cannot invent one: the `const
@@ -368,4 +369,37 @@ module NativeCryptoNative =
                 |> EvpDigestState.digest
 
             state |> writeDigest ctx operation md mdSize digest |> pushInt32 1 ctx |> Some
+        // `int32_t CryptoNative_GetRandomBytes(uint8_t* buf, int32_t num)`: `ERR_clear_error();
+        // return RAND_bytes(buf, num) == 1;` (`openssl.c`). No OpenSSL error queue is modelled, so
+        // there is nothing to clear.
+        //
+        // OpenSSL answers from a DRBG it seeds with `getrandom(buf, len, 0)`, directly or through
+        // glibc's `getentropy`, and reads no descriptor per call. Here each call is one such
+        // `getrandom` of its own: no descriptor the guest can close or replace, and the pool every
+        // other draw on the machine comes from. A guest cannot tell how often the real DRBG
+        // reseeds. The call never fails, because `getrandom` into storage PawPrint owns cannot.
+        | Some "CryptoNative_GetRandomBytes",
+          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_GetRandomBytes"
+            let num = NativeCall.int32Argument operation instruction.Arguments.[1]
+
+            // `RandomNumberGeneratorImplementation.GetBytes` is reached only for a non-empty span,
+            // so this is a hand-rolled P/Invoke, and what `RAND_bytes` answers for a count that
+            // is not positive is the linked OpenSSL's, which PawPrint does not model.
+            if num <= 0 then
+                failwith
+                    $"%s{operation}: num is %d{num}. CoreLib asks only for a non-empty span's length, so this is a hand-rolled P/Invoke, and what RAND_bytes answers for a count that is not positive depends on the OpenSSL version the shim links, which PawPrint does not model."
+
+            let buf =
+                NativeSystemNative.bufferPointerArgument operation "buf" instruction.Arguments.[0]
+                |> NativeSystemNative.requireUnscreenedStorage operation "buf"
+
+            let bytes, kernel = LinuxGetRandom.fill operation ctx.Thread num 0u state.Kernel
+
+            state.MapKernel (fun _ -> kernel)
+            |> NativeSystemNative.writeBytesThrough ctx operation buf bytes
+            |> pushInt32 1 ctx
+            |> Some
         | _ -> None
