@@ -2116,6 +2116,29 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Sin" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Sin(float)` is declared as `Math.Sin(double)` is (MathF.CoreCLR.cs in the pinned
+            // runtime source), and lowered to the C library's `sinf`. `DeterministicMath.sinSingle`
+            // rounds the exact sine once, straight to binary32, rather than narrowing the double
+            // `Math.Sin` would give. The argument is taken at its own width, as for `MathF.Exp` below.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Sin: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Sin: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.sinSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Log" when
             intrinsicKey.DeclaringTypeFullName = "System.Math"
             && intrinsicKey.ParameterShapes = [ "System.Double" ]
