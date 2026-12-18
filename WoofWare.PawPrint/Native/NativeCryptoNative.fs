@@ -21,6 +21,18 @@ open System.Collections.Immutable
 /// OpenSSL's documented `EVP_Digest*` ones (1 on success, 0 on failure; `EVP_DigestFinal_ex`
 /// writes the digest and its length; `EVP_MAX_MD_SIZE` is 64) and what the linux-x64 pack's
 /// `LiteHash` and `OneShotHashProvider` IL actually does with the answers.
+///
+/// The OpenSSL under the shim is not pinned with the runtime. `opensslshim.c` `dlopen`s
+/// whichever `libssl` the machine has: the version `DOTNET_OPENSSL_VERSION_OVERRIDE` names if
+/// that loads, else `libssl.so.3`, then `1.1`, then older. Its version is therefore a fact about
+/// the machine, as the C library's is, and can change under an unchanged runtime. PawPrint
+/// models no OpenSSL version, so an entry point here answers only what every OpenSSL the shim
+/// loads would answer, and refuses where they differ. Widening the runtime checkout can settle
+/// what the shim's own C does, but never what OpenSSL does. An entry point whose answer is the
+/// version itself, or depends on it, needs the version as explicit host data, as `CLibrary` is
+/// for the C library, rather than a constant here. Examples are `CryptoNative_OpenSslVersionNumber`
+/// and the error codes and strings `CryptoNative_ErrGetExceptionError` and
+/// `CryptoNative_ErrErrorStringN` report, which differ between 1.1 and 3.x.
 [<RequireQualifiedAccess>]
 module NativeCryptoNative =
     let private tryCryptoNativeEntryPoint (ctx : NativeCallContext) : string option =
