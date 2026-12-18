@@ -14,6 +14,7 @@ open WoofWare.PosixKernel
 /// from `GuestConfig.AssemblyPath`, held to a transcription of the code a real host runs to
 /// compute it.
 [<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
 module TestAppContextBaseDirectory =
 
     let private config : Config = Config.QuickThrowOnFailure.WithMaxTest 2000
@@ -151,7 +152,8 @@ class BaseDirectoryIsArgv0Directory
             return 12;
         }
 
-        if (s != argv0.Substring(0, argv0.LastIndexOf('/') + 1))
+        char separator = System.IO.Path.DirectorySeparatorChar;
+        if (s != argv0.Substring(0, argv0.LastIndexOf(separator) + 1))
         {
             return 13;
         }
@@ -269,8 +271,8 @@ class EchoBaseDirectory
     [<Test>]
     let ``An unnamed assembly has no base directory property`` () : unit =
         // With no path, there is no directory to report: the property stays absent, and
-        // `AppContext.BaseDirectory` takes CoreLib's fallback, which is empty because
-        // `Assembly.Location` is.
+        // `AppContext.BaseDirectory` takes CoreLib's fallback, which is empty because PawPrint
+        // reports no file for the entry assembly (see docs/divergences.md).
         Roslyn.compile [ echoSource ]
         |> runUnderPawPrint None AppContextProperties.empty
         |> shouldEqual (0, "<absent>|")
