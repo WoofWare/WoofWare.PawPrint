@@ -115,7 +115,7 @@ type OpcodeFaults =
     ///   `AccessViolationException` appears nowhere in ECMA-335: it is an artefact of hosting the
     ///   CLI on an OS with virtual memory. CoreCLR raises it from the hardware fault, and it is
     ///   *uncatchable* there — a corrupted-state exception that ends the process rather than
-    ///   unwinding, as `sourcesPure/UnsafeCopyBlockNullEndpoint.cs` records. So it is not an
+    ///   unwinding, as `docs/probes/cpblk-null-endpoint/` measures. So it is not an
     ///   escaping exception at all, and a table read to answer "what can leave this method" would
     ///   be made worse, not better, by carrying it on every pointer dereference.
     /// * Faults from CLI *security policy*: `System.Security.SecurityException`, which ECMA-335

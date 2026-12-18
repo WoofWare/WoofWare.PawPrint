@@ -964,6 +964,98 @@ module internal IntrinsicHelpers =
                 (writableBlockSize operation size)
             |> InitBlockOutcome.Filled
 
+    /// Whether the `byteCount` bytes at `ptr` are established to lie within the storage `ptr`
+    /// names, which is what makes reading them on real .NET certain not to fault. `Error` says
+    /// why not, for a refusal's message.
+    let private liesWithinItsStorage
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (ptr : ManagedPointerSource)
+        (byteCount : int)
+        : Result<unit, string>
+        =
+        match StorageLocation.byteRangeFit baseClassTypes state ptr byteCount with
+        | StorageLocation.ByteRangeFit.Fits -> Ok ()
+        | StorageLocation.ByteRangeFit.Escapes (storage, offset, extent) ->
+            Error $"%O{ptr} is at byte offset %d{offset} of %O{storage}, which is %d{extent} bytes long"
+        | StorageLocation.ByteRangeFit.Undecided ->
+            Error $"where %O{ptr} lies in its storage, or how far that storage extends, could not be established"
+
+    /// What a block copy of a nonzero length finds at its endpoints, before any byte moves.
+    [<RequireQualifiedAccess>]
+    type private BlockCopyEndpoints =
+        /// One endpoint or both are null, and real .NET raises a NullReferenceException the guest
+        /// can catch.
+        | NullEndpoint
+        /// Neither endpoint is null.
+        | NeitherNull
+
+    /// Classify the endpoints of a `SpanHelpers.Memmove` or a `cpblk` of `byteCountBits` bytes,
+    /// which must not be zero and need not have been narrowed to the interpreter's byte-offset
+    /// model. Refuses a null endpoint opposite one that real .NET might touch first and that is
+    /// not established to be there to touch.
+    let private blockCopyEndpoints
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (state : IlMachineState)
+        (byteCountBits : int64)
+        (sourcePtr : ManagedPointerSource)
+        (destPtr : ManagedPointerSource)
+        : BlockCopyEndpoints
+        =
+        match sourcePtr, destPtr with
+        | ManagedPointerSource.NativeIntPlaceholder bits, ManagedPointerSource.Null
+        | ManagedPointerSource.Null, ManagedPointerSource.NativeIntPlaceholder bits ->
+            // Whichever endpoint real .NET touches first faults, and the guest can catch that
+            // only if it is the null one. CoreLib's managed paths read the source first and its
+            // native path reads the destination first. Measured on .NET 10.0.15 against the
+            // unmapped address 0x100000000, at lengths from 1 to 65536: on osx-arm64, which has
+            // no native path for buffers that do not overlap, a null source is always a
+            // NullReferenceException and a null destination always a fatal
+            // AccessViolationException; on linux-x64 that holds up to 2048 bytes and is the
+            // other way round from 2049.
+            failwith
+                $"%s{operation}: refusing a copy between a null endpoint and the unmodelled address 0x%x{bits}: on real .NET whichever endpoint is touched first faults, catchably only if that is the null one, and which is first depends on the length and the platform"
+        // Real .NET raises a NullReferenceException the guest can catch for a null endpoint, at
+        // every length, provided that whatever it touches of the other endpoint first is there to
+        // be touched: `Memmove` reads both endpoints itself before it hands a long copy to native
+        // code ("Implicit nullchecks", SpanHelpers.ByteMemOps.cs), and reads one even where the
+        // two are the same address, so there is no length above which the answer becomes a fatal
+        // fault instead (`docs/probes/null-block-operations/`). The three arms below differ in
+        // what that proviso covers.
+        //
+        // `cpblk` answers the same way, because what the JIT does not unroll of one is a call to
+        // `Memmove` (`CORINFO_HELP_MEMCPY`, jithelpers.h), and what it does unroll loads from the
+        // source before it stores (`docs/probes/cpblk-null-endpoint/`).
+        | ManagedPointerSource.Null, ManagedPointerSource.Null ->
+            // Nothing else is touched, so this holds for a length the interpreter could never
+            // copy too, which is why the count is not narrowed here.
+            BlockCopyEndpoints.NullEndpoint
+        | ManagedPointerSource.Null, (ManagedPointerSource.Byref _ as destPtr) ->
+            // Every managed path reads the source before it writes, and faults there. The native
+            // path's null checks read the destination's first byte before the source's. So the
+            // destination's first byte is all that real .NET can touch, at any length, and the
+            // count is not narrowed here either.
+            match liesWithinItsStorage baseClassTypes state destPtr 1 with
+            | Ok () -> BlockCopyEndpoints.NullEndpoint
+            | Error why ->
+                failwith
+                    $"%s{operation}: refusing a copy from a null source to a destination whose first byte does not lie within its storage: real .NET reads that byte before the null source once the copy goes to native code, and whether the read faults is then not PawPrint's to say (%s{why})"
+        | (ManagedPointerSource.Byref _ as sourcePtr), ManagedPointerSource.Null ->
+            // The managed paths, and the JIT's unrolling of a constant length, read from the
+            // source before their first write to the destination, and never outside the range
+            // being copied. How much of it they read depends on the length and the platform; the
+            // whole range is the bound that depends on neither.
+            let byteCount = checkedByteCount operation byteCountBits
+
+            match liesWithinItsStorage baseClassTypes state sourcePtr byteCount with
+            | Ok () -> BlockCopyEndpoints.NullEndpoint
+            | Error why ->
+                failwith
+                    $"%s{operation}: refusing a copy of %d{byteCount} bytes from a source that does not lie within its storage to a null destination: real .NET reads from the source before it faults on the destination, and whether those reads fault is then not PawPrint's to say (%s{why})"
+        | (ManagedPointerSource.Byref _ | ManagedPointerSource.NativeIntPlaceholder _),
+          (ManagedPointerSource.Byref _ | ManagedPointerSource.NativeIntPlaceholder _) -> BlockCopyEndpoints.NeitherNull
+
     let executeCopyBlock
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (currentThread : ThreadId)
@@ -988,26 +1080,16 @@ module internal IntrinsicHelpers =
             CopyBlockOutcome.Copied state
         else
 
-        // The source is examined before the destination, because a copy must read before it
-        // writes, and that is what decides which fault the guest sees when *both* endpoints are
-        // bad. Measured on real .NET: `Unsafe.CopyBlock((void*)0x100000000UL, null, 1)` — null
-        // source, unmapped destination — raises a NullReferenceException the guest can catch,
-        // because the read happens first; the mirror image `Unsafe.CopyBlock(null,
-        // (void*)0x100000000UL, 1)` instead dies with an AccessViolationException no guest can
-        // catch. PawPrint models neither unmanaged address, so it must not answer that second
-        // case with a catchable NullReferenceException — turning a fatal error into a catchable
-        // one changes guest control flow. Reading the source operand first refuses it instead,
-        // via `managedPointerOfPointerArgument`, which is where the unmanaged address is rejected.
-        match managedPointerOfPointerArgument operation sourceArg with
-        // A null endpoint with a nonzero count faults on its first byte, so this is the answer for
-        // any nonzero count, including one past what the interpreter's byte-offset model could
-        // have copied. A null source short-circuits before the destination is looked at at all.
-        | ManagedPointerSource.Null -> CopyBlockOutcome.NullEndpoint state
-        | sourcePtr ->
+        // Both operands are interpreted before either is judged, so an unmanaged pointer value,
+        // which PawPrint cannot address, is refused whatever the other endpoint is: a null one
+        // opposite it is no more decidable than it is opposite any other address not known to
+        // be readable.
+        let sourcePtr = managedPointerOfPointerArgument operation sourceArg
+        let destPtr = managedPointerOfPointerArgument operation destArg
 
-        match managedPointerOfPointerArgument operation destArg with
-        | ManagedPointerSource.Null -> CopyBlockOutcome.NullEndpoint state
-        | destPtr ->
+        match blockCopyEndpoints baseClassTypes operation state size sourcePtr destPtr with
+        | BlockCopyEndpoints.NullEndpoint -> CopyBlockOutcome.NullEndpoint state
+        | BlockCopyEndpoints.NeitherNull ->
 
         // cpblk is undefined for overlapping ranges (ECMA-335 III.3.30), so a forward walk is
         // per-spec correct; the Memmove-style overlap handling is not needed. The shared
@@ -1023,23 +1105,6 @@ module internal IntrinsicHelpers =
             sourcePtr
             (writableBlockSize operation size)
         |> CopyBlockOutcome.Copied
-
-    /// Whether the `byteCount` bytes at `ptr` are established to lie within the storage `ptr`
-    /// names, which is what makes reading them on real .NET certain not to fault. `Error` says
-    /// why not, for a refusal's message.
-    let private liesWithinItsStorage
-        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
-        (state : IlMachineState)
-        (ptr : ManagedPointerSource)
-        (byteCount : int)
-        : Result<unit, string>
-        =
-        match StorageLocation.byteRangeFit baseClassTypes state ptr byteCount with
-        | StorageLocation.ByteRangeFit.Fits -> Ok ()
-        | StorageLocation.ByteRangeFit.Escapes (storage, offset, extent) ->
-            Error $"%O{ptr} is at byte offset %d{offset} of %O{storage}, which is %d{extent} bytes long"
-        | StorageLocation.ByteRangeFit.Undecided ->
-            Error $"where %O{ptr} lies in its storage, or how far that storage extends, could not be established"
 
     let executeSpanHelpersMemmove
         (baseClassTypes : BaseClassTypes<_>)
@@ -1070,54 +1135,10 @@ module internal IntrinsicHelpers =
         let sourcePtr = managedPointerOfPointerArgument operation sourceArg
         let destPtr = managedPointerOfPointerArgument operation destArg
 
-        match sourcePtr, destPtr with
-        | ManagedPointerSource.NativeIntPlaceholder bits, ManagedPointerSource.Null
-        | ManagedPointerSource.Null, ManagedPointerSource.NativeIntPlaceholder bits ->
-            // Whichever endpoint real .NET touches first faults, and the guest can catch that
-            // only if it is the null one. CoreLib's managed paths read the source first and its
-            // native path reads the destination first. Measured on .NET 10.0.15 against the
-            // unmapped address 0x100000000, at lengths from 1 to 65536: on osx-arm64, which has
-            // no native path for buffers that do not overlap, a null source is always a
-            // NullReferenceException and a null destination always a fatal
-            // AccessViolationException; on linux-x64 that holds up to 2048 bytes and is the
-            // other way round from 2049.
-            failwith
-                $"%s{operation}: refusing a copy between a null endpoint and the unmodelled address 0x%x{bits}: on real .NET whichever endpoint is touched first faults, catchably only if that is the null one, and which is first depends on the length and the platform"
-        // Real .NET raises a NullReferenceException the guest can catch for a null endpoint, at
-        // every length, provided that whatever it touches of the other endpoint first is there to
-        // be touched: `Memmove` reads both endpoints itself before it hands a long copy to native
-        // code ("Implicit nullchecks", SpanHelpers.ByteMemOps.cs), and reads one even where the
-        // two are the same address, so there is no length above which the answer becomes a fatal
-        // fault instead (`docs/probes/null-block-operations/`). The three arms below differ in
-        // what that proviso covers.
-        | ManagedPointerSource.Null, ManagedPointerSource.Null ->
-            // Nothing else is touched, so this holds for a length the interpreter could never
-            // copy too, which is why the count is not narrowed here.
+        match blockCopyEndpoints baseClassTypes operation state byteCountBits sourcePtr destPtr with
+        | BlockCopyEndpoints.NullEndpoint ->
             IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
-        | ManagedPointerSource.Null, (ManagedPointerSource.Byref _ as destPtr) ->
-            // Every managed path reads the source before it writes, and faults there. The native
-            // path's null checks read the destination's first byte before the source's. So the
-            // destination's first byte is all that real .NET can touch, at any length, and the
-            // count is not narrowed here either.
-            match liesWithinItsStorage baseClassTypes state destPtr 1 with
-            | Ok () -> IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
-            | Error why ->
-                failwith
-                    $"%s{operation}: refusing a copy from a null source to a destination whose first byte does not lie within its storage: real .NET reads that byte before the null source once the copy goes to native code, and whether the read faults is then not PawPrint's to say (%s{why})"
-        | (ManagedPointerSource.Byref _ as sourcePtr), ManagedPointerSource.Null ->
-            // The managed paths, and the JIT's unrolling of a constant length, read from the
-            // source before their first write to the destination, and never outside the range
-            // being copied. How much of it they read depends on the length and the platform; the
-            // whole range is the bound that depends on neither.
-            let byteCount = checkedByteCount operation byteCountBits
-
-            match liesWithinItsStorage baseClassTypes state sourcePtr byteCount with
-            | Ok () -> IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
-            | Error why ->
-                failwith
-                    $"%s{operation}: refusing a copy of %d{byteCount} bytes from a source that does not lie within its storage to a null destination: real .NET reads from the source before it faults on the destination, and whether those reads fault is then not PawPrint's to say (%s{why})"
-        | (ManagedPointerSource.Byref _ | ManagedPointerSource.NativeIntPlaceholder _),
-          (ManagedPointerSource.Byref _ | ManagedPointerSource.NativeIntPlaceholder _) ->
+        | BlockCopyEndpoints.NeitherNull ->
 
         // Narrowed before the same-address shortcut below, so that a count the interpreter
         // cannot represent is refused whatever the endpoints are.

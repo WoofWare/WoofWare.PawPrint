@@ -737,12 +737,12 @@ type CopyBlockOutcome =
     /// The copy completed. A zero count reaches this case too, having moved nothing and without
     /// dereferencing either endpoint.
     | Copied of IlMachineState
-    /// An endpoint was null and the count nonzero, so the copy faults on its first byte. Which
-    /// endpoint it was does not reach the guest: both raise NullReferenceException.
+    /// An endpoint was null and the count nonzero, and the copy faults on that endpoint's first
+    /// byte before it can fault anywhere else. Which endpoint it was does not reach the guest:
+    /// both raise NullReferenceException.
     ///
-    /// The source is examined first, because a copy reads before it writes; an endpoint PawPrint
-    /// cannot address at all (an unmanaged pointer value) is still refused rather than reported
-    /// here, and a *source* like that is refused without the destination being looked at.
+    /// A null endpoint opposite one PawPrint cannot show to be readable, as far as real .NET
+    /// would read it first, is refused rather than reported here.
     | NullEndpoint of IlMachineState
 
 /// Outcome of invoking a native handler (QCall, P/Invoke shim, or other host-provided
