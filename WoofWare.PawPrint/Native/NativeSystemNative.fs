@@ -1993,13 +1993,6 @@ module NativeSystemNative =
                 $"%s{operation}: refused to fill %d{length} bytes through null buffer pointer (CoreLib should not invoke this entry point with a null destination for a non-zero length)"
         | _ -> buffer, length
 
-    /// Refuse a random fill of `length` bytes, which PawPrint builds in one host
-    /// array before writing it, when that is longer than a host array can be.
-    let private requireRandomBytesFitHostArray (operation : string) (length : int) : unit =
-        if length > System.Array.MaxLength then
-            failwith
-                $"%s{operation}: asked for %d{length} random bytes, more than the %d{System.Array.MaxLength} one host array holds, so PawPrint cannot hold the draw."
-
     /// How many bytes `buffer` has room for, when that is established to be
     /// fewer than `length`; `None` when it holds `length` bytes, or its size is
     /// not known.
@@ -9462,8 +9455,6 @@ module NativeSystemNative =
                 if length > 0 then
                     requireBufferRoom ctx operation BufferTransfer.Into buffer length state
 
-                requireRandomBytesFitHostArray operation length
-
                 let fill, kernel =
                     MinipalRandom.systemNativeNonSecureRandomBytes operation ctx.Thread length state.Kernel
 
@@ -9520,12 +9511,8 @@ module NativeSystemNative =
                 // when the first one fails, as it does once the guest has closed
                 // minipal's descriptor. So a buffer with too little room is
                 // passed down, and refused only once a read would overrun it,
-                // before its bytes are built. A buffer whose room is not known
-                // takes the draw whole.
+                // before its bytes are built.
                 let room = establishedRandomBytesRoom ctx state buffer length
-
-                if room.IsNone then
-                    requireRandomBytesFitHostArray operation length
 
                 let fill, kernel =
                     MinipalRandom.systemNativeSecureRandomBytes operation ctx.Thread length room state.Kernel

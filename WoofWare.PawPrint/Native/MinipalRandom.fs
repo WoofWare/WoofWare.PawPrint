@@ -64,6 +64,13 @@ module MinipalRandom =
             ProcessRandom = ProcessRandom.LibSystem generator
         }
 
+    /// Refuse a fill of `length` bytes, which PawPrint builds in one host array
+    /// before writing it, when that is longer than a host array can be.
+    let private requireHostArrayHolds (operation : string) (length : int) : unit =
+        if length > System.Array.MaxLength then
+            failwith
+                $"%s{operation}: asked for %d{length} random bytes, more than the %d{System.Array.MaxLength} one host array holds, so PawPrint cannot hold the draw."
+
     /// `length` bytes for CoreCLR's own copy of minipal, and the kernel after
     /// handing them out. `operation` names the entry point that asked, for
     /// diagnostics, and `thread` the thread that called it.
@@ -152,6 +159,10 @@ module MinipalRandom =
     /// `room` is how many bytes the caller's buffer holds, when that is fewer
     /// than `length`, and `None` otherwise. The answer is `Overran` as soon as
     /// the bytes moved would pass it, before they are built.
+    ///
+    /// Refused, by name, for a `length` longer than one host array can be, once
+    /// any of it would be built: on Linux, at the first read that moves bytes,
+    /// so a read failing first still fails as minipal's does.
     let systemNativeSecureRandomBytes
         (operation : string)
         (thread : ThreadId)
@@ -174,6 +185,7 @@ module MinipalRandom =
             match room with
             | Some _ -> SecureRandomFill.Overran length, kernel
             | None ->
+                requireHostArrayHolds operation length
                 let bytes, kernel = libSystemDraw length kernel generator
                 SecureRandomFill.Filled bytes, kernel
         | ProcessRandom.Minipal _ ->
@@ -182,7 +194,9 @@ module MinipalRandom =
         | Error error, kernel -> SecureRandomFill.Failed (ImmutableArray.Empty, error), kernel
         | Ok fd, kernel ->
 
-        let builder = ImmutableArray.CreateBuilder<byte> (Option.defaultValue length room)
+        // Sized only once a read moves bytes, so that a read failing first
+        // allocates nothing.
+        let builder = ImmutableArray.CreateBuilder<byte> 0
 
         // A `do ... while (offset != bufferLength)`: one read even of nothing,
         // which a descriptor the guest has closed answers EBADF. `Ok` once the
@@ -213,6 +227,15 @@ module MinipalRandom =
                 | Some room when builder.Count + count > room -> Some (builder.Count + count)
                 | _ -> None
 
+            // Before the bytes a read moved are built. Once any are held, the
+            // whole request may have to be, so the host's limit applies to it.
+            let prepareToRetain () : unit =
+                requireHostArrayHolds operation length
+                let capacity = Option.defaultValue length room
+
+                if builder.Capacity < capacity then
+                    builder.Capacity <- capacity
+
             let outcome =
                 try
                     UnixReadWrite.read
@@ -234,6 +257,7 @@ module MinipalRandom =
                 match overrun count with
                 | Some moved -> Error (SecureRandomFill.Overran moved), system
                 | None ->
+                    prepareToRetain ()
                     builder.AddRange (CopyOutBytes.bytes bytes)
                     fill false system
             // minipal reads again after EINTR.
@@ -274,6 +298,10 @@ module MinipalRandom =
         =
         if length < 0 then
             failwith $"%s{operation}: asked for %d{length} random bytes, a negative count"
+
+        // Every byte is built on either flavour, whatever the secure read under
+        // Linux's does: the mask spans the whole buffer.
+        requireHostArrayHolds operation length
 
         match kernel.ProcessRandom with
         | ProcessRandom.LibSystem generator ->

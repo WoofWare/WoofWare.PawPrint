@@ -214,6 +214,33 @@ module TestMinipalRandom =
             |> fst
             |> shouldEqual (SecureRandomFill.Failed (ImmutableArray.Empty, UnixError.EBADF))
 
+        // Nor does a request longer than a host array can be, as no byte of it
+        // is built.
+        for room in [ None ; Some 0 ; Some (System.Int32.MaxValue - 1) ] do
+            MinipalRandom.systemNativeSecureRandomBytes "test" thread System.Int32.MaxValue room kernel
+            |> fst
+            |> shouldEqual (SecureRandomFill.Failed (ImmutableArray.Empty, UnixError.EBADF))
+
+    /// A buffer can have too little room for a request and still more than a
+    /// host array holds; the request is refused by name once a read moves
+    /// bytes that fit it, before they are built.
+    [<Test>]
+    let ``a request longer than a host array is refused once a read moves bytes`` () : unit =
+        for room in [ None ; Some (System.Int32.MaxValue - 1) ] do
+            let exn =
+                Assert.Catch (fun () ->
+                    MinipalRandom.systemNativeSecureRandomBytes
+                        "probe"
+                        thread
+                        System.Int32.MaxValue
+                        room
+                        (linuxAt SimulatedUnixPlatform.linuxX64 7UL)
+                    |> ignore<SecureRandomFill * EmulatedKernel>
+                )
+
+            exn.Message |> shouldContainText "probe"
+            exn.Message |> shouldContainText (string System.Array.MaxLength)
+
     [<Test>]
     let ``Darwin's generator overruns a buffer with too little room, as it never fails`` () : unit =
         let kernel =
