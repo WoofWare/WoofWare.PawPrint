@@ -153,7 +153,8 @@ type NativeContract =
         Assumes : NativeAssumption list
     }
 
-/// A method of CoreLib's that CoreCLR implements in native code, as the contract table names it.
+/// A method of CoreLib's that CoreCLR binds to native code by name, as the contract table and
+/// `NativeIdentity.CoreLib` name it.
 [<RequireQualifiedAccess>]
 type TabulatedNative =
     /// A static FCall: the static `InternalCall` method of this name on this top-level type (by
@@ -449,3 +450,11 @@ module NativeContractTable =
             | TabulatedNative.FCall _
             | TabulatedNative.InstanceFCall _ -> None
         )
+
+    /// The row of `runtime`'s table naming `native`, if it has one.
+    let tryFind (runtime : EmulatedRuntime) (native : TabulatedNative) : NativeContractRow option =
+        match native with
+        | TabulatedNative.FCall (declaringType, method) -> Map.tryFind (declaringType, method) (fcalls runtime)
+        | TabulatedNative.InstanceFCall (declaringType, method) ->
+            Map.tryFind (declaringType, method) (instanceFCalls runtime)
+        | TabulatedNative.QCall entryPoint -> Map.tryFind entryPoint (qcalls runtime)

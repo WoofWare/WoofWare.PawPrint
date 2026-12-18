@@ -552,6 +552,7 @@
     <Compile Include="CppSource.fs" />
     <Compile Include="TestCppSource.fs" />
     <Compile Include="TestNativeContractTable.fs" />
+    <Compile Include="TestNativeIdentity.fs" />
     <Compile Include="TestSharedNativeField.fs" />
     <Compile Include="TestVmBoundField.fs" />
     <Compile Include="TestVmLaidOutClass.fs" />
