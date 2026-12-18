@@ -433,6 +433,14 @@ type OnSuspension =
     /// The caller suspends too, making a continuation of its own, which `flags` describe.
     | CallerSuspends of flags : SuspendedCallFlags
 
+/// What a frame running IL knows of its body's stack shape (`StackShapeOfMethod`).
+[<RequireQualifiedAccess>]
+type FrameStackShape =
+    /// The frame has not looked its body's shape up yet.
+    | Unresolved
+    /// The shape `RuntimeGlobals.StackShapes` holds for the frame's body.
+    | Resolved of shape : StackShape
+
 type MethodReturnState =
     {
         /// Handle to the caller's frame
@@ -527,6 +535,11 @@ and MethodState =
         /// describing its suspension otherwise. `AsyncHelpers.AsyncCallContinuation()` reads and
         /// clears it; a frame must not call anything else, or return, while it is non-null.
         AsyncCallContinuation : ManagedHeapAddress option
+        /// What this frame knows of its body's stack shape. Once `Resolved`, it is the very shape
+        /// `RuntimeGlobals.StackShapes` holds for `ExecutingMethod`, which therefore must not change
+        /// for the life of the frame. `RuntimeSetup.CheckFrameStackShapes` checks it at every
+        /// instruction.
+        StackShape : FrameStackShape
     }
 
     member this.IlOpIndex = this._IlOpIndex
@@ -670,6 +683,12 @@ and MethodState =
     static member withNativeLocals (locals : NativeLocals option) (state : MethodState) : MethodState =
         { state with
             NativeLocals = locals
+        }
+
+    /// `state`, knowing `shape` of its body's stack shape.
+    static member withStackShape (shape : FrameStackShape) (state : MethodState) : MethodState =
+        { state with
+            StackShape = shape
         }
 
     /// Clear any pending prefix opcodes. Must be called whenever the PC is set to a
@@ -857,5 +876,6 @@ and MethodState =
             AsyncFrame = None
             Synchronized = synchronized
             AsyncCallContinuation = None
+            StackShape = FrameStackShape.Unresolved
         }
         |> Ok

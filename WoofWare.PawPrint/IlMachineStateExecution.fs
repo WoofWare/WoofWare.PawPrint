@@ -1455,10 +1455,32 @@ module IlMachineStateExecution =
                         $"TODO: %s{MethodOwner.describe methodToCall.Owner}::%s{methodToCall.Name} is synchronized, but its frame runs a VM stub (%b{body.VmStub.IsSome}) or has runtime async's calling convention (%b{body.AsyncFrame.IsSome}); PawPrint holds a synchronized method's monitor only round a method's own IL body with the ordinary calling convention, and what CoreCLR does with the others is unmeasured"
                 | _ -> ()
 
+                // A frame made once its body's shape is analysed starts out knowing it. One made
+                // before resolves it at its first instruction, which is when the body is analysed:
+                // after any `.cctor` its prologue runs, and never if the prologue throws.
+                let stackShape =
+                    match methodToCall.Body with
+                    | MethodBody.Il _ ->
+                        match Map.tryFind (StackShapeKey.ofIlMethod methodToCall) state.StackShapes with
+                        | Some shape -> FrameStackShape.Resolved shape
+                        | None -> FrameStackShape.Unresolved
+                    // A frame that runs no IL never asks.
+                    | MethodBody.InternalCall
+                    | MethodBody.PInvoke
+                    | MethodBody.RuntimeProvided _
+                    | MethodBody.Abstract -> FrameStackShape.Unresolved
+                    | MethodBody.MissingIl ->
+                        failwith
+                            $"BUG: making a frame of %s{MethodOwner.describe methodToCall.Owner}::%s{methodToCall.Name} to run a missing IL body, which frameBody refuses"
+                    | MethodBody.AsyncIl _ ->
+                        failwith
+                            $"BUG: making a frame of %s{MethodOwner.describe methodToCall.Owner}::%s{methodToCall.Name} to run runtime-async IL, which frameBody gives a frame only as an IL body"
+
                 state,
                 { frame with
                     VmStub = body.VmStub
                     AsyncFrame = body.AsyncFrame
+                    StackShape = stackShape
                 }
             | Error toLoad ->
                 let state' =

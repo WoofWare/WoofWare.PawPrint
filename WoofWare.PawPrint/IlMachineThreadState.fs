@@ -443,6 +443,7 @@ module IlMachineThreadState =
                         HardwareIntrinsics = HardwareIntrinsicsProfile.ScalarOnly
                         Debugger = DebuggerState.Detached
                         CheckCallSiteTargetHits = isDebugBuild
+                        CheckFrameStackShapes = isDebugBuild
                     }
                 Handles =
                     {

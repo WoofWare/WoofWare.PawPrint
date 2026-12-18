@@ -45,3 +45,12 @@ module StackShapeKey =
         | MethodInfo.Synthesised (_, SynthesisedMethod.DynamicMethod handle) -> Some (StackShapeKey.Dynamic handle)
         | MethodInfo.Synthesised (_, SynthesisedMethod.StructMarshalStub)
         | MethodInfo.Synthesised (_, SynthesisedMethod.MulticastDelegateInvokeStub) -> None
+
+    /// The analysis's key for a method whose frame runs IL. Every such method has one: the methods
+    /// `ofMethod` gives no key are the runtime's own stubs, whose bodies are not IL.
+    let ofIlMethod (method : MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>) : StackShapeKey =
+        match ofMethod method with
+        | Some key -> key
+        | None ->
+            failwith
+                $"BUG: a frame of %O{method} runs IL, but the method has no stack-shape key; only the runtime's own stubs have none, and they run no IL"
