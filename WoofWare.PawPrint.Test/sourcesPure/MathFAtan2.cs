@@ -27,6 +27,9 @@ public static class MathFAtan2
     // Two ulps of pi, at float.
     const float PiSlack = 4.8e-7f;
 
+    // The float next below MathF.PI / 2, which is itself pi/2 rounded up.
+    const float HalfPiBelow = 1.57079625f;
+
     static bool IsPositiveZero(float f) => f == 0.0f && !float.IsNegative(f);
     static bool IsNegativeZero(float f) => f == 0.0f && float.IsNegative(f);
 
@@ -91,7 +94,10 @@ public static class MathFAtan2
     static int OddnessAndRange()
     {
         // atan2(-y, x) is -atan2(y, x) bit for bit, for every libm measured; and the angle has the sign of y, at most
-        // pi/2 in magnitude when x > 0, at least pi/2 when x < 0, and within an ulp or two of pi at most.
+        // pi/2 in magnitude when x > 0, at least pi/2 when x < 0, and at most pi. MathF.PI / 2 and MathF.PI are pi/2
+        // and pi rounded up, so a faithful rounding of an angle below either cannot exceed it; but one of an angle just
+        // above pi/2 may be the float below MathF.PI / 2, as glibc 2.40's atan2f is at (1, -1e-30) among others, so
+        // with x < 0 the lower bound is that float, HalfPiBelow.
         for (int i = 0; i < Magnitudes.Length; i++)
         {
             for (int j = 0; j < Magnitudes.Length; j++)
@@ -104,7 +110,7 @@ public static class MathFAtan2
                 if (MathF.Atan2(-y, x) != -right) return 60;
                 if (MathF.Atan2(-y, -x) != -left) return 61;
                 if (!(right >= 0.0f && right <= MathF.PI / 2.0f)) return 62;
-                if (!(left >= MathF.PI / 2.0f && left <= MathF.PI)) return 63;
+                if (!(left >= HalfPiBelow && left <= MathF.PI)) return 63;
             }
         }
 

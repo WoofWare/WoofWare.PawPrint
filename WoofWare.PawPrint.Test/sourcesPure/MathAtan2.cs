@@ -26,6 +26,9 @@ public static class MathAtan2
         double.Epsilon, 1e-300, 1e-30, 1e-8, 0.1, 0.5, 1.0, 2.0, 10.0, 1e8, 1e30, 1e300, double.MaxValue,
     };
 
+    // The double next below Math.PI / 2, which is itself pi/2 rounded up.
+    const double HalfPiBelow = 1.5707963267948963;
+
     static bool IsPositiveZero(double d) => d == 0.0 && !double.IsNegative(d);
     static bool IsNegativeZero(double d) => d == 0.0 && double.IsNegative(d);
 
@@ -100,8 +103,11 @@ public static class MathAtan2
     static int OddnessAndRange()
     {
         // atan2(-y, x) is -atan2(y, x) bit for bit, for every libm measured; and the angle has the sign of y, at most
-        // pi/2 in magnitude when x > 0, at least pi/2 when x < 0, and never above pi. Math.PI and Math.PI / 2 are
-        // themselves doubles, so a faithful rounding cannot cross them.
+        // pi/2 in magnitude when x > 0, at least pi/2 when x < 0, and never above pi. Math.PI / 2 is pi/2 rounded up,
+        // so a faithful rounding of an angle below pi/2 cannot exceed it; but one of an angle just above pi/2 may be
+        // the double below it, so with x < 0 the lower bound is that double, HalfPiBelow. Math.PI is pi rounded down,
+        // but an angle between it and pi is under 0.28 of an ulp above it, so only an implementation more than 0.72 of
+        // an ulp out returns the double above; no libm measured does.
         for (int i = 0; i < Magnitudes.Length; i++)
         {
             for (int j = 0; j < Magnitudes.Length; j++)
@@ -114,7 +120,7 @@ public static class MathAtan2
                 if (Math.Atan2(-y, x) != -right) return 60;
                 if (Math.Atan2(-y, -x) != -left) return 61;
                 if (!(right >= 0.0 && right <= Math.PI / 2.0)) return 62;
-                if (!(left >= Math.PI / 2.0 && left <= Math.PI)) return 63;
+                if (!(left >= HalfPiBelow && left <= Math.PI)) return 63;
             }
         }
 

@@ -8540,10 +8540,11 @@ module TestDeterministicMath =
         best
 
     /// Finite non-zero pairs `(y, x)` of values of `width` whose angle is unusually near a midpoint `M` of the width:
-    /// `M` is drawn from the midpoints in (0, pi) above 2^-30, and `|y / x|` is the continued fraction convergent of
-    /// `|tan M|` with numerator and denominator under 2^p, so that the angle is within about 2^-2p of `M`, at a random
-    /// common scale; `x` is negative when `M` is past pi/2, and `y` of either sign. `tan M` is the oracle's own
-    /// `referenceSinCosOfSignedDyadic`, at 400 places, which only places the pairs and never judges an answer.
+    /// `M` is drawn from the midpoints in (0, pi) above 2^-30, and `|y / x|` is `h / k * 2^-n`, where `2^n` brings
+    /// `|tan M|` into (1/2, 2) and `h / k` is the continued fraction convergent of that with `h` and `k` under 2^p, so
+    /// that the angle is within about 2^-2p of `M`; `x` is `k` at a random scale, negative when `M` is past pi/2, and
+    /// `y` of either sign. `tan M` is the oracle's own `referenceSinCosOfSignedDyadic`, at 400 places, which only
+    /// places the pairs and never judges an answer.
     let private genAtan2NearMidpoint (width : Width) : Gen<float * float> =
         let layout = layoutOfWidth width
         let bias = (1 <<< (layout.ExponentBits - 1)) - 1
@@ -8565,11 +8566,22 @@ module TestDeterministicMath =
                     odd, e - p
 
             let sine, cosine = referenceSinCosOfSignedDyadic 400 midpoint
-            let h, k = bestRatioBelow bound (BigInteger.Abs sine) (BigInteger.Abs cosine)
-            // A common scale that keeps both `h 2^s` and `k 2^s` exact and finite.
-            let! s = Gen.choose (u, bias + 1 - p)
+            // Without the normalisation, a `tan M` below 2^-p has no convergent with `k` under 2^p at all.
+            let n = int (cosine.GetBitLength ()) - int (sine.GetBitLength ())
+            let numerator = BigInteger.Abs sine <<< max n 0
+            let denominator = BigInteger.Abs cosine <<< max -n 0
+            let h, k = bestRatioBelow bound numerator denominator
+
+            // A convergent is within 1 / (k k') of the ratio it approximates, where the next denominator k' is at
+            // least 2^(p-1) since the next numerator is at least 2^p and the ratio is under 2.
+            if (BigInteger.Abs (h * denominator - k * numerator) <<< (p - 2)) >= k * numerator then
+                failwith
+                    $"genAtan2NearMidpoint: %O{h} / %O{k} is no convergent of %O{numerator} / %O{denominator} within 2^-%d{p - 2}"
+
+            // A scale that keeps both `h 2^(s - n)` and `k 2^s` exact and finite.
+            let! s = Gen.choose (u + max n 0, bias + 1 - p + min n 0)
             let! yIsNegative = Gen.elements [ false ; true ]
-            let y = nearestOfWidth width (h, s)
+            let y = nearestOfWidth width (h, s - n)
             let x = nearestOfWidth width (k, s)
 
             return (if yIsNegative then -y else y), (if cosine.Sign < 0 then -x else x)
