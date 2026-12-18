@@ -246,12 +246,14 @@ public static class Program
         | other -> failwith $"expected a thrown StackOverflowException to escape as an exception, got %O{other}"
 
     [<Test>]
-    let ``a guest writing the stack overflow banner is not mistaken for a crash`` () : unit =
+    let ``a guest writing the stack overflow banner and failing is not mistaken for a crash`` () : unit =
+        // Unlike a guest returning 134, one returning a code no overflow ends with is told apart.
         let image =
-            guest """    public static int Main() { Console.Error.WriteLine("Stack overflow."); return 0; }"""
+            guest
+                """    public static int Main() { Console.Error.WriteLine("Validation: Stack overflow."); return 1; }"""
 
         RealRuntime.executeWithRealRuntime [||] image
-        |> shouldEqual (RealRuntimeResult.NormalExit 0)
+        |> shouldEqual (RealRuntimeResult.NormalExit 1)
 
     [<Test>]
     let ``FailFast whose message is the stack overflow banner is reported as FailFast`` () : unit =

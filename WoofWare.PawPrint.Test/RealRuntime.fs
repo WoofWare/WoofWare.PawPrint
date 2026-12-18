@@ -128,6 +128,12 @@ module RealRuntime =
     [<Literal>]
     let private StackOverflowBanner = "Stack overflow."
 
+    /// The statuses a stack overflow ends the process with on Unix: 134 (SIGABRT) where the runtime
+    /// or the Mach exception handler reports it and aborts, and 139 (SIGSEGV) where the PAL's signal
+    /// handler reports it and leaves the fault to the signal's default action. No other status
+    /// follows the banner, so a guest that writes it and exits with any other code exited normally.
+    let private stackOverflowStatuses : Set<int> = Set.ofList [ 134 ; 139 ]
+
     /// A guest that neither exits nor blocks is a bug in the guest, but without a bound it hangs CI
     /// with no diagnostic at all. This only has to be larger than any legitimate guest; the
     /// slowest `sourcesPure` case is orders of magnitude under it, so no passing test's outcome
@@ -482,7 +488,10 @@ module RealRuntime =
                 RealRuntimeResult.Aborted (ObservedFatalError.FailFast, errorText.Trim ())
             elif exitCode <> 0 && errorText.Contains FatalErrorBanner then
                 RealRuntimeResult.Aborted (ObservedFatalError.Other, errorText.Trim ())
-            elif exitCode <> 0 && errorText.Contains StackOverflowBanner then
+            elif
+                stackOverflowStatuses.Contains exitCode
+                && errorText.Contains StackOverflowBanner
+            then
                 RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, errorText.Trim ())
             else
                 RealRuntimeResult.NormalExit exitCode
