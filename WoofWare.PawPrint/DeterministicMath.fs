@@ -1389,9 +1389,6 @@ module DeterministicMath =
     /// powers of two, and larger for non-powers and subnormals); `x^3 / 3 < x * 2^-54` holds for
     /// all `|x| < sqrt(3) * 2^-27 ≈ 2^-26.2`, so returning `x` is provably the correctly rounded
     /// answer everywhere below `2^-30`, with more than three octaves of margin.
-    ///
-    /// This also disposes of the zeros: IEEE 754-2019 clause 9.2.1 and C17 F.10.2.6 give
-    /// `tanh(+0) = +0` and `tanh(-0) = -0`, and returning the argument gives both.
     let private smallTanhThreshold : float = roundToDouble BigInteger.One -30
 
     /// At or above this magnitude `tanh x` saturates to `±1.0`.
@@ -1401,6 +1398,44 @@ module DeterministicMath =
     /// fixed-point path decide the actual saturation boundary rather than hardcoding a constant,
     /// while bounding the integer shift `k = floor(2|x| / ln 2)` to at most 57.
     let private largeTanhThreshold : float = 20.0
+
+    /// `tanh x`, unrounded; see `tanh` for the accuracy argument.
+    let private tanhUnrounded (x : float) : Unrounded =
+        // ±1, exactly.
+        let signedOne =
+            Unrounded.Dyadic (
+                (if Double.IsNegative x then
+                     BigInteger.MinusOne
+                 else
+                     BigInteger.One),
+                0
+            )
+
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            signedOne
+        elif x = 0.0 then
+            // Clause 9.2.1 gives tanh(±0) = ±0. A `Dyadic` zero would lose the sign.
+            Unrounded.Zero (Double.IsNegative x)
+        elif abs x < smallTanhThreshold then
+            Unrounded.Dyadic (decompose x)
+        elif abs x >= largeTanhThreshold then
+            signedOne
+        else
+
+        // `|x|` is finite and lies in `[2^-30, 20.0)`, so `exponent >= -82` and
+        // `exponent + 1 + fractionBits >= 175 > 0`: `u = 2|x|` is exact in fixed point.
+        let mantissa, exponent = decompose (abs x)
+        let u = mantissa <<< (exponent + 1 + fractionBits)
+
+        let k = u / lnTwo
+        let r = u - k * lnTwo
+        let expU = expSmall r <<< int k
+        let value = divFixed (expU - scale) (expU + scale)
+
+        // Oddness is required by IEEE 754-2019 clause 9.2 for roundTiesToEven.
+        Unrounded.Dyadic ((if Double.IsNegative x then -value else value), -fractionBits)
 
     /// The hyperbolic tangent of `x`, with the semantics of IEEE 754-2019 `tanh` / C17 F.10.2.6 —
     /// which is what CoreCLR's `Math.Tanh` inherits from the platform C library.
@@ -1419,30 +1454,7 @@ module DeterministicMath =
     /// of a midpoint between two doubles. It never lies exactly on one: a midpoint is rational, and
     /// for any non-zero double `x`, `2x` is a non-zero rational so `e^(2x)` — and hence
     /// `(e^(2x) - 1) / (e^(2x) + 1)` — is transcendental by Lindemann–Weierstrass.
-    let tanh (x : float) : float =
-        if Double.IsNaN x then
-            quieted x
-        elif Double.IsInfinity x then
-            if Double.IsNegative x then -1.0 else 1.0
-        elif abs x < smallTanhThreshold then
-            x
-        elif abs x >= largeTanhThreshold then
-            if Double.IsNegative x then -1.0 else 1.0
-        else
-
-        // `|x|` is finite and lies in `[2^-30, 20.0)`, so `exponent >= -82` and
-        // `exponent + 1 + fractionBits >= 175 > 0`: `u = 2|x|` is exact in fixed point.
-        let mantissa, exponent = decompose (abs x)
-        let u = mantissa <<< (exponent + 1 + fractionBits)
-
-        let k = u / lnTwo
-        let r = u - k * lnTwo
-        let expU = expSmall r <<< int k
-        let value = divFixed (expU - scale) (expU + scale)
-        let magnitude = roundToDouble value -fractionBits
-
-        // Oddness is required by IEEE 754-2019 clause 9.2 for roundTiesToEven.
-        if Double.IsNegative x then -magnitude else magnitude
+    let tanh (x : float) : float = unroundedToDouble (tanhUnrounded x)
 
     /// `exp x`, unrounded; see `exp` for the accuracy argument.
     let private expUnrounded (x : float) : Unrounded =
