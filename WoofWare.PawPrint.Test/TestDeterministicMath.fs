@@ -8829,7 +8829,8 @@ module TestDeterministicMath =
     let ``atan2 agrees with the host libm to within one ulp, at both widths`` () : unit =
         // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
         // `atan2 is correctly rounded` asserts. Measured against MPFR, on six million pairs of doubles drawn from ranges
-        // like `genAtan2Arguments`'s and on four billion pairs of float32s, no libm was ever more than one ulp out.
+        // like `genAtan2Arguments`'s, and on uniformly random pairs of float32 bit patterns (four billion for each glibc,
+        // 200 million for macOS/Arm), no libm was ever more than one ulp out.
         for width in [ Width.Binary64 ; Width.Binary32 ] do
             let property (y : float, x : float) : bool =
                 BigInteger.Abs (orderedPattern (pawPrintAtan2 width y x) - orderedPattern (hostAtan2 width y x))
@@ -9216,10 +9217,12 @@ module TestDeterministicMath =
         ()
         : unit
         =
-        // From an MPFR search of the continued fractions of tan M for binary32 midpoints M: pairs whose angle correctly
-        // rounded to binary64 is exactly M, so that narrowing that double ties to even, while the angle itself lies on
-        // the other side of M. Such pairs are not rare: the search found 272 of them among 160 000 midpoints. Here are
-        // four, either side of pi/2, rounding up and down.
+        // Pairs whose angle correctly rounded to binary64 is exactly a binary32 midpoint M, so that narrowing that
+        // double ties to even, while the angle itself lies on the other side of M. Such pairs are not rare. The first
+        // four come from an MPFR search of the continued fractions of tan M, which found 272 among about 160 000
+        // midpoints M it drew; they lie either side of pi/2 and round both up and down. The last three come from four
+        // billion uniformly random pairs of float32 bit patterns checked against MPFR, and lie at extreme exponents,
+        // near pi/2 and pi.
         let cases =
             [
                 // (y bits, x bits, correctly rounded float32 bits, correctly rounded double bits)
@@ -9227,6 +9230,9 @@ module TestDeterministicMath =
                 0x4AD84E98u, 0x4AD4DDEEu, 0x3F4B1D27u, 0x3FE963A4F0000000UL
                 0x4AB2E370u, 0xCAC0CCF2u, 0x401930D9u, 0x4003261B30000000UL
                 0x4AD6093Cu, 0xCA42977Cu, 0x3FFFAC71u, 0x3FFFF58E10000000UL
+                0x50314E99u, 0x433D1CA0u, 0x3FC90FDBu, 0x3FF921FB50000000UL
+                0x16B6C687u, 0x9F7CD4AEu, 0x40490FC3u, 0x400921F870000000UL
+                0x0262E907u, 0x8ED4BEFAu, 0x40490FDBu, 0x400921FB50000000UL
             ]
 
         cases
