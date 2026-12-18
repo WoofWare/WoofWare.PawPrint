@@ -2345,20 +2345,65 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "Math", "Cosh" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
+            // Declared as `Math.Sinh` above is, and lowered by the JIT to the platform C library's `cosh`,
+            // which is not correctly rounded everywhere either; so `DeterministicMath.cosh` computes it from
+            // integer arithmetic alone.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"Math.Cosh: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toDouble f
+                | _ -> failwith $"Math.Cosh: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.cosh argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Cosh" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Cosh(float)` is declared as `Math.Cosh(double)` is (MathF.CoreCLR.cs in the pinned
+            // runtime source), and lowered to the C library's `coshf`. `DeterministicMath.coshSingle`
+            // rounds the exact hyperbolic cosine once, straight to binary32, rather than narrowing the
+            // double `Math.Cosh` would give. The argument is taken at its own width, as for `MathF.Exp` above.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Cosh: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Cosh: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.coshSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Sqrt" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
-            // Declared the same way as the three above -- `[Intrinsic]` +
+            // Declared the same way as the transcendental functions above -- `[Intrinsic]` +
             // `MethodImplOptions.InternalCall`, no IL body -- so it likewise has no IL to run.
             // https://github.com/dotnet/runtime/blob/7706f546bac1a99b3d891afe3591dc88c67f0cc4/src/coreclr/System.Private.CoreLib/src/System/Math.CoreCLR.cs#L112-L114
             //
             // The reason for computing it in-tree is different from theirs, though. The JIT
             // lowers this one to a hardware square-root instruction rather than to a libm call,
             // and IEEE 754 clause 5.4.1 *requires* squareRoot to be correctly rounded -- so
-            // unlike `pow`, `sin` and `cos`, the host's answer does not vary between machines
-            // and forwarding to it would not have cost determinism. `DeterministicMath.sqrt`
+            // unlike the transcendental functions, the host's answer does not vary between
+            // machines and forwarding to it would not have cost determinism. `DeterministicMath.sqrt`
             // exists so that the guarantee is this runtime's own rather than a property of the
             // host we happen to be running on, and so that the tests have an exact oracle.
             // `TestDeterministicMath` asserts the two agree bit-for-bit on every finite
-            // argument, which is an assertion the other three cannot make.
+            // argument, which is an assertion none of the transcendental functions can make.
             //
             // Reached from ordinary guest code, and from `PortableThreadPool`'s hill-climbing
             // controller, which takes the magnitude of the wave components that its `Math.Sin`
