@@ -1,0 +1,87 @@
+.NET 10.0.15 linux-x64 TieredCompilation=(default) JITMinOpts=(default) TieredPGO=(default) Avx2=True Avx512F=False AdvSimd=False
+## Block operations over a null address
+Span.Clear over null:            NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.Fill(1) over null:          NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null source:        NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null destination:   NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null to null:       NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+## SequenceEqual over null addresses, length not a constant to the JIT
+length     1: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     3: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     4: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     7: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     8: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length     9: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length    16: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length    64: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length 65536: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+## SequenceEqual over null/null, length a constant to the JIT
+constant 7  : call 1=NullReferenceException, call 3000=NullReferenceException
+constant 8  : call 1=true, call 3000=true
+constant 64 : call 1=true, call 3000=true
+
+.NET 10.0.15 linux-x64 TieredCompilation=0 JITMinOpts=(default) TieredPGO=(default) Avx2=True Avx512F=False AdvSimd=False
+## Block operations over a null address
+Span.Clear over null:            NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.Fill(1) over null:          NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null source:        NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null destination:   NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null to null:       NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+## SequenceEqual over null addresses, length not a constant to the JIT
+length     1: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     3: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     4: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     7: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     8: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length     9: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length    16: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length    64: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length 65536: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+## SequenceEqual over null/null, length a constant to the JIT
+constant 7  : call 1=NullReferenceException, call 3000=NullReferenceException
+constant 8  : call 1=NullReferenceException, call 3000=NullReferenceException
+constant 64 : call 1=NullReferenceException, call 3000=NullReferenceException
+
+.NET 10.0.15 linux-x64 TieredCompilation=(default) JITMinOpts=(default) TieredPGO=0 Avx2=True Avx512F=False AdvSimd=False
+## Block operations over a null address
+Span.Clear over null:            NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.Fill(1) over null:          NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null source:        NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null destination:   NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null to null:       NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+## SequenceEqual over null addresses, length not a constant to the JIT
+length     1: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     3: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     4: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     7: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     8: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length     9: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length    16: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length    64: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length 65536: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+## SequenceEqual over null/null, length a constant to the JIT
+constant 7  : call 1=NullReferenceException, call 3000=NullReferenceException
+constant 8  : call 1=true, call 3000=NullReferenceException (first differed at call 301)
+constant 64 : call 1=true, call 3000=NullReferenceException (first differed at call 301)
+
+.NET 10.0.15 linux-x64 TieredCompilation=(default) JITMinOpts=1 TieredPGO=(default) Avx2=True Avx512F=False AdvSimd=False
+## Block operations over a null address
+Span.Clear over null:            NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.Fill(1) over null:          NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null source:        NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null destination:   NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+Span.CopyTo, null to null:       NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
+## SequenceEqual over null addresses, length not a constant to the JIT
+length     1: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     3: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     4: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     7: null/null=NullReferenceException null/valid=NullReferenceException valid/null=NullReferenceException
+length     8: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length     9: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length    16: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length    64: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+length 65536: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
+## SequenceEqual over null/null, length a constant to the JIT
+constant 7  : call 1=NullReferenceException, call 3000=NullReferenceException
+constant 8  : call 1=true, call 3000=true
+constant 64 : call 1=true, call 3000=true

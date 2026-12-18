@@ -540,6 +540,14 @@ module internal IntrinsicHelpers =
                 let byteType = byteConcreteType operation baseClassTypes state
                 let leftPtr = managedPointerOfPointerArgument operation leftArg
                 let rightPtr = managedPointerOfPointerArgument operation rightArg
+                // A null endpoint is refused, by `addByteOffset` on the first turn of the loop,
+                // rather than raised as a NullReferenceException, because real .NET's answer for
+                // two null endpoints is not a function of the arguments. CoreLib's body reads both
+                // below `sizeof(nuint)` bytes and from there up returns true from `Unsafe.AreSame`
+                // without reading either; the JIT's expansion of a call whose length is a small
+                // enough constant reads. Measured at a constant length of 8: one process answers
+                // `true` until the caller is optimised and raises afterwards
+                // (`docs/probes/null-block-operations/`).
                 let mutable equal = true
                 let mutable i = 0
 
@@ -1036,6 +1044,12 @@ module internal IntrinsicHelpers =
                 let sourcePtr = managedPointerOfPointerArgument operation sourceArg
                 let destPtr = managedPointerOfPointerArgument operation destArg
 
+                // Real .NET raises a NullReferenceException the guest can catch for a null endpoint,
+                // at every length: `Memmove` reads both endpoints before it hands a long copy to
+                // native code ("Implicit nullchecks", SpanHelpers.ByteMemOps.cs), so there is no
+                // length above which the answer becomes a fatal fault instead
+                // (`docs/probes/null-block-operations/`). PawPrint does not raise it from here, as
+                // `executeCopyBlock` does for `cpblk`; it refuses.
                 match sourcePtr, destPtr with
                 | ManagedPointerSource.Null, _ -> failwith $"%s{operation}: refusing nonzero byte copy from null source"
                 | _, ManagedPointerSource.Null ->
@@ -1102,6 +1116,9 @@ module internal IntrinsicHelpers =
 
                 match destPtr with
                 | ManagedPointerSource.Null ->
+                    // As for `executeSpanHelpersMemmove`: real .NET raises a catchable
+                    // NullReferenceException at every length, because `ClearWithoutReferences`
+                    // reads the destination before its native path, and PawPrint refuses instead.
                     failwith $"%s{operation}: refusing nonzero byte clear of null destination"
                 | _ -> CellAwareMemOps.clear baseClassTypes operation state destPtr byteCount
 

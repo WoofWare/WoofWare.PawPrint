@@ -2829,9 +2829,15 @@ module NullaryIlOp =
             BinaryArithmetic.executeFaulting corelib ArithmeticOperation.remUn state val1 val2
             |> executeFaultingArithmetic loggerFactory corelib currentThread state
         | Volatile ->
-            // `volatile.` constrains host memory reordering. PawPrint's
-            // deterministic execution model has no host reordering to model,
-            // so the prefix is an executed no-op for now.
+            // `volatile.` constrains host memory reordering, and PawPrint's deterministic execution
+            // model has no host reordering to model, so the prefix is an executed no-op.
+            //
+            // That leaves one thing the prefix does on real .NET unmodelled. On arm64 the JIT
+            // compiles most `volatile.` accesses to an acquire load or a release store, and those
+            // raise a catchable DataMisalignedException when the access crosses a 16-byte
+            // boundary, where the same access without the prefix completes. Which accesses it
+            // compiles so is the JIT's choice and moves with its optimisation level;
+            // `docs/probes/misaligned-access/` measures each.
             state
             |> IlMachineState.advanceProgramCounter currentThread
             |> Tuple.withRight WhatWeDid.Executed
