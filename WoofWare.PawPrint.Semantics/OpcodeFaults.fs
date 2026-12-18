@@ -473,8 +473,8 @@ module OpcodeFaults =
         // of this table. On arm64 an access that crosses a 16-byte boundary raises
         // DataMisalignedException where the JIT compiled it to an acquire load or a release
         // store: it does so for most `volatile.` accesses, though not for every one and not the
-        // same ones at every optimisation level, and for a `stind.ref` to the GC heap under any
-        // prefix. `docs/probes/misaligned-access/` has each case.
+        // same ones at every optimisation level, and, under any prefix, for a `stind.ref` to the
+        // GC heap that it gave a write barrier. `docs/probes/misaligned-access/` has each case.
         | NullaryIlOp.Volatile
         | NullaryIlOp.Tail
         | NullaryIlOp.Readonly

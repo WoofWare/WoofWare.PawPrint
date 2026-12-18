@@ -17,9 +17,9 @@
 // caller was compiled, and one process can give both: with tiered PGO off, the
 // same call answers `true` a few hundred times and then raises.
 //
-// Which constant lengths the JIT expands depends on the widest vector it may
-// use (`Lowering::LowerCallMemcmp`, lower.cpp): 16 bytes with none, 32 with a
-// 128-bit vector, 64 with a 256-bit one, 128 with a 512-bit one. So a constant
+// Which constant lengths the JIT expands depends on the instruction sets it
+// may use (`Lowering::LowerCallMemcmp`, lower.cpp): up to 16 bytes without
+// SIMD, 32 with it, and on x64 64 with AVX2 and 128 with AVX-512. So a constant
 // length of 64 is not expanded on arm64, and on x64 is expanded only where AVX2
 // is available; the first line of the output says what the process had.
 //
@@ -41,7 +41,8 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
+using System.Runtime.Intrinsics.X86;
 using System.Threading;
 
 unsafe class NullBlockProbe
@@ -126,7 +127,7 @@ unsafe class NullBlockProbe
 
     static void Main()
     {
-        Console.WriteLine($"{RuntimeInformation.FrameworkDescription} {RuntimeInformation.RuntimeIdentifier} TieredCompilation={Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "(default)"} JITMinOpts={Environment.GetEnvironmentVariable("DOTNET_JITMinOpts") ?? "(default)"} TieredPGO={Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ?? "(default)"} widest accelerated vector={(Vector512.IsHardwareAccelerated ? 512 : Vector256.IsHardwareAccelerated ? 256 : Vector128.IsHardwareAccelerated ? 128 : 0)} bits");
+        Console.WriteLine($"{RuntimeInformation.FrameworkDescription} {RuntimeInformation.RuntimeIdentifier} TieredCompilation={Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "(default)"} JITMinOpts={Environment.GetEnvironmentVariable("DOTNET_JITMinOpts") ?? "(default)"} TieredPGO={Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ?? "(default)"} Avx2={Avx2.IsSupported} Avx512F={Avx512F.IsSupported} AdvSimd={AdvSimd.IsSupported}");
         NullBlocks();
     }
 }

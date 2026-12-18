@@ -15,10 +15,13 @@
 // * Which `volatile.` loads use an acquire instruction is the JIT's choice and
 //   changes with optimisation: `ldind.i2`, `ldind.r4` and `ldind.r8` do not
 //   fault in optimised code, and the two floating-point ones do under MinOpts.
-// * A reference stored to the GC heap goes through the write barrier, whose
-//   store is a release store whatever the prefix, so a misaligned `stind.ref`
-//   faults with no prefix at all, and `unaligned.` does not prevent it. To
-//   native memory the barrier's store is not reached, and nothing faults.
+// * A reference stored to the GC heap through the write barrier is stored by
+//   the barrier, with a release store whatever the prefix. So a `stind.ref`
+//   that crosses a 16-byte boundary faults with no prefix at all, and
+//   `unaligned.` does not prevent it. Whether there is a barrier is again the
+//   JIT's choice: it emits none for a literal `ldnull`, which then behaves as
+//   the other stores do, and to native memory the barrier's store is not
+//   reached and nothing faults.
 // * On x64 nothing here faults.
 //
 // `measured-darwin-arm64.txt` and `measured-linux-x64.txt` hold the output on
@@ -91,6 +94,19 @@ unsafe class MisalignedAccessProbe
         return (StoreRefFn)m.CreateDelegate(typeof(StoreRefFn));
     }
 
+    // `stind.ref` of the literal `ldnull`, which the JIT can see needs no write barrier.
+    static Action<IntPtr> StoreNullLiteral(Prefix prefix)
+    {
+        var m = new DynamicMethod("storeNull", typeof(void), new[] { typeof(IntPtr) }, typeof(MisalignedAccessProbe).Module, true);
+        var il = m.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldnull);
+        EmitPrefix(il, prefix);
+        il.Emit(OpCodes.Stind_Ref);
+        il.Emit(OpCodes.Ret);
+        return (Action<IntPtr>)m.CreateDelegate(typeof(Action<IntPtr>));
+    }
+
     static string Run(Action action)
     {
         try { action(); return "ok"; }
@@ -157,7 +173,9 @@ unsafe class MisalignedAccessProbe
         {
             string p = prefix == Prefix.None ? "" : prefix == Prefix.Volatile ? "volatile. " : "volatile. unaligned. 1 ";
             var fn = StoreRef(prefix);
-            Row(p + "stind.ref, null, to the GC heap", 8, a => Run(() => fn(a, null)), heap16);
+            var literal = StoreNullLiteral(prefix);
+            Row(p + "stind.ref, ldnull, to the GC heap", 8, a => Run(() => literal(a)), heap16);
+            Row(p + "stind.ref, null argument, to the GC heap", 8, a => Run(() => fn(a, null)), heap16);
             Row(p + "stind.ref, object, to the GC heap", 8, a => Run(() => fn(a, "x")), heap16);
             Row(p + "stind.ref, object, to native memory", 8, a => Run(() => fn(a, "x")), native);
         }
