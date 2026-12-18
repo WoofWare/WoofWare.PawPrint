@@ -1847,3 +1847,11 @@ module DeterministicMath =
     /// widened exactly, and the same unrounded value is rounded once, straight to binary32.
     let atanSingle (x : float32) : float32 =
         unroundedToSingle (atanUnrounded (widenSingle x))
+
+    /// The angle of the point `(x, y)`, not yet implemented.
+    let atan2 (y : float) (x : float) : float =
+        failwith $"DeterministicMath.atan2 is not implemented yet; it was asked for atan2(%.17g{y}, %.17g{x})"
+
+    /// The angle of the point `(x, y)` at binary32, not yet implemented.
+    let atan2Single (y : float32) (x : float32) : float32 =
+        failwith $"DeterministicMath.atan2Single is not implemented yet; it was asked for atan2(%.9g{y}, %.9g{x})"
