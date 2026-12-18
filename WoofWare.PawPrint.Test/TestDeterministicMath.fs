@@ -4904,6 +4904,16 @@ module TestDeterministicMath =
 
         doubles @ singles |> reportFailures
 
+    /// The bit pattern of a float32 NaN of either sign, signalling or quiet, with its 23-bit payload drawn
+    /// uniformly from the non-zero ones, so that every payload bit is as likely set as clear. (FsCheck's own
+    /// `int` is bounded by the test size, and would leave the middle bits of a payload constant.)
+    let private genSingleNaNBits : Gen<uint32> =
+        gen {
+            let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
+            let! payload = Gen.choose (1, 0x7F_FFFF)
+            return sign ||| 0x7F80_0000u ||| uint32 payload
+        }
+
     [<Test>]
     let ``widenSingle is exact on numbers and quiets a NaN keeping its sign and payload`` () : unit =
         // Over every float32 bit pattern: a number widens to the double of the same value, and a NaN to the
@@ -4922,27 +4932,15 @@ module TestDeterministicMath =
         let anyBits = Gen.choose64 (0L, int64 UInt32.MaxValue) |> Gen.map uint32
 
         // Half the draws are NaNs, of either sign and either kind.
-        let nanBits =
-            gen {
-                let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
-                let! payload = Gen.choose (1, 0x7F_FFFF)
-                return sign ||| 0x7F80_0000u ||| uint32 payload
-            }
-
-        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.oneof [ anyBits ; nanBits ])) property)
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.oneof [ anyBits ; genSingleNaNBits ])) property)
 
     [<Test>]
     let ``expSingle returns every NaN quieted, with its sign and payload`` () : unit =
-        let property (sign : bool, payload : int) : bool =
-            let bits =
-                (if sign then 0x8000_0000u else 0u)
-                ||| 0x7F80_0000u
-                ||| uint32 (max 1 (payload &&& 0x7F_FFFF))
-
+        let property (bits : uint32) : bool =
             BitConverter.SingleToUInt32Bits (DeterministicMath.expSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
                                                                                                                     ||| 0x0040_0000u)
 
-        Check.One (propertyConfig, property)
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
 
     /// The signed dyadic value of a finite bit pattern of `layout`, with sign `isNegative`.
     let private signedGridValue
@@ -5560,19 +5558,11 @@ module TestDeterministicMath =
 
     [<Test>]
     let ``log2Single returns every NaN quieted, with its sign and payload`` () : unit =
-        // Payloads drawn uniformly over all 23 bits, so that every bit is as likely set as clear.
-        let nanBits =
-            gen {
-                let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
-                let! payload = Gen.choose (1, 0x7F_FFFF)
-                return sign ||| 0x7F80_0000u ||| uint32 payload
-            }
-
         let property (bits : uint32) : bool =
             BitConverter.SingleToUInt32Bits (DeterministicMath.log2Single (BitConverter.UInt32BitsToSingle bits)) = (bits
                                                                                                                      ||| 0x0040_0000u)
 
-        Check.One (propertyConfig, Prop.forAll (Arb.fromGen nanBits) property)
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
 
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.
