@@ -692,9 +692,33 @@ module DeterministicMath =
 
         current
 
-    /// The integer cube root of a non-negative `n`. Not yet implemented.
+    /// The integer cube root of a non-negative `n`: the greatest `r` with `r * r * r <= n`.
     let internal integerCbrt (n : BigInteger) : BigInteger =
-        failwith $"DeterministicMath.integerCbrt: not yet implemented, called with %O{n}"
+        if n.Sign < 0 then
+            failwith $"DeterministicMath: integerCbrt of the negative value %O{n}"
+        elif n.IsZero then
+            // The iteration below would divide by the square of its own zero starting point.
+            BigInteger.Zero
+        else
+
+        // Newton's iteration for `r^3 = n`, run entirely in integers as `integerSqrt`'s is. Starting at or above the
+        // answer, `x -> (2x + n/x^2) / 3`, each division floored, decreases strictly until it reaches `floor(cbrt n)`
+        // and never goes below it. It never goes below because `(x + x + n/x^2) / 3` is at least `cbrt n` for every
+        // positive `x`, the arithmetic mean of three numbers being at least their geometric mean, and the two floors
+        // give the floor of that exact value, `2x` being an integer. It decreases while `x` is above `floor(cbrt n)`
+        // because then `x^3 > n`, so `n/x^2 < x`. So the first non-decrease is the termination condition and the value
+        // before it is the answer. `2^ceil(b/3)` is such a starting point: `n < 2^b` gives `cbrt n < 2^(b/3)`.
+        let step (x : BigInteger) : BigInteger =
+            ((x <<< 1) + n / (x * x)) / BigInteger 3
+
+        let mutable current = BigInteger.One <<< ((int (n.GetBitLength ()) + 2) / 3)
+        let mutable next = step current
+
+        while next < current do
+            current <- next
+            next <- step current
+
+        current
 
     /// How far `sqrt` widens the mantissa before taking its integer square root. Two
     /// constraints: it must be even, so that halving the exponent that comes with it stays
@@ -2479,10 +2503,83 @@ module DeterministicMath =
     let atanhSingle (x : float32) : float32 =
         unroundedToSingle (atanhUnrounded (widenSingle x))
 
-    /// The cube root of `x`. Not yet implemented.
-    let cbrt (x : float) : float =
-        failwith $"DeterministicMath.cbrt: not yet implemented, called with %.17g{x}"
+    /// How far `cbrt` widens the magnitude's integer before taking its integer cube root. Two constraints: it must be a
+    /// multiple of 3, so that dividing the exponent that comes with it by 3 stays exact; and it must leave the root at
+    /// least two bits wider than any significand it is rounded to, which the argument on `cbrt` turns on. An integer of
+    /// `L` bits gives a root of `floor((L + 191) / 3) + 1` bits, and `L` runs from 1 (the smallest subnormal) to 55 (a
+    /// normal after the exponent is made a multiple of 3), so the root has from 65 bits to 83, against the 53 of a
+    /// double.
+    let private cbrtGuardBits : int = 192
 
-    /// The cube root at binary32. Not yet implemented.
+    /// `cbrt x`, unrounded; see `cbrt` for why rounding it gives the correctly rounded cube root at either width.
+    let private cbrtUnrounded (x : float) : Unrounded =
+        // No case of C17 F.10.4.1 overrides a NaN operand, so as for `cos` no separate signalling test is needed:
+        // `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            Unrounded.Infinity (Double.IsNegative x)
+        elif x = 0.0 then
+            // F.10.4.1 gives cbrt(±0) = ±0. A `Dyadic` zero would lose the sign.
+            Unrounded.Zero (Double.IsNegative x)
+        else
+
+        // |x| = m * 2^e exactly, with `m` positive; a spare factor of 2 or 4 moves from the power of two into `m` to
+        // make `e` a multiple of 3. (`%` takes the sign of the dividend, hence the extra 3.)
+        let mantissa, exponent = decompose x
+        let shift = ((exponent % 3) + 3) % 3
+        let scaled = BigInteger.Abs mantissa <<< (shift + cbrtGuardBits)
+        let root = integerCbrt scaled
+
+        let sticky =
+            if root * root * root = scaled then
+                BigInteger.Zero
+            else
+                BigInteger.One
+
+        // cbrt |x| = cbrt(scaled) * 2^((exponent - shift - cbrtGuardBits) / 3), the division exact, and the bracketing
+        // value is (2 * root + sticky) / 2, hence the extra -1 on the exponent. The magnitude is computed from |x|
+        // alone and takes the sign of `x`, which is what makes the result exactly odd once rounded.
+        let magnitude = (root <<< 1) + sticky
+
+        Unrounded.Dyadic (
+            (if mantissa.Sign < 0 then -magnitude else magnitude),
+            (exponent - shift - cbrtGuardBits) / 3 - 1
+        )
+
+    /// The cube root of `x`, with the semantics of C17 `cbrt` (F.10.4.1) — which is what CoreCLR's `Math.Cbrt`
+    /// inherits from the platform C library — and of IEEE 754-2019 `rootn(x, 3)`. `cbrtSingle` is the same function at
+    /// binary32.
+    ///
+    /// cbrt(±0) is ±0 and cbrt(±infinity) is ±infinity; a NaN comes back quieted with its sign and payload; and no
+    /// argument is a domain error, a negative one having the negative cube root. The result is exactly odd at both
+    /// widths, since its magnitude is computed from `|x|` alone and rounding to nearest is symmetric, as IEEE 754-2019
+    /// clause 9.2 requires under roundTiesToEven. A non-zero argument's cube root is always a normal of its own width,
+    /// at least 2^-358 for a double and 2^-50 for a float32, and below 2^342 and 2^43 respectively, so the result never
+    /// underflows or overflows.
+    ///
+    /// The function is algebraic rather than transcendental, and correct rounding is a proof rather than an error
+    /// budget, as it is for `sqrt`. `|x| = m 2^e` exactly with `e` a multiple of 3, and `integerCbrt` returns
+    /// `R = floor(cbrt(m 2^cbrtGuardBits))` exactly, so the scaled cube root lies in `[R, R + 1)` and equals `R`
+    /// precisely when `R^3` is the scaled integer. When it is, the value handed to rounding is the cube root itself,
+    /// exactly. When it is not, the value is `R + 1/2`, and the cube root and `R + 1/2` both lie strictly between `R`
+    /// and `R + 1`. `R` has at least 65 bits, and a format with `p` significand bits, 53 or 24, has values and
+    /// midpoints from that magnitude up only at multiples of 2^(65 - p - 1), which are integers; so none lies strictly
+    /// between `R` and `R + 1`, and the two round alike at either width.
+    ///
+    /// Nor is the cube root of a value of either format ever a midpoint between two values of that format, so no tie
+    /// arises. A value of the format, subnormals included, is an odd integer of at most `p` bits times a power of two.
+    /// A midpoint among the normals is `k 2^f` with `k` odd of `p + 1` bits, so its cube is `k^3 2^(3f)` with `k^3` odd
+    /// and at least 2^(3p), of at least `3p + 1` bits, which no value of the format is; and the cube root is never small
+    /// enough to fall among the subnormals, where the midpoints have fewer bits. When the cube root is exact it is
+    /// `k 2^f` with `k^3` the argument's odd part, of at most `p` bits, so `k` has at most `p / 3` and the cube root is
+    /// itself a value of the format, which rounding returns unchanged.
+    let cbrt (x : float) : float = unroundedToDouble (cbrtUnrounded x)
+
+    /// The cube root at binary32, with the semantics of C17 `cbrtf` (F.10.4.1) — which is what CoreCLR's `MathF.Cbrt`
+    /// inherits from the platform C library. The special cases and the proof of correct rounding are `cbrt`'s: the
+    /// argument is widened exactly, and the same unrounded value is rounded once, straight to binary32. An exhaustive
+    /// search of the finite float32s found none whose cube root correctly rounded to binary64 is a binary32 midpoint, so
+    /// narrowing the double `cbrt` gives would happen to agree at every float32.
     let cbrtSingle (x : float32) : float32 =
-        failwith $"DeterministicMath.cbrtSingle: not yet implemented, called with %.9g{x}"
+        unroundedToSingle (cbrtUnrounded (widenSingle x))
