@@ -2799,6 +2799,65 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "Math", "FusedMultiplyAdd" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
+            // Declared as `Math.Pow` above is, and expanded by the JIT to Arm's `fmadd` or, with AVX2, x86's `vfmadd`,
+            // and otherwise called through to the platform C library's `fma`. Every route is correctly rounded, as IEEE
+            // 754 requires, so hosts disagree only about NaNs; `DeterministicMath.fusedMultiplyAdd` computes it from
+            // integer arithmetic alone, so that the answer depends on the operands alone, NaNs included.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteDouble state.TypeSystem.ConcreteTypes
+                ConcreteDouble state.TypeSystem.ConcreteTypes
+                ConcreteDouble state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"Math.FusedMultiplyAdd: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            // `z` was pushed last, so it pops first.
+            let z, state = IlMachineState.popEvalStack currentThread state
+            let y, state = IlMachineState.popEvalStack currentThread state
+            let x, state = IlMachineState.popEvalStack currentThread state
+
+            let asFloat (name : string) (value : EvalStackValue) : float =
+                match value with
+                | EvalStackValue.Float f -> EvalStackFloat.toDouble f
+                | _ -> failwith $"Math.FusedMultiplyAdd: unexpected eval stack value for %s{name}: %O{value}"
+
+            let result =
+                DeterministicMath.fusedMultiplyAdd (asFloat "x" x) (asFloat "y" y) (asFloat "z" z)
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "FusedMultiplyAdd" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.FusedMultiplyAdd(float, float, float)` is declared as the double overload is (MathF.CoreCLR.cs in the
+            // pinned runtime source), and computed as single-precision `fmadd`/`vfmadd` or the C library's `fmaf`.
+            // `DeterministicMath.fusedMultiplyAddSingle` rounds the exact sum once, straight to binary32, rather than
+            // narrowing the double `Math.FusedMultiplyAdd` would give, which would round twice. The arguments are taken
+            // at their own width, as for `MathF.Exp` above.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes
+                ConcreteSingle state.TypeSystem.ConcreteTypes
+                ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.FusedMultiplyAdd: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            // `z` was pushed last, so it pops first.
+            let z, state = IlMachineState.popEvalStack currentThread state
+            let y, state = IlMachineState.popEvalStack currentThread state
+            let x, state = IlMachineState.popEvalStack currentThread state
+
+            let asSingle (name : string) (value : EvalStackValue) : float32 =
+                match value with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.FusedMultiplyAdd: unexpected eval stack value for %s{name}: %O{value}"
+
+            let result =
+                DeterministicMath.fusedMultiplyAddSingle (asSingle "x" x) (asSingle "y" y) (asSingle "z" z)
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Sqrt" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared the same way as the transcendental functions above -- `[Intrinsic]` +
             // `MethodImplOptions.InternalCall`, no IL body -- so it likewise has no IL to run.
