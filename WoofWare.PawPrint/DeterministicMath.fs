@@ -2311,3 +2311,11 @@ module DeterministicMath =
     /// midpoint.
     let asinhSingle (x : float32) : float32 =
         unroundedToSingle (asinhUnrounded (widenSingle x))
+
+    /// The inverse hyperbolic cosine of `x`. Not yet implemented.
+    let acosh (x : float) : float =
+        failwith $"DeterministicMath.acosh: not yet implemented, called with %.17g{x}"
+
+    /// The inverse hyperbolic cosine at binary32. Not yet implemented.
+    let acoshSingle (x : float32) : float32 =
+        failwith $"DeterministicMath.acoshSingle: not yet implemented, called with %.9g{x}"
