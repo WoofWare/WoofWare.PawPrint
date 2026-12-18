@@ -41,7 +41,8 @@ type OraclePolicy =
     /// anything in `sourcesPure`, and CI runs Linux.
     ///
     /// On Darwin it also rests on the host running the major release the Darwin flavour
-    /// models, which `TestDarwinReleaseAgainstHost` asserts by name.
+    /// models. Nothing in this repository asserts that: the test which does,
+    /// `TestDarwinReleaseAgainstHost`, is the kernel package's own and runs in its repository.
     ///
     /// Matching flavours makes the comparison *possible*, not automatically valid: the
     /// emulated kernel and the host kernel still disagree about the release string, the

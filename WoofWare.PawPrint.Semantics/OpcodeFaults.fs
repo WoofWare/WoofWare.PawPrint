@@ -469,6 +469,10 @@ module OpcodeFaults =
         | NullaryIlOp.Conv_r_un
         | NullaryIlOp.Endfilter
         | NullaryIlOp.Endfinally
+        // The prefix raises nothing itself. What it does to the access it prefixes is in no entry
+        // of this table: on arm64 a `volatile.` load or store that crosses a 16-byte boundary
+        // raises DataMisalignedException, and so does a misaligned `stind.ref` to the GC heap
+        // under any prefix (`docs/probes/misaligned-access/`).
         | NullaryIlOp.Volatile
         | NullaryIlOp.Tail
         | NullaryIlOp.Readonly
