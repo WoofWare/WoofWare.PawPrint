@@ -105,7 +105,14 @@ public unsafe class Program
     private static int CopyFromNull()
     {
         byte[] dst = new byte[65536];
-        dst.AsSpan().Fill(0xAB);
+
+        // Only the bytes checked below are seeded: filling the array is most of what this guest
+        // would cost under the interpreter.
+        foreach (int length in Lengths())
+        {
+            dst[0] = 0xAB;
+            dst[length - 1] = 0xAB;
+        }
 
         foreach (int length in Lengths())
         {
