@@ -1975,7 +1975,16 @@ module NativeSystemNative =
     /// and reads nothing from it, and its non-secure path seeds `lrand48`. The
     /// buffer is not touched then, so CoreLib may pass a null pointer for an
     /// empty span.
-    let private randomBytesDestination (ctx : NativeCallContext) (operation : string) : ManagedPointerSource * int =
+    ///
+    /// Every byte asked for is written, so a length the buffer has no room for,
+    /// or longer than one host array can hold, is refused here, before the
+    /// caller draws anything.
+    let private randomBytesDestination
+        (ctx : NativeCallContext)
+        (operation : string)
+        (state : IlMachineState)
+        : ManagedPointerSource * int
+        =
         let buffer =
             NativeCall.managedPointerOfPointerArgument operation "buffer" ctx.Instruction.Arguments.[0]
 
@@ -1993,7 +2002,19 @@ module NativeSystemNative =
         | ManagedPointerSource.Null when length > 0 ->
             failwith
                 $"%s{operation}: refused to fill %d{length} bytes through null buffer pointer (CoreLib should not invoke this entry point with a null destination for a non-zero length)"
-        | _ -> buffer, length
+        | _ -> ()
+
+        // An empty fill does not touch the buffer, so it needs no room in it.
+        if length > 0 then
+            requireBufferRoom ctx operation BufferTransfer.Into buffer length state
+
+        // A buffer whose size is not known passes the check above, and the draw
+        // is built in one host array before it is written.
+        if length > System.Array.MaxLength then
+            failwith
+                $"%s{operation}: asked for %d{length} random bytes, more than the %d{System.Array.MaxLength} one host array holds, so PawPrint cannot hold the draw."
+
+        buffer, length
 
     /// `bytes` written through `buffer`, unless there are none, when the buffer
     /// is not touched at all.
@@ -9421,7 +9442,7 @@ module NativeSystemNative =
             let operation = "SystemNative_GetNonCryptographicallySecureRandomBytes"
 
             let state =
-                let buffer, length = randomBytesDestination ctx operation
+                let buffer, length = randomBytesDestination ctx operation state
 
                 let fill, kernel =
                     MinipalRandom.systemNativeNonSecureRandomBytes operation ctx.Thread length state.Kernel
@@ -9467,13 +9488,13 @@ module NativeSystemNative =
             // closed or replaced its descriptor, and this then reports -1 with
             // the read's errno, as the shim does. Malformed arguments abort loudly inside
             // `randomBytesDestination` rather than being reported as entropy
-            // failure, because a negative length or a null destination is a
-            // guest/interpreter bug, not the condition `CryptographicException`
-            // is meant to describe.
+            // failure, because a negative length, or a destination that is null
+            // or too small for the length, is a guest/interpreter bug, not the
+            // condition `CryptographicException` is meant to describe.
             let operation = "SystemNative_GetCryptographicallySecureRandomBytes"
 
             let state, result =
-                let buffer, length = randomBytesDestination ctx operation
+                let buffer, length = randomBytesDestination ctx operation state
 
                 let fill, kernel =
                     MinipalRandom.systemNativeSecureRandomBytes operation ctx.Thread length state.Kernel
