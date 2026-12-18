@@ -36,16 +36,16 @@ The profile names are not the ones older documentation gives, and `dotnet-trace 
 
 ## Reading the speedscope file
 
-`--format speedscope` writes a speedscope JSON file beside the trace. Four things about it each make a correct collection look wrong.
+`--format speedscope` writes a speedscope JSON file beside the trace. Four things about a `dotnet-sampled-thread-time` file each make a correct collection look wrong.
 
 1. **Every profile is `"type": "evented"`, not `"sampled"`.** It is a list of open and close events (`"O"` and `"C"`, each with a frame index and an `at` time), with no `samples` or `weights` arrays. An analyser written for the sampled shape finds nothing, reports a total of zero, and looks exactly like a collection that failed.
 2. **There is one profile per thread, and only one of them is the interpreter.** In the runs measured it was the first and had far more events than any other; the rest were thread-pool workers parked in `LowLevelLifoSemaphore`. Summing all of them buries the interpreter under idle waiting.
 3. **The leaf of every stack is a pseudo-frame**, `CPU_TIME` or `UNMANAGED_CODE_TIME`, never a method. Self time has to be attributed to the deepest real frame beneath it, or the whole profile reads as two frames. <!-- external: CPU_TIME UNMANAGED_CODE_TIME -->
 4. **The deepest real frame is then mostly `Thread.PollGCWorker`** (73% of the interpreter thread in one run). That frame runs when the runtime has asked the thread to stop, which is what the sampler does in order to take a sample, so its share describes the sampler. Read the frames beneath it for where the thread was. <!-- external: Thread.PollGCWorker -->
 
-In a `gc-verbose` file the events are allocation samples, and the converter gives each one the time until the next, so time there is not cost. Count stacks: a stack is one leaf, an `"O"` immediately followed by the `"C"` of the same frame, attributed as in point 3.
+**A `gc-verbose` speedscope file cannot rank allocation sites.** Its events are allocation samples, but the converter gives each one the time until the next, and merges consecutive samples whose stacks are identical into a single leaf. So neither time nor a count of leaves measures allocation: 200 MB allocated from one call site came out as 7 leaves, and the same amount split between two alternating call sites as 219. Use the file to learn which stacks allocate at all. To compare them, measure allocation directly, as below, or count the allocation events in the trace itself.
 
-A sampled breakdown that contradicts what you expected is worth checking a second way before acting on it: `Stopwatch` timers and `GC.GetAllocatedBytesForCurrentThread` around the phases in question, behind a temporary switch, measure the same thing without the sampler in the way.
+A sampled breakdown that contradicts what you expected is worth checking a second way before acting on it: `Stopwatch` timers and `GC.GetAllocatedBytesForCurrentThread` around the phases in question, behind a temporary switch, measure time and allocation without the sampler or the converter in the way.
 
 ## What the guest is doing: sample guest frames by step
 

@@ -15,9 +15,13 @@
 // first, unoptimised, compilation and a NullReferenceException from its
 // optimised one. So for two null endpoints the answer is a property of how the
 // caller was compiled, and one process can give both: with tiered PGO off, the
-// same call answers `true` three hundred times and then raises. Which constant
-// lengths the JIT expands depends on the architecture: 64 is expanded on x64
-// and not on arm64.
+// same call answers `true` a few hundred times and then raises.
+//
+// Which constant lengths the JIT expands depends on the widest vector it may
+// use (`Lowering::LowerCallMemcmp`, lower.cpp): 16 bytes with none, 32 with a
+// 128-bit vector, 64 with a 256-bit one, 128 with a 512-bit one. So a constant
+// length of 64 is not expanded on arm64, and on x64 is expanded only where AVX2
+// is available; the first line of the output says what the process had.
 //
 // `measured-darwin-arm64.txt` and `measured-linux-x64.txt` hold the output on
 // .NET 10.0.15, the second from an amd64 container on an arm64 host.
@@ -37,6 +41,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Threading;
 
 unsafe class NullBlockProbe
@@ -98,29 +103,30 @@ unsafe class NullBlockProbe
         }
         Console.WriteLine("## SequenceEqual over null/null, length a constant to the JIT");
         // Called repeatedly, with pauses, so that a tiered runtime can replace the code; the answer
-        // is reported for the first call and the last, with the call at which it first changed.
+        // is reported for the first call and the last, with the call at which it first differed.
         foreach (var (name, f) in new (string, Func<bool>)[] {
             ("constant 7", () => SequenceEqualConstant7(null, null)),
             ("constant 8", () => SequenceEqualConstant8(null, null)),
             ("constant 64", () => SequenceEqualConstant64(null, null)) })
         {
+            // `call` is the one-based number of the invocation whose answer is being read.
             string first = Answer(f);
             string last = first;
             int changedAt = -1;
-            for (int i = 1; i <= 3000; i++)
+            for (int call = 2; call <= 3000; call++)
             {
                 string answer = Answer(f);
-                if (answer != last && changedAt < 0) changedAt = i;
+                if (answer != last && changedAt < 0) changedAt = call;
                 last = answer;
-                if (i % 100 == 0) Thread.Sleep(120);
+                if (call % 100 == 0) Thread.Sleep(120);
             }
-            Console.WriteLine($"{name,-12}: first call={first}, after 3000 more={last}{(changedAt < 0 ? "" : $" (changed at call {changedAt})")}");
+            Console.WriteLine($"{name,-12}: call 1={first}, call 3000={last}{(changedAt < 0 ? "" : $" (first differed at call {changedAt})")}");
         }
     }
 
     static void Main()
     {
-        Console.WriteLine($"{RuntimeInformation.FrameworkDescription} {RuntimeInformation.RuntimeIdentifier} TieredCompilation={Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "(default)"} JITMinOpts={Environment.GetEnvironmentVariable("DOTNET_JITMinOpts") ?? "(default)"} TieredPGO={Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ?? "(default)"}");
+        Console.WriteLine($"{RuntimeInformation.FrameworkDescription} {RuntimeInformation.RuntimeIdentifier} TieredCompilation={Environment.GetEnvironmentVariable("DOTNET_TieredCompilation") ?? "(default)"} JITMinOpts={Environment.GetEnvironmentVariable("DOTNET_JITMinOpts") ?? "(default)"} TieredPGO={Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ?? "(default)"} widest accelerated vector={(Vector512.IsHardwareAccelerated ? 512 : Vector256.IsHardwareAccelerated ? 256 : Vector128.IsHardwareAccelerated ? 128 : 0)} bits");
         NullBlocks();
     }
 }

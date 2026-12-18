@@ -445,9 +445,9 @@ module internal IntrinsicHelpers =
         // Refused rather than raised as a NullReferenceException, because real .NET's answer for
         // two null endpoints is not a function of the arguments. CoreLib's body reads both below
         // `sizeof(nuint)` bytes and from there up returns true from `Unsafe.AreSame` without
-        // reading either; the JIT's expansion of a constant-length call reads. Measured at a
-        // constant length of 8: one process answers `true` until the caller is optimised and
-        // raises afterwards (`docs/probes/null-block-operations/`).
+        // reading either; the JIT's expansion of a call whose length is a small enough constant
+        // reads. Measured at a constant length of 8: one process answers `true` until the caller
+        // is optimised and raises afterwards (`docs/probes/null-block-operations/`).
         | ManagedPointerSource.Null -> failwith $"%s{operation}: attempted to dereference null byref"
         | ManagedPointerSource.NativeIntPlaceholder bits ->
             failwith

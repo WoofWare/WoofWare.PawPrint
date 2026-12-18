@@ -2833,10 +2833,11 @@ module NullaryIlOp =
             // model has no host reordering to model, so the prefix is an executed no-op.
             //
             // That leaves one thing the prefix does on real .NET unmodelled. On arm64 the JIT
-            // compiles a `volatile.` access to an acquire load or a release store, which raises a
-            // catchable DataMisalignedException when the access crosses a 16-byte boundary, where
-            // the same access without the prefix completes. `docs/probes/misaligned-access/`
-            // measures which accesses, and how the answer moves with the JIT's optimisation level.
+            // compiles most `volatile.` accesses to an acquire load or a release store, and those
+            // raise a catchable DataMisalignedException when the access crosses a 16-byte
+            // boundary, where the same access without the prefix completes. Which accesses it
+            // compiles so is the JIT's choice and moves with its optimisation level;
+            // `docs/probes/misaligned-access/` measures each.
             state
             |> IlMachineState.advanceProgramCounter currentThread
             |> Tuple.withRight WhatWeDid.Executed

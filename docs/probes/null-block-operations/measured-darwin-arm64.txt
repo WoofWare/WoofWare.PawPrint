@@ -1,4 +1,4 @@
-.NET 10.0.15 osx-arm64 TieredCompilation=(default) JITMinOpts=(default) TieredPGO=(default)
+.NET 10.0.15 osx-arm64 TieredCompilation=(default) JITMinOpts=(default) TieredPGO=(default) widest accelerated vector=128 bits
 ## Block operations over a null address
 Span.Clear over null:            NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
 Span.Fill(1) over null:          NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
@@ -16,11 +16,11 @@ length    16: null/null=true null/valid=NullReferenceException valid/null=NullRe
 length    64: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
 length 65536: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
 ## SequenceEqual over null/null, length a constant to the JIT
-constant 7  : first call=NullReferenceException, after 3000 more=NullReferenceException
-constant 8  : first call=true, after 3000 more=true
-constant 64 : first call=true, after 3000 more=true
+constant 7  : call 1=NullReferenceException, call 3000=NullReferenceException
+constant 8  : call 1=true, call 3000=true
+constant 64 : call 1=true, call 3000=true
 
-.NET 10.0.15 osx-arm64 TieredCompilation=0 JITMinOpts=(default) TieredPGO=(default)
+.NET 10.0.15 osx-arm64 TieredCompilation=0 JITMinOpts=(default) TieredPGO=(default) widest accelerated vector=128 bits
 ## Block operations over a null address
 Span.Clear over null:            NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
 Span.Fill(1) over null:          NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
@@ -38,11 +38,11 @@ length    16: null/null=true null/valid=NullReferenceException valid/null=NullRe
 length    64: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
 length 65536: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
 ## SequenceEqual over null/null, length a constant to the JIT
-constant 7  : first call=NullReferenceException, after 3000 more=NullReferenceException
-constant 8  : first call=NullReferenceException, after 3000 more=NullReferenceException
-constant 64 : first call=true, after 3000 more=true
+constant 7  : call 1=NullReferenceException, call 3000=NullReferenceException
+constant 8  : call 1=NullReferenceException, call 3000=NullReferenceException
+constant 64 : call 1=true, call 3000=true
 
-.NET 10.0.15 osx-arm64 TieredCompilation=(default) JITMinOpts=(default) TieredPGO=0
+.NET 10.0.15 osx-arm64 TieredCompilation=(default) JITMinOpts=(default) TieredPGO=0 widest accelerated vector=128 bits
 ## Block operations over a null address
 Span.Clear over null:            NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
 Span.Fill(1) over null:          NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
@@ -60,11 +60,11 @@ length    16: null/null=true null/valid=NullReferenceException valid/null=NullRe
 length    64: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
 length 65536: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
 ## SequenceEqual over null/null, length a constant to the JIT
-constant 7  : first call=NullReferenceException, after 3000 more=NullReferenceException
-constant 8  : first call=true, after 3000 more=NullReferenceException (changed at call 301)
-constant 64 : first call=true, after 3000 more=true
+constant 7  : call 1=NullReferenceException, call 3000=NullReferenceException
+constant 8  : call 1=true, call 3000=NullReferenceException (first differed at call 301)
+constant 64 : call 1=true, call 3000=true
 
-.NET 10.0.15 osx-arm64 TieredCompilation=(default) JITMinOpts=1 TieredPGO=(default)
+.NET 10.0.15 osx-arm64 TieredCompilation=(default) JITMinOpts=1 TieredPGO=(default) widest accelerated vector=128 bits
 ## Block operations over a null address
 Span.Clear over null:            NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
 Span.Fill(1) over null:          NullReferenceException at every length in [1,7,8,9,64,65,1024,1025,2048,2049,65536]
@@ -82,6 +82,6 @@ length    16: null/null=true null/valid=NullReferenceException valid/null=NullRe
 length    64: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
 length 65536: null/null=true null/valid=NullReferenceException valid/null=NullReferenceException
 ## SequenceEqual over null/null, length a constant to the JIT
-constant 7  : first call=NullReferenceException, after 3000 more=NullReferenceException
-constant 8  : first call=true, after 3000 more=true
-constant 64 : first call=true, after 3000 more=true
+constant 7  : call 1=NullReferenceException, call 3000=NullReferenceException
+constant 8  : call 1=true, call 3000=true
+constant 64 : call 1=true, call 3000=true
