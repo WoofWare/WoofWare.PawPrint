@@ -74,8 +74,7 @@ module TestHardwareIntrinsicsProfile =
             FrameworkUnderTest.assertOutcomeServes runEnd
             runEnd |> ExpectRun.ended |> exitCodeOfRunOutcome
         with _ ->
-            for message in messages () do
-                System.Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 

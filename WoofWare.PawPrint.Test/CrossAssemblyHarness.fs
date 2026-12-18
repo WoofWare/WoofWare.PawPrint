@@ -112,7 +112,7 @@ module CrossAssemblyHarness =
     /// flavour, binding its sibling assemblies from `entryPath`'s directory ahead of the
     /// framework, and return the guest's exit code. Any other outcome (an unhandled guest
     /// exception, an abort, a signal, or a host failure inside the interpreter) is raised, with
-    /// the guest's log on stderr.
+    /// the guest's log in the test's output.
     let executeWithPawPrint (entryPath : string) (entryBytes : byte[]) : int =
         let messages, loggerFactory =
             LoggerFactory.makeTestWithProperties [ "entry_assembly", entryPath ]
@@ -147,8 +147,7 @@ module CrossAssemblyHarness =
 
             terminalState.LatchedExitCode
         with _ ->
-            for message in messages () do
-                Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 

@@ -158,8 +158,7 @@ module TestFSharpPureCases =
                 failwith
                     "PawPrint terminated due to a signal; the real runtime can't have done so or the test harness would be gone"
         with _ ->
-            for message in messages () do
-                System.Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 

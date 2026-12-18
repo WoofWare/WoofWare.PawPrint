@@ -111,8 +111,7 @@ static class Program
         try
             f ()
         with _ ->
-            for message in messages () do
-                System.Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 
@@ -295,8 +294,7 @@ static class Program
 
         match error with
         | None ->
-            for message in messages () do
-                System.Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             failwith "the run ended normally, though a frame of PlainAdd cached a shape other than its body's"
         | Some error -> error |> shouldContainText "RuntimeGlobals.StackShapes"

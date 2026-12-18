@@ -15,7 +15,7 @@ type FabricatedOutcome =
     | Exited of int
     /// PawPrint refused to run the guest, or failed while running it. Most of PawPrint's refusals
     /// are `failwith`s that escape `Program.run`; the outcomes it reports rather than throws are
-    /// raised here instead, so that every failure carries the captured log to stderr and a caller
+    /// raised here instead, so that every failure carries the captured log to the test's output and a caller
     /// has one case to match on.
     | Failed of exn
 
@@ -71,7 +71,7 @@ module FabricatedGuest =
         runtimeDirsOn KernelConfig.Default.UnixPlatform tempDir
 
     /// PawPrint's final state for a run that exited, or the failure of one that did not, with the
-    /// captured log written to stderr when there is one.
+    /// captured log written to the test's output when there is one.
     let private exitedOnPawPrint
         (messages : unit -> 'message list)
         (run : unit -> RunEnd)
@@ -91,13 +91,12 @@ module FabricatedGuest =
                 failwith $"guest aborted (%O{fatal.Code}): %s{message}"
             | RunOutcome.SignalTerminated (_, signal, _) -> failwith $"guest was signalled: %O{signal}"
         with e ->
-            for message in messages () do
-                Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             Error e
 
     /// PawPrint's outcome for a run, with every failure caught, and the captured log written to
-    /// stderr when there is one.
+    /// the test's output when there is one.
     let private onPawPrint (messages : unit -> 'message list) (run : unit -> RunEnd) : FabricatedOutcome =
         match exitedOnPawPrint messages run with
         | Ok state -> FabricatedOutcome.Exited state.LatchedExitCode
@@ -241,7 +240,7 @@ module FabricatedGuest =
             )
 
     /// Run the driver on PawPrint alone, and return the machine as it stood when the guest exited.
-    /// A run that does not exit fails, with PawPrint's log written to stderr.
+    /// A run that does not exit fails, with PawPrint's log written to the test's output.
     let finalStateOnPawPrint
         (fabricatedName : string)
         (fabricated : byte[])
@@ -278,7 +277,7 @@ module FabricatedGuest =
             )
 
     /// Run the driver on PawPrint alone, and return what it wrote to stdout. A run that does not
-    /// exit, or exits nonzero, fails, with PawPrint's log written to stderr.
+    /// exit, or exits nonzero, fails, with PawPrint's log written to the test's output.
     let stdoutOnPawPrint
         (fabricatedName : string)
         (fabricated : byte[])

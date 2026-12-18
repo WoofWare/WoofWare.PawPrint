@@ -117,8 +117,7 @@ public static class Program
             | RunOutcome.ProcessExit (state, thread, _) -> state, thread, state.LatchedExitCode
             | other -> failwith $"guest did not exit normally: %O{other}"
         with _ ->
-            for message in messages () do
-                System.Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 
