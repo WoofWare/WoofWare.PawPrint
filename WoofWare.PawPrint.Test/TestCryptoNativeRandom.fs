@@ -228,10 +228,12 @@ public unsafe class Program
 """
 
     /// CoreLib asks only for a non-empty span, so a count that is not positive or a null buffer
-    /// is a hand-rolled P/Invoke, whose answer would depend on the OpenSSL the shim links.
+    /// is a hand-rolled P/Invoke, whose answer would depend on the OpenSSL the shim links. A count
+    /// longer than the buffer is refused before anything is drawn, however large it is.
     [<TestCase("0", "storage", "num is 0")>]
     [<TestCase("-1", "storage", "num is -1")>]
     [<TestCase("16", "null", "buf")>]
+    [<TestCase("int.MaxValue", "storage", "leaves the storage the buffer names")>]
     let ``a hand-rolled call outside CoreLib's envelope is refused``
         (num : string, buffer : string, expected : string)
         =

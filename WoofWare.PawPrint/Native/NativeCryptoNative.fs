@@ -396,6 +396,10 @@ module NativeCryptoNative =
                 NativeSystemNative.bufferPointerArgument operation "buf" instruction.Arguments.[0]
                 |> NativeSystemNative.requireUnscreenedStorage operation "buf"
 
+            // Every byte asked for is written, so an over-long count is refused before the draw
+            // rather than after it, which for a count near `int.MaxValue` the host could not hold.
+            NativeSystemNative.requireBufferRoom ctx operation NativeSystemNative.BufferTransfer.Into buf num state
+
             let bytes, kernel = LinuxGetRandom.fill operation ctx.Thread num 0u state.Kernel
 
             state.MapKernel (fun _ -> kernel)
