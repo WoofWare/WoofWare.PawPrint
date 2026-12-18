@@ -81,47 +81,7 @@ module MinipalRandom =
         | ProcessRandom.LibSystem generator -> libSystemDraw length kernel generator
         | ProcessRandom.Minipal _ ->
 
-        let builder = ImmutableArray.CreateBuilder<byte> length
-
-        let rec fill
-            (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-            : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
-            =
-            let remaining = length - builder.Count
-
-            if remaining = 0 then
-                system
-            else
-
-            let answer =
-                try
-                    UnixEntropy.getRandom
-                        (kernel.Caller thread)
-                        (UserBuffer.Mapped KernelAddress.ByValue)
-                        (uint64 remaining)
-                        GetRandomFlags.Insecure
-                        system
-                with :? UnmodelledException as e ->
-                    KernelRefusal.fail
-                        $"%s{operation}: getrandom of %d{remaining} bytes on thread %O{thread} was refused"
-                        e
-
-            match answer with
-            | GetRandomAnswer.Completed draw, system ->
-                let moved = EntropyDraw.count draw
-
-                if moved <= 0 || moved > remaining then
-                    failwith
-                        $"%s{operation}: getrandom of %d{remaining} bytes moved %d{moved}; it must move at least one and at most that many (this is a bug in the kernel library)."
-
-                builder.AddRange (EntropyDraw.bytes draw)
-                fill system
-            | GetRandomAnswer.Failed error, _ ->
-                failwith
-                    $"%s{operation}: getrandom of %d{remaining} bytes into storage PawPrint owns answered %O{error} (this is a bug in the kernel library)."
-
-        let system = fill kernel.System
-        builder.MoveToImmutable (), EmulatedKernel.withUnix system kernel
+        LinuxGetRandom.fill operation thread length GetRandomFlags.Insecure kernel
 
     /// Linux's `CLOCK_REALTIME_COARSE`, which glibc's `time` reads.
     let private clockRealtimeCoarse : int = 5
