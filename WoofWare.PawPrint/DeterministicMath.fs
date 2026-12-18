@@ -1421,8 +1421,12 @@ module DeterministicMath =
     /// 1074 in magnitude, which both formats represent; and it is computed exactly, since the mantissa of a
     /// power of two reduces to `m = 1`, whose `ln m` is exactly zero. Every other answer is irrational, and
     /// so not a midpoint. Whether some argument's comes within the bound of one is the table maker's dilemma,
-    /// which an error budget alone cannot settle; heuristically, the expected number of such doubles is under
-    /// 2^-120, and of such float32s far fewer.
+    /// which an error budget alone cannot settle. Heuristically, from the absolute bound of 2^-245 rather than
+    /// the worst relative one: the 2^63 doubles with `e` non-zero have a window of under 2^-244 relative
+    /// against a midpoint spacing of at least 2^-53, so expect under 2^-127 of them; and a double with `e`
+    /// zero at `k` ulps from 1 has a window of under 2^-192 / k relative, so expect under 2^-138 / k of it,
+    /// which summed over every `k` either side of 1 is under 2^-131. So the expected number of such doubles
+    /// is under 2^-126, and of such float32s far fewer.
     let log2 (x : float) : float = unroundedToDouble (log2Unrounded x)
 
     /// The binary logarithm at binary32, with the semantics of C17 `log2f` (F.10.3.10) — which is what
