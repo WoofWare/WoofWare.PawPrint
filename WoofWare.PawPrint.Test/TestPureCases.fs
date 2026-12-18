@@ -738,7 +738,7 @@ module TestPureCases =
     let unimplemented () : Set<string> = (runSetsUnderTest ()).Parked
 
     /// Run `body` against a logger that captures the guest's run, writing everything it
-    /// captured to stderr if `body` throws. The assertion belongs inside `body` rather
+    /// captured to the test's output if `body` throws. The assertion belongs inside `body` rather
     /// than after it: a guest whose two runtimes disagree needs the same account of what
     /// PawPrint did as a guest that failed outright.
     let private withGuestLog (sourceName : string) (body : ILoggerFactory -> 'a) : 'a =
@@ -750,8 +750,7 @@ module TestPureCases =
         try
             body loggerFactory
         with _ ->
-            for message in messages () do
-                System.Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 

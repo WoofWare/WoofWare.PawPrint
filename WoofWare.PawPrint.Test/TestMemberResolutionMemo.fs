@@ -85,8 +85,7 @@ static class Program
                 state, thread
             | other -> failwith $"guest did not exit normally: %O{other}"
         with _ ->
-            for message in messages () do
-                System.Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 

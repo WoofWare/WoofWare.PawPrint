@@ -98,8 +98,7 @@ module TestVariableSizeNewobj =
                 state
             | other -> failwith $"%s{sourceName}: expected a normal exit, got %O{other}"
         with _ ->
-            for message in messages () do
-                System.Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 

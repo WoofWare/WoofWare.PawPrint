@@ -169,8 +169,7 @@ public static class Driver
                         failwith $"guest aborted (%O{fatal.Code}): %s{message}"
                     | RunOutcome.SignalTerminated (_, signal, _) -> failwith $"guest was signalled: %O{signal}"
                 with _ ->
-                    for message in messages () do
-                        Console.Error.WriteLine $"{message}"
+                    LoggerFactory.writeToTestOutput messages
 
                     reraise ()
 

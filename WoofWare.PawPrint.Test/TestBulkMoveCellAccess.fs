@@ -358,8 +358,7 @@ public class TestBulkMoveCellAccessSweep
             try
                 Program.run loggerFactory (Some sourceName) peImage (HostConfig.Default dotnetRuntimes)
             with _ ->
-                for message in messages () do
-                    Console.Error.WriteLine $"{message}"
+                LoggerFactory.writeToTestOutput messages
 
                 reraise ()
 

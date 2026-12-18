@@ -75,8 +75,7 @@ public class Program
                                         GuestApplication.InMemory
                                 ))
                         with _ ->
-                            for message in messages () do
-                                Console.Error.WriteLine $"{message}"
+                            LoggerFactory.writeToTestOutput messages
 
                             reraise ()
 

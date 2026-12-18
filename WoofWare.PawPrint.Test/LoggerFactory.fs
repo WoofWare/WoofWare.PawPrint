@@ -146,3 +146,12 @@ module LoggerFactory =
     /// the process environment. Intended for end-to-end tests whose traces we want to keep.
     let makeTestWithProperties (staticProperties : (string * string) list) : (unit -> LogLine list) * ILoggerFactory =
         makeWithConfig endToEndProcessConfig.Value staticProperties
+
+    /// Write every captured line to the running test's output, which NUnit attaches to that test's
+    /// result. Call it where a run has failed, whether or not the test expected the failure.
+    let writeToTestOutput (messages : unit -> 'message list) : unit =
+        // Standard output, not standard error: the NUnit adapter prints standard error to the
+        // console as the run goes, so a passing test whose guest was refused, as it expected, would
+        // fill the run's output with the whole log.
+        for message in messages () do
+            Console.Out.WriteLine $"{message}"

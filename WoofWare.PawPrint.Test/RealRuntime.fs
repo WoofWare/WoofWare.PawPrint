@@ -469,20 +469,27 @@ module RealRuntime =
             Stderr = errorText
         }
 
-    /// Write what `run` wrote to this thread's console, so that NUnit attributes it to the test
-    /// running on this thread.
+    /// Write what `run` wrote to the output of the test running on this thread, which NUnit
+    /// attaches to that test's result.
     let private echo (run : CapturedRun) : unit =
         if run.Stdout.Length > 0 then
             Console.Out.Write run.Stdout
 
-        // Standard error only when it is not already the payload of `run.Result`. Cases that are
-        // *expected* to crash are passing tests, and echoing their stack traces would fill a green
-        // run with alarming output; when such a case genuinely fails, the caller prints the
-        // payload instead.
+        // The guest's standard error goes to the test's standard output too: the NUnit adapter
+        // prints the test's standard error to the console as the run goes, so a passing test whose
+        // guest writes there, as some do on purpose, would fill the run's output.
+        //
+        // Only when it is not already the payload of `run.Result`, which a caller prints if a case
+        // that should not have crashed did.
         match run.Result with
         | RealRuntimeResult.NormalExit _ ->
             if run.Stderr.Length > 0 then
-                Console.Error.Write run.Stderr
+                // Start the header on a line of its own when standard output did not end one.
+                if run.Stdout.Length > 0 && not (run.Stdout.EndsWith '\n') then
+                    Console.Out.WriteLine ()
+
+                Console.Out.WriteLine "--- the guest's standard error under the real runtime ---"
+                Console.Out.Write run.Stderr
         | RealRuntimeResult.UnhandledException _
         | RealRuntimeResult.Aborted _ -> ()
 

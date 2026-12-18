@@ -117,8 +117,7 @@ public static class Program
 
             go 0 prepared, baseClassTypes
         with _ ->
-            for message in messages () do
-                System.Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 

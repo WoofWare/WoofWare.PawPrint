@@ -321,8 +321,7 @@ module ConsumerGuest =
                     failwith
                         $"%s{scenario} did not print the line by which it shows that its library generated a type at run time, %s{witness}.\n%s{report}"
         with _ ->
-            for message in messages () do
-                Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 

@@ -155,8 +155,7 @@ static class Program
         try
             f ()
         with _ ->
-            for message in messages () do
-                System.Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 
@@ -387,8 +386,7 @@ public static class Program
 
         match error with
         | None ->
-            for message in messages () do
-                System.Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             failwith "the run ended normally, though Seven's call site was memoised as binding to Eight"
         | Some error -> error |> shouldContainText "_CallSiteTargets"

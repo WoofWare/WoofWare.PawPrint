@@ -79,8 +79,7 @@ module TestUnmanagedCallersOnlyEntry =
             Program.run loggerFactory (Some sourceName) peImage hostConfig
             |> ExpectRun.ended
         with _ ->
-            for message in messages () do
-                Console.Error.WriteLine $"{message}"
+            LoggerFactory.writeToTestOutput messages
 
             reraise ()
 
