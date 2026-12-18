@@ -1959,10 +1959,11 @@ module DeterministicMath =
     /// A NaN argument comes back quieted with its sign and payload, and when both are NaNs the first, `y`, does.
     /// IEEE 754-2019 clause 6.2.3 leaves that choice open and libms differ on it: measured, glibc's `atan2`, 2.40 and
     /// 2.44 alike, gives `x`; glibc 2.44's `atan2f` gives `y` and glibc 2.40's `x`; macOS/Arm's gives whichever is
-    /// signalling, and `y` if both or neither are. Nothing else is special-cased at either width: a tiny angle comes
-    /// back as `y / x`, or underflows to a zero with the sign of `y`, and a huge ratio gives ±pi/2, because that is
-    /// what their values round to. The result is exactly odd in `y` at both widths, since its magnitude is computed
-    /// from `|y|` and `x` alone and rounding to nearest is symmetric.
+    /// signalling, and `y` if both or neither are. Nothing else is special-cased at either width: a tiny angle is
+    /// rounded like any other, and may underflow to a zero with the sign of `y`, and a huge ratio gives ±pi/2, because
+    /// that is what their values round to. A tiny angle is usually `y / x` rounded, but not always: atan2(3 * 2^-1074,
+    /// 2) is 2^-1074, where the quotient ties to 2^-1073 (see below). The result is exactly odd in `y` at both widths,
+    /// since its magnitude is computed from `|y|` and `x` alone and rounding to nearest is symmetric.
     ///
     /// Accuracy, at either width. With `x` positive and `|y|` below `|x| / 8`, the angle is `atan t` for `t = |y / x|`,
     /// as `t T` with `T = atanSeries(t^2)`: `t` is the quotient `q` of the significands, floored to at least 258 bits,
