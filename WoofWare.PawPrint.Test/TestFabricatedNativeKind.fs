@@ -329,12 +329,26 @@ module TestFabricatedNativeKind =
     let private refusedConservatively (shape : Shape) : bool =
         shape.PinvokeImpl && not shape.UnmanagedExport && not shape.ImplMap
 
+    /// Rows whose kind Domain cannot represent: CoreCLR makes a P/Invoke with no library of an
+    /// `InternalCall` with an IL body that is not a P/Invoke. Real .NET refuses to load each of
+    /// these outside CoreLib, so the comparison with it cannot see whether Domain refuses them.
+    let private unrepresentable (shape : Shape) : bool =
+        shape.InternalCall
+        && shape.IlBody
+        && not (shape.PinvokeImpl && not shape.UnmanagedExport && shape.ImplMap)
+
     [<TestCaseSource(nameof shapeCases)>]
     let ``Domain makes of a method row the kind of method CoreCLR makes of it`` (shape : Shape) : unit =
         let image = fabricate shape
         let real = realOutcome image
+        let domain = domainKind image
 
-        match domainKind image with
+        if refusedConservatively shape || unrepresentable shape then
+            match domain with
+            | Error _ -> ()
+            | Ok kind -> failwith $"Domain made %s{kind} of %O{shape}, which it must refuse"
+
+        match domain with
         | Ok kind ->
             // A kind is what CoreCLR makes of a row in a type it loads; a type it refuses to load
             // has none to compare.
