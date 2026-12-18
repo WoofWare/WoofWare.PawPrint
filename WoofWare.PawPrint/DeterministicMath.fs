@@ -2572,8 +2572,8 @@ module DeterministicMath =
     /// A midpoint among the normals is `k 2^f` with `k` odd of `p + 1` bits, so its cube is `k^3 2^(3f)` with `k^3` odd
     /// and at least 2^(3p), of at least `3p + 1` bits, which no value of the format is; and the cube root is never small
     /// enough to fall among the subnormals, where the midpoints have fewer bits. When the cube root is exact it is
-    /// `k 2^f` with `k^3` the argument's odd part, of at most `p` bits, so `k` has at most `p / 3` and the cube root is
-    /// itself a value of the format, which rounding returns unchanged.
+    /// `k 2^f` with `k` odd and `k^3` the argument's odd part, of at most `p` bits, so `k`, being at most `k^3`, has at
+    /// most `p` bits too, and the cube root, a normal, is itself a value of the format, which rounding returns unchanged.
     let cbrt (x : float) : float = unroundedToDouble (cbrtUnrounded x)
 
     /// The cube root at binary32, with the semantics of C17 `cbrtf` (F.10.4.1) — which is what CoreCLR's `MathF.Cbrt`

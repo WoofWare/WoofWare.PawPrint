@@ -12985,10 +12985,10 @@ module TestDeterministicMath =
     /// result is accepted exactly when it is exact.
     ///
     /// No tie can occur when `x` is a value of `layout`, and this fails rather than guess if one does. A midpoint below
-    /// the smallest normal of either format cubes to under 2^-378, below every non-zero float32 and far below every
-    /// non-zero double. Any other is `k 2^f` with `k` odd of `p + 1` bits, `p` the format's precision, so its cube is
-    /// `k^3 2^(3f)` with `k^3` odd and at least 2^(3p), of at least `3p + 1` bits; but a value of the format is an odd
-    /// integer of at most `p` bits times a power of two.
+    /// the smallest normal cubes to under 2^-378 at binary32, below every non-zero float32, and to under 2^-3066 at
+    /// binary64, below every non-zero double. Any other is `k 2^f` with `k` odd of `p + 1` bits, `p` the format's
+    /// precision, so its cube is `k^3 2^(3f)` with `k^3` odd and at least 2^(3p), of at least `3p + 1` bits; but a value
+    /// of the format is an odd integer of at most `p` bits times a power of two.
     let private isCorrectlyRoundedCbrtIn
         (layout : BinaryLayout)
         (x : float)
@@ -13051,8 +13051,8 @@ module TestDeterministicMath =
         | Subnormal
         /// A normal, with its binary exponent uniform over the whole normal range.
         | Normal
-        /// `y^3` for a value `y` of the width with at most a third of the width's significant bits, so that the cube
-        /// is a value too: the answer is `y`, exactly.
+        /// `y^3` for a value `y` of the width whose odd part's cube has at most the width's significant bits, so that
+        /// the cube is a value too: the answer is `y`, exactly.
         | ExactCube
         /// One to four places along the bit patterns from an exact cube: the answer is next to a value of the width,
         /// rounding to it, but is not it.
@@ -13078,6 +13078,18 @@ module TestDeterministicMath =
             genBelowPowerOfTwo (bits - 1)
             |> Gen.map (fun low -> (BigInteger.One <<< (bits - 1)) ||| low ||| BigInteger.One)
 
+    /// An odd `n` with `n^3` below 2^`p`, so that `n^3` times a power of two can be a value of a format of precision
+    /// `p`, with its bit length uniform from 1 to the most it can have. That is `ceil(p / 3)`, of which only some
+    /// values qualify: 131073, of 18 bits, has a cube of 52.
+    let private genCubableOdd (p : int) : Gen<BigInteger> =
+        let limit = BigInteger.One <<< p
+
+        gen {
+            let! bits = Gen.choose (1, (p + 2) / 3)
+            return! genOddOfBits bits
+        }
+        |> Gen.filter (fun n -> n * n * n < limit)
+
     /// An argument of `cbrt` that is a value of `width`, of either sign, tagged with the `CbrtRegion` it was drawn
     /// from, each region equally often.
     let private genCbrtCase (width : Width) : Gen<CbrtRegion * float> =
@@ -13101,13 +13113,12 @@ module TestDeterministicMath =
                 return ofMagnitudePattern width ((uint64 biased <<< layout.FractionBits) ||| uint64 fraction)
             }
 
-        // `n^3 2^(3f)` with `n` odd of at most p/3 bits, so that `n^3` has at most `p`; `3f` at least the exponent of
+        // `n^3 2^(3f)` with `n` odd and `n^3` of at most `p` bits; `3f` at least the exponent of
         // the smallest subnormal and the cube below 2^(emax + 1). (Integer division truncates towards zero, which is
         // the ceiling of the negative quotient and the floor of the positive one.)
         let exactCube =
             gen {
-                let! bits = Gen.choose (1, p / 3)
-                let! n = genOddOfBits bits
+                let! n = genCubableOdd p
                 let! f = Gen.choose (minUlpExponent / 3, (bias + 1 - p) / 3)
                 return nearestOfWidth width (n * n * n, 3 * f)
             }
@@ -13169,8 +13180,8 @@ module TestDeterministicMath =
 
     [<Test>]
     let ``cbrt is exact on exact cubes, at both widths`` () : unit =
-        // `y^3` for a value `y` with at most a third of the width's significant bits is a value of the width too, and
-        // its cube root is `y` itself, not merely the value nearest it; a random draw almost never lands on one.
+        // `y^3`, for a value `y` whose odd part's cube has at most the width's significant bits, is a value of the width
+        // too, and its cube root is `y` itself, not merely the value nearest it; a random draw almost never lands on one.
         for width in [ Width.Binary64 ; Width.Binary32 ] do
             let layout = layoutOfWidth width
             let p = layout.FractionBits + 1
@@ -13179,8 +13190,7 @@ module TestDeterministicMath =
 
             let gen =
                 gen {
-                    let! bits = Gen.choose (1, p / 3)
-                    let! n = genOddOfBits bits
+                    let! n = genCubableOdd p
                     let! f = Gen.choose (minUlpExponent / 3, (bias + 1 - p) / 3)
                     let! negative = Gen.elements [ false ; true ]
                     return n, f, negative
@@ -13584,6 +13594,7 @@ module TestDeterministicMath =
     /// (x, expected bits). glibc's `cbrt`, 2.40 and 2.44 alike, misses each of these by one to three ulps: exact cubes
     /// (27, the smallest subnormal, `0x1.bp+481`, `-0x1p-804` and `-0x1.5be76fa620001p-637`), the largest subnormal,
     /// 2, and two arguments at which it was measured three ulps out; macOS/Arm's is a ulp out at `0x1.4194f461e6ec3p+684`.
+    /// The cube of 131073 is here too: an exact cube root of 18 bits, more than a third of a double's 53.
     let private cbrtPinnedAnswers : (float * uint64) list =
         let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
 
@@ -13598,6 +13609,7 @@ module TestDeterministicMath =
             2.0, 0x3FF428A2F98D728BUL
             ofBits 0x00064D3836C11E1DUL, 0x2A9D8D9E6942ADF6UL
             ofBits 0x6AB4194F461E6EC3UL, 0x4E31438A6B573896UL
+            2251851353686017.0, 0x4100000800000000UL
         ]
         |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ||| 0x8000000000000000UL ])
 
