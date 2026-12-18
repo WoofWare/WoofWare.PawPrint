@@ -50,25 +50,29 @@ module DeterministicMath =
     let private ofRatio (numerator : BigInteger) (denominator : BigInteger) : BigInteger =
         (numerator <<< fractionBits) / denominator
 
-    /// atanh, by its Taylor series `s + s^3/3 + s^5/5 + ...`. Callers keep |s| below
-    /// (sqrt 2 - 1)/(sqrt 2 + 1) ≈ 0.172, so successive terms shrink by a factor of at
-    /// least 34 and the loop runs about 50 times before the term underflows to zero.
-    let private atanh (s : BigInteger) : BigInteger =
-        let sSquared = mulFixed s s
-        let mutable term = s
+    /// `sum over k >= 0 of first * ratio^k / (2k + 1)` in fixed point, for fixed-point `first` and
+    /// `ratio`, with `ratio` in [0, 1): each power is truncated from the one before it, and each
+    /// contribution truncated again, until the power reaches zero.
+    let private oddReciprocalSeries (first : BigInteger) (ratio : BigInteger) : BigInteger =
+        let mutable term = first
         let mutable acc = BigInteger.Zero
         let mutable k = 1
 
         while not term.IsZero do
             acc <- acc + term / BigInteger k
-            term <- mulFixed term sSquared
+            term <- mulFixed term ratio
             k <- k + 2
 
         acc
 
+    /// atanh of a fixed-point `s`, by its Taylor series `s + s^3/3 + s^5/5 + ...`. Callers keep
+    /// |s| below (sqrt 2 - 1)/(sqrt 2 + 1) ≈ 0.172, so successive terms shrink by a factor of at
+    /// least 34 and the loop runs about 50 times before the term underflows to zero.
+    let private atanhOfFixed (s : BigInteger) : BigInteger = oddReciprocalSeries s (mulFixed s s)
+
     /// ln 2 = 2 * atanh(1/3), computed rather than transcribed so that there is no
     /// hand-copied constant to get wrong.
-    let private lnTwo : BigInteger = BigInteger 2 * atanh (scale / BigInteger 3)
+    let private lnTwo : BigInteger = BigInteger 2 * atanhOfFixed (scale / BigInteger 3)
 
     /// exp, by its Taylor series. Callers keep `u` in [0, ln 2), so this converges.
     let private expSmall (u : BigInteger) : BigInteger =
@@ -332,7 +336,7 @@ module DeterministicMath =
 
         // ln m = 2 * atanh((m - 1) / (m + 1)), and the ratio is exact in integers.
         let s = ofRatio (mantissa - denominator) (mantissa + denominator)
-        e, BigInteger 2 * atanh s
+        e, BigInteger 2 * atanhOfFixed s
 
     /// The natural logarithm of `x = mantissa * 2^exponent`, for any positive integer `mantissa`, in fixed point, as
     /// `e ln 2 + ln m` from `reduceForLogarithm`: off by under `(|e| + 1) 2^-247`, `lnTwo` being off by under 2^-247
@@ -589,7 +593,7 @@ module DeterministicMath =
     /// what CoreCLR's `Math.Log` inherits from the platform C library.
     ///
     /// Accuracy: `ln x = e ln 2 + ln m` with `m` in [sqrt(1/2), sqrt 2), each term in fixed
-    /// point. `ln m` and `ln 2` each come from an `atanh` series whose truncations cost a few
+    /// point. `ln m` and `ln 2` each come from an `atanhOfFixed` series whose truncations cost a few
     /// hundred units of 2^-`fractionBits`, so under 2^-247 apiece; `|e|` is at most 1075, so
     /// the sum is off by under 2^-236. Relative to the answer that is under 2^-234 when `e` is
     /// non-zero, since `|ln x|` is then at least `ln 2 / 2`, and under 2^-194 when `e` is zero,
@@ -622,9 +626,9 @@ module DeterministicMath =
         roundToDouble (lnOfDyadic (decompose x)) -fractionBits
 
     /// ln 10 in fixed point, as `3 ln 2 + ln(5/4)` with `ln(5/4) = 2 atanh(1/9)`. `lnTwo` is off
-    /// by under 2^-247 and the `atanh` series by under 2^-248, so this is off by under 2^-244.
+    /// by under 2^-247 and the `atanhOfFixed` series by under 2^-248, so this is off by under 2^-244.
     let internal lnTen : BigInteger =
-        BigInteger 3 * lnTwo + BigInteger 2 * atanh (scale / BigInteger 9)
+        BigInteger 3 * lnTwo + BigInteger 2 * atanhOfFixed (scale / BigInteger 9)
 
     /// The decimal logarithm of `x`, with the semantics of C99 `log10` (C17 F.10.3.8) — which is
     /// what CoreCLR's `Math.Log10` inherits from the platform C library.
