@@ -2206,3 +2206,11 @@ module DeterministicMath =
     /// correctly rounded to binary64 is a binary32 midpoint.
     let acosSingle (x : float32) : float32 =
         unroundedToSingle (acosUnrounded (widenSingle x))
+
+    /// The inverse hyperbolic sine of `x`. Not yet implemented.
+    let asinh (x : float) : float =
+        failwith $"DeterministicMath.asinh: not yet implemented, called with %.17g{x}"
+
+    /// The inverse hyperbolic sine at binary32. Not yet implemented.
+    let asinhSingle (x : float32) : float32 =
+        failwith $"DeterministicMath.asinhSingle: not yet implemented, called with %.9g{x}"
