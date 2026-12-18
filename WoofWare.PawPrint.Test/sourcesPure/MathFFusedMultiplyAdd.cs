@@ -10,8 +10,8 @@ using System;
 // and rounded once, so every finite result below is pinned exactly, the signs of zeros included (clause 6.3), and
 // so is one where rounding the double fused multiply-add to float would round twice and land a ulp away.
 //
-// A NaN result's sign and payload are left open, as in MathFusedMultiplyAdd.cs, so the NaN cases check
-// float.IsNaN and never the bits.
+// The sign of a generated NaN is left open, and no operand is a NaN, as in MathFusedMultiplyAdd.cs, so the NaN
+// cases check float.IsNaN and never the bits.
 //
 // Every failure code below is distinct and stays under 128.
 public static class MathFFusedMultiplyAdd
@@ -71,7 +71,6 @@ public static class MathFFusedMultiplyAdd
         if (!float.IsNegativeInfinity(MathF.FusedMultiplyAdd(1.0f, 1.0f, float.NegativeInfinity))) return 41;
         if (!float.IsNaN(MathF.FusedMultiplyAdd(0.0f, float.PositiveInfinity, 1.0f))) return 42;
         if (!float.IsNaN(MathF.FusedMultiplyAdd(float.PositiveInfinity, 1.0f, float.NegativeInfinity))) return 43;
-        if (!float.IsNaN(MathF.FusedMultiplyAdd(float.NaN, 1.0f, 1.0f))) return 44;
         return 0;
     }
 

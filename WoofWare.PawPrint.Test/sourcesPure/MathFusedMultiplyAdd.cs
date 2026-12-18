@@ -9,10 +9,10 @@ using System;
 // 5.4.1 requires fusedMultiplyAdd to be computed exactly and rounded once, so every finite result below is pinned
 // exactly, the signs of zeros included, which clause 6.3 fixes.
 //
-// What is left open is a NaN result's sign and payload: the NaN an invalid product generates is the negative quiet
-// NaN on x86 and the positive one on Arm, and an infinite times a zero plus a quiet NaN gives that NaN on x86 and
-// Arm's own on Arm. So the NaN cases check double.IsNaN and never the bits; the bit-exact specification of
-// PawPrint's own answer lives in TestDeterministicMath.fs.
+// What is left open is the sign of the NaN an invalid product generates: the negative quiet NaN on x86 and the
+// positive one on Arm. So those cases check double.IsNaN and never the bits. No operand here is a NaN: PawPrint
+// refuses one, because the sign of the NaN real .NET returns then depends on whether the JIT folded a negation into
+// the call.
 //
 // Every failure code below is distinct and stays under 128. A process exit code is eight bits, so a code of 256
 // would reach the harness as 0 and a wrong answer would read as success; and codes from 128 up are
@@ -94,10 +94,8 @@ public static class MathFusedMultiplyAdd
 
         // C17 F.10.10.1: an infinite times a zero, or an exact infinity plus the opposite one, is invalid.
         if (!double.IsNaN(Math.FusedMultiplyAdd(0.0, double.PositiveInfinity, 1.0))) return 45;
-        if (!double.IsNaN(Math.FusedMultiplyAdd(double.PositiveInfinity, -0.0, double.NaN))) return 46;
+        if (!double.IsNaN(Math.FusedMultiplyAdd(double.PositiveInfinity, -0.0, -1.0))) return 46;
         if (!double.IsNaN(Math.FusedMultiplyAdd(double.PositiveInfinity, 1.0, double.NegativeInfinity))) return 47;
-        if (!double.IsNaN(Math.FusedMultiplyAdd(double.NaN, 1.0, 1.0))) return 48;
-        if (!double.IsNaN(Math.FusedMultiplyAdd(1.0, 1.0, double.NaN))) return 49;
         return 0;
     }
 
