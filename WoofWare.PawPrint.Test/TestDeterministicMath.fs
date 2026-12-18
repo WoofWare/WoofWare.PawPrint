@@ -9301,6 +9301,713 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
+    /// The sign of `asin |x| - m`, for a double `x` with `0 < |x| <= 1` and a strictly positive dyadic `m = n * 2^e`.
+    /// `asin |x|` lies in (0, pi/2], and is pi/2 only at `|x| = 1`, so `compareWithQuarterTurns` decides a midpoint
+    /// above pi/2, which is above every `asin |x|`, and one below pi/2 against `asin 1`. Otherwise `m` is below pi/2,
+    /// where `sin` is increasing, so this is the sign of `|x| - sin m`, which `referenceSinCosOfDyadic` gives at
+    /// `atanOracleBits x` places, off by under 2^-(bits - 10): enough to resolve `|x|`, and every midpoint near
+    /// `asin |x|`, to at least 1400 bits of its own magnitude. Fails rather than guessing when that is within
+    /// 2^-(bits - 100) of zero. Computes no arcsine.
+    let private compareAsinWith (x : float) (n : BigInteger, e : int) : int =
+        if n.Sign <= 0 then
+            failwith $"compareAsinWith: %O{n} * 2^%d{e} is not strictly positive"
+
+        if not (abs x > 0.0 && abs x <= 1.0) then
+            failwith $"compareAsinWith: %.17g{x} is zero or outside [-1, 1]"
+
+        if compareWithQuarterTurns (n, e) 1 > 0 then
+            -1
+        elif abs x = 1.0 then
+            1
+        else
+
+        let bits = atanOracleBits x
+        let mantissa, exponent = DeterministicMath.decompose (abs x)
+        let sine, _ = referenceSinCosOfDyadic bits (n, e)
+        let difference = (mantissa <<< (exponent + bits)) - sine
+
+        if BigInteger.Abs difference <= (BigInteger.One <<< 100) then
+            failwith
+                $"compareAsinWith: asin |%.17g{x}| is too near %O{n} * 2^%d{e} for the reference to decide; the gap is under 2^-%d{bits - 100}"
+
+        difference.Sign
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `asin x` rounded
+    /// to nearest, for a double `x` in [-1, 1]. Decided without computing any arcsine: `asin` is odd, so the answer
+    /// carries the sign of `x`, a zero's included, as C17 F.10.1.2 asks of `asin(±0)`; and it is increasing, so the
+    /// magnitude is the nearest exactly when `asin |x|` lies between the midpoints the pattern makes with its
+    /// neighbours, which `gridValue` and `midpointDyadic` form exactly and `compareAsinWith` places by evaluating `sin`
+    /// at each. The bottom of the grid has no lower midpoint.
+    ///
+    /// No tie can occur, so the bracketing is strict. A midpoint is a non-zero rational `q`. `asin 1` is pi/2, which is
+    /// irrational; and for any other `x`, `asin |x| = q` would make `sin q = |x|` rational, which for a non-zero rational
+    /// `q` it is not: `e^(iq)` is transcendental by Lindemann–Weierstrass, and a rational `sin q = s` would make it
+    /// `±sqrt(1 - s^2) + is`, which is algebraic.
+    let private isCorrectlyRoundedAsinIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        if not (abs x <= 1.0) then
+            failwith $"isCorrectlyRoundedAsinIn: %.17g{x} is outside [-1, 1]"
+
+        let top = infinityBits layout
+
+        if
+            isNegative <> Double.IsNegative x
+            || magnitudeBits.Sign < 0
+            || magnitudeBits > top
+        then
+            false
+        elif x = 0.0 then
+            magnitudeBits.IsZero
+        else
+
+        let here = gridValue layout magnitudeBits
+
+        let aboveLowerMidpoint =
+            magnitudeBits.IsZero
+            || compareAsinWith x (midpointDyadic (gridValue layout (magnitudeBits - BigInteger.One)) here) > 0
+
+        let belowUpperMidpoint =
+            magnitudeBits = top
+            || compareAsinWith x (midpointDyadic here (gridValue layout (magnitudeBits + BigInteger.One))) < 0
+
+        aboveLowerMidpoint && belowUpperMidpoint
+
+    /// PawPrint's `asin x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a float32
+    /// value.
+    let private pawPrintAsin (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.asin x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.asinSingle (asSingle x))
+
+    /// The host's `Math.Asin` or `MathF.Asin`, as `pawPrintAsin`.
+    let private hostAsin (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Asin x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Asin (asSingle x))
+
+    /// Where an `asin` argument in [-1, 1] lies, for a result of a given width with `p` significand bits, `half` being
+    /// `p / 2` rounded down. Only `|x|` matters, `asin` being odd. `asin x - x` is about `x^3 / 6`, which first
+    /// reaches half an ulp of `x` near `|x| = 2^-(p/2)`. Towards 1, `asin x` is `pi/2 - sqrt(2 (1 - |x|))` to first
+    /// order: the last `2^half` values below 1, which reach `1 - 2^(half - p)`, take results spread over the last
+    /// `2^((p + half - 1) / 2)` or so ulps below pi/2, which are `2^(1 - p)` apart.
+    [<RequireQualifiedAccess>]
+    type private AsinRegion =
+        /// A zero or a subnormal of the width.
+        | Subnormal
+        /// A normal below 2^-(half + 2): `asin x - x` is under a sixteenth of an ulp of `x`.
+        | FirstTermOnly
+        /// `|x|` in [2^-(half + 2), 2^-(half - 3)]: straddles where `asin x` first rounds to something other than `x`,
+        /// near `cbrt(3 ulp(x))`.
+        | LeavingFirstTerm
+        /// Above that, below 1/4.
+        | Small
+        /// [1/4, 1/2).
+        | Moderate
+        /// [1/2, 1 - 2^(half - p)].
+        | UpperHalf
+        /// Within `2^half` ulps of 1, below it: `1 - x^2` is under 2^(half + 1 - p).
+        | NearOne
+        /// 1 itself, where `asin` is pi/2.
+        | One
+
+    let private everyAsinRegion : AsinRegion list =
+        [
+            AsinRegion.Subnormal
+            AsinRegion.FirstTermOnly
+            AsinRegion.LeavingFirstTerm
+            AsinRegion.Small
+            AsinRegion.Moderate
+            AsinRegion.UpperHalf
+            AsinRegion.NearOne
+            AsinRegion.One
+        ]
+
+    let private classifyAsinArgument (width : Width) (x : float) : AsinRegion =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+        let half = p / 2
+        let a = abs x
+
+        if a < Math.ScaleB (1.0, 1 - bias) then
+            AsinRegion.Subnormal
+        elif a < Math.ScaleB (1.0, -(half + 2)) then
+            AsinRegion.FirstTermOnly
+        elif a <= Math.ScaleB (1.0, -(half - 3)) then
+            AsinRegion.LeavingFirstTerm
+        elif a < 0.25 then
+            AsinRegion.Small
+        elif a < 0.5 then
+            AsinRegion.Moderate
+        elif a <= 1.0 - Math.ScaleB (1.0, half - p) then
+            AsinRegion.UpperHalf
+        elif a < 1.0 then
+            AsinRegion.NearOne
+        else
+            AsinRegion.One
+
+    /// Arguments of `asin` in [-1, 1] that are values of `width`, of either sign, weighted evenly across every
+    /// `AsinRegion`.
+    let private genAsinArgument (width : Width) : Gen<float> =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+        let half = p / 2
+
+        let fraction : Gen<float> =
+            Gen.choose64 (0L, (1L <<< 52) - 1L)
+            |> Gen.map (fun u -> float u / float (1L <<< 52))
+
+        // A magnitude with binary exponent uniform in [lo, hi] and a uniform significand.
+        let logUniform (lo : int) (hi : int) : Gen<float> =
+            gen {
+                let! exponent = Gen.choose (lo, hi)
+                let! f = fraction
+                return Math.ScaleB (1.0 + f, exponent)
+            }
+
+        // Zeros included.
+        let subnormal =
+            Gen.choose64 (0L, (1L <<< layout.FractionBits) - 1L)
+            |> Gen.map (uint64 >> ofMagnitudePattern width)
+
+        // 1 less a count of ulps of the binade below it, 2^-p, log-uniform below 2^half.
+        let nearOne =
+            gen {
+                let! k = Gen.choose (0, half - 1)
+                let! low = Gen.choose64 (0L, (1L <<< k) - 1L)
+                return nearestOfWidth width ((BigInteger.One <<< p) - BigInteger ((1L <<< k) + low), -p)
+            }
+
+        let regions =
+            [
+                subnormal
+                logUniform (1 - bias) (-(half + 3))
+                logUniform (-(half + 2)) (-(half - 2))
+                logUniform (-(half - 3)) -3
+                fraction |> Gen.map (fun f -> 0.25 + 0.25 * f)
+                fraction |> Gen.map (fun f -> 0.5 + 0.5 * f)
+                nearOne
+                Gen.constant 1.0
+            ]
+
+        gen {
+            let! magnitude = Gen.oneof regions
+            let! negative = Gen.elements [ false ; true ]
+            let x = if negative then -magnitude else magnitude
+
+            return
+                match width with
+                | Width.Binary64 -> x
+                | Width.Binary32 -> float (float32 x)
+        }
+
+    let private checkAsinIsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : AsinRegion -> unit) (x : float) : bool =
+            cover (classifyAsinArgument width x)
+            isCorrectlyRoundedAsinIn layout x (pawPrintAsin width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genAsinArgument width)) property
+
+        requireCoverage coverage (everyAsinRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``asin is correctly rounded`` () : unit =
+        checkAsinIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``asinSingle is correctly rounded`` () : unit =
+        checkAsinIsCorrectlyRounded Width.Binary32
+
+    /// Arguments of `width` in [-1, 1] that a random draw is unlikely to produce, each with its negation: four places
+    /// either side of 1/sqrt 65 and 1/sqrt 2 (where `x / sqrt(1 - x^2)` is 1/8 and 1), of 1/4 and 1/2, and of each
+    /// argument in the binades near where `asin x` first rounds to something other than `x`; the last sixteen values
+    /// below 1, and 1 itself; every power of two up to 1 with its neighbours; and the subnormals next to zero and to
+    /// the smallest normal.
+    let private asinBoundaryArguments (width : Width) : float list =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+
+        let neighbourhood (radius : int) (x : float) : float list =
+            let x = nearestOfWidth width (DeterministicMath.decompose x)
+            [ -radius .. radius ] |> List.map (fun steps -> stepPattern width steps x)
+
+        let landmarks =
+            [ 1.0 / sqrt 65.0 ; 1.0 / sqrt 2.0 ; 0.25 ; 0.5 ]
+            |> List.collect (neighbourhood 4)
+
+        // In the binade [2^k, 2^(k+1)), `asin x - x ≈ x^3 / 6` first reaches half an ulp, 2^(k - p), at
+        // `cbrt(6 * 2^(k - p))`.
+        let leavingX =
+            [ -(p / 2 + 3) .. -(p / 2 - 3) ]
+            |> List.collect (fun k -> neighbourhood 4 (Math.Cbrt (6.0 * Math.ScaleB (1.0, k - p))))
+
+        let belowOne = [ -16 .. 0 ] |> List.map (fun steps -> stepPattern width steps 1.0)
+
+        let powersOfTwo =
+            [ 1 - bias - layout.FractionBits .. 0 ]
+            |> List.collect (fun k -> neighbourhood 1 (Math.ScaleB (1.0, k)))
+
+        let epsilon, minNormal =
+            match width with
+            | Width.Binary64 -> Double.Epsilon, Math.ScaleB (1.0, -1022)
+            | Width.Binary32 -> float Single.Epsilon, Math.ScaleB (1.0, -126)
+
+        landmarks
+        @ leavingX
+        @ belowOne
+        @ powersOfTwo
+        @ neighbourhood 4 epsilon
+        @ neighbourhood 4 minNormal
+        |> List.filter (fun x -> x > 0.0 && x <= 1.0)
+        |> List.collect (fun x -> [ x ; -x ])
+        |> List.distinct
+
+    [<Test>]
+    let ``asin is correctly rounded where it leaves its argument, where its method changes, near 1 and at powers of two``
+        ()
+        : unit
+        =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            asinBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintAsin width x
+
+                if isCorrectlyRoundedAsinIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} asin(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the asin oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedAsinIn` is what every other asin test leans on, so check it is not vacuous: of a correctly
+        // rounded answer, the patterns either side of it in the order of the reals, and its negation, it accepts
+        // exactly the answer. Next to a zero answer the neighbours are the smallest subnormals of either sign.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+
+            let property (x : float) : bool =
+                let answer = pawPrintAsin width x
+                let below, above = signedNeighbours layout answer
+
+                let wrong =
+                    [
+                        yield! Option.toList below
+                        yield! Option.toList above
+                        yield not (fst answer), snd answer
+                    ]
+
+                isCorrectlyRoundedAsinIn layout x answer
+                && wrong
+                   |> List.forall (fun wrong -> not (isCorrectlyRoundedAsinIn layout x wrong))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAsinArgument width)) property)
+
+    [<Test>]
+    let ``asin is odd, bit for bit, at both widths`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an operation defined by an odd function to be odd under roundTiesToEven,
+        // so the sign is the only bit `-x` may change.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintAsin width x
+                pawPrintAsin width -x = (not isNegative, magnitudeBits)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAsinArgument width)) property)
+
+    [<Test>]
+    let ``asin moves away from zero and stays within pi/2, at both widths`` () : unit =
+        // `|asin x| >= |x|` and `|asin x| <= pi/2` with the sign of `x` for every `x` in [-1, 1], and `|x|` and
+        // `roundedHalfPi` are values of the format, so rounding cannot take the answer past either.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let halfPi = BigInteger (magnitudePatternOf width (roundedHalfPi width))
+
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintAsin width x
+
+                isNegative = Double.IsNegative x
+                && magnitudeBits >= BigInteger (magnitudePatternOf width x)
+                && magnitudeBits <= halfPi
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAsinArgument width)) property)
+
+    [<Test>]
+    let ``asin is monotone`` () : unit =
+        // Correct rounding of an increasing function is non-decreasing. Each draw checks a pair of adjacent
+        // arguments, the pair most likely to be reordered, and a pair of draws.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (x : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement x
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle x))
+
+            let property (a : float, b : float) : bool =
+                let above = nextUp a
+
+                let adjacent =
+                    above > 1.0
+                    || orderedPattern (pawPrintAsin width a)
+                       <= orderedPattern (pawPrintAsin width above)
+
+                let smaller, larger = if a <= b then a, b else b, a
+
+                adjacent
+                && orderedPattern (pawPrintAsin width smaller)
+                   <= orderedPattern (pawPrintAsin width larger)
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genAsinArgument width) (genAsinArgument width))) property
+            )
+
+    [<Test>]
+    let ``asin agrees with the host libm to within one ulp, at both widths`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
+        // `asin is correctly rounded` asserts. Measured against MPFR, on six million doubles drawn from ranges like
+        // `genAsinArgument`'s and on every float32 in (0, 1], no libm was ever more than one ulp out: glibc's `asin` on
+        // x86-64, 2.40 and 2.44 alike, on 1 533 of the doubles, and macOS/Arm's on 56 053; glibc 2.44's `asinf` was
+        // correctly rounded everywhere, glibc 2.40's one ulp out on 2 290 850 float32s, and macOS/Arm's on 290 624.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                BigInteger.Abs (orderedPattern (pawPrintAsin width x) - orderedPattern (hostAsin width x))
+                <= BigInteger.One
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAsinArgument width)) property)
+
+    [<Test>]
+    let ``asin is a pure function of its argument`` () : unit =
+        let property (x : float) : bool =
+            let single = float (float32 x)
+
+            pawPrintAsin Width.Binary64 x = pawPrintAsin Width.Binary64 x
+            && pawPrintAsin Width.Binary32 single = pawPrintAsin Width.Binary32 single
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAsinArgument Width.Binary64)) property)
+
+    /// The IEEE 754-2019 / C17 F.10.1.2 `asin` special cases at binary64, as (x, expected bits).
+    let private asinSpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+
+        [
+            // asin(±0) is ±0: the sign is specified.
+            0.0, 0x0000000000000000UL
+            -0.0, 0x8000000000000000UL
+            // asin(±1) is ±pi/2, correctly rounded.
+            1.0, 0x3FF921FB54442D18UL
+            -1.0, 0xBFF921FB54442D18UL
+            // The smallest subnormals are their own answers.
+            Double.Epsilon, 0x0000000000000001UL
+            -Double.Epsilon, 0x8000000000000001UL
+            // |x| > 1 is a domain error, infinities included, and gives `DeterministicMath.quietNaN`.
+            ofBits 0x3FF0000000000001UL, 0x7FF8000000000000UL
+            ofBits 0xBFF0000000000001UL, 0x7FF8000000000000UL
+            2.0, 0x7FF8000000000000UL
+            -2.0, 0x7FF8000000000000UL
+            Double.MaxValue, 0x7FF8000000000000UL
+            infinity, 0x7FF8000000000000UL
+            -infinity, 0x7FF8000000000000UL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Double.NaN` is the
+            // *negative* quiet NaN.
+            nan, 0xFFF8000000000000UL
+            ofBits 0x7FF8000000000000UL, 0x7FF8000000000000UL
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    /// The same cases at binary32, as (x, expected bits).
+    let private asinSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            0.0f, 0x00000000u
+            -0.0f, 0x80000000u
+            1.0f, 0x3FC90FDBu
+            -1.0f, 0xBFC90FDBu
+            Single.Epsilon, 0x00000001u
+            -Single.Epsilon, 0x80000001u
+            ofBits 0x3F800001u, 0x7FC00000u
+            ofBits 0xBF800001u, 0x7FC00000u
+            2.0f, 0x7FC00000u
+            -2.0f, 0x7FC00000u
+            Single.MaxValue, 0x7FC00000u
+            infinityf, 0x7FC00000u
+            -infinityf, 0x7FC00000u
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``asin matches the C99 special cases`` () : unit =
+        let doubles =
+            asinSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.asin x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"asin(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            asinSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.asinSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"asinSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the asin special-case tables agree with the oracle wherever the argument is in the domain`` () : unit =
+        // The tables give asin(±1) as literal bits; check every row in [-1, 1] against `isCorrectlyRoundedAsinIn`, which
+        // rounds `tanReferencePi` by the test's own grid, rather than trusting the transcription.
+        let doubles =
+            asinSpecialCases
+            |> List.filter (fun (x, _) -> abs x <= 1.0)
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedAsinIn
+                        binary64Layout
+                        x
+                        (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects asin(%.17g{x}) = bits %016x{expected}"
+            )
+
+        let singles =
+            asinSingleSpecialCases
+            |> List.filter (fun (x, _) -> abs x <= 1.0f)
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedAsinIn
+                        binary32Layout
+                        (float x)
+                        (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects asinSingle(%.9g{x}) = bits %08x{expected}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    /// Where a host libm may answer a row of `asinSpecialCases` other than as PawPrint does, as (x bits, permitted host
+    /// bits): where a negative `x` is outside the domain, the negative quiet NaN. Measured, glibc's `asin` on x86-64, 2.40 and
+    /// 2.44 alike, gives the positive quiet NaN `DeterministicMath.quietNaN` for every argument beyond 1 in magnitude, and
+    /// macOS/Arm's gives it the sign of the argument. Every libm keeps a NaN argument's sign and payload.
+    let private asinHostAlternatives : Map<uint64, uint64> =
+        asinSpecialCases
+        |> List.filter (fun (x, _) -> abs x > 1.0 && Double.IsNegative x)
+        |> List.map (fun (x, _) -> BitConverter.DoubleToUInt64Bits x, 0xFFF8000000000000UL)
+        |> Map.ofList
+
+    /// `asinHostAlternatives` for `asinSingleSpecialCases`. Where the argument is outside the domain, the negative quiet NaN,
+    /// which glibc 2.44's `asinf` on x86-64 gives at either sign where glibc 2.40's and macOS/Arm's give the positive one;
+    /// and at ±1, pi/2 rounded down a ulp, `0x3FC90FDA`, with the sign of the argument, which macOS/Arm's `asinf` gives
+    /// as its `atanf` gives it at the infinities. All measured.
+    let private asinSingleHostAlternatives : Map<uint32, uint32> =
+        asinSingleSpecialCases
+        |> List.choose (fun (x, expected) ->
+            let key = BitConverter.SingleToUInt32Bits x
+
+            if abs x > 1.0f then Some (key, 0xFFC00000u)
+            elif abs x = 1.0f then Some (key, expected - 1u)
+            else None
+        )
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the asin special cases`` () : unit =
+        let doubles =
+            asinSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.DoubleToUInt64Bits x, expected, BitConverter.DoubleToUInt64Bits (Math.Asin x)
+            )
+            |> hostSpecialCaseFailures "Math.Asin" asinHostAlternatives (sprintf "%016x")
+
+        let singles =
+            asinSingleSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Asin x)
+            )
+            |> hostSpecialCaseFailures "MathF.Asin" asinSingleHostAlternatives (sprintf "%08x")
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``asin of an argument beyond 1 in magnitude is the quiet NaN, at both widths`` () : unit =
+        // Bit patterns above 1's, up to and including the infinity's: within sixteen ulps of 1 half the time, and
+        // otherwise anywhere, at either sign.
+        let beyondOne (onePattern : int64) (infinityPattern : int64) : Gen<int64 * bool> =
+            Gen.zip
+                (Gen.oneof
+                    [
+                        Gen.choose (1, 16) |> Gen.map (fun steps -> onePattern + int64 steps)
+                        Gen.choose64 (onePattern + 1L, infinityPattern)
+                    ])
+                (Gen.elements [ false ; true ])
+
+        let doubleProperty (pattern : int64, negative : bool) : bool =
+            let magnitude = BitConverter.Int64BitsToDouble pattern
+            let x = if negative then -magnitude else magnitude
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.asin x) = 0x7FF8000000000000UL
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen (beyondOne (BitConverter.DoubleToInt64Bits 1.0) (BitConverter.DoubleToInt64Bits infinity)))
+                doubleProperty
+        )
+
+        let singleProperty (pattern : int64, negative : bool) : bool =
+            let magnitude = BitConverter.Int32BitsToSingle (int32 pattern)
+            let x = if negative then -magnitude else magnitude
+            BitConverter.SingleToUInt32Bits (DeterministicMath.asinSingle x) = 0x7FC00000u
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen (
+                    beyondOne
+                        (int64 (BitConverter.SingleToInt32Bits 1.0f))
+                        (int64 (BitConverter.SingleToInt32Bits infinityf))
+                ))
+                singleProperty
+        )
+
+    [<Test>]
+    let ``asin returns every NaN quieted, with its sign and payload, at both widths`` () : unit =
+        let doubleProperty (bits : uint64) : bool =
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.asin (BitConverter.UInt64BitsToDouble bits)) = (bits
+                                                                                                               ||| 0x0008_0000_0000_0000UL)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genDoubleNaNBits) doubleProperty)
+
+        let singleProperty (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.asinSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                     ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) singleProperty)
+
+    [<Test>]
+    let ``asin is correctly rounded at 1/2, just below 1, and either side of where it leaves its argument`` () : unit =
+        // From MPFR. Not in the special-case tables, which the host is held to as well: macOS/Arm's `asin` is a ulp out
+        // at 1/2.
+        let doubles =
+            [
+                0.5, 0x3FE0C152382D7366UL
+                Math.BitDecrement 1.0, 0x3FF921FB50442D18UL
+                Math.ScaleB (1.0, -27), 0x3E40000000000000UL
+                Math.BitDecrement (Math.ScaleB (1.0, -26)), 0x3E4FFFFFFFFFFFFFUL
+                Math.ScaleB (1.0, -26), 0x3E50000000000000UL
+                Math.ScaleB (1.0, -25), 0x3E60000000000001UL
+            ]
+            |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ^^^ 0x8000000000000000UL ])
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.asin x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"asin(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            [
+                0.5f, 0x3F060A92u
+                MathF.BitDecrement 1.0f, 0x3FC9048Au
+                MathF.ScaleB (1.0f, -12), 0x39800000u
+                MathF.BitDecrement (MathF.ScaleB (1.0f, -11)), 0x3A000000u
+                MathF.ScaleB (1.0f, -11), 0x3A000000u
+                MathF.ScaleB (1.0f, -10), 0x3A800001u
+            ]
+            |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ^^^ 0x8000_0000u ])
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.asinSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"asinSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``asinSingle is correctly rounded at the one float32 whose correctly rounded double asin is a binary32 midpoint``
+        ()
+        : unit
+        =
+        // An exhaustive MPFR search of the float32s in (0, 1] found no argument where narrowing the correctly rounded
+        // double asin gives the wrong float32, and exactly one, `0x1.107434p-1`, where that double, `0x1.1f4b65p-1`, is a
+        // binary32 midpoint. There the real value is just below it, so tying to even happens to give the right float32,
+        // `0x1.1f4b64p-1`; but rounding straight to binary32 has to decide from the value itself which side it is on.
+        let x = BitConverter.UInt32BitsToSingle 0x3F083A1Au
+
+        [ x, 0x3F0FA5B2u, 0x3FE1F4B650000000UL ; -x, 0xBF0FA5B2u, 0xBFE1F4B650000000UL ]
+        |> List.collect (fun (x, expectedSingle, expectedDouble) ->
+            let single = BitConverter.SingleToUInt32Bits (DeterministicMath.asinSingle x)
+            let double = BitConverter.DoubleToUInt64Bits (DeterministicMath.asin (float x))
+
+            [
+                if single <> expectedSingle then
+                    $"asinSingle(%.9g{x}): expected bits %08x{expectedSingle}, got %08x{single}"
+                if double <> expectedDouble then
+                    $"asin(%.9g{x}): expected bits %016x{expectedDouble}, got %016x{double}"
+                if
+                    not (
+                        isCorrectlyRoundedAsinIn
+                            binary32Layout
+                            (float x)
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expectedSingle))
+                    )
+                then
+                    $"the oracle rejects asinSingle(%.9g{x}) = bits %08x{expectedSingle}"
+                if
+                    not (
+                        isCorrectlyRoundedAsinIn
+                            binary64Layout
+                            (float x)
+                            (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expectedDouble))
+                    )
+                then
+                    $"the oracle rejects asin(%.9g{x}) = bits %016x{expectedDouble}"
+            ]
+        )
+        |> reportFailures
+
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.
     let private genAnyDouble : Gen<float> =
