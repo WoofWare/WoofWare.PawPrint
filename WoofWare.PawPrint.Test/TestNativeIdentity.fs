@@ -303,9 +303,8 @@ module TestNativeIdentity =
         =
         definePInvokeTaking ty name library entryPoint [||]
 
-    /// A P/Invoke flagged `InternalCall` too. `MethodBody` reads it as an `InternalCall`, but CoreCLR
-    /// binds it as a P/Invoke, since it has an import (`MethodTableBuilder`,
-    /// `vm/methodtablebuilder.cpp`, through `PInvoke::HasNAT_LAttribute`).
+    /// A P/Invoke flagged `InternalCall` too, which CoreCLR binds as a P/Invoke since it has an import
+    /// (`MethodTableBuilder`, `vm/methodtablebuilder.cpp`, through `PInvoke::HasNAT_LAttribute`).
     let private definePInvokeAlsoInternalCall
         (ty : TypeBuilder)
         (name : string)
@@ -352,27 +351,12 @@ module TestNativeIdentity =
         definePInvokeAlsoInternalCall natives "BothToLibrary" "libSomething" "both_function" [||]
         // A QCall the contract table describes, which must not lend this method its contract.
         definePInvokeAlsoInternalCall natives "BothToTabulated" "QCall" "TypeHandle_GetCorElementType" [||]
-        // Shares the name of the FCall `Static`, which it must not make ambiguous: CoreCLR does not
-        // bind it as an FCall.
+        // Shares the name of the FCall `Static`, which it must not make ambiguous: CoreCLR binds it as
+        // a P/Invoke.
         definePInvokeAlsoInternalCall natives "Static" "libSomething" "static_function" [| typeof<int> |]
 
         (definePInvoke natives "GenericImport" "libSomething" "generic_function").DefineGenericParameters [| "T" |]
         |> ignore<GenericTypeParameterBuilder[]>
-
-        natives.DefinePInvokeMethod (
-            "Exported",
-            "libSomething",
-            "exported_function",
-            staticMethod
-            ||| MethodAttributes.PinvokeImpl
-            ||| MethodAttributes.UnmanagedExport,
-            CallingConventions.Standard,
-            typeof<Void>,
-            [||],
-            CallingConvention.Cdecl,
-            CharSet.Ansi
-        )
-        |> ignore<MethodBuilder>
 
         let nested =
             natives.DefineNestedType ("Nested", TypeAttributes.NestedPublic ||| TypeAttributes.Class)
@@ -390,6 +374,37 @@ module TestNativeIdentity =
         definePInvoke genericType "ImportInGeneric" "libSomething" "in_generic_function"
         |> ignore<MethodBuilder>
 
+        let delegateType =
+            modul.DefineType (
+                "System.SomeDelegate",
+                TypeAttributes.Public ||| TypeAttributes.Sealed ||| TypeAttributes.Class,
+                typeof<MulticastDelegate>
+            )
+
+        delegateType
+            .DefineConstructor(
+                MethodAttributes.Public
+                ||| MethodAttributes.HideBySig
+                ||| MethodAttributes.RTSpecialName
+                ||| MethodAttributes.SpecialName,
+                CallingConventions.Standard,
+                [| typeof<obj> ; typeof<nativeint> |]
+            )
+            .SetImplementationFlags
+            MethodImplAttributes.Runtime
+
+        defineInternalCall delegateType "OnDelegate" staticMethod
+        |> ignore<MethodBuilder>
+
+        let comImportType =
+            modul.DefineType (
+                "System.SomeComImport",
+                TypeAttributes.Public ||| TypeAttributes.Class ||| TypeAttributes.Import
+            )
+
+        defineInternalCall comImportType "OnComImport" staticMethod
+        |> ignore<MethodBuilder>
+
         let stringType =
             modul.DefineType ("System.String", TypeAttributes.Public ||| TypeAttributes.Class)
 
@@ -399,7 +414,7 @@ module TestNativeIdentity =
                 .SetImplementationFlags
                 MethodImplAttributes.InternalCall
 
-        for ty in [ natives ; nested ; genericType ; stringType ] do
+        for ty in [ natives ; nested ; genericType ; delegateType ; comImportType ; stringType ] do
             ty.CreateType () |> ignore<Type>
 
         save builder
@@ -418,20 +433,7 @@ module TestNativeIdentity =
 
     [<Test>]
     let ``a fabricated CoreLib's natives are named as CoreCLR binds them, or refused`` () : unit =
-        let corelib = fabricate "System.Private.CoreLib"
-
-        // The P/Invokes flagged `InternalCall` too are the case under test only while the reader takes
-        // them for `InternalCall`s.
-        for method in corelib.Methods.Values do
-            if
-                method.TryNativeImport.IsSome
-                && (method.Name.StartsWith "Both" || method.Name = "Static")
-            then
-                match method.Body with
-                | MethodBody.InternalCall -> ()
-                | _ -> failwith $"%s{method.Name} was not read as an InternalCall"
-
-        identities corelib
+        identities (fabricate "System.Private.CoreLib")
         |> shouldEqual (
             sorted
                 [
@@ -444,15 +446,17 @@ module TestNativeIdentity =
                     "System.Natives::Generic", Error UnnamedNative.GenericInternalCall
                     "System.Natives::ToQCall", Ok (NativeIdentity.CoreLib (TabulatedNative.QCall "Some_QCall"))
                     "System.Natives::ToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "some_function"))
-                    "System.Natives::BothToQCall", Error UnnamedNative.InternalCallWithImport
-                    "System.Natives::BothToLibrary", Error UnnamedNative.InternalCallWithImport
-                    "System.Natives::BothToTabulated", Error UnnamedNative.InternalCallWithImport
-                    "System.Natives::Static", Error UnnamedNative.InternalCallWithImport
+                    "System.Natives::BothToQCall", Ok (NativeIdentity.CoreLib (TabulatedNative.QCall "Both_QCall"))
+                    "System.Natives::BothToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "both_function"))
+                    "System.Natives::BothToTabulated",
+                    Ok (NativeIdentity.CoreLib (TabulatedNative.QCall "TypeHandle_GetCorElementType"))
+                    "System.Natives::Static", Ok (NativeIdentity.PInvoke ("libSomething", "static_function"))
                     ".Nested::InNested", Error UnnamedNative.InternalCallOnNestedType
                     "System.GenericNatives`1::InGeneric", Error UnnamedNative.InternalCallOnGenericType
                     "System.GenericNatives`1::ImportInGeneric", Error UnnamedNative.GenericPInvoke
                     "System.Natives::GenericImport", Error UnnamedNative.GenericPInvoke
-                    "System.Natives::Exported", Error UnnamedNative.UnmanagedExport
+                    "System.SomeDelegate::OnDelegate", Error UnnamedNative.InternalCallOnDelegate
+                    "System.SomeComImport::OnComImport", Error UnnamedNative.InternalCallOnComImport
                     "System.String::.ctor", Ok NativeIdentity.StringConstructor
                     "System.String::.ctor", Ok NativeIdentity.StringConstructor
                 ]
@@ -471,31 +475,21 @@ module TestNativeIdentity =
                     "System.Natives::Generic", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.Natives::ToQCall", Ok (NativeIdentity.PInvoke ("QCall", "Some_QCall"))
                     "System.Natives::ToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "some_function"))
-                    "System.Natives::BothToQCall", Error UnnamedNative.InternalCallWithImport
-                    "System.Natives::BothToLibrary", Error UnnamedNative.InternalCallWithImport
-                    "System.Natives::BothToTabulated", Error UnnamedNative.InternalCallWithImport
-                    "System.Natives::Static", Error UnnamedNative.InternalCallWithImport
+                    "System.Natives::BothToQCall", Ok (NativeIdentity.PInvoke ("QCall", "Both_QCall"))
+                    "System.Natives::BothToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "both_function"))
+                    "System.Natives::BothToTabulated",
+                    Ok (NativeIdentity.PInvoke ("QCall", "TypeHandle_GetCorElementType"))
+                    "System.Natives::Static", Ok (NativeIdentity.PInvoke ("libSomething", "static_function"))
                     ".Nested::InNested", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.GenericNatives`1::InGeneric", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.GenericNatives`1::ImportInGeneric", Error UnnamedNative.GenericPInvoke
                     "System.Natives::GenericImport", Error UnnamedNative.GenericPInvoke
-                    "System.Natives::Exported", Error UnnamedNative.UnmanagedExport
+                    "System.SomeDelegate::OnDelegate", Error UnnamedNative.InternalCallOutsideCoreLib
+                    "System.SomeComImport::OnComImport", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.String::.ctor", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.String::.ctor", Error UnnamedNative.InternalCallOutsideCoreLib
                 ]
         )
-
-    [<Test>]
-    let ``a P/Invoke flagged InternalCall too is lent no QCall's contract`` () : unit =
-        let corelib = fabricate "System.Private.CoreLib"
-
-        let handle =
-            corelib.Methods
-            |> Seq.filter (fun (KeyValue (_, method)) -> method.Name = "BothToTabulated")
-            |> Seq.exactlyOne
-            |> fun (KeyValue (handle, _)) -> handle
-
-        NativeMethod.recognise corelib handle |> shouldEqual None
 
     [<Test>]
     let ``a P/Invoke flagged InternalCall too is not taken for a maths FCall`` () : unit =
@@ -531,11 +525,11 @@ module TestNativeIdentity =
             |> fun (KeyValue (handle, method)) -> handle, method
 
         match method.Body with
-        | MethodBody.InternalCall -> ()
-        | other -> failwith $"Sin was read as %A{other}, not as an InternalCall"
+        | MethodBody.PInvoke -> ()
+        | other -> failwith $"Sin was read as %A{other}, not as a P/Invoke"
 
         NativeIdentity.ofMethod corelib handle
-        |> shouldEqual (Error UnnamedNative.InternalCallWithImport)
+        |> shouldEqual (Ok (NativeIdentity.PInvoke ("libm", "sin")))
 
         NativeMethod.recognise corelib handle |> shouldEqual None
 

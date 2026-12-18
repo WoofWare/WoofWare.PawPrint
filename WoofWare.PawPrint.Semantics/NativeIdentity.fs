@@ -24,36 +24,65 @@ type NativeIdentity =
 /// Why a method with no IL body has no `NativeIdentity`.
 [<RequireQualifiedAccess>]
 type UnnamedNative =
-    /// An `InternalCall` declared outside CoreLib, which CoreCLR refuses to bind:
-    /// `ECall::GetFCallImpl` (`vm/ecall.cpp`) throws `SecurityException`.
+    /// An `InternalCall` declared outside CoreLib, which CoreCLR binds through no table:
+    /// `ECall::GetFCallImpl` (`vm/ecall.cpp`) binds one on a delegate type to `Delegate`'s
+    /// constructor helper, throws `PlatformNotSupportedException` for one on a `ComImport` class (on
+    /// Unix), and throws `SecurityException` for any other.
     | InternalCallOutsideCoreLib
+    /// An `InternalCall` of CoreLib's declared on a type whose direct base type is named
+    /// `System.MulticastDelegate`. `ECall::GetFCallImpl` binds an `InternalCall` of a delegate type to
+    /// `Delegate`'s constructor helper, not through `vm/ecalllist.h`. No supported CoreLib declares one.
+    | InternalCallOnDelegate
+    /// An `InternalCall` of CoreLib's declared on a type flagged `ComImport`. On Unix
+    /// `ECall::GetFCallImpl` throws `PlatformNotSupportedException` for one on a `ComImport` class
+    /// rather than bind it; one on a `ComImport` interface or value type is refused too, rather than
+    /// told apart. No supported CoreLib declares one.
+    | InternalCallOnComImport
     /// An `InternalCall` of CoreLib's declared on a nested type. No supported CoreLib declares one.
     | InternalCallOnNestedType
     /// An `InternalCall` of CoreLib's declared on a generic type. No supported CoreLib declares one.
     | InternalCallOnGenericType
-    /// An `InternalCall` of CoreLib's that is a generic method. No supported CoreLib declares one.
+    /// An `InternalCall` that is a generic method. CoreCLR binds it to nothing: it refuses to load
+    /// the declaring type, in CoreLib too, since a generic method must be an instantiated
+    /// `MethodDesc` (`BFA_GENERIC_METHODS_INST`, `vm/methodtablebuilder.cpp`). No supported CoreLib
+    /// declares one.
     | GenericInternalCall
     /// An `InternalCall` of CoreLib's whose type declares another `InternalCall` of the same name,
     /// and which is not a constructor of `System.String`. CoreCLR binds each to the first entry of
     /// that name in the type's table, which a name alone does not say. No supported CoreLib
     /// declares one.
     | InternalCallNameShared
-    /// Flagged `InternalCall` and with an import as well. CoreCLR binds it as a P/Invoke
-    /// (`MethodTableBuilder`, `vm/methodtablebuilder.cpp`, asks `PInvoke::HasNAT_LAttribute` first),
-    /// but `MethodBody` reads it as an `InternalCall`, so a name given here would disagree with every
-    /// reader of `MethodBody`. No compiler emits one, and no supported framework declares one.
-    | InternalCallWithImport
-    /// A P/Invoke that is a generic method or is declared on a generic type, which CoreCLR refuses to
-    /// load (`BFA_BAD_PLACE_FOR_GENERIC_METHOD`, `vm/methodtablebuilder.cpp`).
+    /// A P/Invoke that is a generic method or is declared on a generic type, which its definition
+    /// does not bind alone. CoreCLR refuses to load the type of a generic-method P/Invoke wherever it
+    /// is declared (`BFA_GENERIC_METHODS_INST`), and a generic type declaring a P/Invoke outside
+    /// CoreLib (`BFA_BAD_PLACE_FOR_GENERIC_METHOD`, `vm/methodtablebuilder.cpp`). In CoreLib, whether
+    /// one importing from `QCall` is a QCall depends on each instantiation's loader module
+    /// (`vm/dllimport.cpp`). No supported framework declares one.
     | GenericPInvoke
-    /// Flagged `UnmanagedExport` as well as `PinvokeImpl`, which CoreCLR does not bind as a P/Invoke
-    /// (`IsReallyMdPinvokeImpl`, `vm/class.h`).
-    | UnmanagedExport
 
 [<RequireQualifiedAccess>]
 module NativeIdentity =
 
     let private corelib : string = "System.Private.CoreLib"
+
+    /// Whether `typeInfo`'s direct base type is named `ns`.`name`. A base type that is a TypeRef is
+    /// judged by the name it references, without resolving it.
+    let private baseTypeIsNamed
+        (assembly : DumpedAssembly)
+        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        (ns : string)
+        (name : string)
+        : bool
+        =
+        match typeInfo.BaseType with
+        | Some (BaseTypeInfo.TypeDef handle) ->
+            let baseType = assembly.TypeDefs.[handle]
+            baseType.Namespace = ns && baseType.Name = name
+        | Some (BaseTypeInfo.TypeRef handle) ->
+            let baseType = assembly.TypeRefs.[handle]
+            baseType.Namespace = ns && baseType.Name = name
+        | Some (BaseTypeInfo.TypeSpec _)
+        | None -> false
 
     /// The native code that `method`, an `InternalCall` or P/Invoke of `assembly`, is bound to.
     /// Throws if `method` has an IL body or none of either kind.
@@ -69,33 +98,33 @@ module NativeIdentity =
 
         let inCoreLib = assembly.ThisAssemblyDefinition.Name.Name = corelib
 
-        match definition.Body, definition.TryNativeImport with
-        // `vm/dllimport.cpp` marks a P/Invoke a QCall only when CoreLib declares it, and compares the
-        // library's name with `strcmp`.
-        | MethodBody.PInvoke, Some _ when
-            definition.Signature.GenericParameterCount <> 0
-            || not declaringType.Generics.IsEmpty
-            ->
-            Error UnnamedNative.GenericPInvoke
-        | MethodBody.PInvoke, Some _ when
-            definition.TryMetadata
-            |> Option.exists (fun facts ->
-                facts.MethodAttributes.HasFlag System.Reflection.MethodAttributes.UnmanagedExport
-            )
-            ->
-            Error UnnamedNative.UnmanagedExport
-        | MethodBody.PInvoke, Some import ->
-            if inCoreLib && import.ModuleName = "QCall" then
+        match definition.Body with
+        | MethodBody.PInvoke ->
+            let import =
+                match definition.TryNativeImport with
+                | Some import -> import
+                | None ->
+                    failwith
+                        $"BUG: %s{declaringType.Name}::%s{definition.Name} is a P/Invoke with no import, which MethodBody.PInvoke rules out"
+
+            if
+                definition.Signature.GenericParameterCount <> 0
+                || not declaringType.Generics.IsEmpty
+            then
+                Error UnnamedNative.GenericPInvoke
+            // `vm/dllimport.cpp` marks a P/Invoke a QCall only when CoreLib declares it, and compares
+            // the library's name with `strcmp`.
+            elif inCoreLib && import.ModuleName = "QCall" then
                 Ok (NativeIdentity.CoreLib (TabulatedNative.QCall import.EntryPointName))
             else
                 Ok (NativeIdentity.PInvoke (import.ModuleName, import.EntryPointName))
-        | MethodBody.PInvoke, None ->
-            failwith
-                $"BUG: %s{declaringType.Name}::%s{definition.Name} is a P/Invoke with no import, which reading the image should have refused"
-        | MethodBody.InternalCall, Some _ -> Error UnnamedNative.InternalCallWithImport
-        | MethodBody.InternalCall, None ->
+        | MethodBody.InternalCall ->
             if not inCoreLib then
                 Error UnnamedNative.InternalCallOutsideCoreLib
+            elif baseTypeIsNamed assembly declaringType "System" "MulticastDelegate" then
+                Error UnnamedNative.InternalCallOnDelegate
+            elif declaringType.TypeAttributes.HasFlag System.Reflection.TypeAttributes.Import then
+                Error UnnamedNative.InternalCallOnComImport
             elif declaringType.IsNested then
                 Error UnnamedNative.InternalCallOnNestedType
             elif not declaringType.Generics.IsEmpty then
@@ -110,13 +139,10 @@ module NativeIdentity =
             then
                 Ok NativeIdentity.StringConstructor
             else
-                // A method with an import is bound as a P/Invoke, not by `vm/ecalllist.h`, even when
-                // it is flagged `InternalCall` too.
                 let sharesName =
                     declaringType.Methods
                     |> List.filter (fun candidate ->
                         candidate.Name = definition.Name
-                        && candidate.TryNativeImport.IsNone
                         && (
                             match candidate.Body with
                             | MethodBody.InternalCall -> true
@@ -135,10 +161,10 @@ module NativeIdentity =
                         Ok (NativeIdentity.CoreLib (TabulatedNative.FCall (declaringTypeName, definition.Name)))
                     else
                         Ok (NativeIdentity.CoreLib (TabulatedNative.InstanceFCall (declaringTypeName, definition.Name)))
-        | MethodBody.Il _, _
-        | MethodBody.AsyncIl _, _
-        | MethodBody.Abstract, _
-        | MethodBody.MissingIl, _
-        | MethodBody.RuntimeProvided _, _ ->
+        | MethodBody.Il _
+        | MethodBody.AsyncIl _
+        | MethodBody.Abstract
+        | MethodBody.MissingIl
+        | MethodBody.RuntimeProvided _ ->
             failwith
                 $"BUG: NativeIdentity.ofMethod was given %s{declaringType.Name}::%s{definition.Name}, which is neither an InternalCall nor a P/Invoke"

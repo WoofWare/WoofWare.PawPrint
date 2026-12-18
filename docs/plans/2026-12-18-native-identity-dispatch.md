@@ -54,12 +54,15 @@ run the guest corpus and collect each `NativeDispatch.failUnimplemented`.
   `vm/qcallentrypoints.cpp`, without loading a library. A P/Invoke of `QCall` outside CoreLib is an ordinary P/Invoke
   of a library named `QCall`.
 * **Any other P/Invoke** is bound by loading the library its import names and looking up the entry point.
-* **A method flagged both `PinvokeImpl` and `InternalCall`** is a P/Invoke when it has an import:
-  `MethodTableBuilder` (`vm/methodtablebuilder.cpp`) asks `PInvoke::HasNAT_LAttribute` before it considers the
-  method an FCall. Domain's `MethodBody` reads such a method as an `InternalCall`, and every reader of `MethodBody`
-  inherits that. Until `MethodBody` follows CoreCLR, which is a change of its own, the classifier refuses such a
-  method (`UnnamedNative.InternalCallWithImport`) rather than name it differently from those readers. No compiler
-  emits one, and no supported framework declares one.
+* **Which of these a method is** is decided by `MethodTableBuilder` (`vm/methodtablebuilder.cpp`): a method flagged
+  `PinvokeImpl` (and not `UnmanagedExport`) with an import is a P/Invoke whatever its other flags, `InternalCall`
+  included; otherwise one flagged that way or `InternalCall` is an FCall if it has no RVA. Domain's `MethodBody` makes
+  the same decision (#2447), so the classifier reads it rather than re-derive it from the flags, and a P/Invoke always
+  has an import.
+* **`ECall::GetFCallImpl` binds some FCalls through no table.** Before it requires CoreLib, it binds an
+  `InternalCall` of a delegate type to `Delegate`'s constructor helper, and on Unix throws
+  `PlatformNotSupportedException` for one of a `ComImport` class. *Measured*: no supported CoreLib declares an
+  `InternalCall` on either.
 
 ## The identity
 
@@ -83,10 +86,14 @@ Choices within it:
   (to `String.Ctor` with its parameters), and PawPrint implements every one in the same way, in `newobj`
   (`UnaryMetadataObjectOps`). Naming each overload would add signature equality across runtimes, whose CoreLibs
   have different assembly identities, for no reader that needs it.
-* **An FCall the identity cannot name is refused rather than approximated.** That covers an InternalCall with no import outside
-  CoreLib (CoreCLR refuses it too), one whose declaring type is nested or generic or which is itself generic, and two
+* **An FCall the identity cannot name is refused rather than approximated.** That covers an InternalCall outside
+  CoreLib (CoreCLR binds none through a table), one declared on a delegate type or a `ComImport` type, one whose
+  declaring type is nested or generic or which is itself generic (CoreCLR loads no generic FCall), and two
   InternalCalls of one name on one type other than String's constructors. *Measured*: no supported CoreLib has any of
-  the last three.
+  these but the first.
+* **A generic P/Invoke is refused too.** CoreCLR loads no generic-method P/Invoke, and outside CoreLib no generic
+  type that declares a P/Invoke; in CoreLib, whether one importing from `QCall` is a QCall depends on each
+  instantiation. *Measured*: no supported framework declares one.
 
 ## Stages
 
@@ -94,8 +101,8 @@ Choices within it:
    Tests: every native of every assembly of each runtime's linux-x64 and osx-arm64 packs has an identity; each
    FCall identity names a class and method that `vm/ecalllist.h` binds; each QCall's entry point is one that
    `vm/qcallentrypoints.cpp` lists, but for two that .NET 10's CoreLib declares and only NativeAOT implements;
-   fabricated images check each refusal, the refusal of a P/Invoke flagged `InternalCall` too, and (generated) that a P/Invoke is
-   named by its import and is a QCall exactly when CoreLib imports from `QCall`.
+   fabricated images check each refusal, that a P/Invoke flagged `InternalCall` too is named by its import, and
+   (generated) that a P/Invoke is named by its import and is a QCall exactly when CoreLib imports from `QCall`.
 2. **The interpreter dispatches by identity, one module at a time.** Other agents keep implementing natives
    throughout, so no stage may need them to stop. A single PR that rewrote every handler module would conflict with
    every native implemented while it was in review, so the move is a migration whose half-migrated state only
