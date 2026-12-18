@@ -566,8 +566,10 @@ public static class Driver
                     "ThrowingWrapperConstructorDriver"
                     throwingConstructorDriverSource
 
-            // The overflow aborts the process (SIGABRT), which the oracle reports as exit 134.
-            onHost |> shouldEqual (RealRuntimeResult.NormalExit 134)
+            match onHost with
+            | RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, report) ->
+                report |> shouldContainText "System.Exception.InternalPreserveStackTrace"
+            | other -> failwith $"expected real .NET 11 to overflow its stack, got %O{other}"
 
             // PawPrint follows a bounded number of the re-raises, and then refuses.
             match onPawPrint with

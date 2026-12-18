@@ -205,6 +205,65 @@ public static class Program
         | other ->
             failwith $"expected a runtime-raised fatal error to be reported as a non-FailFast abort, got %O{other}"
 
+    /// Overflows the stack of the main thread, or of a thread with 1 MiB of stack, as its argument
+    /// says.
+    let private overflowingGuest : Lazy<byte[]> =
+        lazy
+            guest
+                """
+    static int Recurse(int n) { return Recurse(n + 1) + n; }
+
+    public static int Main(string[] args)
+    {
+        if (args[0] == "main") return Recurse(0);
+        var thread = new Thread(() => Recurse(0), 1024 * 1024);
+        thread.Start();
+        thread.Join();
+        return 0;
+    }"""
+
+    [<TestCase "main">]
+    [<TestCase "thread">]
+    let ``a stack overflow is reported as an abort, not as a normal exit`` (where : string) : unit =
+        // CoreCLR reports an overflow through `EEPolicy::HandleFatalStackOverflow`, not through
+        // `HandleFatalError`, so it prints neither of that function's banners; it then aborts the
+        // process, which exits 134, as a guest returning 134 does.
+        match RealRuntime.executeWithRealRuntime [| where |] overflowingGuest.Value with
+        | RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, report) ->
+            if not (report.Contains "Program.Recurse(Int32)") then
+                failwith $"expected the overflow report to name the recursing frame, got: %s{report}"
+        | other -> failwith $"expected a stack overflow to be reported as one, got %O{other}"
+
+    [<Test>]
+    let ``a guest throwing StackOverflowException is reported as an unhandled exception`` () : unit =
+        let image =
+            guest """    public static int Main() { throw new StackOverflowException(); }"""
+
+        match RealRuntime.executeWithRealRuntime [||] image with
+        | RealRuntimeResult.UnhandledException report ->
+            if not (report.Contains "System.StackOverflowException") then
+                failwith $"expected the report to name the exception type, got: %s{report}"
+        | other -> failwith $"expected a thrown StackOverflowException to escape as an exception, got %O{other}"
+
+    [<Test>]
+    let ``a guest writing the stack overflow banner is not mistaken for a crash`` () : unit =
+        let image =
+            guest """    public static int Main() { Console.Error.WriteLine("Stack overflow."); return 0; }"""
+
+        RealRuntime.executeWithRealRuntime [||] image
+        |> shouldEqual (RealRuntimeResult.NormalExit 0)
+
+    [<Test>]
+    let ``FailFast whose message is the stack overflow banner is reported as FailFast`` () : unit =
+        // The FailFast report carries the guest's message after its own banner, so the oracle must
+        // read the banners whose reports can carry guest text before the overflow banner.
+        let image =
+            guest """    public static int Main() { Environment.FailFast("Stack overflow."); return 0; }"""
+
+        match RealRuntime.executeWithRealRuntime [||] image with
+        | RealRuntimeResult.Aborted (ObservedFatalError.FailFast, _) -> ()
+        | other -> failwith $"expected FailFast to be reported as such, got %O{other}"
+
     [<Test>]
     let ``a guest that never terminates is killed and reported`` () : unit =
         // The bound exists so that a runaway guest fails diagnosably instead of hanging CI with no

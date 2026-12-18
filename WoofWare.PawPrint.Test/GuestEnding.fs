@@ -43,8 +43,8 @@ module GuestEnding =
         | GuestEnding.ExitCode expectedCode, RealRuntimeResult.UnhandledException report ->
             Error
                 $"Real runtime terminated with an unhandled exception for %s{caseName}, but exit code %d{expectedCode} was expected:\n%s{report}"
-        | _, RealRuntimeResult.Aborted (_code, report) ->
-            Error $"Real runtime called Environment.FailFast for %s{caseName}:\n%s{report}"
+        | _, RealRuntimeResult.Aborted (observed, report) ->
+            Error $"Real runtime aborted (%O{observed}) for %s{caseName}:\n%s{report}"
 
     /// Fails unless `result`, the real runtime's run of the guest `caseName`, ended as `expected`.
     let assertReal (caseName : string) (expected : GuestEnding) (result : RealRuntimeResult) : unit =

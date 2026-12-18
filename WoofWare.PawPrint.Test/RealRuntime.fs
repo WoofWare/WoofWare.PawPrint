@@ -14,22 +14,31 @@ open WoofWare.PosixKernel
 
 /// What the real runtime's stderr reveals about *which* fatal error killed the guest.
 ///
-/// Strictly less than PawPrint's own <c>FatalErrorCode</c>, and deliberately a different type so
-/// the two are not mistaken for the same fact. PawPrint knows which fatal error it raised because
-/// it raised it; the oracle can only read what the process printed, and CoreCLR derives the banner
-/// from the <c>COR_E_*</c> code with a single equality test — <c>exitCode == COR_E_FAILFAST</c>
-/// (eepolicy.cpp:374-383) — so stderr separates <c>COR_E_FAILFAST</c> from everything else and
-/// nothing finer. The exit status adds nothing either: on Unix the process aborts to 134 whatever
-/// the code was.
+/// Different from PawPrint's own <c>FatalErrorCode</c>, and deliberately a different type so the
+/// two are not mistaken for the same fact. PawPrint knows which fatal error it raised because it
+/// raised it; the oracle can only read what the process printed. CoreCLR reports a fatal error in
+/// one of two places. A stack overflow goes to <c>EEPolicy::HandleFatalStackOverflow</c>, which
+/// prints its own banner. Every other fatal error goes to <c>EEPolicy::HandleFatalError</c>, whose
+/// <c>LogInfoForFatalError</c> picks the banner from the <c>COR_E_*</c> code with a single equality
+/// test, <c>exitCode == COR_E_FAILFAST</c>; so of those, stderr separates <c>COR_E_FAILFAST</c>
+/// from everything else and nothing finer. The exit status adds nothing: on Unix the process aborts
+/// to 134 whichever it was.
 [<RequireQualifiedAccess>]
 type ObservedFatalError =
     /// Banner <c>Process terminated.</c>, so the code was <c>COR_E_FAILFAST</c>: the guest called
     /// <c>Environment.FailFast</c>.
     | FailFast
-    /// Banner <c>Fatal error.</c>, so the code was one of the others — <c>COR_E_EXECUTIONENGINE</c>,
-    /// <c>COR_E_STACKOVERFLOW</c>, and so on. Which is not recoverable from what the process
-    /// printed; a test that needs to know reads the report, whose message is the runtime's own and
-    /// does identify the situation even though it does not identify the code.
+    /// Banner <c>Stack overflow.</c>: the guest overflowed a thread's stack, which nothing can
+    /// catch, and the process died of it. Where the runtime could report it, the report is the
+    /// overflowing thread's stack with its repeated frames folded, and the runtime aborted the
+    /// process with <c>COR_E_STACKOVERFLOW</c>. A guest that throws a
+    /// <c>StackOverflowException</c> itself is not this: that is an ordinary exception.
+    | StackOverflow
+    /// Banner <c>Fatal error.</c>, so the code was one of the others reported through
+    /// <c>EEPolicy::HandleFatalError</c>, <c>COR_E_EXECUTIONENGINE</c> among them. Which is not
+    /// recoverable from what the process printed; a test that needs to know reads the report, whose
+    /// message is the runtime's own and does identify the situation even though it does not identify
+    /// the code.
     | Other
 
 /// How a program terminated when run on the real .NET runtime.
@@ -109,6 +118,15 @@ module RealRuntime =
     /// `ObservedFatalError.Other`.
     [<Literal>]
     let private FatalErrorBanner = "Fatal error."
+
+    /// The banner for a stack overflow, which CoreCLR reports through neither of the above: a
+    /// hardcoded literal printed by `DisplayStackOverflowException` (coreclr/vm/eepolicy.cpp) from
+    /// `EEPolicy::HandleFatalStackOverflow`, before the overflowing thread's stack and an abort to
+    /// 134. The PAL's last-resort reports of an overflow it cannot hand to the VM print the same
+    /// string (`StackOverflowMessage`, coreclr/pal/src/include/pal/palinternal.h) with no stack, and
+    /// the process then dies by SIGABRT or SIGSEGV.
+    [<Literal>]
+    let private StackOverflowBanner = "Stack overflow."
 
     /// A guest that neither exits nor blocks is a bug in the guest, but without a bound it hangs CI
     /// with no diagnostic at all. This only has to be larger than any legitimate guest; the
@@ -443,16 +461,20 @@ module RealRuntime =
         let outputText = snapshot stdout
         let errorText = snapshot stderr
 
-        // Exit code alone cannot classify this: an escaped exception, either flavour of fatal
-        // error, and a guest that merely returns 134 all exit 134 on Unix (128 + SIGABRT).
+        // Exit code alone cannot classify this: an escaped exception, any fatal error, and a guest that merely returns 134 all exit 134 on Unix (128 + SIGABRT).
         // Requiring a nonzero exit *and* the runtime's banner keeps both a plain `return 134` and
         // a guest that prints the banner itself on the normal path. A guest that does both at once
         // would be misclassified, but it's either impossible or extremely hard to repair that.
         //
-        // The two fatal-error banners are the two sides of the single equality test CoreCLR makes
-        // on the `COR_E_*` code (eepolicy.cpp:374-383), so that is exactly what they distinguish
-        // and `ObservedFatalError` says no more than that. They are disjoint strings, so the order
-        // between them is for readability rather than correctness.
+        // `Process terminated.` and `Fatal error.` are the two sides of the single equality test
+        // CoreCLR's `LogInfoForFatalError` makes on the `COR_E_*` code, so that is exactly what they
+        // distinguish and `ObservedFatalError` says no more than that.
+        //
+        // The order matters where a report can carry text the guest chose after its banner: an
+        // unhandled exception's message, or `Environment.FailFast`'s. Such text may spell a later
+        // banner, so the banners whose reports can carry it are tested first. The stack overflow
+        // report is last because it carries only frames: C# cannot name one with a space, so only
+        // a method named in hand-written IL could spell a banner there.
         let result =
             if exitCode <> 0 && errorText.Contains UnhandledExceptionBanner then
                 RealRuntimeResult.UnhandledException (errorText.Trim ())
@@ -460,6 +482,8 @@ module RealRuntime =
                 RealRuntimeResult.Aborted (ObservedFatalError.FailFast, errorText.Trim ())
             elif exitCode <> 0 && errorText.Contains FatalErrorBanner then
                 RealRuntimeResult.Aborted (ObservedFatalError.Other, errorText.Trim ())
+            elif exitCode <> 0 && errorText.Contains StackOverflowBanner then
+                RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, errorText.Trim ())
             else
                 RealRuntimeResult.NormalExit exitCode
 

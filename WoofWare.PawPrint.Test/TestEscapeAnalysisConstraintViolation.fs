@@ -2773,9 +2773,8 @@ public static class Cases
         let overflowed =
             match hostRun.Result with
             | RealRuntimeResult.NormalExit 139 -> hostRun.Stderr = ""
-            | RealRuntimeResult.NormalExit 134 ->
-                hostRun.Stderr.Contains "Stack overflow."
-                && hostRun.Stderr.Contains "at Client.Cases.LoadsToken()"
+            | RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, report) ->
+                report.Contains "at Client.Cases.LoadsToken()"
             | _ -> false
 
         if not overflowed then

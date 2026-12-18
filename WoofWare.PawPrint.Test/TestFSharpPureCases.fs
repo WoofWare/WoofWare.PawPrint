@@ -142,9 +142,9 @@ module TestFSharpPureCases =
             | RealRuntimeResult.NormalExit exitCode, RunOutcome.GuestUnhandledException (finalState, _, exn, _) ->
                 failwith
                     $"Real runtime exited normally with code %d{exitCode}, but PawPrint threw unhandled exception:\n%s{UnhandledExceptionReport.describe finalState exn}"
-            | RealRuntimeResult.Aborted (_code, report), _ ->
+            | RealRuntimeResult.Aborted (observed, report), _ ->
                 failwith
-                    $"Real runtime called Environment.FailFast for %s{testCaseName}; this fixture does not exercise FailFast:\n%s{report}"
+                    $"Real runtime aborted (%O{observed}) for %s{testCaseName}; this fixture does not exercise fatal errors:\n%s{report}"
             | RealRuntimeResult.UnhandledException realExn, RunOutcome.NormalExit (terminalState, _, _) ->
                 failwith
                     $"Real runtime terminated with an unhandled exception, but PawPrint exited normally (code: %d{terminalState.LatchedExitCode}):\n%s{realExn}"
