@@ -2012,6 +2012,19 @@ module DeterministicMath =
     let atan2Single (y : float32) (x : float32) : float32 =
         unroundedToSingle (atan2Unrounded (widenSingle y) (widenSingle x))
 
+    /// `(N, D)` for `|x| = m 2^e` with `m` positive and `e` negative, as `decompose` gives a double `x` with
+    /// `0 < |x| < 1`: the positive integers `N = m^2` and `D = 2^(-2e) - N`, so that `x^2 = N 2^(2e)` and
+    /// `1 - x^2 = D 2^(2e)` exactly, however near 1 `|x|` lies.
+    let private squareAndComplement (m : BigInteger, e : int) : BigInteger * BigInteger =
+        let n = m * m
+        n, (BigInteger.One <<< (-2 * e)) - n
+
+    /// `sqrt(a / b)` floored to fixed point, for integers `a >= 0` and `b > 0`. The square root is of the quotient
+    /// floored to `2 * fractionBits` places, and floors to what the root of the exact quotient would, so it is off by
+    /// under one unit.
+    let private sqrtOfRatioToFixed (a : BigInteger) (b : BigInteger) : BigInteger =
+        integerSqrt ((a <<< (2 * fractionBits)) / b)
+
     /// `asin x`, unrounded; see `asin` for the accuracy argument.
     let private asinUnrounded (x : float) : Unrounded =
         // No case of C17 F.10.1.2 overrides a NaN operand, so as for `cos` no separate signalling test is needed:
@@ -2035,28 +2048,24 @@ module DeterministicMath =
         // `x` last, which is what makes it exactly odd once rounded.
         let mantissa, exponent = decompose x
         let m = BigInteger.Abs mantissa
-        let n = m * m
-        let whole = BigInteger.One <<< (-2 * exponent)
-        let d = whole - n
+        let n, d = squareAndComplement (m, exponent)
+        let whole = n + d
 
         let atMagnitude, resultExponent =
             if BigInteger 65 * n <= whole then
                 // t is at most 1/8, as 64 N <= D, and can be as small as 2^-1074, so the result is formed relative to
                 // |x|: t = |x| R with R = 1/sqrt(1 - x^2) = sqrt(2^(-2e) / D), and atan t = t `atanSeries`(t^2) with
-                // t^2 = N / D, both floored to fixed point. The square root is of a floored quotient, which floors to
-                // what the root of the exact one would.
-                let r = integerSqrt ((whole <<< (2 * fractionBits)) / d)
+                // t^2 = N / D, both floored to fixed point.
+                let r = sqrtOfRatioToFixed whole d
                 let u = (n <<< fractionBits) / d
                 m * r * atanSeries u, exponent - 2 * fractionBits
             elif BigInteger 2 * n <= whole then
                 // t in (1/8, 1], as N <= D: floored to fixed point, as above.
-                atanOfFixed (integerSqrt ((n <<< (2 * fractionBits)) / d)), -fractionBits
+                atanOfFixed (sqrtOfRatioToFixed n d), -fractionBits
             else
                 // asin |x| = pi/2 - atan(1/t), with 1/t = sqrt(D / N) in (0, 1) floored to fixed point. `D` is exact
                 // however near 1 |x| lies, which is what keeps the square-root singularity at 1 harmless.
-                (pi >>> (piBits + 1 - fractionBits))
-                - atanOfFixed (integerSqrt ((d <<< (2 * fractionBits)) / n)),
-                -fractionBits
+                (pi >>> (piBits + 1 - fractionBits)) - atanOfFixed (sqrtOfRatioToFixed d n), -fractionBits
 
         Unrounded.Dyadic ((if mantissa.Sign < 0 then -atMagnitude else atMagnitude), resultExponent)
 
@@ -2105,3 +2114,96 @@ module DeterministicMath =
     /// widened exactly, and the same unrounded value is rounded once, straight to binary32.
     let asinSingle (x : float32) : float32 =
         unroundedToSingle (asinUnrounded (widenSingle x))
+
+    /// `acos x`, unrounded; see `acos` for the accuracy argument.
+    let private acosUnrounded (x : float) : Unrounded =
+        // No case of C17 F.10.1.1 overrides a NaN operand, so as for `cos` no separate signalling test is needed:
+        // `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif abs x > 1.0 then
+            // A domain error, infinities included.
+            Unrounded.NaN quietNaN
+        elif x = 1.0 then
+            // F.10.1.1 gives acos(1) = +0.
+            Unrounded.Zero false
+        elif x = -1.0 then
+            // acos(-1) = pi, which `pi` holds to `piBits` places.
+            Unrounded.Dyadic (pi, -piBits)
+        elif x = 0.0 then
+            // acos(±0) = pi/2, likewise.
+            Unrounded.Dyadic (pi, -(piBits + 1))
+        else
+
+        // |x| = m 2^e exactly, and acos |x| = atan s for s = sqrt(1 - x^2) / |x| = sqrt(D / N), with N and D from
+        // `squareAndComplement`. The magnitude's arccosine is formed from these alone, and `x`'s sign read last.
+        let mantissa, exponent = decompose x
+        let n, d = squareAndComplement (BigInteger.Abs mantissa, exponent)
+
+        let atMagnitude =
+            if d <= n then
+                // s in (0, 1], floored to fixed point. `D` is exact however near 1 |x| lies, so s is good to a unit
+                // even where it, and the result, are tiny: see `acos` for why that is enough.
+                atanOfFixed (sqrtOfRatioToFixed d n)
+            else
+                // acos |x| = pi/2 - atan(1/s), with 1/s = sqrt(N / D) in (0, 1) floored to fixed point.
+                (pi >>> (piBits + 1 - fractionBits)) - atanOfFixed (sqrtOfRatioToFixed n d)
+
+        // acos x = pi - acos |x| for negative x.
+        let angle =
+            if mantissa.Sign < 0 then
+                (pi >>> (piBits - fractionBits)) - atMagnitude
+            else
+                atMagnitude
+
+        Unrounded.Dyadic (angle, -fractionBits)
+
+    /// The arccosine of `x`, in radians in [0, pi], with the semantics of IEEE 754-2019 `acos` / C17 F.10.1.1 — which
+    /// is what CoreCLR's `Math.Acos` inherits from the platform C library. `acosSingle` is the same function at
+    /// binary32.
+    ///
+    /// acos(1) is +0, acos(-1) is pi and acos(±0) is pi/2, both correctly rounded; an argument beyond 1 in magnitude,
+    /// infinities included, is a domain error and gives `quietNaN`; and a NaN comes back quieted with its sign and
+    /// payload. IEEE 754-2019 clause 6.2.3 leaves the NaN of a domain error open, and libms differ on it: measured,
+    /// glibc's `acos` on x86-64, 2.40 and 2.44 alike, gives `quietNaN` at either sign, as do glibc 2.40's `acosf` and
+    /// macOS/Arm's `acos` and `acosf`, while glibc 2.44's `acosf` gives the negative quiet NaN. Clause 6.3 leaves the
+    /// sign of a NaN result open too, and macOS/Arm's `acos` flips a NaN argument's. Nothing else is special-cased at
+    /// either width: a tiny argument gives pi/2 rounded, and one next to -1 a value next to pi, because that is what
+    /// their values round to.
+    ///
+    /// Accuracy, at either width. With `|x| = m 2^e`, both `x^2 = N 2^(2e)` and `1 - x^2 = D 2^(2e)` are exact integers
+    /// times a power of two, and `acos |x| = atan s` with `s = sqrt(D / N)`; for negative `x`, `acos x = pi - acos |x|`.
+    /// Whichever of `s` and `1/s` is at most 1 is the square root of a quotient floored to fixed point, and floors to
+    /// what the root of the exact quotient would, so is off by under 2^-256; `atanOfFixed`, which its own argument
+    /// puts within 136 units of 2^-256 of `atan` of the value it is given, has slope at most 1, so the unit adds one
+    /// more: the arctangent is off by under 137 units, under 2^-248.9.
+    ///
+    /// Where `|x| >= 1/sqrt 2`, `s <= 1`, and `acos |x|` is that arctangent. It is smallest next to 1, where the bound
+    /// being absolute matters: there `|x|` is in [1/2, 1), so `e = -53` and `m < 2^53`, and `D = 2^106 - m^2` is at
+    /// least `2^54 - 1`, which puts `s^2 = D / N` above 2^-52 and `acos |x|` above 2^-26.001. So the error is under
+    /// 2^-222.9 relative to the result, however near 1 `|x|` lies; `D` being exact, the square-root singularity at 1
+    /// costs nothing more. Below 1/sqrt 2, `acos |x| = pi/2 - atan(1/s)`, off by under those 137 units and the floored
+    /// pi/2's one, on a value above pi/4: a relative 2^-248.5. For negative `x`, subtracting from the floored pi adds
+    /// a unit more, on a value of at least pi/2: a relative 2^-249.5. So the result is within 2^-222.9 of `acos x`
+    /// relative to it, everywhere.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `acos x` lies within
+    /// 2^-222 relative of a midpoint between two values of that format. It never lies exactly on one. Every midpoint is
+    /// a non-zero dyadic rational `q`. pi and pi/2, at -1 and 0, are irrational, and `pi` holds them to far more places
+    /// than either format's rounding can need; acos 1 is zero. Otherwise `acos x = q` would make `cos q = x` rational,
+    /// which it is not: `iq` is a non-zero algebraic number, so `e^(iq)` is transcendental by Lindemann–Weierstrass,
+    /// and a rational `cos q = c` would make it `c ± i sqrt(1 - c^2)`, which is algebraic. Whether some argument comes
+    /// within the bound of a midpoint is the table maker's dilemma, which an error budget alone cannot settle.
+    /// Heuristically: below 2^-56 at binary64 (2^-27 at binary32) `acos x` is within a sixteenth of an ulp of pi/2,
+    /// which lies 0.22 of an ulp from the nearest binary64 midpoint (0.13 from the nearest binary32 one); and the 2^59
+    /// or so doubles of either sign between there and 1 have a window of 2^-222 relative either side of a midpoint
+    /// against a midpoint spacing of at least 2^-53, so expect under 2^-109 of them, and of such float32s far fewer.
+    let acos (x : float) : float = unroundedToDouble (acosUnrounded x)
+
+    /// The arccosine at binary32, with the semantics of C17 `acosf` (F.10.1.1) — which is what CoreCLR's `MathF.Acos`
+    /// inherits from the platform C library. The special cases and the accuracy argument are `acos`'s: the argument is
+    /// widened exactly, and the same unrounded value is rounded once, straight to binary32. Narrowing the double `acos`
+    /// gives instead would be a ulp wrong at two float32s, `0x1.110b46p-26` and `0x1.04c444p-12`, whose arccosine
+    /// correctly rounded to binary64 is a binary32 midpoint.
+    let acosSingle (x : float32) : float32 =
+        unroundedToSingle (acosUnrounded (widenSingle x))
