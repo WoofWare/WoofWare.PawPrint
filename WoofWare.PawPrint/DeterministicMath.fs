@@ -1848,10 +1848,161 @@ module DeterministicMath =
     let atanSingle (x : float32) : float32 =
         unroundedToSingle (atanUnrounded (widenSingle x))
 
-    /// The angle of the point `(x, y)`, not yet implemented.
-    let atan2 (y : float) (x : float) : float =
-        failwith $"DeterministicMath.atan2 is not implemented yet; it was asked for atan2(%.17g{y}, %.17g{x})"
+    /// `atan2(y, x)`, unrounded; see `atan2` for the accuracy argument.
+    let private atan2Unrounded (y : float) (x : float) : Unrounded =
+        // No case of C17 F.10.1.4 overrides a NaN argument, so as for `cos` no separate signalling test is needed:
+        // `quieted` is the identity on a NaN that is already quiet. When both are NaNs the first, `y`, propagates.
+        if Double.IsNaN y then
+            Unrounded.NaN (quieted y)
+        elif Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        else
 
-    /// The angle of the point `(x, y)` at binary32, not yet implemented.
+        let yIsNegative = Double.IsNegative y
+
+        // `numerator * pi / 2^shift` with the sign of `y`, which `pi` holds to `piBits` places.
+        let piTimes (numerator : int) (shift : int) : Unrounded =
+            let magnitude = BigInteger numerator * pi
+            Unrounded.Dyadic ((if yIsNegative then -magnitude else magnitude), -(piBits + shift))
+
+        // F.10.1.4's cases, each with the sign of `y`. A `Dyadic` zero would lose the sign.
+        if y = 0.0 then
+            // atan2(±0, x) is ±pi for x < 0 or x = -0, and ±0 for x > 0 or x = +0.
+            if Double.IsNegative x then
+                piTimes 1 0
+            else
+                Unrounded.Zero yIsNegative
+        elif x = 0.0 then
+            // atan2(y, ±0) is ±pi/2 for y non-zero, infinities included.
+            piTimes 1 1
+        elif Double.IsInfinity y then
+            // atan2(±infinity, x) is ±pi/2 for finite x, ±3pi/4 for x = -infinity and ±pi/4 for x = +infinity.
+            if not (Double.IsInfinity x) then piTimes 1 1
+            elif Double.IsNegative x then piTimes 3 2
+            else piTimes 1 2
+        elif Double.IsInfinity x then
+            // atan2(±y, -infinity) is ±pi and atan2(±y, +infinity) is ±0, for finite y > 0.
+            if Double.IsNegative x then
+                piTimes 1 0
+            else
+                Unrounded.Zero yIsNegative
+        else
+
+        // |y| and |x| exactly, as `mantissa * 2^exponent` with a positive mantissa. Every branch below reads only these,
+        // and gives the result the sign of `y` last, which is what makes it exactly odd in `y` once rounded.
+        let yMantissa, yExponent = decompose (abs y)
+        let xMantissa, xExponent = decompose (abs x)
+
+        // `a * 2^aExponent` against `b * 2^bExponent`, exactly.
+        let compareMagnitudes (a : BigInteger, aExponent : int) (b : BigInteger, bExponent : int) : int =
+            let common = min aExponent bExponent
+            BigInteger.Compare (a <<< (aExponent - common), b <<< (bExponent - common))
+
+        let withSignOfY (magnitude : BigInteger) : BigInteger =
+            if yIsNegative then -magnitude else magnitude
+
+        if
+            not (Double.IsNegative x)
+            && compareMagnitudes (yMantissa, yExponent + 3) (xMantissa, xExponent) < 0
+        then
+            // The angle is atan t for t = |y / x| below 1/8, which can be as small as 2^-2098, so it is computed relative
+            // to t rather than in fixed point: t = q 2^tExponent with `q` the quotient floored to at least
+            // `fractionBits + 2` bits, and atan t = t T with T = `atanSeries` of t^2, which is floored to fixed point.
+            let shift =
+                fractionBits + 2 + int (xMantissa.GetBitLength ())
+                - int (yMantissa.GetBitLength ())
+
+            let q = (yMantissa <<< shift) / xMantissa
+            let tExponent = yExponent - xExponent - shift
+            let product = q * atanSeries (squaredToFixed (q, tExponent))
+
+            // Half a unit below the product: see `atan2` for why, and why it costs nothing.
+            Unrounded.Dyadic (withSignOfY ((product <<< 1) - BigInteger.One), tExponent - fractionBits - 1)
+        else
+
+        // `numerator / denominator` floored to fixed point, for magnitudes with the numerator at most the denominator.
+        let ratioToFixed
+            (numerator : BigInteger, numeratorExponent : int)
+            (denominator : BigInteger, denominatorExponent : int)
+            : BigInteger
+            =
+            let shift = numeratorExponent - denominatorExponent + fractionBits
+
+            if shift >= 0 then
+                (numerator <<< shift) / denominator
+            else
+                numerator / (denominator <<< -shift)
+
+        // atan |y / x|, in [atan(1/8), pi/2) when x is positive, and in (0, pi/2) otherwise.
+        let angle =
+            if compareMagnitudes (yMantissa, yExponent) (xMantissa, xExponent) <= 0 then
+                atanOfFixed (ratioToFixed (yMantissa, yExponent) (xMantissa, xExponent))
+            else
+                (pi >>> (piBits + 1 - fractionBits))
+                - atanOfFixed (ratioToFixed (xMantissa, xExponent) (yMantissa, yExponent))
+
+        let atMagnitude =
+            if Double.IsNegative x then
+                (pi >>> (piBits - fractionBits)) - angle
+            else
+                angle
+
+        Unrounded.Dyadic (withSignOfY atMagnitude, -fractionBits)
+
+    /// The angle of the point `(x, y)` from the positive `x` axis, in radians in [-pi, pi], with the semantics of IEEE
+    /// 754-2019 `atan2` / C17 F.10.1.4 — which is what CoreCLR's `Math.Atan2` inherits from the platform C library.
+    /// `atan2Single` is the same function at binary32.
+    ///
+    /// atan2(±0, x) is ±0 for `x` positive or +0 and ±pi for `x` negative or -0; atan2(y, ±0) is ±pi/2 for `y` non-zero;
+    /// atan2(±y, +infinity) is ±0 and atan2(±y, -infinity) is ±pi for finite `y` > 0; atan2(±infinity, x) is ±pi/2 for
+    /// finite `x`, ±pi/4 for `x` = +infinity and ±3pi/4 for `x` = -infinity; every multiple of pi correctly rounded.
+    /// A NaN argument comes back quieted with its sign and payload, and when both are NaNs the first, `y`, does.
+    /// IEEE 754-2019 clause 6.2.3 leaves that choice open and libms differ on it: measured, glibc's `atan2`, 2.40 and
+    /// 2.44 alike, gives `x`; glibc 2.44's `atan2f` gives `y` and glibc 2.40's `x`; macOS/Arm's gives whichever is
+    /// signalling, and `y` if both or neither are. Nothing else is special-cased at either width: a tiny angle comes
+    /// back as `y / x`, or underflows to a zero with the sign of `y`, and a huge ratio gives ±pi/2, because that is
+    /// what their values round to. The result is exactly odd in `y` at both widths, since its magnitude is computed
+    /// from `|y|` and `x` alone and rounding to nearest is symmetric.
+    ///
+    /// Accuracy, at either width. With `x` positive and `|y|` below `|x| / 8`, the angle is `atan t` for `t = |y / x|`,
+    /// as `t T` with `T = atanSeries(t^2)`: `t` is the quotient `q` of the significands, floored to at least 258 bits,
+    /// which is within a relative 2^-257 of `t`; `t^2` is floored to fixed point, off by under 2^-255, which moves `T`
+    /// by under a third of that; and `atanSeries` adds under 2^-249.5 on a value of at least 1 - 1/192. So `q T`,
+    /// formed exactly, is within a relative 2^-249 of the angle, whatever its magnitude, subnormal results included.
+    /// It is then taken half a unit low, a relative 2^-500 or so, which no error budget notices but which keeps it
+    /// strictly below `t` where `q` is exact and `T` is exactly 1. Otherwise the angle is `atanOfFixed` of the smaller
+    /// of `|y|` and `|x|` over the larger, floored to fixed point, off by under 2^-256 and so moving the arctangent by
+    /// no more; that is off by under 2^-248; above the diagonal it is subtracted from pi/2, and with `x` negative the
+    /// angle from pi, each floored to fixed point, off by under 2^-256. So it is off by under 2^-247.8 on a value of at
+    /// least atan(1/8) > 2^-3.02: a relative 2^-244.7.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless the angle lies within
+    /// 2^-244 relative of a midpoint between two values of that format. It never lies exactly on one. Every midpoint
+    /// is a non-zero dyadic rational `q`, and the angle `θ` has `tan θ = y / x`, a non-zero rational; were `θ = q`, `tan q`
+    /// would be rational, and it is not: `2iq` is a non-zero algebraic number, so `e^(2iq)` is transcendental by
+    /// Lindemann–Weierstrass, and a rational `tan q = t` would make it `(1 + it) / (1 - it)`, which is algebraic.
+    ///
+    /// One family of arguments comes far nearer a midpoint than that, and is handled exactly. The ratio `t` of two
+    /// values of either format can itself be a midpoint, when the midpoint is a subnormal one with a short significand:
+    /// atan2(3 * 2^-1074, 2) has `t = 3 * 2^-1075`, halfway between the two smallest subnormals. The angle `atan t` is
+    /// below `t` by under `t^3 / 3`, and for so small a `t` that is far inside any error budget; but `t^2` floors to
+    /// zero there, `T` is exactly 1, and `q` is exact, so the product is `t` itself, and only the half unit taken off
+    /// it puts it below the midpoint, where the angle is. Nothing else in the family is near: a ratio that is not
+    /// itself a midpoint is at least 2^-161 relative from every midpoint (the difference has a denominator under 2^53
+    /// and the midpoint a significand under 2^54, within 54 octaves of `t`'s), while `t - atan t` is under `t^2 / 3`
+    /// relative, which is under 2^-165 below `t` = 2^-82; and from 2^-82 up, a ratio that is a midpoint has its angle at
+    /// least 2^-166 relative below it, far outside the budget.
+    ///
+    /// Whether some other pair comes within the bound of a midpoint is the table maker's dilemma, which an error
+    /// budget alone cannot settle. Heuristically: the angle depends only on the ratio and the signs, and the 2^117 or so
+    /// distinct ratios of doubles have a window of 2^-244 relative against a midpoint spacing of at least 2^-53, so
+    /// expect under 2^-73 of them, and of ratios of float32s far fewer.
+    let atan2 (y : float) (x : float) : float = unroundedToDouble (atan2Unrounded y x)
+
+    /// The angle of the point `(x, y)` at binary32, with the semantics of C17 `atan2f` (F.10.1.4) — which is what
+    /// CoreCLR's `MathF.Atan2` inherits from the platform C library. The special cases and the accuracy argument are
+    /// `atan2`'s: the arguments are widened exactly, and the same unrounded value is rounded once, straight to
+    /// binary32. Narrowing the double `atan2` gives instead would be one ulp wrong at many pairs, such as
+    /// (`0x1.e8d342p+23`, `0x1.039fd8p+22`), whose angle correctly rounded to binary64 is a binary32 midpoint.
     let atan2Single (y : float32) (x : float32) : float32 =
-        failwith $"DeterministicMath.atan2Single is not implemented yet; it was asked for atan2(%.9g{y}, %.9g{x})"
+        unroundedToSingle (atan2Unrounded (widenSingle y) (widenSingle x))
