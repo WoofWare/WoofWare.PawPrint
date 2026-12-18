@@ -192,7 +192,7 @@ module TestSignalDispatch =
     let private preparedState () : IlMachineState * ThreadId * SignalHandler =
         preparedStateOn SimulatedUnixPlatform.linuxX64
 
-    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.framelessStub status
+    let private stubThreadState (status : ThreadStatus) : ThreadState = FramelessThread.ofStatus status
 
     let private numberingOf (state : IlMachineState) : SignalNumbering =
         SimulatedUnixPlatform.signalNumbering state.Kernel.UnixPlatform
@@ -607,9 +607,6 @@ module TestSignalDispatch =
         // A handler frame has been installed; ActiveMethodState now points
         // at a live entry.
         dispatcherTs.TryActiveMethodState.IsSome |> shouldEqual true
-
-        ThreadState.hasFrame dispatcherTs.ActiveMethodState dispatcherTs
-        |> shouldEqual true
 
         state'.Kernel.Signals |> SignalState.pending |> shouldEqual []
         pipeContents state' |> shouldEqual []
@@ -1681,6 +1678,8 @@ module TestSignalDispatch =
             |> sendToProcess Signal.SIGINT
             |> poll
 
+        let handlerFrame = (state.ThreadState |> Map.find dispatcher).MethodState
+
         // The handler's `ret` leaves its result on the dispatcher's stack: 1
         // is "handled".
         let state =
@@ -1692,7 +1691,10 @@ module TestSignalDispatch =
         dispatcherTs.Status |> shouldEqual ThreadStatus.Parked
         dispatcherTs.LiveFrameCount |> shouldEqual 0
         dispatcherTs.TryActiveMethodState |> shouldEqual None
-        dispatcherTs.NextFrameId |> shouldEqual 0
+
+        // Frame ids start again from 0, so the next handler's frame gets the id the first one had.
+        (ThreadState.replaceFrames handlerFrame dispatcherTs).ActiveMethodState
+        |> shouldEqual (FrameId.FrameId 0)
 
     [<Test>]
     let ``a callback reporting the signal unhandled gets the signal's default from the loop`` () : unit =

@@ -37,7 +37,7 @@ module TestSyncBlockMonitor =
     /// so a frameless stub is sufficient. Any code path that tries to
     /// read an active frame crashes the test loudly, which is the correct
     /// response if the monitor module ever started reaching for frames.
-    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.framelessStub status
+    let private stubThreadState (status : ThreadStatus) : ThreadState = FramelessThread.ofStatus status
 
     let private withThreads (threads : ThreadId list) (state : IlMachineState) : IlMachineState =
         let threadMap =

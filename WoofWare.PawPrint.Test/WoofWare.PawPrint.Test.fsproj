@@ -29,6 +29,7 @@
     <Compile Include="HostImage.fs" />
     <Compile Include="ParkedOn.fs" />
     <Compile Include="SleepAndJoinStatus.fs" />
+    <Compile Include="FramelessThread.fs" />
     <Compile Include="TestFrameworkLocatorRatchet.fs" />
     <Compile Include="TestDispatchFailureRatchet.fs" />
     <Compile Include="PatchedCoreLib.fs" />

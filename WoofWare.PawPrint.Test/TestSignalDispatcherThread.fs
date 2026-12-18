@@ -28,7 +28,7 @@ module TestSignalDispatcherThread =
     /// Frameless `ThreadState` used to populate the scheduler-test states
     /// below with `Runnable` threads we don't actually want to step. Mirrors
     /// the pattern in `TestSyncBlockMonitor`.
-    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.framelessStub status
+    let private stubThreadState (status : ThreadStatus) : ThreadState = FramelessThread.ofStatus status
 
     /// A signal pipe for a shim that is never asked to read or write it.
     let private somePipe : SignalPipe =

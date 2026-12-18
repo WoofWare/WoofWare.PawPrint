@@ -36,7 +36,7 @@ module TestSocketEventsWaitReason =
     /// no live frames is right — anything reaching for a frame crashes
     /// loudly rather than reading a plausible-looking lie.
     let private stubThreadState (osThreadId : uint32) (status : ThreadStatus) : ThreadState =
-        ThreadState.framelessStub status
+        FramelessThread.ofStatus status
 
     let private withThreads (threads : (ThreadId * ThreadStatus) list) (state : IlMachineState) : IlMachineState =
         { state with

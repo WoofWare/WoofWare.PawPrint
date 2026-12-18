@@ -548,11 +548,20 @@ module IlMachineThreadState =
         // order sees each on the processor its construction chose.
         let cpu = EmulatedKernel.cpuForRotation state.NextCpuRotation state.Kernel
 
-        // Frameless thread: `LiveFrames.Empty` has no active frame, so any
-        // premature attempt to read or update one crashes loudly rather than
-        // executing arbitrary IL on an unprepared thread.
         let unstartedState : ThreadState =
-            ThreadState.frameless (ThreadStatus.NotStarted cpu)
+            {
+                // No frames, so any premature attempt to read or update the active one
+                // crashes loudly rather than executing arbitrary IL on an unprepared thread.
+                _Frames = LiveFrames.empty
+                Status = ThreadStatus.NotStarted cpu
+                IsBackground = false
+                Name = None
+                YieldDebt = Set.empty
+                // No IL has run on this thread, so nothing can have asked to raise a foreign
+                // exception on it.
+                IsRaisingForeignException = false
+                InWaitSleepJoin = false
+            }
 
         let newState =
             { state with
@@ -580,11 +589,21 @@ module IlMachineThreadState =
         let thread = ThreadId state.NextThreadId
 
         let parkedState : ThreadState =
-            { ThreadState.frameless ThreadStatus.Parked with
+            {
+                // No frames, as in `allocateUnstartedThread`: any attempt to read or update
+                // the active one crashes loudly rather than executing arbitrary IL on an
+                // unprepared thread.
+                _Frames = LiveFrames.empty
+                Status = ThreadStatus.Parked
                 // The managed thread that runs the guest's handlers is background on real
                 // .NET (`PosixSignalRegistration.Unix.cs` constructs it with
                 // `IsBackground = true`), so it never holds the process open after `Main`.
                 IsBackground = true
+                Name = None
+                YieldDebt = Set.empty
+                // As above: this thread has run no IL yet.
+                IsRaisingForeignException = false
+                InWaitSleepJoin = false
             }
 
         let newState =
@@ -683,9 +702,21 @@ module IlMachineThreadState =
                 $"reParkDispatcher: thread {thread} is in status %O{other}, expected Runnable (a handler frame should have been mid-execution before its bottom `ret`)."
 
         let parked : ThreadState =
-            { (existing |> ThreadState.clearFrames) with
+            {
+                // `LiveFrames.empty` also starts frame ids again from 0, so each handler the
+                // dispatcher runs sees the ids the first one did.
+                _Frames = LiveFrames.empty
                 Status = ThreadStatus.Parked
+                IsBackground = existing.IsBackground
+                Name = existing.Name
                 YieldDebt = Set.empty
+                // Carried forward for the same reason as the fields above: re-parking is a
+                // status transition on one thread, and it does not cancel a pending
+                // foreign-exception raise. In practice this is always `false` here — the flag
+                // is set and consumed within a single guest `throw`, and the transition
+                // happens at a handler frame's bottom `ret`.
+                IsRaisingForeignException = existing.IsRaisingForeignException
+                InWaitSleepJoin = existing.InWaitSleepJoin
             }
 
         { state with

@@ -152,8 +152,7 @@ module TestFaultHandlers =
                 ReturnState = Some returnState
             }
 
-        let calleeFrameId, threadState = ThreadState.appendFrame calleeFrame threadState
-        let threadState = ThreadState.setActiveFrame calleeFrameId threadState
+        let calleeFrameId, threadState = ThreadState.pushActiveFrame calleeFrame threadState
 
         { state with
             ThreadState = state.ThreadState |> Map.add thread threadState
@@ -184,7 +183,7 @@ module TestFaultHandlers =
 
         ex.Message.Contains "not live" |> shouldEqual true
 
-        let nextFrameId, _ = ThreadState.appendFrame threadState.MethodState threadState
+        let nextFrameId, _ = ThreadState.pushActiveFrame threadState.MethodState threadState
         nextFrameId = calleeFrameId |> shouldEqual false
 
     [<Test>]

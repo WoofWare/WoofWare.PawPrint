@@ -525,28 +525,12 @@ module ThreadStatus =
             (fromStatus &&& ~~~System.Threading.ThreadState.WaitSleepJoin) ||| managedWait
 
 
-/// The live frames of a thread, split into the active frame and the enclosing/inactive
-/// frames.
-///
-/// Invariant: when `Active (FrameId activeRaw, _, inactiveFrames)`, `activeRaw` is never
-/// a key in `inactiveFrames`.
-// Keeping the active frame directly on the thread state makes active-frame reads and updates
-// O(1) without walking or copying a persistent tree, while keeping `ThreadState` purely
-// immutable and snapshottable. Inactive frames are keyed by the raw integer inside `FrameId`
-// so non-active lookups use F#'s primitive `int` comparison rather than generic structural
-// comparison.
-[<Struct ; RequireQualifiedAccess>]
-type LiveFrames =
-    /// A thread with no live frames (`NotStarted` or `Parked`, or a test stub).
-    | Empty
-    /// A thread with at least one live frame: its active frame plus all other live frames.
-    | Active of activeId : FrameId * activeFrame : MethodState * inactiveFrames : Map<int, MethodState>
-
 type ThreadState =
     {
         // TODO: thread-local storage, synchronisation state, exception handling context
+        /// This thread's frames. None for a thread that has run no IL yet (`NotStarted`), and for
+        /// the signal dispatcher while it is `Parked`: `ThreadStatus.hasNoActiveFrame`.
         _Frames : LiveFrames
-        _NextFrameId : int
         Status : ThreadStatus
         /// Mirrors the CoreCLR `Thread.IsBackground` flag, written by the
         /// `ThreadNative_SetIsBackground` QCall and read back by its getter.
@@ -619,169 +603,97 @@ type ThreadState =
         InWaitSleepJoin : bool
     }
 
-    // --- Frame resolution primitives ---
-
-    /// The next raw frame id that will be assigned to a newly created frame on this thread.
-    member this.NextFrameId : int = this._NextFrameId
+    // --- Frame primitives: each is one `LiveFrames` operation ---
 
     /// The active frame's id, if this thread has any live frames.
     member this.TryActiveMethodState : FrameId option =
-        match this._Frames with
-        | LiveFrames.Empty -> None
-        | LiveFrames.Active (activeId, _, _) -> Some activeId
+        if LiveFrames.isEmpty this._Frames then
+            None
+        else
+            Some (LiveFrames.activeId this._Frames)
 
     /// The active frame's id. Fails if this thread has no live frames; callers that may see a
     /// frameless thread should use `TryActiveMethodState`.
-    member this.ActiveMethodState : FrameId =
-        match this._Frames with
-        | LiveFrames.Empty -> failwith "Thread has no active frame"
-        | LiveFrames.Active (activeId, _, _) -> activeId
+    member this.ActiveMethodState : FrameId = LiveFrames.activeId this._Frames
+
+    /// The active frame. Fails if this thread has no live frames.
+    member this.MethodState : MethodState = LiveFrames.activeFrame this._Frames
+
+    member this.LiveFrameCount : int = LiveFrames.count this._Frames
 
     /// The frame, if it is still live on this thread. A frame stops being live when it is unwound
     /// — by an ordinary return, or by exception dispatch passing through it — so a caller holding a
     /// `FrameId` across an operation that can unwind wants this rather than `getFrame`, which
     /// treats absence as a bug.
     static member tryGetFrame (frameId : FrameId) (s : ThreadState) : MethodState option =
-        match s._Frames with
-        | LiveFrames.Empty -> None
-        | LiveFrames.Active (FrameId.FrameId activeRaw, activeFrame, inactiveFrames) ->
-            let (FrameId.FrameId targetRaw) = frameId
+        LiveFrames.tryFind frameId s._Frames
 
-            if targetRaw = activeRaw then
-                Some activeFrame
-            else
-                Map.tryFind targetRaw inactiveFrames
-
-    /// Whether `frameId` is currently live on this thread.
-    static member hasFrame (frameId : FrameId) (s : ThreadState) : bool =
-        match s._Frames with
-        | LiveFrames.Empty -> false
-        | LiveFrames.Active (FrameId.FrameId activeRaw, _, inactiveFrames) ->
-            let (FrameId.FrameId targetRaw) = frameId
-            targetRaw = activeRaw || Map.containsKey targetRaw inactiveFrames
-
-    static member getFrame (frameId : FrameId) (s : ThreadState) : MethodState =
-        match s._Frames with
-        | LiveFrames.Empty -> failwith $"Frame %O{frameId} is not live in this thread"
-        | LiveFrames.Active (FrameId.FrameId activeRaw, activeFrame, inactiveFrames) ->
-            let (FrameId.FrameId targetRaw) = frameId
-
-            if targetRaw = activeRaw then
-                activeFrame
-            else
-                match Map.tryFind targetRaw inactiveFrames with
-                | Some frame -> frame
-                | None -> failwith $"Frame %O{frameId} is not live in this thread"
-
-    static member setFrame (frameId : FrameId) (frame : MethodState) (s : ThreadState) : ThreadState =
-        match s._Frames with
-        | LiveFrames.Empty -> failwith $"Cannot update frame %O{frameId} because it is not live in this thread"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            let (FrameId.FrameId activeRaw) = activeId
-            let (FrameId.FrameId targetRaw) = frameId
-
-            if targetRaw = activeRaw then
-                { s with
-                    _Frames = LiveFrames.Active (activeId, frame, inactiveFrames)
-                }
-            else
-                let updatedInactive =
-                    inactiveFrames
-                    |> Map.change
-                        targetRaw
-                        (fun existing ->
-                            match existing with
-                            | None -> failwith $"Cannot update frame %O{frameId} because it is not live in this thread"
-                            | Some _ -> Some frame
-                        )
-
-                { s with
-                    _Frames = LiveFrames.Active (activeId, activeFrame, updatedInactive)
-                }
+    /// All live frames on this thread in ascending `FrameId` order, including the active frame.
+    static member liveFrames (s : ThreadState) : (FrameId * MethodState) array = LiveFrames.toArray s._Frames
 
     static member mapFrame (frameId : FrameId) (f : MethodState -> MethodState) (s : ThreadState) : ThreadState =
-        match s._Frames with
-        | LiveFrames.Empty -> failwith $"Frame %O{frameId} is not live in this thread"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            let (FrameId.FrameId activeRaw) = activeId
-            let (FrameId.FrameId targetRaw) = frameId
-
-            if targetRaw = activeRaw then
-                { s with
-                    _Frames = LiveFrames.Active (activeId, f activeFrame, inactiveFrames)
-                }
-            else
-                let updatedInactive =
-                    inactiveFrames
-                    |> Map.change
-                        targetRaw
-                        (fun existing ->
-                            match existing with
-                            | None -> failwith $"Frame %O{frameId} is not live in this thread"
-                            | Some frame -> Some (f frame)
-                        )
-
-                { s with
-                    _Frames = LiveFrames.Active (activeId, activeFrame, updatedInactive)
-                }
+        { s with
+            _Frames = LiveFrames.update frameId f s._Frames
+        }
 
     /// Replaces the active frame's `MethodState` without changing which frame is active.
     /// Fails if this thread has no live frames.
     static member setActiveFrameValue (frame : MethodState) (s : ThreadState) : ThreadState =
-        match s._Frames with
-        | LiveFrames.Empty -> failwith "Cannot update active frame because this thread has no live frames"
-        | LiveFrames.Active (activeId, _, inactiveFrames) ->
-            { s with
-                _Frames = LiveFrames.Active (activeId, frame, inactiveFrames)
-            }
+        { s with
+            _Frames = LiveFrames.withActiveFrame frame s._Frames
+        }
 
-    static member appendFrame (frame : MethodState) (s : ThreadState) : FrameId * ThreadState =
-        match s._Frames with
-        | LiveFrames.Empty ->
-            failwith
-                "Cannot append frame to a thread with no active frame; use replaceFrames to install the initial frame"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            let (FrameId.FrameId activeRaw) = activeId
-            let newRaw = s._NextFrameId
-
-            if newRaw = activeRaw then
-                failwith $"NextFrameId %d{newRaw} collides with active frame %O{activeId}"
-
-            let newId = FrameId.FrameId newRaw
-
-            let s =
-                { s with
-                    _NextFrameId = newRaw + 1
-                    _Frames = LiveFrames.Active (activeId, activeFrame, inactiveFrames |> Map.add newRaw frame)
-                }
-
-            newId, s
-
-    /// Appends `callee` as a new frame and makes it the active frame.
+    /// Adds `callee` as a new frame, whose id is returned, and makes it the active frame.
     /// Fails if this thread has no active frame; use `replaceFrames` to install the initial frame.
     static member pushActiveFrame (callee : MethodState) (s : ThreadState) : FrameId * ThreadState =
-        match s._Frames with
-        | LiveFrames.Empty ->
-            failwith
-                "Cannot push active frame onto a thread with no active frame; use replaceFrames to install the initial frame"
-        | LiveFrames.Active (FrameId.FrameId oldActiveRaw, oldActiveFrame, inactiveFrames) ->
-            let newRaw = s._NextFrameId
+        let struct (newId, frames) = LiveFrames.push callee s._Frames
 
-            if newRaw = oldActiveRaw then
-                failwith $"NextFrameId %d{newRaw} collides with active frame %O{FrameId.FrameId oldActiveRaw}"
+        newId,
+        { s with
+            _Frames = frames
+        }
 
-            let newId = FrameId.FrameId newRaw
+    /// Discards every live frame and makes `methodState` the thread's only frame, and so its
+    /// active one.
+    static member replaceFrames (methodState : MethodState) (s : ThreadState) : ThreadState =
+        { s with
+            _Frames = LiveFrames.replaceAll methodState s._Frames
+        }
 
-            let s =
-                { s with
-                    _NextFrameId = newRaw + 1
-                    _Frames = LiveFrames.Active (newId, callee, inactiveFrames |> Map.add oldActiveRaw oldActiveFrame)
-                }
+    /// Makes `frameId` the active frame, leaving the frame that was active live. Fails if
+    /// `frameId` is not live on this thread.
+    static member setActiveFrame (frameId : FrameId) (s : ThreadState) : ThreadState =
+        { s with
+            _Frames = LiveFrames.activate frameId s._Frames
+        }
 
-            newId, s
+    /// Discards the frame `frameId`. Fails if it is the active frame, or is not live on this
+    /// thread.
+    static member removeFrame (frameId : FrameId) (s : ThreadState) : ThreadState =
+        { s with
+            _Frames = LiveFrames.remove frameId s._Frames
+        }
 
-    /// Replaces the current active frame with `updatedCaller`, appends `callee` as a new frame,
-    /// and makes `callee` the active frame.
+    /// Removes the currently active frame and makes `targetFrameId` the new active frame.
+    /// Fails if this thread has no live frames, if `targetFrameId` is the active frame itself,
+    /// or if `targetFrameId` is not live on this thread.
+    static member popActiveFrameTo (targetFrameId : FrameId) (s : ThreadState) : ThreadState =
+        { s with
+            _Frames = LiveFrames.popTo targetFrameId s._Frames
+        }
+
+    // --- Derived operations (implemented via the primitives above) ---
+
+    static member getFrame (frameId : FrameId) (s : ThreadState) : MethodState =
+        match ThreadState.tryGetFrame frameId s with
+        | Some frame -> frame
+        | None -> failwith $"Frame %O{frameId} is not live in this thread"
+
+    static member setFrame (frameId : FrameId) (frame : MethodState) (s : ThreadState) : ThreadState =
+        ThreadState.mapFrame frameId (fun _ -> frame) s
+
+    /// Replaces the current active frame with `updatedCaller`, adds `callee` as a new frame, whose
+    /// id is returned, and makes `callee` the active frame.
     /// Fails if this thread has no active frame; use `replaceFrames` to install the initial frame.
     static member pushActiveFrameWithCaller
         (updatedCaller : MethodState)
@@ -789,169 +701,13 @@ type ThreadState =
         (s : ThreadState)
         : FrameId * ThreadState
         =
-        match s._Frames with
-        | LiveFrames.Empty ->
-            failwith
-                "Cannot push active frame onto a thread with no active frame; use replaceFrames to install the initial frame"
-        | LiveFrames.Active (FrameId.FrameId oldActiveRaw, _, inactiveFrames) ->
-            let newRaw = s._NextFrameId
-
-            if newRaw = oldActiveRaw then
-                failwith $"NextFrameId %d{newRaw} collides with active frame %O{FrameId.FrameId oldActiveRaw}"
-
-            let newId = FrameId.FrameId newRaw
-
-            let s =
-                { s with
-                    _NextFrameId = newRaw + 1
-                    _Frames = LiveFrames.Active (newId, callee, inactiveFrames |> Map.add oldActiveRaw updatedCaller)
-                }
-
-            newId, s
-
-    static member removeFrame (frameId : FrameId) (s : ThreadState) : ThreadState =
-        match s._Frames with
-        | LiveFrames.Empty -> failwith $"Cannot remove frame %O{frameId} because it is not live in this thread"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            let (FrameId.FrameId activeRaw) = activeId
-            let (FrameId.FrameId targetRaw) = frameId
-
-            if targetRaw = activeRaw then
-                failwith $"Cannot remove active frame %O{frameId}; switch active frames first"
-
-            let updatedInactive =
-                inactiveFrames
-                |> Map.change
-                    targetRaw
-                    (fun existing ->
-                        match existing with
-                        | None -> failwith $"Cannot remove frame %O{frameId} because it is not live in this thread"
-                        | Some _ -> None
-                    )
-
-            { s with
-                _Frames = LiveFrames.Active (activeId, activeFrame, updatedInactive)
-            }
-
-    static member setActiveFrame (frameId : FrameId) (s : ThreadState) : ThreadState =
-        match s._Frames with
-        | LiveFrames.Empty -> failwith $"Cannot make frame %O{frameId} active because it is not live in this thread"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            let (FrameId.FrameId activeRaw) = activeId
-            let (FrameId.FrameId targetRaw) = frameId
-
-            if targetRaw = activeRaw then
-                s
-            else
-                match Map.tryFind targetRaw inactiveFrames with
-                | None -> failwith $"Cannot make frame %O{frameId} active because it is not live in this thread"
-                | Some targetFrame ->
-                    let newInactive =
-                        inactiveFrames |> Map.remove targetRaw |> Map.add activeRaw activeFrame
-
-                    { s with
-                        _Frames = LiveFrames.Active (frameId, targetFrame, newInactive)
-                    }
-
-    /// Removes the currently active frame and makes `targetFrameId` the new active frame.
-    /// Fails if this thread has no live frames, if `targetFrameId` is the active frame itself,
-    /// or if `targetFrameId` is not live on this thread.
-    static member popActiveFrameTo (targetFrameId : FrameId) (s : ThreadState) : ThreadState =
-        match s._Frames with
-        | LiveFrames.Empty ->
-            failwith $"Cannot make frame %O{targetFrameId} active because it is not live in this thread"
-        | LiveFrames.Active (FrameId.FrameId activeRaw, _, inactiveFrames) ->
-            let (FrameId.FrameId targetRaw) = targetFrameId
-
-            if targetRaw = activeRaw then
-                failwith $"Cannot pop active frame %O{targetFrameId} onto itself"
-
-            match Map.tryFind targetRaw inactiveFrames with
-            | None -> failwith $"Cannot make frame %O{targetFrameId} active because it is not live in this thread"
-            | Some targetFrame ->
-                { s with
-                    _Frames = LiveFrames.Active (targetFrameId, targetFrame, Map.remove targetRaw inactiveFrames)
-                }
-
-    static member replaceFrames (methodState : MethodState) (s : ThreadState) : ThreadState =
-        let newRaw = s._NextFrameId
-
-        { s with
-            _Frames = LiveFrames.Active (FrameId.FrameId newRaw, methodState, Map.empty)
-            _NextFrameId = newRaw + 1
-        }
-
-    /// Clears all live frames and resets `NextFrameId` to 0, leaving the thread frameless.
-    static member clearFrames (s : ThreadState) : ThreadState =
-        { s with
-            _Frames = LiveFrames.Empty
-            _NextFrameId = 0
-        }
-
-    /// All live frames on this thread in ascending `FrameId` order, including the active frame.
-    /// Preserves each frame's object identity; intended for diagnostics, debugging, and tests
-    /// rather than the execution hot path.
-    static member liveFrames (s : ThreadState) : (FrameId * MethodState) array =
-        match s._Frames with
-        | LiveFrames.Empty -> Array.empty
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            let (FrameId.FrameId activeRaw) = activeId
-            let result = Array.zeroCreate (1 + inactiveFrames.Count)
-            let mutable i = 0
-            let mutable activeInserted = false
-
-            for KeyValue (rawId, frame) in inactiveFrames do
-                if not activeInserted && activeRaw < rawId then
-                    result.[i] <- activeId, activeFrame
-                    i <- i + 1
-                    activeInserted <- true
-
-                result.[i] <- FrameId.FrameId rawId, frame
-                i <- i + 1
-
-            if not activeInserted then
-                result.[i] <- activeId, activeFrame
-
-            result
-
-    // --- Derived operations (implemented via the primitives above) ---
-
-    member this.MethodState : MethodState =
-        match this._Frames with
-        | LiveFrames.Empty -> failwith "Thread has no active frame"
-        | LiveFrames.Active (_, activeFrame, _) -> activeFrame
+        s
+        |> ThreadState.setActiveFrameValue updatedCaller
+        |> ThreadState.pushActiveFrame callee
 
     /// The definition identity of the assembly whose token space the running method's IL is spelled in.
     member this.ActiveAssemblyFullName : string =
         this.MethodState.ExecutingMethod.DeclaringAssemblyFullName
-
-    member this.LiveFrameCount : int =
-        match this._Frames with
-        | LiveFrames.Empty -> 0
-        | LiveFrames.Active (_, _, inactiveFrames) -> 1 + inactiveFrames.Count
-
-    /// Constructs a frameless thread state for a status with no live frame (`NotStarted` or
-    /// `Parked`). Fails if `ThreadStatus.hasNoActiveFrame status` is false.
-    static member frameless (status : ThreadStatus) : ThreadState =
-        if not (ThreadStatus.hasNoActiveFrame status) then
-            failwith
-                $"ThreadState.frameless: status %O{status} expects a live frame; only NotStarted and Parked threads may be frameless"
-
-        ThreadState.framelessStub status
-
-    /// Constructs a frameless stub thread state with an arbitrary status for unit tests that
-    /// exercise status-only transitions without building method frames.
-    static member internal framelessStub (status : ThreadStatus) : ThreadState =
-        {
-            _Frames = LiveFrames.Empty
-            _NextFrameId = 0
-            Status = status
-            IsBackground = false
-            Name = None
-            YieldDebt = Set.empty
-            IsRaisingForeignException = false
-            InWaitSleepJoin = false
-        }
 
     /// The caller must also make sure the thread has a task in the kernel
     /// (`UnixThreadLifecycle.spawn`, or the leader `EmulatedKernel.create`
@@ -961,8 +717,7 @@ type ThreadState =
     /// task.
     static member New (methodState : MethodState) : ThreadState =
         {
-            _Frames = LiveFrames.Active (FrameId.FrameId 0, methodState, Map.empty)
-            _NextFrameId = 1
+            _Frames = LiveFrames.empty |> LiveFrames.replaceAll methodState
             Status = ThreadStatus.Runnable
             IsBackground = false
             Name = None
@@ -975,61 +730,23 @@ type ThreadState =
         MethodState.peekEvalStack state.MethodState
 
     static member popFromEvalStack (state : ThreadState) : EvalStackValue * ThreadState =
-        match state._Frames with
-        | LiveFrames.Empty -> failwith "Cannot pop from evaluation stack because this thread has no active frame"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            let ret, popped = activeFrame |> MethodState.popFromStack
-
-            ret,
-            { state with
-                _Frames = LiveFrames.Active (activeId, popped, inactiveFrames)
-            }
-
-    static member pushToEvalStack (o : CliType) (frameId : FrameId) (state : ThreadState) : ThreadState =
-        ThreadState.mapFrame frameId (MethodState.pushToEvalStack o) state
-
-    static member pushToEvalStack' (e : EvalStackValue) (frameId : FrameId) (state : ThreadState) : ThreadState =
-        ThreadState.mapFrame frameId (MethodState.pushToEvalStack' e) state
+        let ret, popped = state.MethodState |> MethodState.popFromStack
+        ret, ThreadState.setActiveFrameValue popped state
 
     static member pushToActiveEvalStack (o : CliType) (state : ThreadState) : ThreadState =
-        match state._Frames with
-        | LiveFrames.Empty -> failwith "Cannot push to evaluation stack because this thread has no active frame"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            { state with
-                _Frames = LiveFrames.Active (activeId, MethodState.pushToEvalStack o activeFrame, inactiveFrames)
-            }
+        ThreadState.setActiveFrameValue (MethodState.pushToEvalStack o state.MethodState) state
 
     static member pushToActiveEvalStack' (e : EvalStackValue) (state : ThreadState) : ThreadState =
-        match state._Frames with
-        | LiveFrames.Empty -> failwith "Cannot push to evaluation stack because this thread has no active frame"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            { state with
-                _Frames = LiveFrames.Active (activeId, MethodState.pushToEvalStack' e activeFrame, inactiveFrames)
-            }
+        ThreadState.setActiveFrameValue (MethodState.pushToEvalStack' e state.MethodState) state
 
     static member jumpProgramCounter (bytes : int) (state : ThreadState) : ThreadState =
-        match state._Frames with
-        | LiveFrames.Empty -> failwith "Cannot jump program counter because this thread has no active frame"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            { state with
-                _Frames = LiveFrames.Active (activeId, MethodState.jumpProgramCounter bytes activeFrame, inactiveFrames)
-            }
+        ThreadState.setActiveFrameValue (MethodState.jumpProgramCounter bytes state.MethodState) state
 
     static member advanceProgramCounter (state : ThreadState) : ThreadState =
-        match state._Frames with
-        | LiveFrames.Empty -> failwith "Cannot advance program counter because this thread has no active frame"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            { state with
-                _Frames = LiveFrames.Active (activeId, MethodState.advanceProgramCounter activeFrame, inactiveFrames)
-            }
+        ThreadState.setActiveFrameValue (MethodState.advanceProgramCounter state.MethodState) state
 
     static member loadArgument (i : int) (state : ThreadState) : ThreadState =
-        match state._Frames with
-        | LiveFrames.Empty -> failwith "Cannot load argument because this thread has no active frame"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            { state with
-                _Frames = LiveFrames.Active (activeId, MethodState.loadArgument i activeFrame, inactiveFrames)
-            }
+        ThreadState.setActiveFrameValue (MethodState.loadArgument i state.MethodState) state
 
     static member setLocalVariable
         (frameId : FrameId)
@@ -1038,40 +755,14 @@ type ThreadState =
         (s : ThreadState)
         : ThreadState
         =
-        match s._Frames with
-        | LiveFrames.Empty -> failwith $"Frame %O{frameId} is not live in this thread"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            let (FrameId.FrameId activeRaw) = activeId
-            let (FrameId.FrameId targetRaw) = frameId
-
-            if targetRaw = activeRaw then
-                let updated =
-                    { activeFrame with
-                        LocalVariables = activeFrame.LocalVariables.SetItem (int<uint16> localVariable, value)
-                    }
-
-                { s with
-                    _Frames = LiveFrames.Active (activeId, updated, inactiveFrames)
+        ThreadState.mapFrame
+            frameId
+            (fun frame ->
+                { frame with
+                    LocalVariables = frame.LocalVariables.SetItem (int<uint16> localVariable, value)
                 }
-            else
-                let updatedInactive =
-                    inactiveFrames
-                    |> Map.change
-                        targetRaw
-                        (fun existing ->
-                            match existing with
-                            | None -> failwith $"Frame %O{frameId} is not live in this thread"
-                            | Some frame ->
-                                Some
-                                    { frame with
-                                        LocalVariables =
-                                            frame.LocalVariables.SetItem (int<uint16> localVariable, value)
-                                    }
-                        )
-
-                { s with
-                    _Frames = LiveFrames.Active (activeId, activeFrame, updatedInactive)
-                }
+            )
+            s
 
     static member setArgument
         (frameId : FrameId)
@@ -1080,39 +771,14 @@ type ThreadState =
         (s : ThreadState)
         : ThreadState
         =
-        match s._Frames with
-        | LiveFrames.Empty -> failwith $"Frame %O{frameId} is not live in this thread"
-        | LiveFrames.Active (activeId, activeFrame, inactiveFrames) ->
-            let (FrameId.FrameId activeRaw) = activeId
-            let (FrameId.FrameId targetRaw) = frameId
-
-            if targetRaw = activeRaw then
-                let updated =
-                    { activeFrame with
-                        Arguments = activeFrame.Arguments.SetItem (int<uint16> argument, value)
-                    }
-
-                { s with
-                    _Frames = LiveFrames.Active (activeId, updated, inactiveFrames)
+        ThreadState.mapFrame
+            frameId
+            (fun frame ->
+                { frame with
+                    Arguments = frame.Arguments.SetItem (int<uint16> argument, value)
                 }
-            else
-                let updatedInactive =
-                    inactiveFrames
-                    |> Map.change
-                        targetRaw
-                        (fun existing ->
-                            match existing with
-                            | None -> failwith $"Frame %O{frameId} is not live in this thread"
-                            | Some frame ->
-                                Some
-                                    { frame with
-                                        Arguments = frame.Arguments.SetItem (int<uint16> argument, value)
-                                    }
-                        )
-
-                { s with
-                    _Frames = LiveFrames.Active (activeId, activeFrame, updatedInactive)
-                }
+            )
+            s
 
     /// Look up the IL operation the thread's active frame is about to execute
     /// without modifying any state. Used by the PCT scheduler to classify the
@@ -1132,9 +798,9 @@ type ThreadState =
     ///     observable effects (writes, I/O, syscalls).
     ///
     /// Fails loudly if:
-    ///   - the thread has no active frame (`NotStarted`, `Parked`, or
-    ///     `LiveFrames.Empty`) — calling this on a non-runnable thread is a caller
-    ///     bug; the scheduler only peeks at Runnable threads.
+    ///   - the thread has no active frame (`NotStarted` or `Parked`) — calling
+    ///     this on a non-runnable thread is a caller bug; the scheduler only
+    ///     peeks at Runnable threads.
     ///   - the body is `Abstract` — virtual dispatch should already have
     ///     resolved to a concrete override, so reaching this here mirrors
     ///     `AbstractMachine.executeOneStep`'s own BUG path for the same case.

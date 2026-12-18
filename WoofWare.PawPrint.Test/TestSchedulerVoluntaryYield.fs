@@ -31,7 +31,7 @@ module TestSchedulerVoluntaryYield =
     /// so we never need a real method frame. Any code path that tries to read an
     /// active frame crashes loudly, which is the right response if the scheduler
     /// ever starts touching frames.
-    let private stubThreadState (status : ThreadStatus) : ThreadState = ThreadState.framelessStub status
+    let private stubThreadState (status : ThreadStatus) : ThreadState = FramelessThread.ofStatus status
 
     let private withThreads (threads : (ThreadId * ThreadStatus) list) (state : IlMachineState) : IlMachineState =
         let threadMap =

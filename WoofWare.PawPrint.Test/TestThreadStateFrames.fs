@@ -10,10 +10,8 @@ open WoofWare.PawPrint
 open WoofWare.PawPrint.Domain
 open WoofWare.PosixKernel
 
-/// Unit tests for `ThreadState`'s focused-frame (`LiveFrames`) primitives:
-/// active/inactive lookup and update, call/return transitions, active-frame
-/// eval-stack/PC helpers, snapshot immutability, frameless invariants, and
-/// ordered `liveFrames` enumeration.
+/// `ThreadState`'s frame operations, and through them `LiveFrames`: examples of each, and a
+/// property holding every sequence of them to a specification that keeps all the frames in one map.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestThreadStateFrames =
@@ -94,95 +92,57 @@ module TestThreadStateFrames =
         | CliType.Numeric (CliNumericType.Int32 tag) -> tag
         | other -> failwith $"Expected Int32 tag in local 0, got %O{other}"
 
-    [<Test>]
-    let ``frameless thread has no active frame, rejects active statuses, and fails loudly on frame operations``
-        ()
-        : unit
-        =
-        let ts = ThreadState.frameless ThreadStatus.Parked
-        let unstarted = ThreadState.frameless (ThreadStatus.NotStarted (CpuId 0))
-        unstarted.LiveFrameCount |> shouldEqual 0
+    /// Requires `f` to fail with a `failwith` whose message contains `fragment`, which names the
+    /// check that is expected to refuse.
+    let private shouldFailWith (fragment : string) (f : unit -> 'a) : unit =
+        let ex = Assert.Throws<Exception> (fun () -> f () |> ignore)
+        ex.Message |> shouldContainText fragment
 
-        Assert.Throws<Exception> (fun () -> ThreadState.frameless ThreadStatus.Runnable |> ignore)
-        |> ignore
+    let private int32 (v : int) : CliType =
+        CliType.Numeric (CliNumericType.Int32 v)
+
+    let private withNoFrames (ts : ThreadState) : ThreadState =
+        { ts with
+            _Frames = LiveFrames.empty
+        }
+
+    [<Test>]
+    let ``a thread with no frames has no active frame and refuses every frame operation`` () : unit =
+        let ts = FramelessThread.ofStatus ThreadStatus.Parked
+        let frame = makeFrame 1
+        let other = makeFrame 2
+        let id0 = FrameId.FrameId 0
 
         ts.TryActiveMethodState |> shouldEqual None
         ts.LiveFrameCount |> shouldEqual 0
         (ThreadState.liveFrames ts).Length |> shouldEqual 0
-        (ThreadState.tryGetFrame (FrameId.FrameId 0) ts).IsNone |> shouldEqual true
-        ThreadState.hasFrame (FrameId.FrameId 0) ts |> shouldEqual false
-        ThreadState.hasFrame (FrameId.FrameId -1) ts |> shouldEqual false
+        (ThreadState.tryGetFrame id0 ts).IsNone |> shouldEqual true
+        (ThreadState.tryGetFrame (FrameId.FrameId -1) ts).IsNone |> shouldEqual true
 
-        Assert.Throws<Exception> (fun () -> ts.ActiveMethodState |> ignore) |> ignore
-        Assert.Throws<Exception> (fun () -> ts.MethodState |> ignore) |> ignore
+        shouldFailWith "LiveFrames.activeId" (fun () -> ts.ActiveMethodState)
+        shouldFailWith "LiveFrames.activeFrame" (fun () -> ts.MethodState)
+        shouldFailWith "is not live in this thread" (fun () -> ThreadState.getFrame id0 ts)
+        shouldFailWith "LiveFrames.update" (fun () -> ThreadState.setFrame id0 frame ts)
+        shouldFailWith "LiveFrames.update" (fun () -> ThreadState.mapFrame id0 id ts)
+        shouldFailWith "LiveFrames.withActiveFrame" (fun () -> ThreadState.setActiveFrameValue frame ts)
+        shouldFailWith "LiveFrames.push" (fun () -> ThreadState.pushActiveFrame frame ts)
+        shouldFailWith "LiveFrames.withActiveFrame" (fun () -> ThreadState.pushActiveFrameWithCaller frame other ts)
+        shouldFailWith "LiveFrames.popTo" (fun () -> ThreadState.popActiveFrameTo id0 ts)
+        shouldFailWith "LiveFrames.activate" (fun () -> ThreadState.setActiveFrame id0 ts)
+        shouldFailWith "LiveFrames.remove" (fun () -> ThreadState.removeFrame id0 ts)
+        shouldFailWith "LiveFrames.update" (fun () -> ThreadState.setLocalVariable id0 0us (int32 1) ts)
+        shouldFailWith "LiveFrames.update" (fun () -> ThreadState.setArgument id0 0us (int32 1) ts)
+        shouldFailWith "LiveFrames.activeFrame" (fun () -> ThreadState.peekEvalStack ts)
+        shouldFailWith "LiveFrames.activeFrame" (fun () -> ThreadState.popFromEvalStack ts)
+        shouldFailWith "LiveFrames.activeFrame" (fun () -> ThreadState.pushToActiveEvalStack (int32 1) ts)
 
-        Assert.Throws<Exception> (fun () -> ThreadState.getFrame (FrameId.FrameId 0) ts |> ignore)
-        |> ignore
+        shouldFailWith
+            "LiveFrames.activeFrame"
+            (fun () -> ThreadState.pushToActiveEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ts)
 
-        Assert.Throws<Exception> (fun () -> ThreadState.setFrame (FrameId.FrameId 0) (makeFrame 1) ts |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.mapFrame (FrameId.FrameId 0) id ts |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.setActiveFrameValue (makeFrame 1) ts |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.appendFrame (makeFrame 1) ts |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.pushActiveFrame (makeFrame 1) ts |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () ->
-            ThreadState.pushActiveFrameWithCaller (makeFrame 1) (makeFrame 2) ts |> ignore
-        )
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.popActiveFrameTo (FrameId.FrameId 0) ts |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.setActiveFrame (FrameId.FrameId 0) ts |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.removeFrame (FrameId.FrameId 0) ts |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () ->
-            ThreadState.setLocalVariable (FrameId.FrameId 0) 0us (CliType.Numeric (CliNumericType.Int32 1)) ts
-            |> ignore
-        )
-        |> ignore
-
-        Assert.Throws<Exception> (fun () ->
-            ThreadState.setArgument (FrameId.FrameId 0) 0us (CliType.Numeric (CliNumericType.Int32 1)) ts
-            |> ignore
-        )
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.popFromEvalStack ts |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () ->
-            ThreadState.pushToActiveEvalStack (CliType.Numeric (CliNumericType.Int32 1)) ts
-            |> ignore
-        )
-        |> ignore
-
-        Assert.Throws<Exception> (fun () ->
-            ThreadState.pushToActiveEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ts
-            |> ignore
-        )
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.advanceProgramCounter ts |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.jumpProgramCounter 1 ts |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.loadArgument 0 ts |> ignore)
-        |> ignore
+        shouldFailWith "LiveFrames.activeFrame" (fun () -> ThreadState.advanceProgramCounter ts)
+        shouldFailWith "LiveFrames.activeFrame" (fun () -> ThreadState.jumpProgramCounter 1 ts)
+        shouldFailWith "LiveFrames.activeFrame" (fun () -> ThreadState.loadArgument 0 ts)
 
     [<Test>]
     let ``active and inactive frame lookups and updates preserve earlier snapshots and isolate frames`` () : unit =
@@ -200,10 +160,6 @@ module TestThreadStateFrames =
         ts1.LiveFrameCount |> shouldEqual 2
 
         // Positive and negative lookups across active and inactive frames.
-        ThreadState.hasFrame id0 ts1 |> shouldEqual true
-        ThreadState.hasFrame id1 ts1 |> shouldEqual true
-        ThreadState.hasFrame missing ts1 |> shouldEqual false
-
         (ThreadState.tryGetFrame id0 ts1 |> Option.map frameTag)
         |> shouldEqual (Some 10)
 
@@ -215,10 +171,10 @@ module TestThreadStateFrames =
         // Mutate args and locals on both active (id1) and inactive (id0) frames.
         let ts2 =
             ts1
-            |> ThreadState.setArgument id1 0us (CliType.Numeric (CliNumericType.Int32 200))
-            |> ThreadState.setArgument id0 0us (CliType.Numeric (CliNumericType.Int32 100))
-            |> ThreadState.setLocalVariable id1 0us (CliType.Numeric (CliNumericType.Int32 2000))
-            |> ThreadState.setLocalVariable id0 0us (CliType.Numeric (CliNumericType.Int32 1000))
+            |> ThreadState.setArgument id1 0us (int32 200)
+            |> ThreadState.setArgument id0 0us (int32 100)
+            |> ThreadState.setLocalVariable id1 0us (int32 2000)
+            |> ThreadState.setLocalVariable id0 0us (int32 1000)
 
         // Earlier snapshots remain completely unchanged.
         frameTag ts0.MethodState |> shouldEqual 10
@@ -251,14 +207,14 @@ module TestThreadStateFrames =
                 id0
                 (fun f ->
                     { f with
-                        LocalVariables = f.LocalVariables.SetItem (0, CliType.Numeric (CliNumericType.Int32 301))
+                        LocalVariables = f.LocalVariables.SetItem (0, int32 301)
                     }
                 )
             |> ThreadState.mapFrame
                 id1
                 (fun f ->
                     { f with
-                        LocalVariables = f.LocalVariables.SetItem (0, CliType.Numeric (CliNumericType.Int32 401))
+                        LocalVariables = f.LocalVariables.SetItem (0, int32 401)
                     }
                 )
 
@@ -270,77 +226,65 @@ module TestThreadStateFrames =
         frameTag ts5.MethodState |> shouldEqual 50
         localTag (ThreadState.getFrame id0 ts5) |> shouldEqual 301
 
-        // Missing-frame operations fail loudly on an active thread.
-        Assert.Throws<Exception> (fun () -> ThreadState.getFrame missing ts1 |> ignore)
-        |> ignore
+        // Operations on a frame that is not live fail, naming the frame.
+        shouldFailWith "<frame #99> is not live in this thread" (fun () -> ThreadState.getFrame missing ts1)
+        shouldFailWith "LiveFrames.update: <frame #99> is not live" (fun () -> ThreadState.setFrame missing f0 ts1)
+        shouldFailWith "LiveFrames.update: <frame #99> is not live" (fun () -> ThreadState.mapFrame missing id ts1)
 
-        Assert.Throws<Exception> (fun () -> ThreadState.setFrame missing (makeFrame 1) ts1 |> ignore)
-        |> ignore
+        shouldFailWith
+            "LiveFrames.update: <frame #99> is not live"
+            (fun () -> ThreadState.setLocalVariable missing 0us (int32 1) ts1)
 
-        Assert.Throws<Exception> (fun () -> ThreadState.mapFrame missing id ts1 |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () ->
-            ThreadState.setLocalVariable missing 0us (CliType.Numeric (CliNumericType.Int32 1)) ts1
-            |> ignore
-        )
-        |> ignore
-
-        Assert.Throws<Exception> (fun () ->
-            ThreadState.setArgument missing 0us (CliType.Numeric (CliNumericType.Int32 1)) ts1
-            |> ignore
-        )
-        |> ignore
+        shouldFailWith
+            "LiveFrames.update: <frame #99> is not live"
+            (fun () -> ThreadState.setArgument missing 0us (int32 1) ts1)
 
     [<Test>]
-    let ``appendFrame, pushActiveFrameWithCaller, popActiveFrameTo, and setActiveFrame manage focus`` () : unit =
+    let ``pushActiveFrameWithCaller, popActiveFrameTo, setActiveFrame and removeFrame move the active frame``
+        ()
+        : unit
+        =
         let f0 = makeFrame 1
         let f0Updated = makeFrame 11
         let f1 = makeFrame 2
-        let f2 = makeFrame 3
         let ts0 = ThreadState.New f0
         let id0 = ts0.ActiveMethodState
-
-        // appendFrame installs an inactive frame without changing active focus.
-        let idAppended, tsAppended = ThreadState.appendFrame f2 ts0
-        idAppended |> shouldEqual (FrameId.FrameId 1)
-        tsAppended.ActiveMethodState |> shouldEqual id0
-        tsAppended.LiveFrameCount |> shouldEqual 2
-        frameTag tsAppended.MethodState |> shouldEqual 1
-        frameTag (ThreadState.getFrame idAppended tsAppended) |> shouldEqual 3
-
-        // setActiveFrame to the already-active frame is a no-op; missing id fails loudly.
-        let tsSame = ThreadState.setActiveFrame id0 tsAppended
-        tsSame.ActiveMethodState |> shouldEqual id0
-        tsSame.LiveFrameCount |> shouldEqual 2
-
-        Assert.Throws<Exception> (fun () -> ThreadState.setActiveFrame (FrameId.FrameId 99) tsAppended |> ignore)
-        |> ignore
-
-        Assert.Throws<Exception> (fun () -> ThreadState.removeFrame (FrameId.FrameId 99) tsAppended |> ignore)
-        |> ignore
+        let missing = FrameId.FrameId 99
 
         let id1, ts1 = ThreadState.pushActiveFrameWithCaller f0Updated f1 ts0
 
+        id1 |> shouldEqual (FrameId.FrameId 1)
         ts1.ActiveMethodState |> shouldEqual id1
         ts1.LiveFrameCount |> shouldEqual 2
         frameTag ts1.MethodState |> shouldEqual 2
         frameTag (ThreadState.getFrame id0 ts1) |> shouldEqual 11
+
+        // Making the active frame active changes nothing.
+        let tsSame = ThreadState.setActiveFrame id1 ts1
+        tsSame.ActiveMethodState |> shouldEqual id1
+        tsSame.LiveFrameCount |> shouldEqual 2
+
+        shouldFailWith "LiveFrames.activate: <frame #99> is not live" (fun () -> ThreadState.setActiveFrame missing ts1)
+        shouldFailWith "LiveFrames.remove: <frame #99> is not live" (fun () -> ThreadState.removeFrame missing ts1)
+
+        shouldFailWith "LiveFrames.remove: <frame #1> is the active frame" (fun () -> ThreadState.removeFrame id1 ts1)
 
         let ts2 = ThreadState.popActiveFrameTo id0 ts1
 
         ts2.ActiveMethodState |> shouldEqual id0
         ts2.LiveFrameCount |> shouldEqual 1
         frameTag ts2.MethodState |> shouldEqual 11
-        ThreadState.hasFrame id1 ts2 |> shouldEqual false
         (ThreadState.tryGetFrame id1 ts2).IsNone |> shouldEqual true
 
-        // Self-pop and pop to non-live frame both fail loudly.
-        Assert.Throws<Exception> (fun () -> ThreadState.popActiveFrameTo id0 ts2 |> ignore)
-        |> ignore
+        shouldFailWith
+            "LiveFrames.popTo: <frame #0> is the active frame"
+            (fun () -> ThreadState.popActiveFrameTo id0 ts2)
 
-        Assert.Throws<Exception> (fun () -> ThreadState.popActiveFrameTo id1 ts2 |> ignore)
-        |> ignore
+        shouldFailWith "LiveFrames.popTo: <frame #1> is not live" (fun () -> ThreadState.popActiveFrameTo id1 ts2)
+
+        // The id of a frame that is gone is not given to the next one.
+        let id2, _ = ThreadState.pushActiveFrame f1 ts2
+        id2 |> shouldEqual (FrameId.FrameId 2)
 
     [<Test>]
     let ``active-frame eval stack and PC helpers update only the active frame`` () : unit =
@@ -352,7 +296,7 @@ module TestThreadStateFrames =
 
         let ts2 =
             ts1
-            |> ThreadState.pushToActiveEvalStack (CliType.Numeric (CliNumericType.Int32 42))
+            |> ThreadState.pushToActiveEvalStack (int32 42)
             |> ThreadState.pushToActiveEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 99))
             |> ThreadState.loadArgument 0
             |> ThreadState.advanceProgramCounter
@@ -414,59 +358,67 @@ module TestThreadStateFrames =
         // Removing an inactive frame while active is lowest leaves remaining frames intact.
         let tsAfterRemove = ThreadState.removeFrame id1 tsLow
         tsAfterRemove.LiveFrameCount |> shouldEqual 2
-        ThreadState.hasFrame id1 tsAfterRemove |> shouldEqual false
+        (ThreadState.tryGetFrame id1 tsAfterRemove).IsNone |> shouldEqual true
 
         ThreadState.liveFrames tsAfterRemove
         |> Array.map fst
         |> shouldEqual [| id0 ; id2 |]
 
-        // Removing the active frame fails loudly.
-        Assert.Throws<Exception> (fun () -> ThreadState.removeFrame id0 tsAfterRemove |> ignore)
-        |> ignore
+        shouldFailWith
+            "LiveFrames.remove: <frame #0> is the active frame"
+            (fun () -> ThreadState.removeFrame id0 tsAfterRemove)
 
     [<Test>]
-    let ``replaceFrames and clearFrames transition between frameless and active cleanly`` () : unit =
+    let ``replaceFrames continues the frame ids, and a thread with no frames starts them again`` () : unit =
         let f0 = makeFrame 7
         let f1 = makeFrame 8
         let f2 = makeFrame 9
-        let ts0 = ThreadState.frameless ThreadStatus.Parked
+        let ts0 = FramelessThread.ofStatus ThreadStatus.Parked
         let ts1 = ThreadState.replaceFrames f0 ts0
 
         ts1.ActiveMethodState |> shouldEqual (FrameId.FrameId 0)
         ts1.TryActiveMethodState |> shouldEqual (Some (FrameId.FrameId 0))
         ts1.LiveFrameCount |> shouldEqual 1
-        ts1.NextFrameId |> shouldEqual 1
         frameTag ts1.MethodState |> shouldEqual 7
 
-        // Replacing a multi-frame active thread discards all prior frames and advances NextFrameId.
+        // Replacing the frames of a thread that has some discards them all, and the new frame
+        // takes the next id.
         let _, tsWithTwo = ThreadState.pushActiveFrame f1 ts1
         let tsReplaced = ThreadState.replaceFrames f2 tsWithTwo
 
         tsReplaced.ActiveMethodState |> shouldEqual (FrameId.FrameId 2)
         tsReplaced.LiveFrameCount |> shouldEqual 1
-        tsReplaced.NextFrameId |> shouldEqual 3
         frameTag tsReplaced.MethodState |> shouldEqual 9
-        ThreadState.hasFrame (FrameId.FrameId 0) tsReplaced |> shouldEqual false
-        ThreadState.hasFrame (FrameId.FrameId 1) tsReplaced |> shouldEqual false
 
-        let ts2 = ThreadState.clearFrames tsReplaced
+        (ThreadState.tryGetFrame (FrameId.FrameId 0) tsReplaced).IsNone
+        |> shouldEqual true
+
+        (ThreadState.tryGetFrame (FrameId.FrameId 1) tsReplaced).IsNone
+        |> shouldEqual true
+
+        let ts2 = withNoFrames tsReplaced
 
         ts2.TryActiveMethodState |> shouldEqual None
-        Assert.Throws<Exception> (fun () -> ts2.ActiveMethodState |> ignore) |> ignore
         ts2.LiveFrameCount |> shouldEqual 0
-        ts2.NextFrameId |> shouldEqual 0
         (ThreadState.liveFrames ts2).Length |> shouldEqual 0
 
-    // ---- model-based property (reviewer's probe) ----
+        (ThreadState.replaceFrames f0 ts2).ActiveMethodState
+        |> shouldEqual (FrameId.FrameId 0)
 
+    // ---- the specification, and the property holding `ThreadState` to it ----
+
+    /// Which frame an operation names.
     type private Target =
+        /// The live frame at this index among the live frames in order of id, wrapping round.
         | Live of int
+        /// As `Live`, but among the live frames other than the active one.
+        | Inactive of int
+        /// The frame with this id, whether or not it is live.
         | Raw of int
 
     type private Op =
         | PushActive of int
         | PushWithCaller of int * int
-        | Append of int
         | PopTo of Target
         | SetActive of Target
         | Remove of Target
@@ -481,6 +433,44 @@ module TestThreadStateFrames =
         | PopEval
         | AdvancePc
 
+    let private opName (op : Op) : string =
+        match op with
+        | PushActive _ -> "PushActive"
+        | PushWithCaller _ -> "PushWithCaller"
+        | PopTo _ -> "PopTo"
+        | SetActive _ -> "SetActive"
+        | Remove _ -> "Remove"
+        | SetFrame _ -> "SetFrame"
+        | MapFrame _ -> "MapFrame"
+        | SetLocal _ -> "SetLocal"
+        | SetArg _ -> "SetArg"
+        | SetActiveValue _ -> "SetActiveValue"
+        | Replace _ -> "Replace"
+        | Clear -> "Clear"
+        | PushEval _ -> "PushEval"
+        | PopEval -> "PopEval"
+        | AdvancePc -> "AdvancePc"
+
+    /// Every operation but `Replace` and `Clear`, which nothing refuses.
+    let private refusableOps : string list =
+        [
+            "PushActive"
+            "PushWithCaller"
+            "PopTo"
+            "SetActive"
+            "Remove"
+            "SetFrame"
+            "MapFrame"
+            "SetLocal"
+            "SetArg"
+            "SetActiveValue"
+            "PushEval"
+            "PopEval"
+            "AdvancePc"
+        ]
+
+    /// The specification: every live frame in one map by id, the id the next frame will take, and
+    /// which live frame is active.
     type private Model =
         {
             Frames : Map<int, MethodState>
@@ -492,10 +482,8 @@ module TestThreadStateFrames =
 
     let private frame (tag : int) : MethodState =
         { baseFrame.Force () with
-            Arguments = ImmutableArray.Create (CliType.Numeric (CliNumericType.Int32 tag))
+            Arguments = ImmutableArray.Create (int32 tag)
         }
-
-    let private int32 (v : int) : CliType = CliType.Numeric (CliNumericType.Int32 v)
 
     let private withLocal (v : int) (f : MethodState) : MethodState =
         { f with
@@ -508,18 +496,24 @@ module TestThreadStateFrames =
         }
 
     let private resolve (m : Model) (t : Target) : int =
-        match t with
-        | Raw r -> r
-        | Live k ->
-            let ids = m.Frames |> Map.toArray |> Array.map fst
+        let pick (ids : int array) (k : int) : int =
             if ids.Length = 0 then k else ids.[k % ids.Length]
 
-    /// The specification: one FrameId-keyed map and an optional active id.
-    let private stepModel (op : Op) (m : Model) : Model option =
-        let requireLive (r : int) : MethodState option = Map.tryFind r m.Frames
+        match t with
+        | Raw r -> r
+        | Live k -> pick (m.Frames |> Map.toArray |> Array.map fst) k
+        | Inactive k ->
+            pick
+                (m.Frames
+                 |> Map.toArray
+                 |> Array.map fst
+                 |> Array.filter (fun id -> Some id <> m.Active))
+                k
 
+    /// What the specification makes of `op`, or `None` if it refuses it.
+    let private stepModel (op : Op) (m : Model) : Model option =
         let update (r : int) (f : MethodState -> MethodState) : Model option =
-            requireLive r
+            Map.tryFind r m.Frames
             |> Option.map (fun existing ->
                 { m with
                     Frames = Map.add r (f existing) m.Frames
@@ -544,14 +538,6 @@ module TestThreadStateFrames =
                         Frames = Map.add a (frame c) m.Frames
                     }
             )
-        | Append t ->
-            m.Active
-            |> Option.map (fun _ ->
-                { m with
-                    Frames = Map.add m.Next (frame t) m.Frames
-                    Next = m.Next + 1
-                }
-            )
         | PopTo t ->
             let r = resolve m t
 
@@ -559,7 +545,7 @@ module TestThreadStateFrames =
             | None -> None
             | Some a when a = r -> None
             | Some a ->
-                requireLive r
+                Map.tryFind r m.Frames
                 |> Option.map (fun _ ->
                     { m with
                         Frames = Map.remove a m.Frames
@@ -569,7 +555,7 @@ module TestThreadStateFrames =
         | SetActive t ->
             let r = resolve m t
 
-            requireLive r
+            Map.tryFind r m.Frames
             |> Option.map (fun _ ->
                 { m with
                     Active = Some r
@@ -581,7 +567,7 @@ module TestThreadStateFrames =
             if m.Active = Some r then
                 None
             else
-                requireLive r
+                Map.tryFind r m.Frames
                 |> Option.map (fun _ ->
                     { m with
                         Frames = Map.remove r m.Frames
@@ -608,25 +594,29 @@ module TestThreadStateFrames =
                 }
         | PushEval v ->
             m.Active
-            |> Option.bind (fun a -> update a (MethodState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim v))))
+            |> Option.bind (fun a ->
+                update a (MethodState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim v)))
+            )
         | PopEval ->
             m.Active
             |> Option.bind (fun a ->
-                let f = m.Frames.[a]
-
-                match f.EvaluationStack.Values with
+                match m.Frames.[a].EvaluationStack.Values with
                 | [] -> None
                 | _ -> update a (fun f -> MethodState.popFromStack f |> snd)
             )
         | AdvancePc ->
             m.Active
             |> Option.bind (fun a ->
-                try
-                    update a MethodState.advanceProgramCounter
-                with _ ->
+                // The frames' method is three one-byte instructions, and there is nothing to
+                // advance over once the program counter has passed the last.
+                if m.Frames.[a].IlOpIndex > 2 then
                     None
+                else
+                    update a MethodState.advanceProgramCounter
             )
 
+    /// What `ThreadState` makes of `op`, or `None` if it refuses it. `m` is the specification's
+    /// state before `op`, which says which frame a `Target` names and which id a new frame is due.
     let private stepReal (m : Model) (op : Op) (ts : ThreadState) : ThreadState option =
         let fid (t : Target) : FrameId = FrameId.FrameId (resolve m t)
 
@@ -640,10 +630,6 @@ module TestThreadStateFrames =
                 let id, ts = ThreadState.pushActiveFrameWithCaller (frame c) (frame t) ts
                 id |> shouldEqual (FrameId.FrameId m.Next)
                 ts
-            | Append t ->
-                let id, ts = ThreadState.appendFrame (frame t) ts
-                id |> shouldEqual (FrameId.FrameId m.Next)
-                ts
             | PopTo t -> ThreadState.popActiveFrameTo (fid t) ts
             | SetActive t -> ThreadState.setActiveFrame (fid t) ts
             | Remove t -> ThreadState.removeFrame (fid t) ts
@@ -653,7 +639,7 @@ module TestThreadStateFrames =
             | SetArg (t, v) -> ThreadState.setArgument (fid t) 0us (int32 v) ts
             | SetActiveValue tag -> ThreadState.setActiveFrameValue (frame tag) ts
             | Replace tag -> ThreadState.replaceFrames (frame tag) ts
-            | Clear -> ThreadState.clearFrames ts
+            | Clear -> withNoFrames ts
             | PushEval v -> ThreadState.pushToActiveEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim v)) ts
             | PopEval -> ThreadState.popFromEvalStack ts |> snd
             | AdvancePc -> ThreadState.advanceProgramCounter ts
@@ -665,6 +651,8 @@ module TestThreadStateFrames =
     let private observe (f : MethodState) : int * int * int * EvalStackValue list =
         frameTag f, localTag f, f.IlOpIndex, f.EvaluationStack.Values
 
+    /// Fails unless everything `ThreadState` will say about its frames is what the specification
+    /// says.
     let private agree (m : Model) (ts : ThreadState) : unit =
         ThreadState.liveFrames ts
         |> Array.map (fun (FrameId.FrameId raw, f) -> raw, observe f)
@@ -672,62 +660,85 @@ module TestThreadStateFrames =
 
         ts.TryActiveMethodState |> shouldEqual (m.Active |> Option.map FrameId.FrameId)
         ts.LiveFrameCount |> shouldEqual m.Frames.Count
-        ts.NextFrameId |> shouldEqual m.Next
 
         for raw in -1 .. m.Next + 1 do
-            let id = FrameId.FrameId raw
-            ThreadState.hasFrame id ts |> shouldEqual (Map.containsKey raw m.Frames)
-
-            ThreadState.tryGetFrame id ts
+            ThreadState.tryGetFrame (FrameId.FrameId raw) ts
             |> Option.map observe
             |> shouldEqual (Map.tryFind raw m.Frames |> Option.map observe)
 
         match m.Active with
-        | Some a -> observe ts.MethodState |> shouldEqual (observe m.Frames.[a])
+        | Some a ->
+            ts.ActiveMethodState |> shouldEqual (FrameId.FrameId a)
+            observe ts.MethodState |> shouldEqual (observe m.Frames.[a])
+
+            observe (ThreadState.getFrame (FrameId.FrameId a) ts)
+            |> shouldEqual (observe m.Frames.[a])
         | None -> ()
 
-    let private genOp : Gen<Op> =
+    /// One step of a sequence: an operation, and perhaps a frame to restart with instead if the
+    /// thread has no frames when the step is reached. With no frames nothing but `Replace` is
+    /// accepted, so without the restart a sequence would spend the steps after each `Clear` being
+    /// refused; with one every time, no operation would be tried on a thread with no frames.
+    let private genStep (pushWeight : int) : Gen<Op * int option> =
         let target : Gen<Target> =
-            Gen.frequency [ 8, Gen.choose (0, 20) |> Gen.map Live ; 1, Gen.choose (-2, 30) |> Gen.map Raw ]
+            Gen.frequency
+                [
+                    5, Gen.choose (0, 20) |> Gen.map Inactive
+                    3, Gen.choose (0, 20) |> Gen.map Live
+                    1, Gen.choose (-2, 30) |> Gen.map Raw
+                ]
 
         let tag : Gen<int> = Gen.choose (1, 1000)
 
-        Gen.frequency
-            [
-                6, tag |> Gen.map PushActive
-                4, Gen.zip tag tag |> Gen.map PushWithCaller
-                2, tag |> Gen.map Append
-                6, target |> Gen.map PopTo
-                4, target |> Gen.map SetActive
-                2, target |> Gen.map Remove
-                2, Gen.zip target tag |> Gen.map SetFrame
-                2, Gen.zip target tag |> Gen.map MapFrame
-                2, Gen.zip target tag |> Gen.map SetLocal
-                2, Gen.zip target tag |> Gen.map SetArg
-                2, tag |> Gen.map SetActiveValue
-                1, tag |> Gen.map Replace
-                1, Gen.constant Clear
-                4, tag |> Gen.map PushEval
-                3, Gen.constant PopEval
-                2, Gen.constant AdvancePc
-            ]
+        let op : Gen<Op> =
+            Gen.frequency
+                [
+                    pushWeight, tag |> Gen.map PushActive
+                    pushWeight, Gen.zip tag tag |> Gen.map PushWithCaller
+                    6, target |> Gen.map PopTo
+                    4, target |> Gen.map SetActive
+                    2, target |> Gen.map Remove
+                    2, Gen.zip target tag |> Gen.map SetFrame
+                    2, Gen.zip target tag |> Gen.map MapFrame
+                    2, Gen.zip target tag |> Gen.map SetLocal
+                    2, Gen.zip target tag |> Gen.map SetArg
+                    2, tag |> Gen.map SetActiveValue
+                    1, tag |> Gen.map Replace
+                    1, Gen.constant Clear
+                    4, tag |> Gen.map PushEval
+                    3, Gen.constant PopEval
+                    2, Gen.constant AdvancePc
+                ]
+
+        let restart : Gen<int option> =
+            Gen.frequency [ 1, tag |> Gen.map Some ; 1, Gen.constant None ]
+
+        Gen.zip op restart
 
     [<Test>]
-    let ``LiveFrames agrees with a single-map model on every operation sequence`` () : unit =
-        let mutable accepted = 0
-        let mutable rejected = 0
+    let ``ThreadState's frames agree with a one-map specification after every sequence of operations`` () : unit =
+        let accepted = System.Collections.Generic.Dictionary<string, int> ()
+        let refused = System.Collections.Generic.Dictionary<string, int> ()
         let mutable maxDepth = 0
         let mutable activeNotNewest = 0
 
-        let property (startFrameless : bool, ops : Op list) : unit =
+        let count (counts : System.Collections.Generic.Dictionary<string, int>) (op : Op) : unit =
+            let name = opName op
+
+            counts.[name] <-
+                match counts.TryGetValue name with
+                | true, n -> n + 1
+                | false, _ -> 1
+
+        let property (startWithNoFrames : bool, steps : (Op * int option) list) : unit =
             let mutable model, real =
-                if startFrameless then
+                if startWithNoFrames then
                     {
                         Frames = Map.empty
                         Next = 0
                         Active = None
                     },
-                    ThreadState.frameless ThreadStatus.Parked
+                    FramelessThread.ofStatus ThreadStatus.Parked
                 else
                     {
                         Frames = Map.empty |> Map.add 0 (frame 0)
@@ -738,15 +749,20 @@ module TestThreadStateFrames =
 
             agree model real
 
-            for op in ops do
+            for op, restart in steps do
+                let op =
+                    match model.Active, restart with
+                    | None, Some tag -> Replace tag
+                    | _, _ -> op
+
                 match stepModel op model, stepReal model op real with
                 | Some m, Some r ->
-                    accepted <- accepted + 1
+                    count accepted op
                     model <- m
                     real <- r
-                | None, None -> rejected <- rejected + 1
-                | Some _, None -> failwith $"model accepts %A{op} but ThreadState refuses it"
-                | None, Some _ -> failwith $"model refuses %A{op} but ThreadState accepts it"
+                | None, None -> count refused op
+                | Some _, None -> failwith $"the specification accepts %A{op} but ThreadState refuses it"
+                | None, Some _ -> failwith $"the specification refuses %A{op} but ThreadState accepts it"
 
                 maxDepth <- max maxDepth model.Frames.Count
 
@@ -757,11 +773,42 @@ module TestThreadStateFrames =
 
                 agree model real
 
-        let gen = Gen.zip (Gen.elements [ true ; false ]) (Gen.listOfLength 60 genOp)
-        Check.One (Config.QuickThrowOnFailure.WithMaxTest 3000, Prop.forAll (Arb.fromGen gen) property)
+        // Sequences that mostly pop keep the thread near one frame, and sequences that mostly push
+        // build deep stacks, so the weight given to pushing is itself drawn per sequence.
+        let gen : Gen<bool * (Op * int option) list> =
+            Gen.elements [ 2 ; 6 ; 20 ]
+            |> Gen.bind (fun pushWeight ->
+                Gen.zip (Gen.elements [ true ; false ]) (Gen.listOfLength 60 (genStep pushWeight))
+            )
 
-        printfn
-            $"accepted=%d{accepted} rejected=%d{rejected} maxDepth=%d{maxDepth} activeNotNewest=%d{activeNotNewest}"
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 1000, Prop.forAll (Arb.fromGen gen) property)
 
-        accepted |> shouldBeGreaterThan 10000
-        rejected |> shouldBeGreaterThan 1000
+        let total (counts : System.Collections.Generic.Dictionary<string, int>) : int = counts.Values |> Seq.sum
+
+        let report (counts : System.Collections.Generic.Dictionary<string, int>) : string =
+            counts
+            |> Seq.sortBy (fun kv -> kv.Key)
+            |> Seq.map (fun kv -> $"%s{kv.Key}=%d{kv.Value}")
+            |> String.concat " "
+
+        printfn $"accepted: %s{report accepted}"
+        printfn $"refused: %s{report refused}"
+        printfn $"maxDepth=%d{maxDepth} activeNotNewest=%d{activeNotNewest}"
+
+        // The property says nothing unless the sequences reach every operation, both taking
+        // effect and being refused, on deep stacks and with an older frame active. Each bound is
+        // a small fraction of what a run produces; the least of them, the refusals of an
+        // operation that only a thread with no frames refuses, came to about eighty.
+        for name in refusableOps @ [ "Replace" ; "Clear" ] do
+            match accepted.TryGetValue name with
+            | true, n -> n |> shouldBeGreaterThan 100
+            | false, _ -> failwith $"no %s{name} was ever accepted"
+
+        for name in refusableOps do
+            match refused.TryGetValue name with
+            | true, n -> n |> shouldBeGreaterThan 0
+            | false, _ -> failwith $"no %s{name} was ever refused"
+
+        total accepted |> shouldBeGreaterThan (2 * total refused)
+        maxDepth |> shouldBeGreaterThan 15
+        activeNotNewest |> shouldBeGreaterThan 1000
