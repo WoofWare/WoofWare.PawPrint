@@ -2583,3 +2583,71 @@ module DeterministicMath =
     /// narrowing the double `cbrt` gives would happen to agree at every float32.
     let cbrtSingle (x : float32) : float32 =
         unroundedToSingle (cbrtUnrounded (widenSingle x))
+
+    /// `x * y + z`, unrounded, for operands none of which is a NaN; see `fusedMultiplyAdd`.
+    let private fusedMultiplyAddOfNumbers (x : float) (y : float) (z : float) : Unrounded =
+        let productIsNegative = Double.IsNegative x <> Double.IsNegative y
+
+        if Double.IsInfinity x || Double.IsInfinity y then
+            if x = 0.0 || y = 0.0 then
+                // An infinite times a zero: invalid (C17 F.10.10.1), and the NaN is generated.
+                Unrounded.NaN quietNaN
+            elif Double.IsInfinity z && Double.IsNegative z <> productIsNegative then
+                // An exact infinity plus the opposite one: invalid too.
+                Unrounded.NaN quietNaN
+            else
+                Unrounded.Infinity productIsNegative
+        elif Double.IsInfinity z then
+            Unrounded.Infinity (Double.IsNegative z)
+        elif (x = 0.0 || y = 0.0) && z = 0.0 then
+            // The one exact zero sum whose sign is not +0: both terms zeros of negative sign (IEEE 754-2019 §6.3). A
+            // `Dyadic` zero is +0, which is right for every other exact zero sum.
+            Unrounded.Zero (productIsNegative && Double.IsNegative z)
+        else
+            // Every operand is finite, so `x * y + z` is a dyadic rational, formed here exactly over the smaller of the two
+            // exponents.
+            let xMantissa, xExponent = decompose x
+            let yMantissa, yExponent = decompose y
+            let zMantissa, zExponent = decompose z
+            let productExponent = xExponent + yExponent
+            let common = min productExponent zExponent
+
+            Unrounded.Dyadic (
+                ((xMantissa * yMantissa) <<< (productExponent - common))
+                + (zMantissa <<< (zExponent - common)),
+                common
+            )
+
+    /// `x * y + z` computed exactly and rounded once to binary64: IEEE 754-2019 `fusedMultiplyAdd` (§5.4.1), and C17
+    /// `fma` (F.10.10.1), which is what CoreCLR's `Math.FusedMultiplyAdd` computes on every route: the JIT's `fmadd` or
+    /// `vfmadd`, or the C library's `fma`. `fusedMultiplyAddSingle` is the same function at binary32.
+    ///
+    /// The operation is required to be correctly rounded, and this one is so by construction rather than by an error
+    /// budget: for finite operands the sum is formed exactly and handed to the one rounding every function here shares,
+    /// which carries an exact value of any exponent, so a sum that cancels deeply, one far below the subnormal range and
+    /// one past the overflow threshold all round as IEEE 754 says, ties to even.
+    ///
+    /// An exact zero sum is +0, unless both `x * y` and `z` are zeros of negative sign, when it is -0 (§6.3); a non-zero
+    /// sum that rounds to a zero keeps its own sign. An infinite times a zero is invalid, as is an exact infinity plus the
+    /// opposite one; either gives the positive quiet NaN, as every generated NaN here is.
+    ///
+    /// A NaN operand is refused with an exception. Real .NET returns a NaN there, but its sign depends on whether the JIT
+    /// folded a negation of an operand into the call, which the operands' values do not show.
+    let fusedMultiplyAdd (x : float) (y : float) (z : float) : float =
+        if Double.IsNaN x || Double.IsNaN y || Double.IsNaN z then
+            failwith
+                $"Math.FusedMultiplyAdd refuses a NaN operand, at bits %016x{BitConverter.DoubleToUInt64Bits x}, %016x{BitConverter.DoubleToUInt64Bits y}, %016x{BitConverter.DoubleToUInt64Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
+
+        unroundedToDouble (fusedMultiplyAddOfNumbers x y z)
+
+    /// `x * y + z` computed exactly and rounded once, straight to binary32: C17 `fmaf` (F.10.10.1), which is what
+    /// CoreCLR's `MathF.FusedMultiplyAdd` computes. The special cases and the refusal of a NaN operand are
+    /// `fusedMultiplyAdd`'s. The operands are widened exactly, and the exact sum is rounded once to binary32, never to a
+    /// double first: narrowing the double `fusedMultiplyAdd` would round twice and be a ulp out wherever the exact sum
+    /// lies within half a double ulp of a binary32 midpoint, such as `(1 + 2^-12)^2 + 2^-80`.
+    let fusedMultiplyAddSingle (x : float32) (y : float32) (z : float32) : float32 =
+        if Single.IsNaN x || Single.IsNaN y || Single.IsNaN z then
+            failwith
+                $"MathF.FusedMultiplyAdd refuses a NaN operand, at bits %08x{BitConverter.SingleToUInt32Bits x}, %08x{BitConverter.SingleToUInt32Bits y}, %08x{BitConverter.SingleToUInt32Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
+
+        unroundedToSingle (fusedMultiplyAddOfNumbers (widenSingle x) (widenSingle y) (widenSingle z))
