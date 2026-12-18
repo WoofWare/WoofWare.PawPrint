@@ -12,7 +12,8 @@ module LinuxGetRandom =
     /// moved them all, and the kernel after handing them out. `flags` is the raw argument.
     /// `operation` names the entry point that asked, for diagnostics.
     ///
-    /// Refused under a kernel of the Darwin flavour, which has no `getrandom`.
+    /// Refused under a kernel of the Darwin flavour, which has no `getrandom`, and for a
+    /// `length` longer than a host array can be.
     let fill
         (operation : string)
         (thread : ThreadId)
@@ -23,6 +24,10 @@ module LinuxGetRandom =
         =
         if length < 0 then
             failwith $"%s{operation}: asked for %d{length} random bytes, a negative count"
+
+        if length > System.Array.MaxLength then
+            failwith
+                $"%s{operation}: asked for %d{length} random bytes, more than the %d{System.Array.MaxLength} one host array holds, so PawPrint cannot hold the draw."
 
         let builder = ImmutableArray.CreateBuilder<byte> length
 

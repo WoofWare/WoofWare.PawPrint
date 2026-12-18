@@ -56,6 +56,20 @@ module TestCryptoNativeRandom =
         exn.Message |> shouldContainText "probe"
         exn.Message |> shouldContainText "Linux KernelConfig.UnixPlatform"
 
+    /// A count no host array can hold is refused by name, before anything is drawn, rather than
+    /// dying of the host's `OutOfMemoryException`: a guest may own that much native memory.
+    [<Test>]
+    let ``getrandom of more bytes than a host array holds is refused`` () : unit =
+        let exn =
+            Assert.Catch (fun () ->
+                LinuxGetRandom.fill "probe" (ThreadId 0) (System.Array.MaxLength + 1) 0u (seededKernel 0UL)
+                |> ignore<System.Collections.Immutable.ImmutableArray<byte> * EmulatedKernel>
+            )
+
+        (exn :? System.OutOfMemoryException) |> shouldEqual false
+        exn.Message |> shouldContainText "probe"
+        exn.Message |> shouldContainText (string (System.Array.MaxLength + 1))
+
     [<Test>]
     let ``RandomNumberGenerator.GetInt32 runs on the linux-x64 CoreLib`` () : unit =
         let frameworkDir = FrameworkUnderTest.requireLinuxFrameworkDirectory ()
