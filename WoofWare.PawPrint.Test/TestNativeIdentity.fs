@@ -467,6 +467,48 @@ module TestNativeIdentity =
 
         NativeMethod.recognise corelib handle |> shouldEqual None
 
+    [<Test>]
+    let ``a P/Invoke flagged InternalCall too is not taken for a maths FCall`` () : unit =
+        let name = "System.Private.CoreLib"
+
+        let builder =
+            PersistedAssemblyBuilder (AssemblyName (name, Version = hostCoreLibVersion), typeof<obj>.Assembly)
+
+        let math =
+            (builder.DefineDynamicModule name)
+                .DefineType ("System.Math", TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed)
+
+        let sin =
+            math.DefinePInvokeMethod (
+                "Sin",
+                "libm",
+                "sin",
+                staticMethod ||| MethodAttributes.PinvokeImpl,
+                CallingConventions.Standard,
+                typeof<double>,
+                [| typeof<double> |],
+                CallingConvention.Cdecl,
+                CharSet.Ansi
+            )
+
+        sin.SetImplementationFlags (sin.GetMethodImplementationFlags () ||| MethodImplAttributes.InternalCall)
+        math.CreateType () |> ignore<Type>
+        let corelib = save builder
+
+        let handle, method =
+            corelib.Methods
+            |> Seq.exactlyOne
+            |> fun (KeyValue (handle, method)) -> handle, method
+
+        match method.Body with
+        | MethodBody.InternalCall -> ()
+        | other -> failwith $"Sin was read as %A{other}, not as an InternalCall"
+
+        NativeIdentity.ofMethod corelib handle
+        |> shouldEqual (Error UnnamedNative.InternalCallWithImport)
+
+        NativeMethod.recognise corelib handle |> shouldEqual None
+
     /// A library name, biased towards `QCall` and the names that differ from it only in case, which
     /// CoreCLR (`strcmp`) does not treat as `QCall`.
     let private genLibrary : Gen<string> =

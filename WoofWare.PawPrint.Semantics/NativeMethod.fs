@@ -272,15 +272,6 @@ module NativeMethod =
                 | "System", "MathF" when definition.IsStatic -> Some (FloatWidth.Single, PrimitiveType.Single)
                 | _ -> None
 
-            let tabulated () =
-                match NativeIdentity.ofMethod assembly method with
-                | Ok (NativeIdentity.CoreLib native) ->
-                    NativeContractTable.tryFind (EmulatedRuntime.ofCoreLib assembly) native
-                    |> Option.map NativeMethod.Tabulated
-                | Ok NativeIdentity.StringConstructor
-                | Ok (NativeIdentity.PInvoke _)
-                | Error _ -> None
-
             let mathFunction =
                 match width with
                 | None -> None
@@ -296,7 +287,18 @@ module NativeMethod =
                     else
                         None
 
-            mathFunction |> Option.orElseWith tabulated
+            // A maths function and a tabulated FCall are each a method that CoreCLR binds as an FCall,
+            // which is what `NativeIdentity` names `CoreLib`.
+            match NativeIdentity.ofMethod assembly method with
+            | Ok (NativeIdentity.CoreLib native) ->
+                mathFunction
+                |> Option.orElseWith (fun () ->
+                    NativeContractTable.tryFind (EmulatedRuntime.ofCoreLib assembly) native
+                    |> Option.map NativeMethod.Tabulated
+                )
+            | Ok NativeIdentity.StringConstructor
+            | Ok (NativeIdentity.PInvoke _)
+            | Error _ -> None
         | _ -> None
 
     /// What `native` can do to its caller.
