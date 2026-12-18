@@ -367,15 +367,19 @@ type MethodBody =
     | AsyncIl of MethodInstructions
 
     /// <summary>
-    /// Marked <c>[MethodImpl(MethodImplOptions.InternalCall)]</c>. The implementation is
-    /// supplied by the runtime; PawPrint dispatches via <c>NativeDispatch</c>.
+    /// A method CoreCLR binds as an FCall: one with no RVA, flagged
+    /// <c>[MethodImpl(MethodImplOptions.InternalCall)]</c>, that is not a <see cref="PInvoke"/>.
+    /// The implementation is supplied by the runtime; PawPrint dispatches via
+    /// <c>NativeDispatch</c>.
     /// </summary>
     | InternalCall
 
     /// <summary>
-    /// Marked <c>[MethodAttributes.PinvokeImpl]</c>. The import data lives on the parent
-    /// <see cref="MetadataMethodFacts.NativeImport"/> field — a P/Invoke is always declared, so
-    /// it is always a <see cref="MethodInfo.Metadata"/>.
+    /// A method CoreCLR binds as a P/Invoke: flagged <c>PinvokeImpl</c> but not
+    /// <c>UnmanagedExport</c>, with an <c>ImplMap</c> row, whatever its other flags. The import
+    /// is the parent's <see cref="MetadataMethodFacts.NativeImport"/>, which is <c>Some</c> exactly
+    /// for this body; a P/Invoke is always declared, so it is always a
+    /// <see cref="MethodInfo.Metadata"/>.
     /// </summary>
     | PInvoke
 
@@ -562,6 +566,7 @@ type MetadataMethodFacts =
 
         ImplAttributes : MethodImplAttributes
 
+        /// The method's `ImplMap` row, exactly when its body is `MethodBody.PInvoke`.
         NativeImport : NativeMethodImport option
 
         /// <summary>
@@ -936,9 +941,10 @@ type MethodInfo<'typeGenerics, 'methodGenerics, 'methodVars> =
     member this.DispatchesVirtually : bool =
         not this.IsStatic && this.IsVirtual && not this.IsFinal
 
-    /// The P/Invoke import this method carries, if any. `None` for a synthesised method: the
-    /// runtime supplies its body directly, so there is nothing to import. Already an option for
-    /// metadata-backed methods, so no information is lost by projecting it.
+    /// The P/Invoke import this method carries: `Some` exactly when its body is
+    /// `MethodBody.PInvoke`. `None` for a synthesised method: the runtime supplies its body
+    /// directly, so there is nothing to import. Already an option for metadata-backed methods, so
+    /// no information is lost by projecting it.
     member this.TryNativeImport : NativeMethodImport option =
         match this with
         | MethodInfo.Metadata (_, facts, _) -> facts.NativeImport
@@ -1520,11 +1526,59 @@ module MethodInfo =
 
         let declaringTypeName = metadataReader.GetString declaringDefn.Name
 
+        let describe () : string =
+            $"%s{assemblyName.Name}::%s{declaringTypeNamespace}.%s{declaringTypeName}::%s{methodName} (ImplAttributes=%O{implAttrs}, MethodAttributes=%O{methodAttrs}, RVA=%i{methodDef.RelativeVirtualAddress})"
+
+        // CoreCLR's `MethodTableBuilder` (in `vm/methodtablebuilder.cpp`, "Determine the method's
+        // type") decides between a P/Invoke, an FCall and everything else as follows. A method is
+        // a P/Invoke to it only if it is flagged `PinvokeImpl` without `UnmanagedExport`
+        // (`IsReallyMdPinvokeImpl`) and has an `ImplMap` row (`PInvoke::HasNAT_LAttribute`); one
+        // flagged so, or flagged `InternalCall`, that is not a P/Invoke is an FCall if it has no
+        // RVA, and otherwise a P/Invoke with no import.
+        //
+        // This is the kind of method CoreCLR makes of the row if it loads the declaring type. Which
+        // declarations it refuses to load (a generic native method, a virtual P/Invoke, ...) is not
+        // decided here: that depends on the module and on the rest of the type. Some of those
+        // checks read the `PinvokeImpl` flag whether or not the method is a P/Invoke, so a row
+        // flagged `PinvokeImpl` that is not a P/Invoke with an import is refused here rather than
+        // classified, lest it run as IL in a type CoreCLR would not load. No supported framework
+        // declares one.
+        let reallyPInvoke =
+            methodAttrs.HasFlag MethodAttributes.PinvokeImpl
+            && not (methodAttrs.HasFlag MethodAttributes.UnmanagedExport)
+
+        let import = methodDef.GetImport ()
+
+        let nativeImport : NativeMethodImport option =
+            // `GetImport` answers a nil module both when the method has no `ImplMap` row and when
+            // its row's scope is nil; the body below refuses either.
+            if reallyPInvoke && not import.Module.IsNil then
+                let moduleRef = metadataReader.GetModuleReference import.Module
+
+                Some
+                    {
+                        ModuleName = metadataReader.GetString moduleRef.Name
+                        EntryPointName = metadataReader.GetString import.Name
+                        Attributes = import.Attributes
+                    }
+            else
+                None
+
         let body : MethodBody =
-            if implAttrs.HasFlag MethodImplAttributes.InternalCall then
-                MethodBody.InternalCall
-            elif methodAttrs.HasFlag MethodAttributes.PinvokeImpl then
-                MethodBody.PInvoke
+            if methodAttrs.HasFlag MethodAttributes.PinvokeImpl then
+                match nativeImport with
+                | Some _ -> MethodBody.PInvoke
+                | None ->
+                    // `MetadataReader` answers no import alike for a row flagged `UnmanagedExport`,
+                    // one with no `ImplMap` row, and one whose `ImplMap` row's scope is nil.
+                    failwith
+                        $"%s{describe ()}: flagged PinvokeImpl but not a P/Invoke with an import whose scope is a module; refused rather than classified, since CoreCLR's load checks treat it as a P/Invoke"
+            elif implAttrs.HasFlag MethodImplAttributes.InternalCall then
+                if methodDef.RelativeVirtualAddress = 0 then
+                    MethodBody.InternalCall
+                else
+                    failwith
+                        $"%s{describe ()}: flagged InternalCall with an RVA and no import, which CoreCLR makes a P/Invoke bound to no library"
             elif implAttrs.HasFlag MethodImplAttributes.Runtime then
                 let behaviour =
                     if declaringTypeIsDelegate metadataReader declaringDefn then
@@ -1591,7 +1645,7 @@ module MethodInfo =
                         MethodBody.MissingIl
                     | None ->
                         failwith
-                            $"%s{assemblyName.Name}::%s{declaringTypeNamespace}.%s{declaringTypeName}::%s{methodName}: RVA=0 but no InternalCall/PInvoke/Runtime/Abstract flag, no [UnsafeAccessor] attribute, and not managed IL (ImplAttributes=%O{implAttrs}, MethodAttributes=%O{methodAttrs}); malformed metadata or unhandled body classification"
+                            $"%s{describe ()}: RVA=0 but no InternalCall/PInvoke/Runtime/Abstract flag, no [UnsafeAccessor] attribute, and not managed IL; malformed metadata or unhandled body classification"
 
         let declaringTypeGenericParams =
             GenericParameter.readAll
@@ -1623,20 +1677,6 @@ module MethodInfo =
                 metadataReader
                 genericParamOwners
                 (GenericParamOwner.MethodDef methodHandle)
-
-        let nativeImport =
-            if methodAttrs.HasFlag MethodAttributes.PinvokeImpl then
-                let import = methodDef.GetImport ()
-                let moduleRef = metadataReader.GetModuleReference import.Module
-
-                Some
-                    {
-                        ModuleName = metadataReader.GetString moduleRef.Name
-                        EntryPointName = metadataReader.GetString import.Name
-                        Attributes = import.Attributes
-                    }
-            else
-                None
 
         let parameterMarshalling =
             [
