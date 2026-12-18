@@ -115,6 +115,11 @@ module internal IntrinsicHelpers =
     /// III.3.30) and needs no overlap detection; the cell-aware path preserves non-byte-addressable
     /// cell shapes and non-`Verbatim` numeric provenance through the copy.
     ///
+    /// A null endpoint with a nonzero size is `NullEndpoint` when the other endpoint is null too,
+    /// or is a source whose whole range lies within its storage, or is a destination whose first
+    /// byte does. Opposite anything else it is refused: real .NET may touch the other endpoint
+    /// first, and PawPrint cannot say whether that faults.
+    ///
     /// The program counter is left where it was, so a caller can raise `NullEndpoint` at the
     /// faulting instruction; a caller must advance it itself on `Copied`.
     val executeCopyBlock :

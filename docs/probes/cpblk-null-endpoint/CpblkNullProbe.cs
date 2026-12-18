@@ -24,7 +24,9 @@
 //   range of which can be read (`valid`) it is catchable everywhere.
 // * Both null: catchable everywhere.
 //
-// Each case is its own process, because some kill it. An endpoint is `null`,
+// Each case is its own process, because some kill it: `FATAL` is CoreCLR's
+// "Fatal error. System.AccessViolationException", after which the process
+// aborts. An endpoint is `null`,
 // `valid` (the start of 128 KiB of readable memory), `unmapped` (a page that
 // cannot be read) or `edgeK` (K readable bytes, then that page).
 //

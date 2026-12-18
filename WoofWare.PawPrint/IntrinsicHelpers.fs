@@ -990,10 +990,10 @@ module internal IntrinsicHelpers =
         /// Neither endpoint is null.
         | NeitherNull
 
-    /// Classify the endpoints of a `SpanHelpers.Memmove` of `byteCountBits` bytes, which must not
-    /// be zero and need not have been narrowed to the interpreter's byte-offset model. Refuses a
-    /// null endpoint opposite one that real .NET might touch first and that is not established to
-    /// be there to touch.
+    /// Classify the endpoints of a `SpanHelpers.Memmove` or a `cpblk` of `byteCountBits` bytes,
+    /// which must not be zero and need not have been narrowed to the interpreter's byte-offset
+    /// model. Refuses a null endpoint opposite one that real .NET might touch first and that is
+    /// not established to be there to touch.
     let private blockCopyEndpoints
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (operation : string)
@@ -1023,6 +1023,10 @@ module internal IntrinsicHelpers =
         // two are the same address, so there is no length above which the answer becomes a fatal
         // fault instead (`docs/probes/null-block-operations/`). The three arms below differ in
         // what that proviso covers.
+        //
+        // `cpblk` answers the same way, because what the JIT does not unroll of one is a call to
+        // `Memmove` (`CORINFO_HELP_MEMCPY`, jithelpers.h), and what it does unroll loads from the
+        // source before it stores (`docs/probes/cpblk-null-endpoint/`).
         | ManagedPointerSource.Null, ManagedPointerSource.Null ->
             // Nothing else is touched, so this holds for a length the interpreter could never
             // copy too, which is why the count is not narrowed here.
@@ -1076,26 +1080,16 @@ module internal IntrinsicHelpers =
             CopyBlockOutcome.Copied state
         else
 
-        // The source is examined before the destination, because a copy must read before it
-        // writes, and that is what decides which fault the guest sees when *both* endpoints are
-        // bad. Measured on real .NET: `Unsafe.CopyBlock((void*)0x100000000UL, null, 1)` — null
-        // source, unmapped destination — raises a NullReferenceException the guest can catch,
-        // because the read happens first; the mirror image `Unsafe.CopyBlock(null,
-        // (void*)0x100000000UL, 1)` instead dies with an AccessViolationException no guest can
-        // catch. PawPrint models neither unmanaged address, so it must not answer that second
-        // case with a catchable NullReferenceException — turning a fatal error into a catchable
-        // one changes guest control flow. Reading the source operand first refuses it instead,
-        // via `managedPointerOfPointerArgument`, which is where the unmanaged address is rejected.
-        match managedPointerOfPointerArgument operation sourceArg with
-        // A null endpoint with a nonzero count faults on its first byte, so this is the answer for
-        // any nonzero count, including one past what the interpreter's byte-offset model could
-        // have copied. A null source short-circuits before the destination is looked at at all.
-        | ManagedPointerSource.Null -> CopyBlockOutcome.NullEndpoint state
-        | sourcePtr ->
+        // Both operands are interpreted before either is judged, so an unmanaged pointer value,
+        // which PawPrint cannot address, is refused whatever the other endpoint is: a null one
+        // opposite it is no more decidable than it is opposite any other address not known to
+        // be readable.
+        let sourcePtr = managedPointerOfPointerArgument operation sourceArg
+        let destPtr = managedPointerOfPointerArgument operation destArg
 
-        match managedPointerOfPointerArgument operation destArg with
-        | ManagedPointerSource.Null -> CopyBlockOutcome.NullEndpoint state
-        | destPtr ->
+        match blockCopyEndpoints baseClassTypes operation state size sourcePtr destPtr with
+        | BlockCopyEndpoints.NullEndpoint -> CopyBlockOutcome.NullEndpoint state
+        | BlockCopyEndpoints.NeitherNull ->
 
         // cpblk is undefined for overlapping ranges (ECMA-335 III.3.30), so a forward walk is
         // per-spec correct; the Memmove-style overlap handling is not needed. The shared
