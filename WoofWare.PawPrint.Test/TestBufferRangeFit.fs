@@ -70,6 +70,12 @@ class Program
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_Close", SetLastError = true)]
     static extern int Close(IntPtr fd);
 
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Pipe", SetLastError = true)]
+    static extern unsafe int Pipe(int* pipeFds, int flags);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_FcntlSetIsNonBlocking", SetLastError = true)]
+    static extern int SetIsNonBlocking(IntPtr fd, int isNonBlocking);
+
     static Quad Static;
 
     static unsafe IntPtr OpenPath(string name)
@@ -247,6 +253,43 @@ class Program
 """
 
         run "SecureRandomClosedDescriptor.cs" body |> exitCodeOf |> shouldEqual 0
+
+    /// What must fit is what a secure random fill moves, and that is all
+    /// PawPrint has to hold: a read of four bytes followed by a failure is
+    /// served into a buffer of eight, however many bytes were asked for.
+    [<Test>]
+    let ``a secure random fill cut short need hold only what moved`` () : unit =
+        let body =
+            """
+        IntPtr lowest = OpenPath("f");
+        if (lowest == new IntPtr(-1)) return 1;
+        if (Close(lowest) != 0) return 2;
+
+        // minipal opens its descriptor at the lowest free number; hand that
+        // number to the read end of a nonblocking pipe holding four bytes.
+        byte* scratch = stackalloc byte[16];
+        if (SecureRandomBytes(scratch, 16) != 0) return 3;
+        if (Close(lowest) != 0) return 4;
+        int* fds = stackalloc int[2];
+        if (Pipe(fds, 0) != 0) return 5;
+        if ((IntPtr)fds[0] != lowest) return 6;
+
+        byte* payload = stackalloc byte[4];
+        payload[0] = 0x11; payload[1] = 0x22; payload[2] = 0x33; payload[3] = 0x44;
+        if (Write((IntPtr)fds[1], payload, 4) != 4) return 7;
+        if (SetIsNonBlocking((IntPtr)fds[0], 1) != 0) return 8;
+
+        byte* buffer = stackalloc byte[8];
+        for (int i = 0; i < 8; i++) buffer[i] = 0x99;
+        if (SecureRandomBytes(buffer, int.MaxValue) != -1) return 9;
+        // EAGAIN
+        if (Marshal.GetLastPInvokeError() != 11) return 10;
+        for (int i = 0; i < 4; i++) if (buffer[i] != payload[i]) return 11;
+        for (int i = 4; i < 8; i++) if (buffer[i] != 0x99) return 12;
+        return 0;
+"""
+
+        run "SecureRandomCutShort.cs" body |> exitCodeOf |> shouldEqual 0
 
     /// A buffer whose coordinate within its storage cannot be derived is let
     /// past rather than refused: only an overrun that has actually been

@@ -221,25 +221,31 @@ module TestMinipalRandom =
             |> fst
             |> shouldEqual (SecureRandomFill.Failed (ImmutableArray.Empty, UnixError.EBADF))
 
-    /// A buffer can have too little room for a request and still more than a
-    /// host array holds; the request is refused by name once a read moves
-    /// bytes that fit it, before they are built.
+    /// A request longer than a host array holds is built only if every byte of
+    /// it moves: a buffer too small for it is overrun first, and one with room
+    /// for it is refused by name, rather than either dying of the host's
+    /// `OutOfMemoryException`.
     [<Test>]
-    let ``a request longer than a host array is refused once a read moves bytes`` () : unit =
-        for room in [ None ; Some (System.Int32.MaxValue - 1) ] do
-            let exn =
-                Assert.Catch (fun () ->
-                    MinipalRandom.systemNativeSecureRandomBytes
-                        "probe"
-                        thread
-                        System.Int32.MaxValue
-                        room
-                        (linuxAt SimulatedUnixPlatform.linuxX64 7UL)
-                    |> ignore<SecureRandomFill * EmulatedKernel>
-                )
+    let ``a request longer than a host array is never built`` () : unit =
+        let kernel = linuxAt SimulatedUnixPlatform.linuxX64 7UL
 
-            exn.Message |> shouldContainText "probe"
-            exn.Message |> shouldContainText (string System.Array.MaxLength)
+        MinipalRandom.systemNativeSecureRandomBytes
+            "probe"
+            thread
+            System.Int32.MaxValue
+            (Some (System.Int32.MaxValue - 1))
+            kernel
+        |> fst
+        |> shouldEqual (SecureRandomFill.Overran System.Int32.MaxValue)
+
+        let exn =
+            Assert.Catch (fun () ->
+                MinipalRandom.systemNativeSecureRandomBytes "probe" thread System.Int32.MaxValue None kernel
+                |> ignore<SecureRandomFill * EmulatedKernel>
+            )
+
+        exn.Message |> shouldContainText "probe"
+        exn.Message |> shouldContainText (string System.Array.MaxLength)
 
     [<Test>]
     let ``Darwin's generator overruns a buffer with too little room, as it never fails`` () : unit =
