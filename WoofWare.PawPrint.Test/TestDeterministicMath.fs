@@ -7873,7 +7873,8 @@ module TestDeterministicMath =
     let ``sinSingle agrees with the host libm to within one ulp`` () : unit =
         // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
         // `sinSingle is correctly rounded` asserts. Measured against MPFR on every positive finite float32: glibc's `sinf`
-        // on x86-64, 2.40 and 2.44 alike, was one ulp out on 14 681 406 of them and never more.
+        // on x86-64, 2.40 and 2.44 alike, was one ulp out on 14 681 406 of them, and macOS/Arm's on 173 258 207, never
+        // more.
         let property (x : float) : bool =
             BigInteger.Abs (
                 orderedPattern (pawPrintSin Width.Binary32 x)
