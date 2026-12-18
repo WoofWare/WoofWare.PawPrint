@@ -64,6 +64,9 @@ class Program
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetNonCryptographicallySecureRandomBytes")]
     static extern unsafe void RandomBytes(byte* buffer, int bufferLength);
 
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetCryptographicallySecureRandomBytes")]
+    static extern unsafe int SecureRandomBytes(byte* buffer, int bufferLength);
+
     static Quad Static;
 
     static unsafe IntPtr OpenPath(string name)
@@ -364,6 +367,41 @@ class Program
 """
                     [ "SystemNative_PRead" ; "starting at byte -1" ; "storage of array" ]
                 |]
+
+            // Every byte asked for is written, so the count is refused before
+            // anything is drawn, however large it is: a draw of int.MaxValue
+            // bytes is more than one host array can hold.
+            yield
+                [|
+                    "BufferRangeOverrunSecureRandom.cs"
+                    """
+        byte* block = stackalloc byte[16];
+        SecureRandomBytes(block, int.MaxValue);
+        return 0;
+"""
+                    [
+                        "SystemNative_GetCryptographicallySecureRandomBytes"
+                        "would write 2147483647 bytes"
+                        "stack memory block"
+                        "spans 16 bytes"
+                    ]
+                |]
+
+            yield
+                [|
+                    "BufferRangeOverrunNonSecureRandom.cs"
+                    """
+        byte* block = stackalloc byte[16];
+        RandomBytes(block, int.MaxValue);
+        return 0;
+"""
+                    [
+                        "SystemNative_GetNonCryptographicallySecureRandomBytes"
+                        "would write 2147483647 bytes"
+                        "stack memory block"
+                        "spans 16 bytes"
+                    ]
+                |]
         }
 
     [<TestCaseSource(nameof overrunCases)>]
@@ -372,3 +410,25 @@ class Program
 
         for fragment in expected do
             exn.Message |> shouldContainText fragment
+
+    /// A random fill through a buffer whose size is not known cannot be bounded
+    /// by it, so a count longer than one host array can hold is refused by name
+    /// before anything is drawn, rather than dying of the host's
+    /// `OutOfMemoryException`. A freed block is such a buffer: its storage is
+    /// gone, so the range check lets it past to fail at the access.
+    [<TestCase("SecureRandomBytes", "SystemNative_GetCryptographicallySecureRandomBytes")>]
+    [<TestCase("RandomBytes", "SystemNative_GetNonCryptographicallySecureRandomBytes")>]
+    let ``a random fill longer than a host array is refused by name`` (callee : string, entryPoint : string) =
+        let body =
+            $"""
+        byte* freed = (byte*)NativeMemory.Alloc(16);
+        NativeMemory.Free(freed);
+        %s{callee}(freed, int.MaxValue);
+        return 0;
+"""
+
+        let exn =
+            Assert.Catch (fun () -> run $"RandomOverHostArray%s{callee}.cs" body |> ignore<RunOutcome>)
+
+        exn.Message |> shouldContainText entryPoint
+        exn.Message |> shouldContainText (string System.Array.MaxLength)
