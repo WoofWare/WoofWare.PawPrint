@@ -8005,6 +8005,14 @@ module TestDeterministicMath =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
 
+    /// The two positive float32s whose sine, correctly rounded to binary64, is a binary32 midpoint, as (x bits, the
+    /// correctly rounded float32 bits, the correctly rounded double bits, whether narrowing that double misses).
+    let private sinSingleMidpointWitnesses : (uint32 * uint32 * uint64 * bool) list =
+        [
+            0x4619_9998u, 0xBEB1FA5Du, 0xBFD63F4BB0000000UL, true
+            0x7324_3F06u, 0x3E943A84u, 0x3FD2875070000000UL, false
+        ]
+
     [<Test>]
     let ``sinSingle rounds once at the two float32s whose correctly rounded double sin is a binary32 midpoint``
         ()
@@ -8015,12 +8023,7 @@ module TestDeterministicMath =
         // towards zero, and narrowing breaks the tie away from it, to the even neighbour, a ulp from the right answer:
         // with its negation, the only float32s where narrowing the double result would be wrong. At
         // `0x1.487e0cp+103` the real value lies just beyond the midpoint, and the tie happens to break the right way.
-        // As (x bits, the correctly rounded float32 bits, the correctly rounded double bits, whether narrowing that
-        // double misses).
-        [
-            0x4619_9998u, 0xBEB1FA5Du, 0xBFD63F4BB0000000UL, true
-            0x7324_3F06u, 0x3E943A84u, 0x3FD2875070000000UL, false
-        ]
+        sinSingleMidpointWitnesses
         |> List.collect (fun (bits, single, double, narrowingMisses) ->
             [
                 bits, single, double, narrowingMisses
@@ -8064,15 +8067,9 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
-    [<Test>]
-    let ``sinSingle is correctly rounded at every float32 whose sine lies within 2^-26 ulp of a binary32 midpoint``
-        ()
-        : unit
-        =
-        // An MPFR search of every positive normal float32, computing the sine at 120 bits, found exactly these 41
-        // arguments whose sine lies within 2^-26 binary32 ulp of a midpoint; the nearest, 0x1.487e0cp+103, is about
-        // 2^-31 ulp from one. Everywhere else the margin is far wider than `sinSingle`'s unrounded error, so these are
-        // the float32s where rounding is hardest. As (x bits, the correctly rounded float32 bits, from MPFR).
+    /// The positive float32s whose sine lies within 2^-26 binary32 ulp of a midpoint, as (x bits, the correctly
+    /// rounded float32 bits, from MPFR).
+    let private sinSingleNearMidpointWitnesses : (uint32 * uint32) list =
         [
             0x3D06_50EAu, 0x3D064AC0u
             0x3DCF_5597u, 0x3DCEFAF9u
@@ -8116,6 +8113,17 @@ module TestDeterministicMath =
             0x7C5D_6B82u, 0x3EA0DDCFu
             0x7F2A_2CA7u, 0x3EFDC03Du
         ]
+
+    [<Test>]
+    let ``sinSingle is correctly rounded at every float32 whose sine lies within 2^-26 ulp of a binary32 midpoint``
+        ()
+        : unit
+        =
+        // An MPFR search of every positive normal float32, computing the sine at 120 bits, found exactly these 41
+        // arguments whose sine lies within 2^-26 binary32 ulp of a midpoint; the nearest, 0x1.487e0cp+103, is about
+        // 2^-31 ulp from one. Everywhere else the margin is far wider than `sinSingle`'s unrounded error, so these are
+        // the float32s where rounding is hardest.
+        sinSingleNearMidpointWitnesses
         |> List.collect (fun (bits, single) -> [ bits, single ; bits ^^^ 0x8000_0000u, single ^^^ 0x8000_0000u ])
         |> List.collect (fun (bits, expected) ->
             let x = BitConverter.UInt32BitsToSingle bits
@@ -8636,6 +8644,17 @@ module TestDeterministicMath =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
 
+    /// The four non-negative float32s whose cosine, correctly rounded to binary64, is a binary32 midpoint, as (x
+    /// bits, the correctly rounded float32 bits, the correctly rounded double bits, whether narrowing that double
+    /// misses).
+    let private cosSingleMidpointWitnesses : (uint32 * uint32 * uint64 * bool) list =
+        [
+            0x5F18_B878u, 0x3F7F14BBu, 0x3FEFE29770000000UL, true
+            0x6115_CB11u, 0x3F78142Fu, 0x3FEF0285D0000000UL, true
+            0x5944_3C0Au, 0x3F425F62u, 0x3FE84BEC50000000UL, false
+            0x7A4B_1A27u, 0x3F7C54DAu, 0x3FEF8A9B50000000UL, false
+        ]
+
     [<Test>]
     let ``cosSingle rounds once at the four float32s whose correctly rounded double cos is a binary32 midpoint``
         ()
@@ -8645,14 +8664,8 @@ module TestDeterministicMath =
         // rounded to binary64, is a binary32 midpoint. At `0x1.3170fp+63` and `0x1.2b9622p+67` narrowing breaks the
         // tie to the even neighbour, a ulp from the right answer: with their negations, the only float32s where
         // narrowing the double result would be wrong. At `0x1.887814p+51` and `0x1.96344ep+117` the tie happens to
-        // break the right way. As (x bits, the correctly rounded float32 bits, the correctly rounded double bits,
-        // whether narrowing that double misses).
-        [
-            0x5F18_B878u, 0x3F7F14BBu, 0x3FEFE29770000000UL, true
-            0x6115_CB11u, 0x3F78142Fu, 0x3FEF0285D0000000UL, true
-            0x5944_3C0Au, 0x3F425F62u, 0x3FE84BEC50000000UL, false
-            0x7A4B_1A27u, 0x3F7C54DAu, 0x3FEF8A9B50000000UL, false
-        ]
+        // break the right way.
+        cosSingleMidpointWitnesses
         |> List.collect (fun (bits, single, double, narrowingMisses) ->
             // `cos` is even, so the negation has the same answers.
             [
@@ -8697,16 +8710,9 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
-    [<Test>]
-    let ``cosSingle is correctly rounded at every float32 whose cosine lies within 2^-26 ulp of a binary32 midpoint``
-        ()
-        : unit
-        =
-        // An MPFR search of every non-negative finite float32, computing the cosine at 120 bits, found exactly these
-        // 41 arguments whose cosine lies within 2^-26 binary32 ulp of a midpoint; the nearest, 0x1.2b9622p+67, is
-        // about 2^-32 ulp from one. Everywhere else the margin is far wider than `cosSingle`'s unrounded error, so
-        // these are the float32s where rounding is hardest. As (x bits, the correctly rounded float32 bits, from
-        // MPFR's 120-bit value).
+    /// The non-negative finite float32s whose cosine lies within 2^-26 binary32 ulp of a midpoint, as (x bits, the
+    /// correctly rounded float32 bits, from MPFR's 120-bit value).
+    let private cosSingleNearMidpointWitnesses : (uint32 * uint32) list =
         [
             0x3980_0000u, 0x3F800000u
             0x3A0F_1BBDu, 0x3F7FFFFDu
@@ -8750,6 +8756,17 @@ module TestDeterministicMath =
             0x7DB9_1687u, 0x3EDFE26Du
             0x7E82_FEA4u, 0xBE0D7DA7u
         ]
+
+    [<Test>]
+    let ``cosSingle is correctly rounded at every float32 whose cosine lies within 2^-26 ulp of a binary32 midpoint``
+        ()
+        : unit
+        =
+        // An MPFR search of every non-negative finite float32, computing the cosine at 120 bits, found exactly these
+        // 41 arguments whose cosine lies within 2^-26 binary32 ulp of a midpoint; the nearest, 0x1.2b9622p+67, is
+        // about 2^-32 ulp from one. Everywhere else the margin is far wider than `cosSingle`'s unrounded error, so
+        // these are the float32s where rounding is hardest.
+        cosSingleNearMidpointWitnesses
         |> List.collect (fun (bits, single) -> [ bits, single ; bits ^^^ 0x8000_0000u, single ])
         |> List.collect (fun (bits, expected) ->
             let x = BitConverter.UInt32BitsToSingle bits
@@ -8769,6 +8786,222 @@ module TestDeterministicMath =
                     $"the oracle rejects cosSingle(bits %08x{bits}) = bits %08x{expected}"
             ]
         )
+        |> reportFailures
+
+    /// The bit pattern of `x` at `width`, widened to 64 bits. At `Binary32`, `x` must be a float32 value.
+    let private patternOfWidth (width : Width) (x : float) : uint64 =
+        match width with
+        | Width.Binary64 -> BitConverter.DoubleToUInt64Bits x
+        | Width.Binary32 -> uint64 (BitConverter.SingleToUInt32Bits (asSingle x))
+
+    /// Where PawPrint's `SinCos` at `width` differs from its separate sine and cosine at the argument whose bit
+    /// pattern of that width is `bits`, a message saying how.
+    let private sinCosDisagreement (width : Width) (bits : uint64) : string option =
+        let format, combined, separate =
+            match width with
+            | Width.Binary64 ->
+                let x = BitConverter.UInt64BitsToDouble bits
+                let sine, cosine = DeterministicMath.sinCos x
+
+                sprintf "%016x",
+                (BitConverter.DoubleToUInt64Bits sine, BitConverter.DoubleToUInt64Bits cosine),
+                (BitConverter.DoubleToUInt64Bits (DeterministicMath.sin x),
+                 BitConverter.DoubleToUInt64Bits (DeterministicMath.cos x))
+            | Width.Binary32 ->
+                let x = BitConverter.UInt32BitsToSingle (uint32 bits)
+
+                let ofSingle (f : float32) : uint64 =
+                    uint64 (BitConverter.SingleToUInt32Bits f)
+
+                let sine, cosine = DeterministicMath.sinCosSingle x
+
+                sprintf "%08x",
+                (ofSingle sine, ofSingle cosine),
+                (ofSingle (DeterministicMath.sinSingle x), ofSingle (DeterministicMath.cosSingle x))
+
+        if combined = separate then
+            None
+        else
+            Some
+                $"%A{width} SinCos(bits %s{format bits}) gave (%s{format (fst combined)}, %s{format (snd combined)}), but the sine and cosine are (%s{format (fst separate)}, %s{format (snd separate)})"
+
+    [<Test>]
+    let ``sinCos is sin and cos, bit for bit, at both widths`` () : unit =
+        // CoreCLR's SinCos FCall stores what the C library's `sincos` computes, and a correctly rounded `sincos` is the
+        // correctly rounded sine and cosine; so PawPrint's must be its own `sin` and `cos`, whatever it shares between
+        // them. `genSinArgument` weights the regions of both functions evenly, a zero or an extremum of the one being
+        // an extremum or a zero of the other.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (cover : SinRegion -> unit) (x : float) : bool =
+                cover (classifySinArgument width x)
+                (sinCosDisagreement width (patternOfWidth width x)).IsNone
+
+            let coverage =
+                CoverageSample.check propertyConfig (Arb.fromGen (genSinArgument width)) property
+
+            requireCoverage coverage (everySinRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``sinCos is sin and cos at the boundary arguments, each binade's value nearest a multiple of pi/2, and the hardest float32s``
+        ()
+        : unit
+        =
+        // The arguments at which `sin` and `cos` are hardest to get right, and so where a `sinCos` sharing work between
+        // the two would be likeliest to go wrong: every argument either function's boundary test checks, every one of
+        // `nearestToQuarterTurns` (Kahan's witness among them), and at binary32 every float32 whose sine or cosine is
+        // a binary32 midpoint at binary64, or lies within 2^-26 ulp of one, at both signs.
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let quarterTurns =
+                nearestToQuarterTurns width
+                |> List.collect (fun (m, e, _) ->
+                    let x = DeterministicMath.roundToDouble m e
+                    [ x ; -x ]
+                )
+
+            let hardest =
+                match width with
+                | Width.Binary64 -> []
+                | Width.Binary32 ->
+                    [
+                        yield! sinSingleMidpointWitnesses |> List.map (fun (bits, _, _, _) -> bits)
+                        yield! sinSingleNearMidpointWitnesses |> List.map fst
+                        yield! cosSingleMidpointWitnesses |> List.map (fun (bits, _, _, _) -> bits)
+                        yield! cosSingleNearMidpointWitnesses |> List.map fst
+                    ]
+                    |> List.collect (fun bits -> [ bits ; bits ^^^ 0x8000_0000u ])
+                    |> List.map (fun bits -> float (BitConverter.UInt32BitsToSingle bits))
+
+            sinBoundaryArguments width @ cosBoundaryArguments width @ quarterTurns @ hardest
+            |> List.distinct
+            |> List.choose (fun x -> sinCosDisagreement width (patternOfWidth width x))
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``sinCos is sin and cos on the special cases, at both widths`` () : unit =
+        let doubles =
+            sinSpecialCases @ cosSpecialCases
+            |> List.map (fun (x, _) -> BitConverter.DoubleToUInt64Bits x)
+            |> List.distinct
+            |> List.choose (sinCosDisagreement Width.Binary64)
+
+        let singles =
+            sinSingleSpecialCases @ cosSingleSpecialCases
+            |> List.map (fun (x, _) -> uint64 (BitConverter.SingleToUInt32Bits x))
+            |> List.distinct
+            |> List.choose (sinCosDisagreement Width.Binary32)
+
+        doubles @ singles |> reportFailures
+
+    /// The bit pattern of a double NaN of either sign, signalling or quiet, with its 52-bit payload drawn uniformly from
+    /// the non-zero ones, so that every payload bit is as likely set as clear.
+    let private genDoubleNaNBits : Gen<uint64> =
+        gen {
+            let! sign = Gen.elements [ 0UL ; 0x8000_0000_0000_0000UL ]
+            let! payload = Gen.choose64 (1L, 0xF_FFFF_FFFF_FFFFL)
+            return sign ||| 0x7FF0_0000_0000_0000UL ||| uint64 payload
+        }
+
+    [<Test>]
+    let ``sinCos answers every NaN with itself quieted, keeping its sign and payload, as both results, at both widths``
+        ()
+        : unit
+        =
+        let doubles (bits : uint64) : bool =
+            let sine, cosine = DeterministicMath.sinCos (BitConverter.UInt64BitsToDouble bits)
+            let quieted = bits ||| 0x0008_0000_0000_0000UL
+
+            BitConverter.DoubleToUInt64Bits sine = quieted
+            && BitConverter.DoubleToUInt64Bits cosine = quieted
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genDoubleNaNBits) doubles)
+
+        let singles (bits : uint32) : bool =
+            let sine, cosine =
+                DeterministicMath.sinCosSingle (BitConverter.UInt32BitsToSingle bits)
+
+            let quieted = bits ||| 0x0040_0000u
+
+            BitConverter.SingleToUInt32Bits sine = quieted
+            && BitConverter.SingleToUInt32Bits cosine = quieted
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) singles)
+
+    /// The host's `Math.SinCos` or `MathF.SinCos`, as a pair of `pawPrintSin`'s shape.
+    let private hostSinCos (width : Width) (x : float) : (bool * BigInteger) * (bool * BigInteger) =
+        match width with
+        | Width.Binary64 ->
+            let struct (sine, cosine) = Math.SinCos x
+            doubleSignAndMagnitude sine, doubleSignAndMagnitude cosine
+        | Width.Binary32 ->
+            let struct (sine, cosine) = MathF.SinCos (asSingle x)
+            singleSignAndMagnitude sine, singleSignAndMagnitude cosine
+
+    [<Test>]
+    let ``sinCos agrees with the host's SinCos to within one ulp, at both widths`` () : unit =
+        // A sanity check rather than a specification, as for `sin` and `cos`: the host's SinCos is its C library's
+        // `sincos`, which is not correctly rounded, and where the two disagree it is PawPrint that is right.
+        // Measured: glibc's `sincos` and `sincosf` on x86-64, 2.40 and 2.44 alike, gave bit for bit what its `sin`
+        // and `cos`, and `sinf` and `cosf`, gave, over 20 million doubles and every float32, so the bounds those are
+        // held to hold here. macOS/Arm's `__sincos` gave a sine different from its `sin` on 555 of the 20 million
+        // doubles, never more than one ulp from MPFR's, and the cosine its `cos` gave on every one. Its `__sincosf` is
+        // another implementation from its `sinf` and `cosf`: of the finite float32s, it gave a different sine on
+        // 346 334 914 and a different cosine on 295 004 952, and on every one of those it was within one ulp of MPFR's.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                let hostSine, hostCosine = hostSinCos width x
+
+                BigInteger.Abs (orderedPattern (pawPrintSin width x) - orderedPattern hostSine)
+                <= BigInteger.One
+                && BigInteger.Abs (orderedPattern (pawPrintCos width x) - orderedPattern hostCosine)
+                   <= BigInteger.One
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinArgument width)) property)
+
+    /// Where a host's `sincosf` may answer the cosine of a row of `cosSingleSpecialCases` other than as PawPrint does,
+    /// as (x bits, permitted host bits): `cosSingleHostAlternatives`, and the cosine at ±2^-12 besides.
+    let private sinCosSingleCosineHostAlternatives : Map<uint32, uint32> =
+        // macOS/Arm's `__sincosf` gives 1 - 2^-24 at ±2^-12, where the cosine, about 1 - 2^-25 + 2^-52.6, is just
+        // above the midpoint and rounds to 1, as its `cosf` and every other libm measured round it.
+        cosSingleHostAlternatives
+        |> Map.add 0x3980_0000u 0x3F7F_FFFFu
+        |> Map.add 0xB980_0000u 0x3F7F_FFFFu
+
+    [<Test>]
+    let ``the host's SinCos agrees about the sin and cos special cases, at both widths`` () : unit =
+        // The host's SinCos answers each row as its `sin` and `cos` do, except at the rows
+        // `sinCosSingleCosineHostAlternatives` adds, and where macOS/Arm's `__sincos` and `__sincosf` keep a NaN
+        // argument's sign in the cosine, which PawPrint's answer already is, where its `cos` and `cosf` clear it.
+        let doubleBits (x : float) : uint64 = BitConverter.DoubleToUInt64Bits x
+        let singleBits (x : float32) : uint32 = BitConverter.SingleToUInt32Bits x
+
+        let hostDouble (x : float) : uint64 * uint64 =
+            let struct (sine, cosine) = Math.SinCos x
+            doubleBits sine, doubleBits cosine
+
+        let hostSingle (x : float32) : uint32 * uint32 =
+            let struct (sine, cosine) = MathF.SinCos x
+            singleBits sine, singleBits cosine
+
+        [
+            yield!
+                sinSpecialCases
+                |> List.map (fun (x, expected) -> doubleBits x, expected, fst (hostDouble x))
+                |> hostSpecialCaseFailures "Math.SinCos's sine" sinHostAlternatives (sprintf "%016x")
+            yield!
+                cosSpecialCases
+                |> List.map (fun (x, expected) -> doubleBits x, expected, snd (hostDouble x))
+                |> hostSpecialCaseFailures "Math.SinCos's cosine" cosHostAlternatives (sprintf "%016x")
+            yield!
+                sinSingleSpecialCases
+                |> List.map (fun (x, expected) -> singleBits x, expected, fst (hostSingle x))
+                |> hostSpecialCaseFailures "MathF.SinCos's sine" sinSingleHostAlternatives (sprintf "%08x")
+            yield!
+                cosSingleSpecialCases
+                |> List.map (fun (x, expected) -> singleBits x, expected, snd (hostSingle x))
+                |> hostSpecialCaseFailures "MathF.SinCos's cosine" sinCosSingleCosineHostAlternatives (sprintf "%08x")
+        ]
         |> reportFailures
 
     /// `(sin m, cos m)` with `bits` fractional bits, for a dyadic `m = n * 2^e` in [0, 2] with `e >= -bits`, by
@@ -10407,15 +10640,6 @@ module TestDeterministicMath =
             |> hostSpecialCaseFailuresOfPairs "MathF.Atan2" atan2SingleHostAlternatives (sprintf "%08x")
 
         doubles @ singles |> reportFailures
-
-    /// The bit pattern of a double NaN of either sign, signalling or quiet, with its 52-bit payload drawn uniformly from
-    /// the non-zero ones, so that every payload bit is as likely set as clear.
-    let private genDoubleNaNBits : Gen<uint64> =
-        gen {
-            let! sign = Gen.elements [ 0UL ; 0x8000_0000_0000_0000UL ]
-            let! payload = Gen.choose64 (1L, 0xF_FFFF_FFFF_FFFFL)
-            return sign ||| 0x7FF0_0000_0000_0000UL ||| uint64 payload
-        }
 
     [<Test>]
     let ``atan2 returns its first NaN argument quieted, with its sign and payload, at both widths`` () : unit =
