@@ -10008,6 +10008,724 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
+    /// The fractional bits the acos oracle works to. A fixed count serves every argument, because `acos` never comes
+    /// near zero except at 1, where it is exactly zero: for every double `x` in (-1, 1), `acos x` is at least 2^-26 and
+    /// its slope, `-1 / sqrt(1 - x^2)`, at most 2^26.5 in magnitude.
+    let private acosOracleBits : int = 1500
+
+    /// The sign of `acos x - m`, for a double `x` in [-1, 1] and a strictly positive dyadic `m = n * 2^e` with
+    /// `e > -acosOracleBits`. `acos x` lies in [0, pi], and is pi only at `x = -1` and 0 only at `x = 1`, so
+    /// `compareWithQuarterTurns` decides a midpoint above pi, which is above every `acos x`, and the two ends are
+    /// decided outright. Otherwise `m` and `acos x` are both in (0, pi), where `cos` is decreasing, so this is the
+    /// sign of `cos m - x`, which `referenceSinCosOfSignedDyadic` gives at `acosOracleBits` places, off by under
+    /// 2^-(bits - 12). Fails rather than guessing when that is within 2^-(bits - 100) of zero. Near `acos x` the
+    /// difference is `sqrt(1 - x^2)`, at least 2^-26.5, times the gap, so that resolves every midpoint near `acos x`
+    /// to better than 2^-1370 relative. Computes no arccosine.
+    let private compareAcosWith (x : float) (n : BigInteger, e : int) : int =
+        if n.Sign <= 0 then
+            failwith $"compareAcosWith: %O{n} * 2^%d{e} is not strictly positive"
+
+        if not (abs x <= 1.0) then
+            failwith $"compareAcosWith: %.17g{x} is outside [-1, 1]"
+
+        if compareWithQuarterTurns (n, e) 2 > 0 then
+            -1
+        elif x = -1.0 then
+            1
+        elif x = 1.0 then
+            -1
+        else
+
+        let bits = acosOracleBits
+        let mantissa, exponent = DeterministicMath.decompose x
+        let _, cosine = referenceSinCosOfSignedDyadic bits (n, e)
+        let difference = cosine - (mantissa <<< (exponent + bits))
+
+        if BigInteger.Abs difference <= (BigInteger.One <<< 100) then
+            failwith
+                $"compareAcosWith: acos(%.17g{x}) is too near %O{n} * 2^%d{e} for the reference to decide; the gap is under 2^-%d{bits - 100}"
+
+        difference.Sign
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `acos x` rounded
+    /// to nearest, for a double `x` in [-1, 1]. Decided without computing any arccosine: `acos x` is never negative, and
+    /// C17 F.10.1.1 makes `acos 1` the positive zero, so the answer is positive; and `acos` is decreasing, so the answer
+    /// is the nearest exactly when `acos x` lies between the midpoints the pattern makes with its neighbours, which
+    /// `gridValue` and `midpointDyadic` form exactly and `compareAcosWith` places by evaluating `cos` at each. The
+    /// bottom of the grid has no lower midpoint.
+    ///
+    /// No tie can occur, so the bracketing is strict. A midpoint is a positive rational `q`. `acos(-1)` is pi, and
+    /// `acos 0` pi/2, both irrational; `acos 1` is zero, which is no midpoint; and for any other `x`, `acos x = q`
+    /// would make `cos q = x` rational, which for a non-zero rational `q` it is not: `e^(iq)` is transcendental by
+    /// Lindemann–Weierstrass, and a rational `cos q = c` would make it `c ± i sqrt(1 - c^2)`, which is algebraic.
+    let private isCorrectlyRoundedAcosIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        if not (abs x <= 1.0) then
+            failwith $"isCorrectlyRoundedAcosIn: %.17g{x} is outside [-1, 1]"
+
+        let top = infinityBits layout
+
+        if isNegative || magnitudeBits.Sign < 0 || magnitudeBits > top then
+            false
+        else
+
+        let here = gridValue layout magnitudeBits
+
+        let aboveLowerMidpoint =
+            magnitudeBits.IsZero
+            || compareAcosWith x (midpointDyadic (gridValue layout (magnitudeBits - BigInteger.One)) here) > 0
+
+        let belowUpperMidpoint =
+            magnitudeBits = top
+            || compareAcosWith x (midpointDyadic here (gridValue layout (magnitudeBits + BigInteger.One))) < 0
+
+        aboveLowerMidpoint && belowUpperMidpoint
+
+    /// PawPrint's `acos x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a float32
+    /// value.
+    let private pawPrintAcos (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.acos x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.acosSingle (asSingle x))
+
+    /// The host's `Math.Acos` or `MathF.Acos`, as `pawPrintAcos`.
+    let private hostAcos (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Acos x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Acos (asSingle x))
+
+    /// Where the magnitude of an `acos` argument in [-1, 1] lies, for a result of a given width with `p` significand
+    /// bits, `half` being `p / 2` rounded down; `acos` is not odd, so each region is meant at both signs. `acos x` is
+    /// `pi/2 - x` to within `|x|^3 / 6`, and an ulp of pi/2 is 2^(1 - p), so it first rounds to something other than pi/2
+    /// rounded near `|x| = 2^-p`. Towards 1, `acos x` is `sqrt(2 (1 - x))` to first order, and towards -1 it is pi less
+    /// that: the last `2^half` values below 1 in magnitude, which reach `1 - 2^(half - p)`, take results below
+    /// 2^((half + 1 - p) / 2) and within that of pi.
+    [<RequireQualifiedAccess>]
+    type private AcosRegion =
+        /// A zero or a subnormal of the width.
+        | Subnormal
+        /// A normal below 2^-(p + 3): `acos x` is within a sixteenth of an ulp of pi/2.
+        | RoundsLikeHalfPi
+        /// `|x|` in [2^-(p + 3), 2^-(p - 3)]: straddles where `acos x` first rounds to something other than pi/2
+        /// rounded.
+        | LeavingHalfPi
+        /// Above that, below 1/4.
+        | Small
+        /// [1/4, 1/2).
+        | Moderate
+        /// [1/2, 1 - 2^(half - p)]: across 1/sqrt 2, where `sqrt(1 - x^2) / |x|` is 1.
+        | UpperHalf
+        /// Within `2^half` ulps of 1, below it: `acos x` is tiny, or within as little of pi.
+        | NearOne
+        /// 1 itself, where `acos` is 0 or pi.
+        | One
+
+    let private everyAcosRegion : AcosRegion list =
+        [
+            AcosRegion.Subnormal
+            AcosRegion.RoundsLikeHalfPi
+            AcosRegion.LeavingHalfPi
+            AcosRegion.Small
+            AcosRegion.Moderate
+            AcosRegion.UpperHalf
+            AcosRegion.NearOne
+            AcosRegion.One
+        ]
+
+    let private classifyAcosArgument (width : Width) (x : float) : AcosRegion =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+        let half = p / 2
+        let a = abs x
+
+        if a < Math.ScaleB (1.0, 1 - bias) then
+            AcosRegion.Subnormal
+        elif a < Math.ScaleB (1.0, -(p + 3)) then
+            AcosRegion.RoundsLikeHalfPi
+        elif a <= Math.ScaleB (1.0, -(p - 3)) then
+            AcosRegion.LeavingHalfPi
+        elif a < 0.25 then
+            AcosRegion.Small
+        elif a < 0.5 then
+            AcosRegion.Moderate
+        elif a <= 1.0 - Math.ScaleB (1.0, half - p) then
+            AcosRegion.UpperHalf
+        elif a < 1.0 then
+            AcosRegion.NearOne
+        else
+            AcosRegion.One
+
+    /// Arguments of `acos` in [-1, 1] that are values of `width`, of either sign, weighted evenly across every
+    /// `AcosRegion`.
+    let private genAcosArgument (width : Width) : Gen<float> =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+        let half = p / 2
+
+        let fraction : Gen<float> =
+            Gen.choose64 (0L, (1L <<< 52) - 1L)
+            |> Gen.map (fun u -> float u / float (1L <<< 52))
+
+        // A magnitude with binary exponent uniform in [lo, hi] and a uniform significand.
+        let logUniform (lo : int) (hi : int) : Gen<float> =
+            gen {
+                let! exponent = Gen.choose (lo, hi)
+                let! f = fraction
+                return Math.ScaleB (1.0 + f, exponent)
+            }
+
+        // Zeros included.
+        let subnormal =
+            Gen.choose64 (0L, (1L <<< layout.FractionBits) - 1L)
+            |> Gen.map (uint64 >> ofMagnitudePattern width)
+
+        // 1 less a count of ulps of the binade below it, 2^-p, log-uniform below 2^half.
+        let nearOne =
+            gen {
+                let! k = Gen.choose (0, half - 1)
+                let! low = Gen.choose64 (0L, (1L <<< k) - 1L)
+                return nearestOfWidth width ((BigInteger.One <<< p) - BigInteger ((1L <<< k) + low), -p)
+            }
+
+        let regions =
+            [
+                subnormal
+                logUniform (1 - bias) (-(p + 4))
+                logUniform (-(p + 3)) (-(p - 4))
+                logUniform (-(p - 3)) -3
+                fraction |> Gen.map (fun f -> 0.25 + 0.25 * f)
+                fraction |> Gen.map (fun f -> 0.5 + 0.5 * f)
+                nearOne
+                Gen.constant 1.0
+            ]
+
+        gen {
+            let! magnitude = Gen.oneof regions
+            let! negative = Gen.elements [ false ; true ]
+            let x = if negative then -magnitude else magnitude
+
+            return
+                match width with
+                | Width.Binary64 -> x
+                | Width.Binary32 -> float (float32 x)
+        }
+
+    let private checkAcosIsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : AcosRegion * bool -> unit) (x : float) : bool =
+            cover (classifyAcosArgument width x, Double.IsNegative x)
+            isCorrectlyRoundedAcosIn layout x (pawPrintAcos width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genAcosArgument width)) property
+
+        requireCoverage
+            coverage
+            (everyAcosRegion
+             |> List.collect (fun region -> [ (region, false), 12 ; (region, true), 12 ]))
+
+    [<Test>]
+    let ``acos is correctly rounded`` () : unit =
+        checkAcosIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``acosSingle is correctly rounded`` () : unit =
+        checkAcosIsCorrectlyRounded Width.Binary32
+
+    /// Arguments of `width` in [-1, 1] that a random draw is unlikely to produce, each with its negation: four places
+    /// either side of 1/sqrt 2 (where `sqrt(1 - x^2) / |x|` is 1), of 1/4 and 1/2, and of the distance from pi/2 to each
+    /// midpoint either side of pi/2 rounded, where `acos x` first rounds to something else; the last sixteen values
+    /// below 1, and 1 itself; every power of two up to 1 with its neighbours; and the subnormals next to zero and to
+    /// the smallest normal.
+    let private acosBoundaryArguments (width : Width) : float list =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+
+        let neighbourhood (radius : int) (x : float) : float list =
+            let x = nearestOfWidth width (DeterministicMath.decompose x)
+            [ -radius .. radius ] |> List.map (fun steps -> stepPattern width steps x)
+
+        let landmarks = [ 1.0 / sqrt 2.0 ; 0.25 ; 0.5 ] |> List.collect (neighbourhood 4)
+
+        // pi/2 rounded is in [1, 2), where half an ulp is 2^-(FractionBits + 1); its midpoints with its neighbours are
+        // that either side of it, and `acos x` is `pi/2 - x` to well within an ulp of `x` here.
+        let leavingHalfPi =
+            let halfPi = DeterministicMath.decompose (roundedHalfPi width)
+            let halfUlpExponent = -(layout.FractionBits + 1)
+
+            [
+                subtractDyadic halfPi (BigInteger.One, halfUlpExponent)
+                subtractDyadic halfPi (BigInteger.MinusOne, halfUlpExponent)
+            ]
+            |> List.collect (fun (n, e) ->
+                let gap = BigInteger.Abs ((n <<< (e + tanReferencePiBits + 1)) - tanReferencePi)
+                neighbourhood 4 (nearestOfWidth width (gap, -(tanReferencePiBits + 1)))
+            )
+
+        let belowOne = [ -16 .. 0 ] |> List.map (fun steps -> stepPattern width steps 1.0)
+
+        let powersOfTwo =
+            [ 1 - bias - layout.FractionBits .. 0 ]
+            |> List.collect (fun k -> neighbourhood 1 (Math.ScaleB (1.0, k)))
+
+        let epsilon, minNormal =
+            match width with
+            | Width.Binary64 -> Double.Epsilon, Math.ScaleB (1.0, -1022)
+            | Width.Binary32 -> float Single.Epsilon, Math.ScaleB (1.0, -126)
+
+        landmarks
+        @ leavingHalfPi
+        @ belowOne
+        @ powersOfTwo
+        @ neighbourhood 4 epsilon
+        @ neighbourhood 4 minNormal
+        |> List.filter (fun x -> x >= 0.0 && x <= 1.0)
+        |> List.collect (fun x -> [ x ; -x ])
+        |> List.distinct
+
+    [<Test>]
+    let ``acos is correctly rounded where it leaves pi/2, where its method changes, near both ends and at powers of two``
+        ()
+        : unit
+        =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            acosBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintAcos width x
+
+                if isCorrectlyRoundedAcosIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} acos(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the acos oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedAcosIn` is what every other acos test leans on, so check it is not vacuous: of a correctly
+        // rounded answer, the patterns either side of it in the order of the reals, and its negation, it accepts
+        // exactly the answer. Next to the zero `acos 1` the neighbours are the smallest subnormals of either sign.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+
+            let property (x : float) : bool =
+                let answer = pawPrintAcos width x
+                let below, above = signedNeighbours layout answer
+
+                let wrong =
+                    [
+                        yield! Option.toList below
+                        yield! Option.toList above
+                        yield not (fst answer), snd answer
+                    ]
+
+                isCorrectlyRoundedAcosIn layout x answer
+                && wrong
+                   |> List.forall (fun wrong -> not (isCorrectlyRoundedAcosIn layout x wrong))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAcosArgument width)) property)
+
+    [<Test>]
+    let ``acos is positive, at most pi, and on the side of pi/2 its argument's sign gives, at both widths`` () : unit =
+        // `acos x` is in [0, pi/2] for `x >= 0` and in [pi/2, pi] for `x <= 0`, and pi/2 and pi rounded are values of
+        // the format, so rounding cannot take the answer past either. Its sign is positive, a zero's included.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let halfPi = BigInteger (magnitudePatternOf width (roundedHalfPi width))
+            let pi = BigInteger (magnitudePatternOf width (roundedPi width))
+
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintAcos width x
+
+                not isNegative
+                && magnitudeBits <= pi
+                && (if Double.IsNegative x then
+                        magnitudeBits >= halfPi
+                    else
+                        magnitudeBits <= halfPi)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAcosArgument width)) property)
+
+    [<Test>]
+    let ``acos is monotone`` () : unit =
+        // Correct rounding of a decreasing function is non-increasing. Each draw checks a pair of adjacent arguments,
+        // the pair most likely to be reordered, and a pair of draws.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (x : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement x
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle x))
+
+            let property (a : float, b : float) : bool =
+                let above = nextUp a
+
+                let adjacent =
+                    above > 1.0
+                    || orderedPattern (pawPrintAcos width a)
+                       >= orderedPattern (pawPrintAcos width above)
+
+                let smaller, larger = if a <= b then a, b else b, a
+
+                adjacent
+                && orderedPattern (pawPrintAcos width smaller)
+                   >= orderedPattern (pawPrintAcos width larger)
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genAcosArgument width) (genAcosArgument width))) property
+            )
+
+    [<Test>]
+    let ``acos agrees with the host libm to within one ulp, at both widths`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
+        // `acos is correctly rounded` asserts. Measured against MPFR, on six million doubles drawn from ranges like
+        // `genAcosArgument`'s and on every float32 in [-1, 1], no libm was ever more than one ulp out: glibc's `acos` on
+        // x86-64, 2.40 and 2.44 alike, on 1 253 of the doubles, and macOS/Arm's on 565 934; glibc 2.44's `acosf` was
+        // correctly rounded everywhere, glibc 2.40's one ulp out on 5 422 146 float32s, and macOS/Arm's on 475 118.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                BigInteger.Abs (orderedPattern (pawPrintAcos width x) - orderedPattern (hostAcos width x))
+                <= BigInteger.One
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAcosArgument width)) property)
+
+    [<Test>]
+    let ``acos is a pure function of its argument`` () : unit =
+        let property (x : float) : bool =
+            let single = float (float32 x)
+
+            pawPrintAcos Width.Binary64 x = pawPrintAcos Width.Binary64 x
+            && pawPrintAcos Width.Binary32 single = pawPrintAcos Width.Binary32 single
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAcosArgument Width.Binary64)) property)
+
+    /// The IEEE 754-2019 / C17 F.10.1.1 `acos` special cases at binary64, as (x, expected bits).
+    let private acosSpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+
+        [
+            // acos(1) is +0: the sign is specified.
+            1.0, 0x0000000000000000UL
+            // acos(-1) is pi, and acos(±0) pi/2, correctly rounded.
+            -1.0, 0x400921FB54442D18UL
+            0.0, 0x3FF921FB54442D18UL
+            -0.0, 0x3FF921FB54442D18UL
+            // The smallest subnormals are far too small to move pi/2.
+            Double.Epsilon, 0x3FF921FB54442D18UL
+            -Double.Epsilon, 0x3FF921FB54442D18UL
+            // |x| > 1 is a domain error, infinities included, and gives `DeterministicMath.quietNaN`.
+            ofBits 0x3FF0000000000001UL, 0x7FF8000000000000UL
+            ofBits 0xBFF0000000000001UL, 0x7FF8000000000000UL
+            2.0, 0x7FF8000000000000UL
+            -2.0, 0x7FF8000000000000UL
+            Double.MaxValue, 0x7FF8000000000000UL
+            -Double.MaxValue, 0x7FF8000000000000UL
+            infinity, 0x7FF8000000000000UL
+            -infinity, 0x7FF8000000000000UL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Double.NaN` is the
+            // *negative* quiet NaN.
+            nan, 0xFFF8000000000000UL
+            ofBits 0x7FF8000000000000UL, 0x7FF8000000000000UL
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    /// The same cases at binary32, as (x, expected bits).
+    let private acosSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            1.0f, 0x00000000u
+            -1.0f, 0x40490FDBu
+            0.0f, 0x3FC90FDBu
+            -0.0f, 0x3FC90FDBu
+            Single.Epsilon, 0x3FC90FDBu
+            -Single.Epsilon, 0x3FC90FDBu
+            ofBits 0x3F800001u, 0x7FC00000u
+            ofBits 0xBF800001u, 0x7FC00000u
+            2.0f, 0x7FC00000u
+            -2.0f, 0x7FC00000u
+            Single.MaxValue, 0x7FC00000u
+            -Single.MaxValue, 0x7FC00000u
+            infinityf, 0x7FC00000u
+            -infinityf, 0x7FC00000u
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``acos matches the C99 special cases`` () : unit =
+        let doubles =
+            acosSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.acos x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"acos(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            acosSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.acosSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"acosSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the acos special-case tables agree with the oracle wherever the argument is in the domain`` () : unit =
+        // The tables give pi and pi/2 as literal bits; check every row in [-1, 1] against `isCorrectlyRoundedAcosIn`,
+        // which rounds `tanReferencePi` by the test's own grid, rather than trusting the transcription.
+        let doubles =
+            acosSpecialCases
+            |> List.filter (fun (x, _) -> abs x <= 1.0)
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedAcosIn
+                        binary64Layout
+                        x
+                        (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects acos(%.17g{x}) = bits %016x{expected}"
+            )
+
+        let singles =
+            acosSingleSpecialCases
+            |> List.filter (fun (x, _) -> abs x <= 1.0f)
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedAcosIn
+                        binary32Layout
+                        (float x)
+                        (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects acosSingle(%.9g{x}) = bits %08x{expected}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    /// Where a host libm may answer a row of `acosSpecialCases` other than as PawPrint does, as (x bits, permitted host
+    /// bits): where `x` is a NaN, the same NaN quieted with its sign flipped, which macOS/Arm's `acos` gives. Measured,
+    /// glibc's `acos` on x86-64, 2.40 and 2.44 alike, keeps a NaN argument's sign and payload, and every libm gives the
+    /// positive quiet NaN `DeterministicMath.quietNaN` for every argument beyond 1 in magnitude.
+    let private acosHostAlternatives : Map<uint64, uint64> =
+        acosSpecialCases
+        |> List.filter (fun (x, _) -> Double.IsNaN x)
+        |> List.map (fun (x, expected) -> BitConverter.DoubleToUInt64Bits x, expected ^^^ 0x8000000000000000UL)
+        |> Map.ofList
+
+    /// `acosHostAlternatives` for `acosSingleSpecialCases`. Where the argument is outside the domain, the negative quiet
+    /// NaN, which glibc 2.44's `acosf` on x86-64 gives at either sign where glibc 2.40's and macOS/Arm's give the
+    /// positive one; and at -1, pi rounded down a ulp, `0x40490FDA`, which macOS/Arm's `acosf` gives. All measured; every
+    /// libm measured keeps a NaN argument's sign and payload at binary32.
+    let private acosSingleHostAlternatives : Map<uint32, uint32> =
+        acosSingleSpecialCases
+        |> List.choose (fun (x, expected) ->
+            let key = BitConverter.SingleToUInt32Bits x
+
+            if abs x > 1.0f then Some (key, 0xFFC00000u)
+            elif x = -1.0f then Some (key, expected - 1u)
+            else None
+        )
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the acos special cases`` () : unit =
+        let doubles =
+            acosSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.DoubleToUInt64Bits x, expected, BitConverter.DoubleToUInt64Bits (Math.Acos x)
+            )
+            |> hostSpecialCaseFailures "Math.Acos" acosHostAlternatives (sprintf "%016x")
+
+        let singles =
+            acosSingleSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Acos x)
+            )
+            |> hostSpecialCaseFailures "MathF.Acos" acosSingleHostAlternatives (sprintf "%08x")
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``acos of an argument beyond 1 in magnitude is the quiet NaN, at both widths`` () : unit =
+        // Bit patterns above 1's, up to and including the infinity's: within sixteen ulps of 1 half the time, and
+        // otherwise anywhere, at either sign.
+        let beyondOne (onePattern : int64) (infinityPattern : int64) : Gen<int64 * bool> =
+            Gen.zip
+                (Gen.oneof
+                    [
+                        Gen.choose (1, 16) |> Gen.map (fun steps -> onePattern + int64 steps)
+                        Gen.choose64 (onePattern + 1L, infinityPattern)
+                    ])
+                (Gen.elements [ false ; true ])
+
+        let doubleProperty (pattern : int64, negative : bool) : bool =
+            let magnitude = BitConverter.Int64BitsToDouble pattern
+            let x = if negative then -magnitude else magnitude
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.acos x) = 0x7FF8000000000000UL
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen (beyondOne (BitConverter.DoubleToInt64Bits 1.0) (BitConverter.DoubleToInt64Bits infinity)))
+                doubleProperty
+        )
+
+        let singleProperty (pattern : int64, negative : bool) : bool =
+            let magnitude = BitConverter.Int32BitsToSingle (int32 pattern)
+            let x = if negative then -magnitude else magnitude
+            BitConverter.SingleToUInt32Bits (DeterministicMath.acosSingle x) = 0x7FC00000u
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen (
+                    beyondOne
+                        (int64 (BitConverter.SingleToInt32Bits 1.0f))
+                        (int64 (BitConverter.SingleToInt32Bits infinityf))
+                ))
+                singleProperty
+        )
+
+    [<Test>]
+    let ``acos returns every NaN quieted, with its sign and payload, at both widths`` () : unit =
+        let doubleProperty (bits : uint64) : bool =
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.acos (BitConverter.UInt64BitsToDouble bits)) = (bits
+                                                                                                               ||| 0x0008_0000_0000_0000UL)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genDoubleNaNBits) doubleProperty)
+
+        let singleProperty (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.acosSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                     ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) singleProperty)
+
+    [<Test>]
+    let ``acos is correctly rounded at ±1/2, next to ±1, and either side of where it leaves pi/2`` () : unit =
+        // From MPFR. Not in the special-case tables, which the host is held to as well: macOS/Arm's `acos` is a ulp out
+        // at 1/2 and at -2^-54.
+        let doubles =
+            [
+                0.5, 0x3FF0C152382D7366UL
+                -0.5, 0x4000C152382D7366UL
+                Math.BitDecrement 1.0, 0x3E50000000000000UL
+                -(Math.BitDecrement 1.0), 0x400921FB52442D18UL
+                Math.ScaleB (1.0, -54), 0x3FF921FB54442D18UL
+                -(Math.ScaleB (1.0, -54)), 0x3FF921FB54442D19UL
+                Math.ScaleB (1.0, -53), 0x3FF921FB54442D18UL
+                -(Math.ScaleB (1.0, -53)), 0x3FF921FB54442D19UL
+            ]
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.acos x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"acos(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            [
+                0.5f, 0x3F860A92u
+                -0.5f, 0x40060A92u
+                MathF.BitDecrement 1.0f, 0x39B504F3u
+                -(MathF.BitDecrement 1.0f), 0x40490A32u
+                MathF.ScaleB (1.0f, -24), 0x3FC90FDAu
+                -(MathF.ScaleB (1.0f, -24)), 0x3FC90FDBu
+                MathF.ScaleB (1.0f, -23), 0x3FC90FDAu
+                -(MathF.ScaleB (1.0f, -23)), 0x3FC90FDCu
+            ]
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.acosSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"acosSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``acosSingle is correctly rounded at the two float32s whose correctly rounded double acos is a binary32 midpoint``
+        ()
+        : unit
+        =
+        // An exhaustive MPFR search of the float32s in [-1, 1] found exactly two arguments, `0x1.110b46p-26` and
+        // `0x1.04c444p-12`, where the correctly rounded double acos is a binary32 midpoint, and at both the real value
+        // is above it while tying to even goes down: narrowing that double gives the float32 a ulp below the right one.
+        // Rounding straight to binary32 has to decide from the value itself which side it is on.
+        [
+            0x328885A3u, 0x3FC90FDBu, 0x3FF921FB50000000UL
+            0x39826222u, 0x3FC907B5u, 0x3FF920F690000000UL
+        ]
+        |> List.collect (fun (xBits, expectedSingle, expectedDouble) ->
+            let x = BitConverter.UInt32BitsToSingle xBits
+            let single = BitConverter.SingleToUInt32Bits (DeterministicMath.acosSingle x)
+            let double = BitConverter.DoubleToUInt64Bits (DeterministicMath.acos (float x))
+
+            [
+                if single <> expectedSingle then
+                    $"acosSingle(%.9g{x}): expected bits %08x{expectedSingle}, got %08x{single}"
+                if double <> expectedDouble then
+                    $"acos(%.9g{x}): expected bits %016x{expectedDouble}, got %016x{double}"
+                if
+                    not (
+                        isCorrectlyRoundedAcosIn
+                            binary32Layout
+                            (float x)
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expectedSingle))
+                    )
+                then
+                    $"the oracle rejects acosSingle(%.9g{x}) = bits %08x{expectedSingle}"
+                if
+                    not (
+                        isCorrectlyRoundedAcosIn
+                            binary64Layout
+                            (float x)
+                            (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expectedDouble))
+                    )
+                then
+                    $"the oracle rejects acos(%.9g{x}) = bits %016x{expectedDouble}"
+            ]
+        )
+        |> reportFailures
+
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.
     let private genAnyDouble : Gen<float> =

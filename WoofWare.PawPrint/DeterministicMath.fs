@@ -2114,3 +2114,11 @@ module DeterministicMath =
     /// widened exactly, and the same unrounded value is rounded once, straight to binary32.
     let asinSingle (x : float32) : float32 =
         unroundedToSingle (asinUnrounded (widenSingle x))
+
+    /// The arccosine of `x`, in radians in [0, pi]. Not yet implemented.
+    let acos (x : float) : float =
+        failwith $"DeterministicMath.acos is not yet implemented (argument %.17g{x})"
+
+    /// The arccosine at binary32. Not yet implemented.
+    let acosSingle (x : float32) : float32 =
+        failwith $"DeterministicMath.acosSingle is not yet implemented (argument %.9g{x})"
