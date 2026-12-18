@@ -2207,10 +2207,107 @@ module DeterministicMath =
     let acosSingle (x : float32) : float32 =
         unroundedToSingle (acosUnrounded (widenSingle x))
 
-    /// The inverse hyperbolic sine of `x`. Not yet implemented.
-    let asinh (x : float) : float =
-        failwith $"DeterministicMath.asinh: not yet implemented, called with %.17g{x}"
+    /// `sum over k >= 0 of (-1)^k c_k u^k` in fixed point, with `c_k = (2k)! / (4^k (k!)^2 (2k + 1))`, for `u` in fixed
+    /// point in [0, 1/64]: `asinh x / x` for `u = x^2`. Each term is the last times `u (2k + 1)^2 / ((2k + 2)(2k + 3))`,
+    /// under 1/64 of it, and is formed from the last by two truncations; an error already in the last is shrunk by that
+    /// factor, so each term is off by under 2.04 units. The terms vanish after at most 41 of them, so the sum is off by
+    /// under 84 units, under 2^-249.6, on a value of at least 1 - 1/384.
+    let private asinhSeries (u : BigInteger) : BigInteger =
+        let mutable term = scale
+        let mutable acc = BigInteger.Zero
+        let mutable k = 0
 
-    /// The inverse hyperbolic sine at binary32. Not yet implemented.
+        while not term.IsZero do
+            acc <- (if k % 2 = 0 then acc + term else acc - term)
+
+            term <-
+                mulFixed term u * BigInteger ((2 * k + 1) * (2 * k + 1))
+                / BigInteger ((2 * k + 2) * (2 * k + 3))
+
+            k <- k + 1
+
+        acc
+
+    /// Below this magnitude `asinh x` is `x` times `asinhSeries` of `x^2`, from the exact argument, rather than the
+    /// logarithm of `|x| + sqrt(x^2 + 1)` in fixed point, which would lose a small argument's low bits or the whole of
+    /// it; it is the most `asinhSeries` takes.
+    let private asinhSeriesThreshold : float = 0.125
+
+    /// `asinh x`, unrounded; see `asinh` for the accuracy argument.
+    let private asinhUnrounded (x : float) : Unrounded =
+        // No case of C17 F.10.2.2 overrides a NaN operand, so as for `cos` no separate signalling test is needed:
+        // `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            Unrounded.Infinity (Double.IsNegative x)
+        elif x = 0.0 then
+            // F.10.2.2 gives asinh(±0) = ±0. A `Dyadic` zero would lose the sign.
+            Unrounded.Zero (Double.IsNegative x)
+        else
+
+        // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa; both branches below read the
+        // magnitude from |x| alone and build the result as a multiple of the mantissa's sign, which is what makes it
+        // exactly odd once rounded.
+        let mantissa, exponent = decompose x
+
+        if abs x < asinhSeriesThreshold then
+            // asinh x = x A with A = `asinhSeries` of x^2, which is floored to fixed point and is zero below 2^-128,
+            // where A is exactly 1 and the result is x itself.
+            Unrounded.Dyadic (mantissa * asinhSeries (squaredToFixed (mantissa, exponent)), exponent - fractionBits)
+        else
+
+        // |x| is at least 1/8, so `exponent` is at least -55 and |x| is exact in fixed point, however large; x^2 + 1 is
+        // then exact at twice as many places, and its root floored to fixed point. Nothing here is a double, so nothing
+        // overflows: at the largest double, y = |x| + sqrt(x^2 + 1) is just under 2^1025.
+        let magnitude = BigInteger.Abs mantissa <<< (exponent + fractionBits)
+        let y = magnitude + integerSqrt (magnitude * magnitude + scale * scale)
+
+        // asinh |x| = ln y = e ln 2 + ln m, with y = m 2^e and m in [sqrt(1/2), sqrt 2); y is above 1, so e is not
+        // negative.
+        let e, lnMantissa = reduceForLogarithm (y, -fractionBits)
+        let atMagnitude = BigInteger e * lnTwo + lnMantissa
+
+        Unrounded.Dyadic ((if mantissa.Sign < 0 then -atMagnitude else atMagnitude), -fractionBits)
+
+    /// The inverse hyperbolic sine of `x`, with the semantics of IEEE 754-2019 `asinh` / C17 F.10.2.2 — which is what
+    /// CoreCLR's `Math.Asinh` inherits from the platform C library. `asinhSingle` is the same function at binary32.
+    ///
+    /// asinh(±0) is ±0, asinh(±infinity) is ±infinity, and a NaN comes back quieted with its sign and payload. Nothing
+    /// else is special-cased at either width: a tiny argument comes back as itself, or as the value next below it
+    /// in magnitude, because that is what its value rounds to; and the largest arguments, whose squares overflow
+    /// either format many times over, are handled exactly like any other. The result is exactly odd at both widths,
+    /// since its magnitude is computed from `|x|` alone and rounding to nearest is symmetric, as IEEE 754-2019 clause
+    /// 9.2 requires under roundTiesToEven.
+    ///
+    /// Accuracy, at either width. Below 1/8, `asinh x = x A` with `A` the series `sum (-1)^k c_k x^(2k)`, `x` exact:
+    /// `x^2` is floored to fixed point, off by under 2^-256, which moves `A` by under a fifth of that, and
+    /// `asinhSeries` adds under 2^-249.6 on a value of at least 1 - 1/384; so `A` is within a relative 2^-249.5, and
+    /// the result is `x` times it, exactly, whatever the magnitude of `x`, subnormals included.
+    ///
+    /// From 1/8, `asinh |x| = ln y` with `y = |x| + sqrt(x^2 + 1)`: `|x|` is exact in fixed point and the root floored,
+    /// so `y` is off by under 2^-256 on a value above 1.13, which moves its logarithm by no more. Then `ln y = e ln 2 +
+    /// ln m` with `m` in [sqrt(1/2), sqrt 2), as `log` computes it: `ln m` is off by under 2^-247, and `lnTwo` by under
+    /// 2^-247, with `e` from 0 to 1025. Where `e` is 0 the result is off by under 2^-246.9 on a value of at least
+    /// asinh(1/8) > 2^-3.01, a relative 2^-243.8; and where `e` is not, by under `e 2^-247 + 2^-246.9` on a value of at
+    /// least `(e - 1/2) ln 2`, which relative to it is largest at `e = 1`, under 2^-244.4.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `asinh x` lies within
+    /// 2^-243 relative of a midpoint between two values of that format. It never lies exactly on one. Every midpoint is
+    /// a non-zero dyadic rational `q`, and `asinh x = q` would make `sinh q = x` rational, which it is not: `e^q` is
+    /// transcendental by Lindemann–Weierstrass, and `sinh q = s` makes `e^q` a root of `t^2 - 2 s t - 1`, which it could
+    /// not be for a rational `s`. Whether some argument comes within the bound of a midpoint is the table maker's
+    /// dilemma, which an error budget alone cannot settle. Heuristically: below 2^-28 at binary64 (2^-14 at binary32)
+    /// `asinh x` is within a sixteenth of an ulp of `x`, a value of the format, so nearly half an ulp from any midpoint;
+    /// and the 2^63 or so doubles from there up have a window of 2^-243 relative either side of a midpoint against a
+    /// midpoint spacing of at least 2^-53, so expect under 2^-125 of them, and of such float32s far fewer.
+    let asinh (x : float) : float = unroundedToDouble (asinhUnrounded x)
+
+    /// The inverse hyperbolic sine at binary32, with the semantics of C17 `asinhf` (F.10.2.2) — which is what CoreCLR's
+    /// `MathF.Asinh` inherits from the platform C library. The special cases and the accuracy argument are `asinh`'s:
+    /// the argument is widened exactly, and the same unrounded value is rounded once, straight to binary32.
+    /// Narrowing the double `asinh` gives instead would be a ulp wrong at six float32s, `±0x1.bacb4ap+24`,
+    /// `±0x1.b121a6p+75` and `±0x1.6351d8p+94`, whose inverse hyperbolic sine correctly rounded to binary64 is a binary32
+    /// midpoint.
     let asinhSingle (x : float32) : float32 =
-        failwith $"DeterministicMath.asinhSingle: not yet implemented, called with %.9g{x}"
+        unroundedToSingle (asinhUnrounded (widenSingle x))
