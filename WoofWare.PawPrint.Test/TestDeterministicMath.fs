@@ -9210,7 +9210,10 @@ module TestDeterministicMath =
                 Single.Epsilon, 2.0f, 0x00000000u
                 7.0f * Single.Epsilon, 2.0f, 0x00000003u
                 11.0f * Single.Epsilon, 2.0f, 0x00000005u
-                // The largest subnormal: here t^2 does not floor to zero.
+                // Here t^2 floors to one unit of `atanSeries`'s argument, whose first correction then truncates to
+                // zero.
+                BitConverter.UInt32BitsToSingle 0x00400003u, 2.0f, 0x00200001u
+                // The largest subnormal: here t^2 floors to three units, and the product falls below t.
                 BitConverter.UInt32BitsToSingle 0x007FFFFFu, 2.0f, 0x003FFFFFu
                 3.0f * Single.Epsilon, -2.0f, 0x40490FDBu
             ]
