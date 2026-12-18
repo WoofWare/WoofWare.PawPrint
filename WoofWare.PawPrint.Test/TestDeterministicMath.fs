@@ -5965,13 +5965,18 @@ module TestDeterministicMath =
             )
 
     [<Test>]
-    let ``sinh agrees with the host libm to within one ulp, at both widths`` () : unit =
+    let ``sinh agrees with the host libm to within two ulps, at both widths`` () : unit =
         // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
-        // `sinh is correctly rounded` asserts.
+        // `sinh is correctly rounded` asserts. Measured against MPFR, glibc 2.44's `sinh` on x86-64 was correctly
+        // rounded on all of six million doubles spread like `genSinhArgument`'s, and its `sinhf` on every positive
+        // finite float32. macOS/Arm's was not: one ulp out on 7 408 of the doubles and on 390 187 of the float32s,
+        // and never more. The bound is two because a host outside the devshell may have an older glibc, which is
+        // further out: 2.40's `sinhf` gives `0x3e66748e` for `0x3e648d8f`, on x86-64 and arm64 alike, two ulps
+        // below the correctly rounded `0x3e667490`.
         for width in [ Width.Binary64 ; Width.Binary32 ] do
             let property (x : float) : bool =
                 BigInteger.Abs (orderedPattern (pawPrintSinh width x) - orderedPattern (hostSinh width x))
-                <= BigInteger.One
+                <= BigInteger 2
 
             Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinhArgument width)) property)
 

@@ -1527,7 +1527,7 @@ module DeterministicMath =
     /// a boundary is the table maker's dilemma, which an error budget alone cannot settle. Heuristically: below
     /// 2^-28 at binary64 (2^-14 at binary32) `sinh x` is within a sixteenth of an ulp of `x`, a value of the
     /// format, so nearly half an ulp from any midpoint; the 2^57 or so doubles from there to the overflow have a
-    /// window of 2^-234 relative against a midpoint spacing of at least 2^-53, so expect under 2^-123 of them,
+    /// window of 2^-234 relative against a midpoint spacing of at least 2^-53, so expect under 2^-122 of them,
     /// and of such float32s far fewer.
     let sinh (x : float) : float = unroundedToDouble (sinhUnrounded x)
 
