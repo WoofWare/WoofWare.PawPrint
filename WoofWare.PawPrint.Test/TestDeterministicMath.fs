@@ -5517,42 +5517,44 @@ module TestDeterministicMath =
         ]
         |> Map.ofList
 
+    /// A message for each `(x, expected, host)` of `cases`, all bit patterns, where the host's answer is
+    /// neither `expected` nor the alternative `alternatives` permits at `x`.
+    let private hostSpecialCaseFailures<'bits when 'bits : comparison>
+        (name : string)
+        (alternatives : Map<'bits, 'bits>)
+        (format : 'bits -> string)
+        (cases : ('bits * 'bits * 'bits) list)
+        : string list
+        =
+        cases
+        |> List.choose (fun (x, expected, host) ->
+            let permitted =
+                match Map.tryFind x alternatives with
+                | None -> [ expected ]
+                | Some alternative -> [ expected ; alternative ]
+
+            if List.contains host permitted then
+                None
+            else
+                let permitted = permitted |> List.map format |> String.concat " or "
+                Some $"host %s{name}(bits %s{format x}): expected bits %s{permitted}, got %s{format host}"
+        )
+
     [<Test>]
     let ``the host agrees about the log2 special cases`` () : unit =
-        let check
-            (name : string)
-            (alternatives : Map<'bits, 'bits>)
-            (format : 'bits -> string)
-            (cases : ('bits * 'bits * 'bits) list)
-            : string list
-            =
-            cases
-            |> List.choose (fun (x, expected, host) ->
-                let permitted =
-                    match Map.tryFind x alternatives with
-                    | None -> [ expected ]
-                    | Some alternative -> [ expected ; alternative ]
-
-                if List.contains host permitted then
-                    None
-                else
-                    let permitted = permitted |> List.map format |> String.concat " or "
-                    Some $"host %s{name}(bits %s{format x}): expected bits %s{permitted}, got %s{format host}"
-            )
-
         let doubles =
             log2SpecialCases
             |> List.map (fun (x, expected) ->
                 BitConverter.DoubleToUInt64Bits x, expected, BitConverter.DoubleToUInt64Bits (Math.Log2 x)
             )
-            |> check "Math.Log2" log2HostAlternatives (sprintf "%016x")
+            |> hostSpecialCaseFailures "Math.Log2" log2HostAlternatives (sprintf "%016x")
 
         let singles =
             log2SingleSpecialCases
             |> List.map (fun (x, expected) ->
                 BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Log2 x)
             )
-            |> check "MathF.Log2" log2SingleHostAlternatives (sprintf "%08x")
+            |> hostSpecialCaseFailures "MathF.Log2" log2SingleHostAlternatives (sprintf "%08x")
 
         doubles @ singles |> reportFailures
 
@@ -5564,28 +5566,28 @@ module TestDeterministicMath =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
 
-    /// How many fractional bits `referenceAsinhOfDyadic` carries `m + sqrt(m^2 + 1)` to before taking its
-    /// logarithm.
-    let private asinhArgumentBits : int = 1500
+    /// How many fractional bits `referenceAsinhOfDyadic` and `referenceAcoshOfDyadic` carry `m + sqrt(m^2 ± 1)`
+    /// to before taking its logarithm.
+    let private inverseHyperbolicArgumentBits : int = 1500
 
     /// asinh of the strictly positive dyadic `n * 2^e`, with `referenceBits` fractional bits, as
     /// `ln(m + sqrt(m^2 + 1))`: an exact integer square root, and `referenceLnOfDyadic`'s `atanh` series and
     /// `referenceLnTwo`, none of which `DeterministicMath.sinh` uses. The logarithm's argument is floored to
-    /// `asinhArgumentBits` places, a relative error under 2^-1500 since it is at least 1, and it is under
-    /// 2^1026 for every midpoint either format has, so the result is good to under 2^-1370.
+    /// `inverseHyperbolicArgumentBits` places, a relative error under 2^-1500 since it is at least 1, and it
+    /// is under 2^1026 for every midpoint either format has, so the result is good to under 2^-1370.
     let private referenceAsinhOfDyadic (n : BigInteger, e : int) : BigInteger =
         if n.Sign <= 0 then
             failwith $"referenceAsinhOfDyadic: %O{n} * 2^%d{e} is not strictly positive"
 
-        if e + asinhArgumentBits < 0 then
-            failwith $"referenceAsinhOfDyadic: %O{n} * 2^%d{e} has bits below 2^-%d{asinhArgumentBits}"
+        if e + inverseHyperbolicArgumentBits < 0 then
+            failwith $"referenceAsinhOfDyadic: %O{n} * 2^%d{e} has bits below 2^-%d{inverseHyperbolicArgumentBits}"
 
-        let m = n <<< (e + asinhArgumentBits)
+        let m = n <<< (e + inverseHyperbolicArgumentBits)
 
         let root =
-            DeterministicMath.integerSqrt (m * m + (BigInteger.One <<< (2 * asinhArgumentBits)))
+            DeterministicMath.integerSqrt (m * m + (BigInteger.One <<< (2 * inverseHyperbolicArgumentBits)))
 
-        referenceLnOfDyadic (m + root, -asinhArgumentBits)
+        referenceLnOfDyadic (m + root, -inverseHyperbolicArgumentBits)
 
     /// `referenceAsinhOfDyadic` of each midpoint the sinh oracle has needed, as `referenceLnCache` is for exp:
     /// every overflowing argument brackets the same threshold.
@@ -6140,6 +6142,407 @@ module TestDeterministicMath =
 
             isCorrectlyRoundedSinhIn binary32Layout (float x) (singleSignAndMagnitude rounded)
             |> shouldEqual true
+
+    /// acosh of the dyadic `n * 2^e`, which must be at least 1, with `referenceBits` fractional bits, as
+    /// `ln(m + sqrt(m^2 - 1))`: an exact integer square root, and `referenceLnOfDyadic`'s `atanh` series and
+    /// `referenceLnTwo`, none of which `DeterministicMath.cosh` uses. `m^2 - 1` is formed exactly at
+    /// `inverseHyperbolicArgumentBits` places and its root floored, so the logarithm's argument is off by under
+    /// 2^-1500, relative as well since it is at least 1, however near 1 `m` is; and it is under 2^1026 for
+    /// every midpoint either format has, so the result is good to under 2^-1370.
+    let private referenceAcoshOfDyadic (n : BigInteger, e : int) : BigInteger =
+        if e + inverseHyperbolicArgumentBits < 0 then
+            failwith $"referenceAcoshOfDyadic: %O{n} * 2^%d{e} has bits below 2^-%d{inverseHyperbolicArgumentBits}"
+
+        let m = n <<< (e + inverseHyperbolicArgumentBits)
+        let one = BigInteger.One <<< inverseHyperbolicArgumentBits
+
+        if m < one then
+            failwith $"referenceAcoshOfDyadic: %O{n} * 2^%d{e} is below 1"
+
+        let root = DeterministicMath.integerSqrt (m * m - one * one)
+        referenceLnOfDyadic (m + root, -inverseHyperbolicArgumentBits)
+
+    /// `referenceAcoshOfDyadic` of each midpoint the cosh oracle has needed: every tiny argument brackets the
+    /// same midpoint above 1, and every overflowing one the same threshold.
+    let private referenceAcoshCache =
+        System.Collections.Concurrent.ConcurrentDictionary<struct (BigInteger * int), BigInteger> ()
+
+    /// The sign of `cosh a - n * 2^e`, for a finite non-negative double `a` and a strictly positive dyadic
+    /// `n * 2^e`, never 1. Below 1 the answer is +1, since `cosh a` is at least 1; otherwise, `cosh` being
+    /// increasing on [0, infinity), it is the sign of `a - acosh(n * 2^e)`. Fails rather than guessing when
+    /// those two are within 2^-1300 of each other, which `referenceAcoshOfDyadic` is not accurate enough to
+    /// resolve.
+    let private compareCoshWith (a : float) (n : BigInteger, e : int) : int =
+        if Double.IsNegative a then
+            failwith $"compareCoshWith: %.17g{a} is negative"
+
+        let againstOne = compareDyadic (n, e) (BigInteger.One, 0)
+
+        if againstOne = 0 then
+            failwith "compareCoshWith: compared with exactly 1, which is no midpoint of either format"
+        elif againstOne < 0 then
+            1
+        else
+
+        let acoshValue =
+            referenceAcoshCache.GetOrAdd (struct (n, e), (fun (struct (n, e)) -> referenceAcoshOfDyadic (n, e)))
+
+        // Exact: the exponent of `a`'s last bit is at least -1074, above -referenceBits.
+        let difference = atExponent -referenceBits a - acoshValue
+
+        if BigInteger.Abs difference <= (BigInteger.One <<< (referenceBits - 1300)) then
+            failwith
+                $"compareCoshWith: %.17g{a} is within 2^-1300 of acosh(%O{n} * 2^%d{e}); the reference cannot decide"
+
+        difference.Sign
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is
+    /// `cosh x` rounded to nearest, for a finite double `x`. Decided without computing any hyperbolic cosine or
+    /// exponential. `cosh` is positive and even, so the answer is positive and depends on `|x|` alone; and it
+    /// is increasing in `|x|`, so the magnitude is the nearest exactly when `cosh |x|` lies between the
+    /// midpoints the pattern makes with its neighbours, which `gridValue` and `midpointDyadic` form exactly
+    /// and `compareCoshWith` places. A midpoint below 1, such as the one under the answer 1, lies below every
+    /// `cosh x`. The top of the grid is infinity, whose lower midpoint is where IEEE 754 starts rounding to it.
+    ///
+    /// No tie can occur, so the bracketing is strict. `cosh 0` is 1, which is no midpoint; and for a non-zero
+    /// rational `x`, `e^x` is transcendental (Lindemann–Weierstrass), and `cosh x = c` makes `e^x` a root of
+    /// `t^2 - 2 c t + 1`, which it could not be for a rational `c`.
+    let private isCorrectlyRoundedCoshIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        let top = infinityBits layout
+
+        if isNegative || magnitudeBits.Sign < 0 || magnitudeBits > top then
+            false
+        else
+
+        let a = abs x
+        let here = gridValue layout magnitudeBits
+
+        let aboveLowerMidpoint =
+            magnitudeBits.IsZero
+            || compareCoshWith a (midpointDyadic (gridValue layout (magnitudeBits - BigInteger.One)) here) > 0
+
+        let belowUpperMidpoint =
+            magnitudeBits = top
+            || compareCoshWith a (midpointDyadic here (gridValue layout (magnitudeBits + BigInteger.One))) < 0
+
+        aboveLowerMidpoint && belowUpperMidpoint
+
+    /// PawPrint's `cosh x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a
+    /// float32 value.
+    let private pawPrintCosh (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.cosh x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.coshSingle (asSingle x))
+
+    /// The host's `Math.Cosh` or `MathF.Cosh`, as `pawPrintCosh`.
+    let private hostCosh (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Cosh x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Cosh (asSingle x))
+
+    let private checkCoshIsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : HyperbolicRegion -> unit) (x : float) : bool =
+            cover (classifyHyperbolicArgument width x)
+            isCorrectlyRoundedCoshIn layout x (pawPrintCosh width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genHyperbolicArgument width)) property
+
+        requireCoverage coverage (everyHyperbolicRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``cosh is correctly rounded`` () : unit =
+        checkCoshIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``coshSingle is correctly rounded`` () : unit =
+        checkCoshIsCorrectlyRounded Width.Binary32
+
+    /// `hyperbolicBoundaryArguments` with the first few arguments where `cosh x - 1 ≈ x^2 / 2` crosses a
+    /// midpoint above 1, which are at `sqrt((2j + 1) 2^(1 - p))`, the first of them where `cosh x` stops
+    /// rounding to 1; and the arguments where `cosh x` reaches 2, 4, 8 and 16 and its ulp doubles.
+    let private coshBoundaryArguments (width : Width) : float list =
+        let p = (layoutOfWidth width).FractionBits + 1
+
+        let crossings =
+            [ 0..3 ]
+            |> List.map (fun j -> Math.Sqrt (float (2 * j + 1) * Math.ScaleB (1.0, 1 - p)))
+
+        let binadeEdges = [ 1..4 ] |> List.map (fun k -> Math.Acosh (Math.ScaleB (1.0, k)))
+
+        hyperbolicBoundaryArguments width (crossings @ binadeEdges)
+
+    [<Test>]
+    let ``cosh is correctly rounded at the overflow, where it leaves 1, at multiples of ln 2, powers of two and ends of the range``
+        ()
+        : unit
+        =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            coshBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintCosh width x
+
+                if isCorrectlyRoundedCoshIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} cosh(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the cosh oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedCoshIn` is what every other cosh test leans on, so check it is not vacuous: of a
+        // correctly rounded answer, the patterns either side of it, and its negation, it accepts exactly the
+        // answer. Below the answer 1 that includes `1 - ulp`, whose upper midpoint is under 1.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+            let top = infinityBits layout
+
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintCosh width x
+
+                let wrong =
+                    [
+                        isNegative, magnitudeBits - BigInteger.One
+                        isNegative, magnitudeBits + BigInteger.One
+                        not isNegative, magnitudeBits
+                    ]
+                    |> List.filter (fun (_, bits) -> bits.Sign >= 0 && bits <= top)
+
+                isCorrectlyRoundedCoshIn layout x (isNegative, magnitudeBits)
+                && wrong
+                   |> List.forall (fun answer -> not (isCorrectlyRoundedCoshIn layout x answer))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genHyperbolicArgument width)) property)
+
+    [<Test>]
+    let ``cosh is even, bit for bit, at both widths`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an operation defined by an even function to be even, for every
+        // rounding attribute.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                pawPrintCosh width -x = pawPrintCosh width x
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genHyperbolicArgument width)) property)
+
+    [<Test>]
+    let ``cosh is at least 1, at least |x| and at least |sinh x|, at both widths`` () : unit =
+        // `cosh x` exceeds each of 1, `|x|` and `|sinh x|` for every x other than zero. The first two are values
+        // of the format, so rounding cannot bring the answer below them; and correct rounding is monotone, so the
+        // rounded `cosh x` is at least the rounded `|sinh x|`.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let one = BigInteger (magnitudePatternOf width 1.0)
+
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintCosh width x
+                let _, sinhMagnitudeBits = pawPrintSinh width x
+
+                not isNegative
+                && magnitudeBits >= one
+                && magnitudeBits >= BigInteger (magnitudePatternOf width x)
+                && magnitudeBits >= sinhMagnitudeBits
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genHyperbolicArgument width)) property)
+
+    [<Test>]
+    let ``cosh is monotone in the magnitude of its argument`` () : unit =
+        // Correct rounding of a function increasing in `|x|` gives one non-decreasing in `|x|`. Adjacent
+        // magnitudes are the pairs most likely to be reordered, so each draw checks one such pair too.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (x : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement x
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle x))
+
+            let property (a : float, b : float) : bool =
+                let smaller, larger = if abs a <= abs b then a, b else b, a
+                let above = nextUp (abs a)
+
+                orderedPattern (pawPrintCosh width smaller)
+                <= orderedPattern (pawPrintCosh width larger)
+                && (not (Double.IsFinite above)
+                    || orderedPattern (pawPrintCosh width a)
+                       <= orderedPattern (pawPrintCosh width above))
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genHyperbolicArgument width) (genHyperbolicArgument width))) property
+            )
+
+    [<Test>]
+    let ``cosh agrees with the host libm to within two ulps, at both widths`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
+        // `cosh is correctly rounded` asserts. Measured against MPFR, glibc 2.44's `cosh` on x86-64 was correctly
+        // rounded on all of six million doubles spread like `genHyperbolicArgument`'s, and its `coshf` on every
+        // positive finite float32. macOS/Arm's was not: one ulp out on 6 467 of the doubles and on 371 100 of the
+        // float32s, and never more. The bound is two because a host outside the devshell may have an older
+        // glibc, which is further out: 2.40's `cosh` on x86-64 was two ulps out on 4 245 of the doubles (at
+        // `-0x1.631d3eb95713ap+9`, for one), and its `coshf` on 1 779 of the float32s (at `0x42b17fcc`, for one).
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                BigInteger.Abs (orderedPattern (pawPrintCosh width x) - orderedPattern (hostCosh width x))
+                <= BigInteger 2
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genHyperbolicArgument width)) property)
+
+    [<Test>]
+    let ``cosh is a pure function of its argument`` () : unit =
+        let property (x : float) : bool =
+            let single = float (float32 x)
+
+            pawPrintCosh Width.Binary64 x = pawPrintCosh Width.Binary64 x
+            && pawPrintCosh Width.Binary32 single = pawPrintCosh Width.Binary32 single
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
+
+    /// The IEEE 754-2019 / C17 F.10.2.4 `cosh` special cases at binary64, and the ends of the range, as
+    /// (x, expected bits).
+    let private coshSpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+
+        [
+            // cosh(±0) is 1 and cosh(±infinity) is +infinity, for either sign of the argument.
+            0.0, 0x3FF0000000000000UL
+            -0.0, 0x3FF0000000000000UL
+            infinity, 0x7FF0000000000000UL
+            -infinity, 0x7FF0000000000000UL
+            // The smallest subnormals give 1, and the largest doubles overflow.
+            Double.Epsilon, 0x3FF0000000000000UL
+            -Double.Epsilon, 0x3FF0000000000000UL
+            Double.MaxValue, 0x7FF0000000000000UL
+            Double.MinValue, 0x7FF0000000000000UL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Double.NaN` is the
+            // *negative* quiet NaN.
+            nan, 0xFFF8000000000000UL
+            ofBits 0x7FF8000000000000UL, 0x7FF8000000000000UL
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    /// The same cases at binary32, as (x, expected bits).
+    let private coshSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            0.0f, 0x3F800000u
+            -0.0f, 0x3F800000u
+            infinityf, 0x7F800000u
+            -infinityf, 0x7F800000u
+            Single.Epsilon, 0x3F800000u
+            -Single.Epsilon, 0x3F800000u
+            Single.MaxValue, 0x7F800000u
+            Single.MinValue, 0x7F800000u
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``cosh matches the C99 special cases`` () : unit =
+        let doubles =
+            coshSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.cosh x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"cosh(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            coshSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.coshSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"coshSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``cosh 1 is (e + 1/e) / 2, correctly rounded, at both widths`` () : unit =
+        // Computed independently, from an 80-digit `decimal` e. Not in the special-case tables, which the host
+        // is held to as well: glibc 2.40's `coshf` gives `0x3fc583aa` here, one ulp low.
+        for x in [ 1.0 ; -1.0 ] do
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.cosh x)
+            |> shouldEqual 0x3FF8B07551D9F550UL
+
+            BitConverter.SingleToUInt32Bits (DeterministicMath.coshSingle (float32 x))
+            |> shouldEqual 0x3FC583ABu
+
+    /// Where a host libm may answer a row of `coshSpecialCases` other than as PawPrint does, as (x bits,
+    /// permitted host bits).
+    let private coshHostAlternatives : Map<uint64, uint64> =
+        [
+            // macOS/Arm's libm clears the sign of a NaN, as it would were it computing cosh |x|; IEEE 754-2019
+            // clause 6.3 does not specify the sign of a NaN result. Measured; glibc 2.40 and 2.44 (x86-64) keep
+            // it, as PawPrint does.
+            0xFFF8000000000000UL, 0x7FF8000000000000UL
+            0xFFF8000000000123UL, 0x7FF8000000000123UL
+            0xFFF0000000000123UL, 0x7FF8000000000123UL
+        ]
+        |> Map.ofList
+
+    /// `coshHostAlternatives` for `coshSingleSpecialCases`, for the same reason.
+    let private coshSingleHostAlternatives : Map<uint32, uint32> =
+        [
+            0xFFC00000u, 0x7FC00000u
+            0xFFC00123u, 0x7FC00123u
+            0xFF800123u, 0x7FC00123u
+        ]
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the cosh special cases`` () : unit =
+        // Every libm measured quietens a signalling NaN and keeps its payload, so the only freedom is the sign.
+        let doubles =
+            coshSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.DoubleToUInt64Bits x, expected, BitConverter.DoubleToUInt64Bits (Math.Cosh x)
+            )
+            |> hostSpecialCaseFailures "Math.Cosh" coshHostAlternatives (sprintf "%016x")
+
+        let singles =
+            coshSingleSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Cosh x)
+            )
+            |> hostSpecialCaseFailures "MathF.Cosh" coshSingleHostAlternatives (sprintf "%08x")
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``coshSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        let property (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.coshSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                     ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
 
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.

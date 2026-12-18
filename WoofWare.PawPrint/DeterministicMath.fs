@@ -1538,3 +1538,11 @@ module DeterministicMath =
     /// `sinh x` lies so near a binary32 midpoint that the correctly rounded double is that midpoint.
     let sinhSingle (x : float32) : float32 =
         unroundedToSingle (sinhUnrounded (widenSingle x))
+
+    /// Not yet implemented.
+    let cosh (x : float) : float =
+        failwith $"DeterministicMath.cosh is not yet implemented (argument %.17g{x})"
+
+    /// Not yet implemented.
+    let coshSingle (x : float32) : float32 =
+        failwith $"DeterministicMath.coshSingle is not yet implemented (argument %.9g{x})"
