@@ -343,6 +343,50 @@ module internal StorageLocation =
             // under the model, so overlap is not either.
             OverlapVerdict.CopyForwards
 
+    /// Whether two byte ranges of one length, each starting where a resolved pointer points,
+    /// share a byte.
+    [<RequireQualifiedAccess>]
+    type RangeOverlap =
+        /// Provably no byte in common: the ranges lie in distinct storages, or apart in one.
+        | Disjoint
+        /// At least one byte in common. Carries the storage and each range's start coordinate
+        /// within it.
+        | Overlapping of storage : ByteStorageIdentity * firstOffset : int64 * secondOffset : int64
+        /// The two may share storage, but no flat coordinate is available on at least one
+        /// side, so whether they share a byte cannot be derived. Callers that need the ranges
+        /// disjoint must refuse rather than assume it. Carries the shared key for the
+        /// diagnostic.
+        | Undecidable of sharedStorage : SharedStorageKey
+
+    /// Decide whether the `byteCount` bytes from `first` and the `byteCount` bytes from
+    /// `second` overlap. Pure, and total over the resolution type, degrading pairwise to the
+    /// coarse key exactly as `overlapVerdict` does.
+    let rangeOverlap (first : LocationResolution) (second : LocationResolution) (byteCount : int) : RangeOverlap =
+        System.Diagnostics.Debug.Assert (
+            byteCount > 0,
+            "StorageLocation.rangeOverlap: a range of no bytes overlaps nothing, so the question is not one to ask"
+        )
+
+        match first, second with
+        | LocationResolution.Located (_, Some (firstStorage, firstOffset)),
+          LocationResolution.Located (_, Some (secondStorage, secondOffset)) ->
+            if
+                firstStorage = secondStorage
+                && firstOffset < secondOffset + int64 byteCount
+                && secondOffset < firstOffset + int64 byteCount
+            then
+                RangeOverlap.Overlapping (firstStorage, firstOffset, secondOffset)
+            else
+                RangeOverlap.Disjoint
+        | LocationResolution.Located (firstCoarse, _), LocationResolution.Located (secondCoarse, _) when
+            firstCoarse = secondCoarse
+            ->
+            RangeOverlap.Undecidable firstCoarse
+        | _ ->
+            // Distinct coarse keys, or a non-byref endpoint: no shared storage is possible
+            // under the model, so no shared byte is either.
+            RangeOverlap.Disjoint
+
     /// Answer a byref comparison that structural comparison deferred, by resolving both
     /// sides to flat byte coordinates.
     ///
