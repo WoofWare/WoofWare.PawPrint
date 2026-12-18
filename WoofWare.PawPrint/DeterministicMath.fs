@@ -2012,6 +2012,19 @@ module DeterministicMath =
     let atan2Single (y : float32) (x : float32) : float32 =
         unroundedToSingle (atan2Unrounded (widenSingle y) (widenSingle x))
 
+    /// `(N, D)` for `|x| = m 2^e` with `m` positive and `e` negative, as `decompose` gives a double `x` with
+    /// `0 < |x| < 1`: the positive integers `N = m^2` and `D = 2^(-2e) - N`, so that `x^2 = N 2^(2e)` and
+    /// `1 - x^2 = D 2^(2e)` exactly, however near 1 `|x|` lies.
+    let private squareAndComplement (m : BigInteger, e : int) : BigInteger * BigInteger =
+        let n = m * m
+        n, (BigInteger.One <<< (-2 * e)) - n
+
+    /// `sqrt(a / b)` floored to fixed point, for integers `a >= 0` and `b > 0`. The square root is of the quotient
+    /// floored to `2 * fractionBits` places, and floors to what the root of the exact quotient would, so it is off by
+    /// under one unit.
+    let private sqrtOfRatioToFixed (a : BigInteger) (b : BigInteger) : BigInteger =
+        integerSqrt ((a <<< (2 * fractionBits)) / b)
+
     /// `asin x`, unrounded; see `asin` for the accuracy argument.
     let private asinUnrounded (x : float) : Unrounded =
         // No case of C17 F.10.1.2 overrides a NaN operand, so as for `cos` no separate signalling test is needed:
@@ -2035,28 +2048,24 @@ module DeterministicMath =
         // `x` last, which is what makes it exactly odd once rounded.
         let mantissa, exponent = decompose x
         let m = BigInteger.Abs mantissa
-        let n = m * m
-        let whole = BigInteger.One <<< (-2 * exponent)
-        let d = whole - n
+        let n, d = squareAndComplement (m, exponent)
+        let whole = n + d
 
         let atMagnitude, resultExponent =
             if BigInteger 65 * n <= whole then
                 // t is at most 1/8, as 64 N <= D, and can be as small as 2^-1074, so the result is formed relative to
                 // |x|: t = |x| R with R = 1/sqrt(1 - x^2) = sqrt(2^(-2e) / D), and atan t = t `atanSeries`(t^2) with
-                // t^2 = N / D, both floored to fixed point. The square root is of a floored quotient, which floors to
-                // what the root of the exact one would.
-                let r = integerSqrt ((whole <<< (2 * fractionBits)) / d)
+                // t^2 = N / D, both floored to fixed point.
+                let r = sqrtOfRatioToFixed whole d
                 let u = (n <<< fractionBits) / d
                 m * r * atanSeries u, exponent - 2 * fractionBits
             elif BigInteger 2 * n <= whole then
                 // t in (1/8, 1], as N <= D: floored to fixed point, as above.
-                atanOfFixed (integerSqrt ((n <<< (2 * fractionBits)) / d)), -fractionBits
+                atanOfFixed (sqrtOfRatioToFixed n d), -fractionBits
             else
                 // asin |x| = pi/2 - atan(1/t), with 1/t = sqrt(D / N) in (0, 1) floored to fixed point. `D` is exact
                 // however near 1 |x| lies, which is what keeps the square-root singularity at 1 harmless.
-                (pi >>> (piBits + 1 - fractionBits))
-                - atanOfFixed (integerSqrt ((d <<< (2 * fractionBits)) / n)),
-                -fractionBits
+                (pi >>> (piBits + 1 - fractionBits)) - atanOfFixed (sqrtOfRatioToFixed d n), -fractionBits
 
         Unrounded.Dyadic ((if mantissa.Sign < 0 then -atMagnitude else atMagnitude), resultExponent)
 
