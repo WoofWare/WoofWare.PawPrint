@@ -50,25 +50,29 @@ module DeterministicMath =
     let private ofRatio (numerator : BigInteger) (denominator : BigInteger) : BigInteger =
         (numerator <<< fractionBits) / denominator
 
-    /// atanh, by its Taylor series `s + s^3/3 + s^5/5 + ...`. Callers keep |s| below
-    /// (sqrt 2 - 1)/(sqrt 2 + 1) ≈ 0.172, so successive terms shrink by a factor of at
-    /// least 34 and the loop runs about 50 times before the term underflows to zero.
-    let private atanh (s : BigInteger) : BigInteger =
-        let sSquared = mulFixed s s
-        let mutable term = s
+    /// `sum over k >= 0 of first * ratio^k / (2k + 1)` in fixed point, for fixed-point `first` and
+    /// `ratio`, with `ratio` in [0, 1): each power is truncated from the one before it, and each
+    /// contribution truncated again, until the power reaches zero.
+    let private oddReciprocalSeries (first : BigInteger) (ratio : BigInteger) : BigInteger =
+        let mutable term = first
         let mutable acc = BigInteger.Zero
         let mutable k = 1
 
         while not term.IsZero do
             acc <- acc + term / BigInteger k
-            term <- mulFixed term sSquared
+            term <- mulFixed term ratio
             k <- k + 2
 
         acc
 
+    /// atanh of a fixed-point `s`, by its Taylor series `s + s^3/3 + s^5/5 + ...`. Callers keep
+    /// |s| below (sqrt 2 - 1)/(sqrt 2 + 1) ≈ 0.172, so successive terms shrink by a factor of at
+    /// least 34 and the loop runs about 50 times before the term underflows to zero.
+    let private atanhOfFixed (s : BigInteger) : BigInteger = oddReciprocalSeries s (mulFixed s s)
+
     /// ln 2 = 2 * atanh(1/3), computed rather than transcribed so that there is no
     /// hand-copied constant to get wrong.
-    let private lnTwo : BigInteger = BigInteger 2 * atanh (scale / BigInteger 3)
+    let private lnTwo : BigInteger = BigInteger 2 * atanhOfFixed (scale / BigInteger 3)
 
     /// exp, by its Taylor series. Callers keep `u` in [0, ln 2), so this converges.
     let private expSmall (u : BigInteger) : BigInteger =
@@ -332,7 +336,7 @@ module DeterministicMath =
 
         // ln m = 2 * atanh((m - 1) / (m + 1)), and the ratio is exact in integers.
         let s = ofRatio (mantissa - denominator) (mantissa + denominator)
-        e, BigInteger 2 * atanh s
+        e, BigInteger 2 * atanhOfFixed s
 
     /// The natural logarithm of `x = mantissa * 2^exponent`, for any positive integer `mantissa`, in fixed point, as
     /// `e ln 2 + ln m` from `reduceForLogarithm`: off by under `(|e| + 1) 2^-247`, `lnTwo` being off by under 2^-247
@@ -589,7 +593,7 @@ module DeterministicMath =
     /// what CoreCLR's `Math.Log` inherits from the platform C library.
     ///
     /// Accuracy: `ln x = e ln 2 + ln m` with `m` in [sqrt(1/2), sqrt 2), each term in fixed
-    /// point. `ln m` and `ln 2` each come from an `atanh` series whose truncations cost a few
+    /// point. `ln m` and `ln 2` each come from an `atanhOfFixed` series whose truncations cost a few
     /// hundred units of 2^-`fractionBits`, so under 2^-247 apiece; `|e|` is at most 1075, so
     /// the sum is off by under 2^-236. Relative to the answer that is under 2^-234 when `e` is
     /// non-zero, since `|ln x|` is then at least `ln 2 / 2`, and under 2^-194 when `e` is zero,
@@ -622,9 +626,9 @@ module DeterministicMath =
         roundToDouble (lnOfDyadic (decompose x)) -fractionBits
 
     /// ln 10 in fixed point, as `3 ln 2 + ln(5/4)` with `ln(5/4) = 2 atanh(1/9)`. `lnTwo` is off
-    /// by under 2^-247 and the `atanh` series by under 2^-248, so this is off by under 2^-244.
+    /// by under 2^-247 and the `atanhOfFixed` series by under 2^-248, so this is off by under 2^-244.
     let internal lnTen : BigInteger =
-        BigInteger 3 * lnTwo + BigInteger 2 * atanh (scale / BigInteger 9)
+        BigInteger 3 * lnTwo + BigInteger 2 * atanhOfFixed (scale / BigInteger 9)
 
     /// The decimal logarithm of `x`, with the semantics of C99 `log10` (C17 F.10.3.8) — which is
     /// what CoreCLR's `Math.Log10` inherits from the platform C library.
@@ -2380,3 +2384,93 @@ module DeterministicMath =
     /// `0x1.6351d8p+94`, whose inverse hyperbolic cosine correctly rounded to binary64 is a binary32 midpoint.
     let acoshSingle (x : float32) : float32 =
         unroundedToSingle (acoshUnrounded (widenSingle x))
+
+    /// Below this magnitude `atanh x` is `x` times `oddReciprocalSeries` of `x^2`, from the exact argument, rather than
+    /// half the difference of the logarithms of `1 + |x|` and `1 - |x|`, whose error is absolute and would swamp a small
+    /// result; below it the series' ratio is at most 1/64.
+    let private atanhSeriesThreshold : float = 0.125
+
+    /// `atanh x`, unrounded; see `atanh` for the accuracy argument.
+    let private atanhUnrounded (x : float) : Unrounded =
+        // No case of C17 F.10.2.3 overrides a NaN operand, so as for `cos` no separate signalling test is needed:
+        // `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif abs x > 1.0 then
+            // A domain error, infinities included.
+            Unrounded.NaN quietNaN
+        elif abs x = 1.0 then
+            // F.10.2.3 gives atanh(±1) = ±infinity, a pole.
+            Unrounded.Infinity (Double.IsNegative x)
+        elif x = 0.0 then
+            // F.10.2.3 gives atanh(±0) = ±0. A `Dyadic` zero would lose the sign.
+            Unrounded.Zero (Double.IsNegative x)
+        else
+
+        // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa; both branches below read the
+        // magnitude from |x| alone and build the result as a multiple of the mantissa's sign, which is what makes it
+        // exactly odd once rounded.
+        let mantissa, exponent = decompose x
+
+        if abs x < atanhSeriesThreshold then
+            // atanh x = x T with T = `oddReciprocalSeries` of x^2, which is floored to fixed point and is zero below
+            // 2^-128, where T is exactly 1 and the result is x itself.
+            Unrounded.Dyadic (
+                mantissa * oddReciprocalSeries scale (squaredToFixed (mantissa, exponent)),
+                exponent - fractionBits
+            )
+        else
+
+        // |x| = m 2^e exactly, with `m` positive and, |x| being below 1, `e` negative. Then 1 + |x| = (2^-e + m) 2^e and
+        // 1 - |x| = (2^-e - m) 2^e exactly, however near 1 |x| lies, and atanh |x| = (ln(1 + |x|) - ln(1 - |x|)) / 2,
+        // each logarithm of an exact dyadic; nothing passes through a double.
+        let m = BigInteger.Abs mantissa
+        let whole = BigInteger.One <<< -exponent
+        let twice = lnOfDyadic (whole + m, exponent) - lnOfDyadic (whole - m, exponent)
+
+        Unrounded.Dyadic ((if mantissa.Sign < 0 then -twice else twice), -fractionBits - 1)
+
+    /// The inverse hyperbolic tangent of `x`, with the semantics of IEEE 754-2019 `atanh` / C17 F.10.2.3 — which is what
+    /// CoreCLR's `Math.Atanh` inherits from the platform C library. `atanhSingle` is the same function at binary32.
+    ///
+    /// atanh(±0) is ±0 and atanh(±1) is ±infinity; an argument beyond 1 in magnitude, infinities included, is a domain
+    /// error and gives `quietNaN`; and a NaN comes back quieted with its sign and payload. IEEE 754-2019 clause 6.2.3
+    /// leaves the NaN of a domain error open, and libms differ on it: measured, glibc's `atanh` and `atanhf` on x86-64,
+    /// 2.40 and 2.44 alike, give the negative quiet NaN at every such argument, and macOS/Arm's the positive one, as
+    /// PawPrint does for every NaN it generates. Nothing else is special-cased at either width: a tiny argument comes
+    /// back as itself, or as the value next above it in magnitude, because that is what its value rounds to. The result
+    /// is exactly odd at both widths, since its magnitude is computed from `|x|` alone and rounding to nearest is
+    /// symmetric, as IEEE 754-2019 clause 9.2 requires under roundTiesToEven.
+    ///
+    /// Accuracy, at either width. Below 1/8, `atanh x = x T` with `T` the series `sum x^(2k) / (2k + 1)`, `x` exact:
+    /// `x^2` is floored to fixed point, off by under 2^-256, which moves `T` by under 0.35 of that; each power of `x^2`
+    /// is truncated from the last, which shrinks the error already in it by 64 or more, and each contribution is
+    /// truncated again, so each is off by under 2.02 units of 2^-256, and the powers vanish after at most 43 of them. So
+    /// `T` is off by under 87 units, under 2^-249.5, on a value of at least 1, and the result is `x` times it, exactly:
+    /// within a relative 2^-249.4 of `atanh x`, whatever the magnitude of `x`, subnormals included.
+    ///
+    /// From 1/8, `atanh |x| = (ln(1 + |x|) - ln(1 - |x|)) / 2`, and both `1 + |x|` and `1 - |x|` are exact dyadics,
+    /// however near 1 `|x|` lies, so the logarithm's singularity there costs nothing but the size of the answer.
+    /// `lnOfDyadic` gives each logarithm off by under `(|e| + 1) 2^-247`, `e` being the power of two it takes out: 0 or
+    /// 1 for `1 + |x|`, in [1.125, 2), and from 0 down to -53 for `1 - |x|`, which is at least 2^-53. So the difference
+    /// is off by under 56 * 2^-247, and the result, halved exactly, by under 2^-242.1. That bound is absolute, which is
+    /// enough here: the result is at least `atanh(1/8) > 2^-3`, so the error is under 2^-239.1 relative to it.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `atanh x` lies within
+    /// 2^-239 relative of a midpoint between two values of that format. It never lies exactly on one. Every midpoint is
+    /// a non-zero dyadic rational `q`, and `atanh x = q` would make `tanh q = x` rational, which it is not: `e^(2q)` is
+    /// transcendental by Lindemann–Weierstrass, and `tanh q = t` makes it `(1 + t) / (1 - t)`, which is rational for a
+    /// rational `t`. Whether some argument comes within the bound of a midpoint is the table maker's dilemma, which an
+    /// error budget alone cannot settle. Heuristically: below 2^-28 at binary64 (2^-14 at binary32) `atanh x` is within
+    /// a sixteenth of an ulp of `x`, a value of the format, so nearly half an ulp from any midpoint; and the 2^58 or so
+    /// doubles of either sign between there and 1 have a window of 2^-239 relative either side of a midpoint against a
+    /// midpoint spacing of at least 2^-53, so expect under 2^-127 of them, and of such float32s far fewer.
+    let atanh (x : float) : float = unroundedToDouble (atanhUnrounded x)
+
+    /// The inverse hyperbolic tangent at binary32, with the semantics of C17 `atanhf` (F.10.2.3) — which is what
+    /// CoreCLR's `MathF.Atanh` inherits from the platform C library. The special cases and the accuracy argument are
+    /// `atanh`'s: the argument is widened exactly, and the same unrounded value is rounded once, straight to binary32.
+    /// An exhaustive search of the float32s in (-1, 1) found none whose inverse hyperbolic tangent correctly rounded to
+    /// binary64 is a binary32 midpoint, so narrowing the double `atanh` gives would happen to agree at every float32.
+    let atanhSingle (x : float32) : float32 =
+        unroundedToSingle (atanhUnrounded (widenSingle x))
