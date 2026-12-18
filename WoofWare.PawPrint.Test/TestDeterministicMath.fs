@@ -3219,14 +3219,12 @@ module TestDeterministicMath =
         else
             quotient
 
-    /// The sign of `x - e^t`, for a strictly positive finite double `x` and a real `t` given
-    /// exactly as a fixed-point value with `referenceBits` fractional bits. `e^t` is computed
-    /// by the Taylor series of `exp` after reducing `t` modulo `referenceLnTwo`, which shares
-    /// nothing with the implementation's logarithm but `decompose`.
-    ///
-    /// Fails rather than guessing when the two are too close to tell apart at this precision:
-    /// the reference is good to about 2^-1380 relative, so that bound is 2^-1300.
-    let private compareWithExp (x : float) (t : BigInteger) : int =
+    /// `e^t` for a real `t` given exactly as a fixed-point value with `referenceBits` fractional
+    /// bits, as `(expR, k)` with `e^t ≈ expR * 2^(k - referenceBits)`: `e^r` in fixed point for
+    /// `r = t - k ln 2` in [-ln 2 / 2, ln 2 / 2). Computed by the Taylor series of `exp` after
+    /// reducing `t` modulo `referenceLnTwo`, which shares nothing with the implementation's
+    /// logarithm or exponential; good to about 2^-1380 relative for `|t|` up to a few thousand.
+    let private referenceExpOfFixed (t : BigInteger) : BigInteger * int =
         // t = k ln 2 + r with r in [-ln 2 / 2, ln 2 / 2), so that the series converges fast.
         let k = floorDivide (t + (referenceLnTwo >>> 1)) referenceLnTwo
         let r = t - k * referenceLnTwo
@@ -3240,10 +3238,21 @@ module TestDeterministicMath =
             term <- referenceMultiply term r / BigInteger n
             n <- n + 1
 
+        expR, int k
+
+    /// The sign of `x - e^t`, for a strictly positive finite double `x` and a real `t` given
+    /// exactly as a fixed-point value with `referenceBits` fractional bits, with `e^t` from
+    /// `referenceExpOfFixed`.
+    ///
+    /// Fails rather than guessing when the two are too close to tell apart at this precision:
+    /// the reference is good to about 2^-1380 relative, so that bound is 2^-1300.
+    let private compareWithExp (x : float) (t : BigInteger) : int =
+        let expR, k = referenceExpOfFixed t
+
         // e^t = expR * 2^(k - referenceBits), and x = mantissa * 2^exponent; bring x to the
         // same scale as `expR` and compare the integers.
         let mantissa, exponent = DeterministicMath.decompose x
-        let shift = exponent - int k + referenceBits
+        let shift = exponent - k + referenceBits
 
         let lhs, rhs =
             if shift >= 0 then
@@ -10722,6 +10731,715 @@ module TestDeterministicMath =
                     )
                 then
                     $"the oracle rejects acos(%.9g{x}) = bits %016x{expectedDouble}"
+            ]
+        )
+        |> reportFailures
+
+    /// The sign of `a - sinh(n * 2^e)`, for a finite non-negative double `a` and a strictly positive dyadic `n * 2^e`.
+    /// `sinh` is evaluated on the test side, from its Taylor series below 1 and from `referenceExpOfFixed` above, neither
+    /// of which shares anything with `DeterministicMath.asinh`'s logarithm or series; from 1024 up it exceeds every
+    /// double, so the answer there is -1 without evaluating it.
+    ///
+    /// Below 1, `sinh m = m S` with `S = sum m^(2j) / (2j + 1)!`: every term is positive, `m^2` is floored to
+    /// `referenceBits` places, and each of the at most hundred or so terms is truncated twice, so `S` is off by under
+    /// 2^-1390 on a value of at least 1, and `m S` is formed exactly, so is good to that relative to `sinh m` however
+    /// small `m` is. From 1, `sinh m = (E - 1/E) / 2` with `E = e^m` good to under 2^-1370 relative, since `m` is exact
+    /// at `referenceBits` places and `k`, the multiple of ln 2 taken out, is under 1480; the difference is then good
+    /// to `coth 1` times that, under 2^-1369. Fails rather than guessing when `a` is within 2^-1300 of `sinh m`
+    /// relative to it.
+    let private compareSinhWith (a : float) (n : BigInteger, e : int) : int =
+        if n.Sign <= 0 then
+            failwith $"compareSinhWith: %O{n} * 2^%d{e} is not strictly positive"
+
+        if not (Double.IsFinite a) || Double.IsNegative a then
+            failwith $"compareSinhWith: %.17g{a} is not finite and non-negative"
+
+        if compareDyadic (n, e) (BigInteger.One, 10) >= 0 then
+            // sinh 1024 > e^1024 / 4 > 2^1475, beyond every double.
+            -1
+        else
+
+        // sinh m = value * 2^valueExponent.
+        let value, valueExponent =
+            if compareDyadic (n, e) (BigInteger.One, 0) < 0 then
+                let squared =
+                    let shift = 2 * e + referenceBits
+
+                    if shift >= 0 then (n * n) <<< shift else (n * n) >>> -shift
+
+                let mutable term = referenceScale
+                let mutable series = BigInteger.Zero
+                let mutable k = 1
+
+                while not term.IsZero do
+                    series <- series + term
+                    term <- referenceMultiply term squared / BigInteger ((k + 1) * (k + 2))
+                    k <- k + 2
+
+                n * series, e - referenceBits
+            else
+                if e + referenceBits < 0 then
+                    failwith $"compareSinhWith: %O{n} * 2^%d{e} has bits below 2^-%d{referenceBits}"
+
+                // e^m = expR * 2^(k - referenceBits), with k at least 2 since m is at least 1; and
+                // sinh m = (e^r 2^k - e^-r 2^-k) / 2 = (e^r 2^(2k) - e^-r) * 2^(-k - 1), each term in fixed point.
+                let expR, k = referenceExpOfFixed (n <<< (e + referenceBits))
+                (expR <<< (2 * k)) - (referenceScale * referenceScale) / expR, -referenceBits - k - 1
+
+        let mantissa, exponent = DeterministicMath.decompose a
+        let common = min exponent valueExponent
+        let lhs = mantissa <<< (exponent - common)
+        let rhs = value <<< (valueExponent - common)
+        let difference = lhs - rhs
+
+        if BigInteger.Abs difference <= (rhs >>> 1300) then
+            failwith
+                $"compareSinhWith: %.17g{a} is within 2^-1300 of sinh(%O{n} * 2^%d{e}); the reference cannot decide"
+
+        difference.Sign
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `asinh x`
+    /// rounded to nearest, for a finite double `x`. Decided without computing any logarithm or inverse hyperbolic
+    /// function. `asinh` is odd, so the answer carries the sign of `x`, a zero's included, as C17 F.10.2.2 asks of
+    /// `asinh(±0)`; and it is increasing, so the magnitude is the nearest exactly when `|x|` lies between the
+    /// hyperbolic sines of the midpoints the pattern makes with its neighbours, which `gridValue` and `midpointDyadic`
+    /// form exactly and `compareSinhWith` places. The bottom of the grid has no lower midpoint; the top is infinity,
+    /// which no finite `x` reaches.
+    ///
+    /// No tie can occur, so the bracketing is strict. A midpoint is a non-zero rational `q`, and `asinh x = q` would make
+    /// `sinh q = x` rational, which it is not: `e^q` is transcendental by Lindemann–Weierstrass, and `sinh q = s` makes
+    /// `e^q` a root of `t^2 - 2 s t - 1`, which it could not be for a rational `s`.
+    let private isCorrectlyRoundedAsinhIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        if not (Double.IsFinite x) then
+            failwith $"isCorrectlyRoundedAsinhIn: %.17g{x} is not finite"
+
+        let top = infinityBits layout
+
+        if
+            isNegative <> Double.IsNegative x
+            || magnitudeBits.Sign < 0
+            || magnitudeBits > top
+        then
+            false
+        elif x = 0.0 then
+            magnitudeBits.IsZero
+        else
+
+        let a = abs x
+        let here = gridValue layout magnitudeBits
+
+        let aboveLowerMidpoint =
+            magnitudeBits.IsZero
+            || compareSinhWith a (midpointDyadic (gridValue layout (magnitudeBits - BigInteger.One)) here) > 0
+
+        let belowUpperMidpoint =
+            magnitudeBits = top
+            || compareSinhWith a (midpointDyadic here (gridValue layout (magnitudeBits + BigInteger.One))) < 0
+
+        aboveLowerMidpoint && belowUpperMidpoint
+
+    /// PawPrint's `asinh x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a float32
+    /// value.
+    let private pawPrintAsinh (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.asinh x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.asinhSingle (asSingle x))
+
+    /// The host's `Math.Asinh` or `MathF.Asinh`, as `pawPrintAsinh`.
+    let private hostAsinh (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Asinh x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Asinh (asSingle x))
+
+    /// Where a finite `asinh` argument lies, for a result of a given width with `p` significand bits, `half` being
+    /// `p / 2` rounded down. Only `|x|` matters, `asinh` being odd. `asinh x` is `x` until `x^3 / 6` reaches half an
+    /// ulp of it, near `|x| = 2^-half`; and `asinh x` is `ln(2 |x|) + 1 / (4 x^2)` to within `3 / (32 x^4)`, the
+    /// second term falling below half an ulp of the first near `|x| = 2^(half - 2)`.
+    [<RequireQualifiedAccess>]
+    type private AsinhRegion =
+        /// A zero or a subnormal of the width.
+        | Subnormal
+        /// A normal below 2^-(half + 2): `x - asinh x` is under a sixteenth of an ulp of `x`.
+        | ReturnsArgument
+        /// `|x|` in [2^-(half + 2), 2^-(half - 3)]: straddles where `asinh x` first rounds to something other than `x`.
+        | LeavingArgument
+        /// Above that, below 1/4.
+        | Small
+        /// [1/4, 4).
+        | Moderate
+        /// [4, 2^(half + 4)): `1 / (4 x^2)` still moves the result.
+        | Large
+        /// [2^(half + 4), 2^emax): `asinh x` is `ln(2 |x|)` to well within an ulp.
+        | Huge
+        /// The top binade, up to the largest finite value, where `x^2` overflows the format many times over.
+        | TopBinade
+
+    let private everyAsinhRegion : AsinhRegion list =
+        [
+            AsinhRegion.Subnormal
+            AsinhRegion.ReturnsArgument
+            AsinhRegion.LeavingArgument
+            AsinhRegion.Small
+            AsinhRegion.Moderate
+            AsinhRegion.Large
+            AsinhRegion.Huge
+            AsinhRegion.TopBinade
+        ]
+
+    let private classifyAsinhArgument (width : Width) (x : float) : AsinhRegion =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let half = (layout.FractionBits + 1) / 2
+        let a = abs x
+
+        if a < Math.ScaleB (1.0, 1 - bias) then
+            AsinhRegion.Subnormal
+        elif a < Math.ScaleB (1.0, -(half + 2)) then
+            AsinhRegion.ReturnsArgument
+        elif a <= Math.ScaleB (1.0, -(half - 3)) then
+            AsinhRegion.LeavingArgument
+        elif a < 0.25 then
+            AsinhRegion.Small
+        elif a < 4.0 then
+            AsinhRegion.Moderate
+        elif a < Math.ScaleB (1.0, half + 4) then
+            AsinhRegion.Large
+        elif a < Math.ScaleB (1.0, bias) then
+            AsinhRegion.Huge
+        else
+            AsinhRegion.TopBinade
+
+    /// Finite arguments of `asinh` that are values of `width`, of either sign, weighted evenly across every
+    /// `AsinhRegion`.
+    let private genAsinhArgument (width : Width) : Gen<float> =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let half = (layout.FractionBits + 1) / 2
+
+        let fraction : Gen<float> =
+            Gen.choose64 (0L, (1L <<< 52) - 1L)
+            |> Gen.map (fun u -> float u / float (1L <<< 52))
+
+        // A magnitude with binary exponent uniform in [lo, hi] and a uniform significand.
+        let logUniform (lo : int) (hi : int) : Gen<float> =
+            gen {
+                let! exponent = Gen.choose (lo, hi)
+                let! f = fraction
+                return Math.ScaleB (1.0 + f, exponent)
+            }
+
+        // Zeros included.
+        let subnormal =
+            Gen.choose64 (0L, (1L <<< layout.FractionBits) - 1L)
+            |> Gen.map (uint64 >> ofMagnitudePattern width)
+
+        // Every pattern of the top binade, its largest finite value included, which narrowing a double drawn from
+        // the binade to float32 could round past.
+        let topBinade =
+            Gen.choose64 (0L, (1L <<< layout.FractionBits) - 1L)
+            |> Gen.map (fun low ->
+                ofMagnitudePattern width ((uint64 (2 * bias) <<< layout.FractionBits) ||| uint64 low)
+            )
+
+        let regions =
+            [
+                subnormal
+                logUniform (1 - bias) (-(half + 3))
+                logUniform (-(half + 2)) (-(half - 3) - 1)
+                logUniform (-(half - 3)) -3
+                fraction |> Gen.map (fun f -> 0.25 + 3.75 * f)
+                logUniform 2 (half + 3)
+                logUniform (half + 4) (bias - 1)
+                topBinade
+            ]
+
+        gen {
+            let! magnitude = Gen.oneof regions
+            let! negative = Gen.elements [ false ; true ]
+            let x = if negative then -magnitude else magnitude
+
+            return
+                match width with
+                | Width.Binary64 -> x
+                | Width.Binary32 -> float (float32 x)
+        }
+
+    let private checkAsinhIsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : AsinhRegion -> unit) (x : float) : bool =
+            cover (classifyAsinhArgument width x)
+            isCorrectlyRoundedAsinhIn layout x (pawPrintAsinh width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genAsinhArgument width)) property
+
+        requireCoverage coverage (everyAsinhRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``asinh is correctly rounded`` () : unit =
+        checkAsinhIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``asinhSingle is correctly rounded`` () : unit =
+        checkAsinhIsCorrectlyRounded Width.Binary32
+
+    /// Arguments of `width` that a random draw is unlikely to produce, each with its negation: in each binade near
+    /// where `asinh x` first rounds to something other than `x`, the argument where it does, with four neighbours either
+    /// side; four places either side of 1/8, 1/4, 1/2, 1, 2 and 4, and of `1 / (2 sqrt 2)`, where `|x| + sqrt(x^2 + 1)`
+    /// is `sqrt 2`; one place either side of `sinh(j ln 2 / 2)` for every `j` up to the top of the range, where the
+    /// result crosses a multiple of `ln 2 / 2`; every power of two with its neighbours; the subnormals next to zero and
+    /// to the smallest normal; and the largest finite value and the one below it.
+    let private asinhBoundaryArguments (width : Width) : float list =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+        let half = p / 2
+
+        let neighbourhood (radius : int) (x : float) : float list =
+            let x = nearestOfWidth width (DeterministicMath.decompose x)
+            [ -radius .. radius ] |> List.map (fun steps -> stepPattern width steps x)
+
+        // In the binade [2^k, 2^(k+1)), `x - asinh x ≈ x^3 / 6` first reaches half an ulp, 2^(k - p), at
+        // `cbrt(3 * 2^(k - p + 1))`.
+        let leavingArgument =
+            [ -(half + 3) .. -(half - 3) ]
+            |> List.collect (fun k -> neighbourhood 4 (Math.Cbrt (3.0 * Math.ScaleB (1.0, k - p + 1))))
+
+        let landmarks =
+            [ 0.125 ; 0.25 ; 0.5 ; 1.0 ; 2.0 ; 4.0 ; 1.0 / (2.0 * sqrt 2.0) ]
+            |> List.collect (neighbourhood 4)
+
+        // sinh(j ln 2 / 2) = (2^(j/2) - 2^(-j/2)) / 2 = sqrt(2^j) (2^j - 1) 2^(-j - 1): for even `j` the exact dyadic
+        // `(2^j - 1) 2^(-j/2 - 1)`, and for odd `j` that with sqrt 2 floored to 200 places, rounded to the width.
+        let multiplesOfHalfLnTwo =
+            let rootTwo = DeterministicMath.integerSqrt (BigInteger 2 <<< 400)
+
+            [ 1 .. 2 * (bias + 2) ]
+            |> List.map (fun j ->
+                let numerator = (BigInteger.One <<< j) - BigInteger.One
+
+                if j % 2 = 0 then
+                    nearestOfWidth width (numerator, -(j / 2) - 1)
+                else
+                    nearestOfWidth width (rootTwo * numerator, -200 - (j + 1) / 2 - 1)
+            )
+            |> List.filter Double.IsFinite
+            |> List.collect (neighbourhood 1)
+
+        let powersOfTwo =
+            [ 1 - bias - layout.FractionBits .. bias ]
+            |> List.collect (fun k -> neighbourhood 1 (Math.ScaleB (1.0, k)))
+
+        let maxPattern = (uint64 (2 * bias + 1) <<< layout.FractionBits) - 1UL
+
+        let epsilon, minNormal =
+            match width with
+            | Width.Binary64 -> Double.Epsilon, Math.ScaleB (1.0, -1022)
+            | Width.Binary32 -> float Single.Epsilon, Math.ScaleB (1.0, -126)
+
+        leavingArgument
+        @ landmarks
+        @ multiplesOfHalfLnTwo
+        @ powersOfTwo
+        @ neighbourhood 4 epsilon
+        @ neighbourhood 4 minNormal
+        @ [
+            ofMagnitudePattern width maxPattern
+            ofMagnitudePattern width (maxPattern - 1UL)
+        ]
+        |> List.filter (fun x -> Double.IsFinite x && x > 0.0)
+        |> List.collect (fun x -> [ x ; -x ])
+        |> List.distinct
+
+    [<Test>]
+    let ``asinh is correctly rounded where it leaves its argument, at multiples of ln 2 / 2, powers of two and ends of the range``
+        ()
+        : unit
+        =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            asinhBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintAsinh width x
+
+                if isCorrectlyRoundedAsinhIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} asinh(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the asinh oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedAsinhIn` is what every other asinh test leans on, so check it is not vacuous: of a correctly
+        // rounded answer, the patterns either side of it in the order of the reals, and its negation, it accepts
+        // exactly the answer. Next to a zero the neighbours are the smallest subnormals of either sign.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+
+            let property (x : float) : bool =
+                let answer = pawPrintAsinh width x
+                let below, above = signedNeighbours layout answer
+
+                let wrong =
+                    [
+                        yield! Option.toList below
+                        yield! Option.toList above
+                        yield not (fst answer), snd answer
+                    ]
+
+                isCorrectlyRoundedAsinhIn layout x answer
+                && wrong
+                   |> List.forall (fun wrong -> not (isCorrectlyRoundedAsinhIn layout x wrong))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAsinhArgument width)) property)
+
+    [<Test>]
+    let ``asinh is odd, bit for bit, at both widths`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an operation defined by an odd function to be odd under roundTiesToEven, so
+        // the sign is the only bit `-x` may change.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintAsinh width x
+                pawPrintAsinh width -x = (not isNegative, magnitudeBits)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAsinhArgument width)) property)
+
+    [<Test>]
+    let ``asinh keeps its argument's sign and moves towards zero, at both widths`` () : unit =
+        // `0 < asinh x < x` for every positive x, and `x` is a value of the format, so rounding cannot take the answer
+        // past it.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintAsinh width x
+
+                isNegative = Double.IsNegative x
+                && magnitudeBits <= BigInteger (magnitudePatternOf width x)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAsinhArgument width)) property)
+
+    [<Test>]
+    let ``asinh is monotone`` () : unit =
+        // Correct rounding of an increasing function gives a non-decreasing one. Adjacent arguments are the pairs most
+        // likely to be reordered, so each draw checks one such pair too.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (x : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement x
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle x))
+
+            let property (a : float, b : float) : bool =
+                let smaller, larger = if a <= b then a, b else b, a
+                let above = nextUp a
+
+                orderedPattern (pawPrintAsinh width smaller)
+                <= orderedPattern (pawPrintAsinh width larger)
+                && (not (Double.IsFinite above)
+                    || orderedPattern (pawPrintAsinh width a)
+                       <= orderedPattern (pawPrintAsinh width above))
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genAsinhArgument width) (genAsinhArgument width))) property
+            )
+
+    [<Test>]
+    let ``asinh agrees with the host libm to within two ulps, at both widths`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as `asinh is
+        // correctly rounded` asserts. Measured against MPFR, on six million doubles spread like `genAsinhArgument`'s and
+        // on every finite float32: glibc 2.44's `asinh` and `asinhf` on x86-64 were correctly rounded on every one;
+        // macOS/Arm's `asinh` was one ulp out on 745 633 of the doubles, and its `asinhf` on 374 056 of the float32s,
+        // never more. The bound is two because a host outside the devshell may have an older glibc, which is further
+        // out: 2.40's `asinh` was one ulp out on 747 395 of the doubles and two on 20, and its `asinhf` one ulp out on
+        // 619 605 428 of the float32s and two on 2 748, never more.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                BigInteger.Abs (orderedPattern (pawPrintAsinh width x) - orderedPattern (hostAsinh width x))
+                <= BigInteger 2
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAsinhArgument width)) property)
+
+    [<Test>]
+    let ``asinh is a pure function of its argument`` () : unit =
+        let property (x : float) : bool =
+            let single = float (float32 x)
+
+            pawPrintAsinh Width.Binary64 x = pawPrintAsinh Width.Binary64 x
+            && pawPrintAsinh Width.Binary32 single = pawPrintAsinh Width.Binary32 single
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAsinhArgument Width.Binary64)) property)
+
+    /// The IEEE 754-2019 / C17 F.10.2.2 `asinh` special cases at binary64, and a few exact answers, as (x, expected
+    /// bits).
+    let private asinhSpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+
+        [
+            // asinh(±0) is ±0, asinh(±infinity) is ±infinity: the signs are specified.
+            0.0, 0x0000000000000000UL
+            -0.0, 0x8000000000000000UL
+            infinity, 0x7FF0000000000000UL
+            -infinity, 0xFFF0000000000000UL
+            // The smallest subnormals and the smallest normal are their own answers.
+            Double.Epsilon, 0x0000000000000001UL
+            -Double.Epsilon, 0x8000000000000001UL
+            Math.ScaleB (1.0, -1022), 0x0010000000000000UL
+            // asinh 1 = ln(1 + sqrt 2), correctly rounded.
+            1.0, 0x3FEC34366179D427UL
+            -1.0, 0xBFEC34366179D427UL
+            // The largest doubles, whose squares overflow, give ln(2 |x|) correctly rounded.
+            Double.MaxValue, 0x408633CE8FB9F87EUL
+            Double.MinValue, 0xC08633CE8FB9F87EUL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Double.NaN` is the
+            // *negative* quiet NaN.
+            nan, 0xFFF8000000000000UL
+            ofBits 0x7FF8000000000000UL, 0x7FF8000000000000UL
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    /// The same cases at binary32, as (x, expected bits).
+    let private asinhSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            0.0f, 0x00000000u
+            -0.0f, 0x80000000u
+            infinityf, 0x7F800000u
+            -infinityf, 0xFF800000u
+            Single.Epsilon, 0x00000001u
+            -Single.Epsilon, 0x80000001u
+            MathF.ScaleB (1.0f, -126), 0x00800000u
+            1.0f, 0x3F61A1B3u
+            -1.0f, 0xBF61A1B3u
+            Single.MaxValue, 0x42B2D4FCu
+            Single.MinValue, 0xC2B2D4FCu
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``asinh matches the C99 special cases`` () : unit =
+        let doubles =
+            asinhSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.asinh x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"asinh(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            asinhSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.asinhSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"asinhSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the asinh special-case tables agree with the oracle wherever the argument is finite`` () : unit =
+        // The tables give asinh 1 and asinh of the largest values as literal bits, from MPFR; check every finite row
+        // against `isCorrectlyRoundedAsinhIn` rather than trusting the transcription.
+        let doubles =
+            asinhSpecialCases
+            |> List.filter (fun (x, _) -> Double.IsFinite x)
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedAsinhIn
+                        binary64Layout
+                        x
+                        (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects asinh(%.17g{x}) = bits %016x{expected}"
+            )
+
+        let singles =
+            asinhSingleSpecialCases
+            |> List.filter (fun (x, _) -> Single.IsFinite x)
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedAsinhIn
+                        binary32Layout
+                        (float x)
+                        (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects asinhSingle(%.9g{x}) = bits %08x{expected}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    /// Where a host libm may answer a row of `asinhSpecialCases` other than as PawPrint does, as (x bits, permitted host
+    /// bits): at the largest finite values, `ln(2 |x|)` a ulp below the correctly rounded value in magnitude, which
+    /// glibc 2.40's `asinh` on x86-64 and macOS/Arm's give. Measured; glibc 2.44's is correctly rounded there, and every
+    /// libm measured keeps a NaN argument's sign and payload, quietening it.
+    let private asinhHostAlternatives : Map<uint64, uint64> =
+        asinhSpecialCases
+        |> List.filter (fun (x, _) -> abs x = Double.MaxValue)
+        |> List.map (fun (x, expected) -> BitConverter.DoubleToUInt64Bits x, expected - 1UL)
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the asinh special cases`` () : unit =
+        // Every libm measured, glibc 2.40 and 2.44 on x86-64 and macOS/Arm's, agrees with every row of the binary32
+        // table, so it admits no alternative.
+        let doubles =
+            asinhSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.DoubleToUInt64Bits x, expected, BitConverter.DoubleToUInt64Bits (Math.Asinh x)
+            )
+            |> hostSpecialCaseFailures "Math.Asinh" asinhHostAlternatives (sprintf "%016x")
+
+        let singles =
+            asinhSingleSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Asinh x)
+            )
+            |> hostSpecialCaseFailures "MathF.Asinh" Map.empty (sprintf "%08x")
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``asinh returns every NaN quieted, with its sign and payload, at both widths`` () : unit =
+        let doubleProperty (bits : uint64) : bool =
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.asinh (BitConverter.UInt64BitsToDouble bits)) = (bits
+                                                                                                                ||| 0x0008_0000_0000_0000UL)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genDoubleNaNBits) doubleProperty)
+
+        let singleProperty (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.asinhSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                      ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) singleProperty)
+
+    [<Test>]
+    let ``asinh is correctly rounded at small powers of two and at 1/8, 1/2 and 2`` () : unit =
+        // From MPFR. Not in the special-case tables, which the host is held to as well: glibc 2.40's `asinh` and
+        // macOS/Arm's are a ulp out at 1/8, and glibc 2.40's `asinhf` at 1/2. At 2^-11, `asinhf` is the float32 below
+        // its argument, since the ulp below a power of two is half the one above it.
+        let doubles =
+            [
+                0.125, 0x3FBFEAD0B6996973UL
+                0.5, 0x3FDECC2CAEC5160AUL
+                2.0, 0x3FF719218313D087UL
+                Math.ScaleB (1.0, -27), 0x3E40000000000000UL
+                Math.ScaleB (1.0, -26), 0x3E50000000000000UL
+            ]
+            |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ||| 0x8000000000000000UL ])
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.asinh x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"asinh(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            [
+                0.125f, 0x3DFF5686u
+                0.5f, 0x3EF66165u
+                2.0f, 0x3FB8C90Cu
+                MathF.ScaleB (1.0f, -12), 0x39800000u
+                MathF.ScaleB (1.0f, -11), 0x39FFFFFFu
+            ]
+            |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ||| 0x80000000u ])
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.asinhSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"asinhSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``asinhSingle is correctly rounded at the float32s whose correctly rounded double asinh is a binary32 midpoint``
+        ()
+        : unit
+        =
+        // An exhaustive MPFR search of the positive finite float32s found exactly five arguments where the correctly
+        // rounded double asinh is a binary32 midpoint. At three of them, `0x1.bacb4ap+24`, `0x1.b121a6p+75` and
+        // `0x1.6351d8p+94`, the real value is above the midpoint while tying to even goes down, so narrowing that double
+        // gives the float32 a ulp below the right one; at the other two, `0x1.c09d7cp+26` and `0x1.5190cp+77`, tying to
+        // even happens to go the right way. Rounding straight to binary32 has to decide from the value itself which side
+        // it is on, at every one of them and at their negations.
+        [
+            0x4BDD65A5u, 0x418F034Bu, 0x4031E06950000000UL
+            0x655890D3u, 0x4254D1F9u, 0x404A9A3F10000000UL
+            0x6EB1A8ECu, 0x42845A89u, 0x40508B5110000000UL
+            0x4CE04EBEu, 0x419A352Cu, 0x403346A570000000UL
+            0x6628C860u, 0x42595E46u, 0x404B2BC8B0000000UL
+        ]
+        |> List.collect (fun (xBits, single, double) ->
+            [
+                xBits, single, double
+                xBits ||| 0x80000000u, single ||| 0x80000000u, double ||| 0x8000000000000000UL
+            ]
+        )
+        |> List.collect (fun (xBits, expectedSingle, expectedDouble) ->
+            let x = BitConverter.UInt32BitsToSingle xBits
+            let single = BitConverter.SingleToUInt32Bits (DeterministicMath.asinhSingle x)
+            let double = BitConverter.DoubleToUInt64Bits (DeterministicMath.asinh (float x))
+
+            [
+                if single <> expectedSingle then
+                    $"asinhSingle(%.9g{x}): expected bits %08x{expectedSingle}, got %08x{single}"
+                if double <> expectedDouble then
+                    $"asinh(%.9g{x}): expected bits %016x{expectedDouble}, got %016x{double}"
+                if
+                    not (
+                        isCorrectlyRoundedAsinhIn
+                            binary32Layout
+                            (float x)
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expectedSingle))
+                    )
+                then
+                    $"the oracle rejects asinhSingle(%.9g{x}) = bits %08x{expectedSingle}"
+                if
+                    not (
+                        isCorrectlyRoundedAsinhIn
+                            binary64Layout
+                            (float x)
+                            (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expectedDouble))
+                    )
+                then
+                    $"the oracle rejects asinh(%.9g{x}) = bits %016x{expectedDouble}"
             ]
         )
         |> reportFailures
