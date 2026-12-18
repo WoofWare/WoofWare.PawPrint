@@ -64,8 +64,11 @@ class Program
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetNonCryptographicallySecureRandomBytes")]
     static extern unsafe void RandomBytes(byte* buffer, int bufferLength);
 
-    [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetCryptographicallySecureRandomBytes")]
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetCryptographicallySecureRandomBytes", SetLastError = true)]
     static extern unsafe int SecureRandomBytes(byte* buffer, int bufferLength);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Close", SetLastError = true)]
+    static extern int Close(IntPtr fd);
 
     static Quad Static;
 
@@ -214,6 +217,31 @@ class Program
 """
 
         run "BufferRangeTransferOnly.cs" body |> exitCodeOf |> shouldEqual 0
+
+    /// A secure random fill moves nothing once the guest has closed minipal's
+    /// descriptor, so a buffer too small for the count is not overrun, and the
+    /// call fails with EBADF as the shim's does.
+    [<Test>]
+    let ``a secure random fill that moves nothing needs no room`` () : unit =
+        let body =
+            """
+        // minipal opens its descriptor at its first secure call, at the lowest
+        // free number.
+        IntPtr lowest = OpenPath("f");
+        if (lowest == new IntPtr(-1)) return 1;
+        if (Close(lowest) != 0) return 2;
+
+        byte* block = stackalloc byte[16];
+        if (SecureRandomBytes(block, 16) != 0) return 3;
+        if (Close(lowest) != 0) return 4;
+
+        byte* small = stackalloc byte[4];
+        if (SecureRandomBytes(small, 8) != -1) return 5;
+        if (Marshal.GetLastPInvokeError() != 9) return 6;
+        return 0;
+"""
+
+        run "SecureRandomClosedDescriptor.cs" body |> exitCodeOf |> shouldEqual 0
 
     /// A buffer whose coordinate within its storage cannot be derived is let
     /// past rather than refused: only an overrun that has actually been
@@ -368,8 +396,8 @@ class Program
                     [ "SystemNative_PRead" ; "starting at byte -1" ; "storage of array" ]
                 |]
 
-            // Every byte asked for is written, so the count is refused before
-            // anything is drawn, however large it is: a draw of int.MaxValue
+            // The count is refused before the bytes that would overrun the
+            // buffer are built, however large it is: a draw of int.MaxValue
             // bytes is more than one host array can hold.
             yield
                 [|
@@ -379,9 +407,11 @@ class Program
         SecureRandomBytes(block, int.MaxValue);
         return 0;
 """
+                    // What must fit is what minipal's first read of
+                    // /dev/urandom moves, which Linux caps at MAX_RW_COUNT.
                     [
                         "SystemNative_GetCryptographicallySecureRandomBytes"
-                        "would write 2147483647 bytes"
+                        "would write 2147479552 bytes"
                         "stack memory block"
                         "spans 16 bytes"
                     ]
