@@ -192,18 +192,7 @@ module TestSignalDispatch =
     let private preparedState () : IlMachineState * ThreadId * SignalHandler =
         preparedStateOn SimulatedUnixPlatform.linuxX64
 
-    let private stubThreadState (status : ThreadStatus) : ThreadState =
-        {
-            MethodStates = Map.empty
-            YieldDebt = Set.empty
-            NextFrameId = 0
-            ActiveMethodState = FrameId -1
-            Status = status
-            IsBackground = false
-            IsRaisingForeignException = false
-            InWaitSleepJoin = false
-            Name = None
-        }
+    let private stubThreadState (status : ThreadStatus) : ThreadState = FramelessThread.ofStatus status
 
     let private numberingOf (state : IlMachineState) : SignalNumbering =
         SimulatedUnixPlatform.signalNumbering state.Kernel.UnixPlatform
@@ -350,7 +339,7 @@ module TestSignalDispatch =
     /// The arguments of the frame the dispatcher is running.
     let private callbackArguments (dispatcher : ThreadId) (state : IlMachineState) : CliType list =
         let ts = state.ThreadState |> Map.find dispatcher
-        let frame = ts.MethodStates |> Map.find ts.ActiveMethodState
+        let frame = ts.MethodState
         List.ofSeq frame.Arguments
 
     let private int32Arg (value : int) : CliType =
@@ -464,7 +453,7 @@ module TestSignalDispatch =
 
         let dispatcherTs = state'.ThreadState |> Map.find dispatcher
         dispatcherTs.Status |> shouldEqual ThreadStatus.Parked
-        dispatcherTs.MethodStates.Count |> shouldEqual 0
+        dispatcherTs.LiveFrameCount |> shouldEqual 0
         pipeContents state' |> shouldEqual []
 
     [<Test>]
@@ -484,7 +473,7 @@ module TestSignalDispatch =
 
         let dispatcherTs = state'.ThreadState |> Map.find dispatcher
         dispatcherTs.Status |> shouldEqual ThreadStatus.Parked
-        dispatcherTs.MethodStates.Count |> shouldEqual 0
+        dispatcherTs.LiveFrameCount |> shouldEqual 0
         pipeContents state' |> shouldEqual []
 
         state'.Kernel.Signals
@@ -574,7 +563,7 @@ module TestSignalDispatch =
 
         let dispatcherTs = state'.ThreadState |> Map.find dispatcher
         dispatcherTs.Status |> shouldEqual ThreadStatus.Parked
-        dispatcherTs.MethodStates.Count |> shouldEqual 0
+        dispatcherTs.LiveFrameCount |> shouldEqual 0
         state'.Kernel.Signals |> SignalState.pending |> shouldEqual []
         pipeContents state' |> shouldEqual []
 
@@ -616,9 +605,8 @@ module TestSignalDispatch =
         let dispatcherTs = state'.ThreadState |> Map.find dispatcher
         dispatcherTs.Status |> shouldEqual ThreadStatus.Runnable
         // A handler frame has been installed; ActiveMethodState now points
-        // at a live entry rather than the sentinel FrameId -1.
-        dispatcherTs.MethodStates.ContainsKey dispatcherTs.ActiveMethodState
-        |> shouldEqual true
+        // at a live entry.
+        dispatcherTs.TryActiveMethodState.IsSome |> shouldEqual true
 
         state'.Kernel.Signals |> SignalState.pending |> shouldEqual []
         pipeContents state' |> shouldEqual []
@@ -1690,6 +1678,8 @@ module TestSignalDispatch =
             |> sendToProcess Signal.SIGINT
             |> poll
 
+        let handlerFrame = (state.ThreadState |> Map.find dispatcher).MethodState
+
         // The handler's `ret` leaves its result on the dispatcher's stack: 1
         // is "handled".
         let state =
@@ -1699,9 +1689,12 @@ module TestSignalDispatch =
 
         let dispatcherTs = state.ThreadState |> Map.find dispatcher
         dispatcherTs.Status |> shouldEqual ThreadStatus.Parked
-        dispatcherTs.MethodStates.Count |> shouldEqual 0
-        dispatcherTs.ActiveMethodState |> shouldEqual (FrameId -1)
-        dispatcherTs.NextFrameId |> shouldEqual 0
+        dispatcherTs.LiveFrameCount |> shouldEqual 0
+        dispatcherTs.TryActiveMethodState |> shouldEqual None
+
+        // Frame ids start again from 0, so the next handler's frame gets the id the first one had.
+        (ThreadState.replaceFrames handlerFrame dispatcherTs).ActiveMethodState
+        |> shouldEqual (FrameId.FrameId 0)
 
     [<Test>]
     let ``a callback reporting the signal unhandled gets the signal's default from the loop`` () : unit =

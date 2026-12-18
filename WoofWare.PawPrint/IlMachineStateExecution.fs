@@ -1620,11 +1620,8 @@ module IlMachineStateExecution =
                 }
             | _ -> oldFrame
 
-        let threadState =
-            ThreadState.setFrame threadState.ActiveMethodState oldFrame threadState
-
-        let calleeFrameId, threadState = ThreadState.appendFrame newFrame threadState
-        let newThreadState = ThreadState.setActiveFrame calleeFrameId threadState
+        let _, newThreadState =
+            ThreadState.pushActiveFrameWithCaller oldFrame newFrame threadState
 
         // The callee's frame is now active and the caller's PC has been advanced (unless the
         // caller asked otherwise): the call has happened.
@@ -1848,7 +1845,6 @@ module IlMachineStateExecution =
         : IlMachineState * CallCommitment
         =
         let threadState = state.ThreadState.[thread]
-        let leavingId = threadState.ActiveMethodState
         let leaving = threadState.MethodState
 
         match leaving.AsyncFrame with
@@ -1879,10 +1875,7 @@ module IlMachineStateExecution =
             failwith
                 $"BUG: %O{leaving.ExecutingMethod} is suspending, but its frame was entered as no call with runtime async's calling convention is (initialising %O{initialising}, %O{constructing}, %O{escape})"
 
-        let threadState =
-            threadState
-            |> ThreadState.setActiveFrame returnState.JumpTo
-            |> ThreadState.removeFrame leavingId
+        let threadState = threadState |> ThreadState.popActiveFrameTo returnState.JumpTo
 
         let state =
             { state with

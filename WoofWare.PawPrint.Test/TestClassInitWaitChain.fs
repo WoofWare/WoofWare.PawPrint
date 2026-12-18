@@ -15,18 +15,7 @@ open WoofWare.PawPrint
 module TestClassInitWaitChain =
 
     /// Frame-less stub: the walk reads only `Status`.
-    let private stubThreadState (status : ThreadStatus) : ThreadState =
-        {
-            MethodStates = Map.empty
-            YieldDebt = Set.empty
-            NextFrameId = 0
-            ActiveMethodState = FrameId -1
-            Status = status
-            IsBackground = false
-            IsRaisingForeignException = false
-            InWaitSleepJoin = false
-            Name = None
-        }
+    let private stubThreadState (status : ThreadStatus) : ThreadState = FramelessThread.ofStatus status
 
     let private threads (statuses : (ThreadId * ThreadStatus) list) : Map<ThreadId, ThreadState> =
         statuses

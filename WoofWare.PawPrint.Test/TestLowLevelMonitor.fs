@@ -12,8 +12,7 @@ open WoofWare.PawPrint
 /// machine that backs the `SystemNative_LowLevelMonitor_*` QCalls.
 /// The state machine is exercised in isolation through a stub
 /// `IlMachineState`: we never need a real method-state for these tests,
-/// so each ThreadState's `MethodStates` map is empty and its
-/// `ActiveMethodState` is a sentinel — the monitor module only reads and
+/// so each ThreadState carries no live frames — the monitor module only reads and
 /// writes `Status`, the `LowLevelMonitors` registry, and
 /// `NextLowLevelMonitorId`.
 [<TestFixture>]
@@ -32,23 +31,10 @@ module TestLowLevelMonitor =
         IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
 
     /// ThreadState placeholder: monitor transitions only touch `Status`,
-    /// so a frame-less stub is sufficient. `ActiveMethodState` is set to
-    /// a sentinel FrameId that does not appear in the empty MethodStates
-    /// map; any code path that tries to dereference it would crash the
-    /// test loudly, which is the correct response if the monitor module
-    /// ever started reaching for frames.
-    let private stubThreadState (status : ThreadStatus) : ThreadState =
-        {
-            MethodStates = Map.empty
-            YieldDebt = Set.empty
-            NextFrameId = 0
-            ActiveMethodState = FrameId -1
-            Status = status
-            IsBackground = false
-            IsRaisingForeignException = false
-            InWaitSleepJoin = false
-            Name = None
-        }
+    /// so a frameless stub is sufficient. Any code path that tries to
+    /// read an active frame crashes the test loudly, which is the correct
+    /// response if the monitor module ever started reaching for frames.
+    let private stubThreadState (status : ThreadStatus) : ThreadState = FramelessThread.ofStatus status
 
     let private withThreads (threads : ThreadId list) (state : IlMachineState) : IlMachineState =
         let threadMap =
@@ -635,7 +621,7 @@ module TestLowLevelMonitor =
 
     /// Snapshot of just the parts of `IlMachineState` that
     /// `applySpuriousWakeups` is allowed to touch. ThreadState as a whole
-    /// is not equality-comparable (it embeds MethodStates with structural
+    /// is not equality-comparable (it embeds frame state with structural
     /// non-equality), so we compare what we care about explicitly.
     let private wakeupVisibleState (state : IlMachineState) =
         let monitors = state.Kernel.LowLevelMonitors
@@ -1125,7 +1111,7 @@ module TestLowLevelMonitor =
         // Cross-thread isolation: rewriting t0's stack must not perturb
         // t1's stack. (The IlMachineState eval-stack helpers are keyed on
         // ThreadId, but pinning this contract guards against accidental
-        // sharing of MethodStates across threads.)
+        // sharing of frame state across threads.)
         let state = baseStateWithFrames () |> withRealThreads [ t0 ; t1 ]
         let id, state = LowLevelMonitor.create state
         let state = state |> parkInTimedWait t0 id 100L

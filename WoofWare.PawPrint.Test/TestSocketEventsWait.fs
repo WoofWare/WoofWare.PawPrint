@@ -143,7 +143,7 @@ class WaitsOnADuplicatedPort
 
         threadState.Status |> shouldEqual ThreadStatus.BlockedInSyscall
 
-        let active = threadState.MethodStates.[threadState.ActiveMethodState]
+        let active = threadState.MethodState
 
         // `SystemNative_WaitForSocketEvents(port, buffer, count)`: the event buffer is the
         // guest's own, which the shim passes to epoll_wait(2) as it is. The count cell is
@@ -185,13 +185,13 @@ class WaitsOnADuplicatedPort
         let state = prepared.State
         let _, threadState = parkedThread state
 
-        let active = threadState.MethodStates.[threadState.ActiveMethodState]
+        let active = threadState.MethodState
         active.ExecutingMethod.Name |> shouldEqual "WaitForSocketEvents"
 
         // And the guest frame that called it is still below, so the native frame was pushed on
         // top rather than replacing anything.
-        threadState.MethodStates
-        |> Map.exists (fun _ frame -> frame.ExecutingMethod.Name = "Main")
+        ThreadState.liveFrames threadState
+        |> Array.exists (fun (_, frame) -> frame.ExecutingMethod.Name = "Main")
         |> shouldEqual true
 
     /// Nothing is pushed at park time. The handler returns a PAL error code, so an optimistic
@@ -203,7 +203,7 @@ class WaitsOnADuplicatedPort
         let state = prepared.State
         let _, threadState = parkedThread state
 
-        let active = threadState.MethodStates.[threadState.ActiveMethodState]
+        let active = threadState.MethodState
         active.EvaluationStack.Values |> shouldEqual []
 
     /// The deadlock report has to locate the wait, or a wedged `SocketAsyncEngine` thread is

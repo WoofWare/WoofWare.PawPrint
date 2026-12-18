@@ -412,7 +412,7 @@ module DebuggerServer =
     /// metadata row to key one by, and a compiler may mark a range as having no source at all.
     ///
     /// The span carries the offset it was resolved at, which for anything but the active frame
-    /// is *not* the frame's `ilOffset`: see `GuestLocation.attributionOffsets`.
+    /// is *not* the frame's `ilOffset`: see `GuestLocation.attributedFrames`.
     let private writeSourceLocation
         (writer : Utf8JsonWriter)
         (state : IlMachineState)
@@ -476,10 +476,9 @@ module DebuggerServer =
 
         if ThreadStatus.hasNoActiveFrame threadState.Status then
             // A frameless thread (pre-`Start`, or a kernel-owned Parked
-            // dispatcher) has no live frame; the ActiveMethodState/MethodState
-            // accessors would crash on the sentinel `FrameId -1`. Surface the
-            // absence explicitly rather than skipping the keys, so consumers
-            // see a consistent shape.
+            // dispatcher) has no live frame; `ActiveMethodState`/`MethodState`
+            // would fail if read. Surface the absence explicitly rather than
+            // skipping the keys, so consumers see a consistent shape.
             writer.WriteNull "activeAssembly"
             writer.WriteNull "activeFrame"
             writer.WriteNull "activeFrameSummary"
@@ -921,21 +920,12 @@ module DebuggerServer =
                 writer.WriteString ("activeAssembly", threadState.ActiveAssemblyFullName)
                 writer.WriteNumber ("activeFrame", frameIdValue threadState.ActiveMethodState)
 
-            let offsets = GuestLocation.attributionOffsets threadState
-
             writeValueArray
                 writer
                 "frames"
-                (threadState.MethodStates |> Map.toSeq)
-                (fun writer (frameId, frame) ->
-                    writeFrameDetails
-                        writer
-                        state
-                        values
-                        (Map.find frameId offsets)
-                        threadState.ActiveMethodState
-                        frameId
-                        frame
+                (GuestLocation.attributedFrames threadState)
+                (fun writer (frameId, frame, offset) ->
+                    writeFrameDetails writer state values offset threadState.ActiveMethodState frameId frame
                 )
 
             writer.WriteEndObject ()
@@ -946,10 +936,10 @@ module DebuggerServer =
         writer.WriteNumber ("count", count)
         writer.WriteEndObject ()
 
-    let private methodCounts (frames : (FrameId * MethodState) array) (limit : int) : (string * int) array =
+    let private methodCounts (frames : (FrameId * MethodState * int) array) (limit : int) : (string * int) array =
         let counts = Dictionary<string, int> ()
 
-        for _, frame in frames do
+        for _, frame, _ in frames do
             let methodName = string frame.ExecutingMethod
 
             match counts.TryGetValue methodName with
@@ -1000,12 +990,11 @@ module DebuggerServer =
             writer.WriteString ("error", $"thread %d{threadIdValue threadId} does not exist")
             writer.WriteEndObject ()
         | Some threadState ->
-            let frames = threadState.MethodStates |> Map.toArray
+            let frames = GuestLocation.attributedFrames threadState
             let edgeFrames = edgeFrameCount frames edgeFrames
             let firstFrames = frames |> Array.truncate edgeFrames
             let lastFrames = frames |> Array.skip (frames.Length - edgeFrames)
             let methodCounts = methodCounts frames topMethods
-            let offsets = GuestLocation.attributionOffsets threadState
 
             writer.WriteStartObject ()
             writer.WriteNumber ("id", threadIdValue threadId)
@@ -1026,7 +1015,7 @@ module DebuggerServer =
                 writeFrameSummary
                     writer
                     state
-                    (Map.find threadState.ActiveMethodState offsets)
+                    (GuestLocation.activeAttributionOffset threadState)
                     threadState.ActiveMethodState
                     threadState.ActiveMethodState
                     threadState.MethodState
@@ -1037,28 +1026,16 @@ module DebuggerServer =
                 writer
                 "firstFrames"
                 firstFrames
-                (fun writer (frameId, frame) ->
-                    writeFrameSummary
-                        writer
-                        state
-                        (Map.find frameId offsets)
-                        threadState.ActiveMethodState
-                        frameId
-                        frame
+                (fun writer (frameId, frame, offset) ->
+                    writeFrameSummary writer state offset threadState.ActiveMethodState frameId frame
                 )
 
             writeValueArray
                 writer
                 "lastFrames"
                 lastFrames
-                (fun writer (frameId, frame) ->
-                    writeFrameSummary
-                        writer
-                        state
-                        (Map.find frameId offsets)
-                        threadState.ActiveMethodState
-                        frameId
-                        frame
+                (fun writer (frameId, frame, offset) ->
+                    writeFrameSummary writer state offset threadState.ActiveMethodState frameId frame
                 )
 
             writer.WriteEndObject ()
@@ -1134,8 +1111,8 @@ module DebuggerServer =
         | Some threadState when ThreadStatus.hasNoActiveFrame threadState.Status ->
             // No frame has been pushed yet (pre-`Start`, or a kernel-owned
             // Parked dispatcher); there is no active method whose IL we
-            // could disassemble. Report this rather than dereferencing the
-            // sentinel ActiveMethodState.
+            // could disassemble. Report this rather than reading
+            // `ActiveMethodState`/`MethodState`.
             writer.WriteStartObject ()
             writer.WriteNumber ("thread", threadIdValue threadId)
             writer.WriteString ("error", $"thread %d{threadIdValue threadId} has no active frame")
@@ -2023,13 +2000,9 @@ module DebuggerServer =
                 reusable.[frame.Id] <- frame
         | None -> ()
 
-        let offsets = GuestLocation.attributionOffsets thread
-
         let frames =
-            thread.MethodStates
-            |> Seq.map (fun (KeyValue (frameId, frame)) ->
-                let offset = Map.find frameId offsets
-
+            GuestLocation.attributedFrames thread
+            |> Array.map (fun (frameId, frame, offset) ->
                 match reusable.TryGetValue (frameIdValue frameId) with
                 | true, traced when
                     Object.ReferenceEquals (traced.Frame, frame)
@@ -2038,7 +2011,6 @@ module DebuggerServer =
                     traced
                 | _ -> projectFrame renderer tables state frameId offset frame
             )
-            |> Seq.toArray
 
         let hasActiveFrame = not (ThreadStatus.hasNoActiveFrame thread.Status)
 

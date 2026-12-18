@@ -161,8 +161,7 @@ module TestPrologueExceptionScope =
                 ReturnState = Some returnState
             }
 
-        let calleeFrameId, threadState = ThreadState.appendFrame calleeFrame threadState
-        let threadState = ThreadState.setActiveFrame calleeFrameId threadState
+        let calleeFrameId, threadState = ThreadState.pushActiveFrame calleeFrame threadState
 
         { state with
             ThreadState = state.ThreadState |> Map.add thread threadState

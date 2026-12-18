@@ -642,15 +642,14 @@ public sealed class TypeAttribute : System.Attribute
         let threadState = state.ThreadState.[prep.Thread]
 
         let qCallFrameId =
-            threadState.MethodStates
-            |> Map.toList
-            |> List.find (fun (_, ms) ->
+            ThreadState.liveFrames threadState
+            |> Array.find (fun (_, ms) ->
                 ms.ExecutingMethod.RequiredDeclaringType.Identity = fixture.CustomAttributeType.Identity
                 && ms.ExecutingMethod.Name = fixture.QCallMethod.Name
             )
             |> fst
 
-        let qCallFrame = threadState.MethodStates.[qCallFrameId]
+        let qCallFrame = ThreadState.getFrame qCallFrameId threadState
 
         let markerAddr =
             match qCallFrame.EvaluationStack.Values with
@@ -792,9 +791,8 @@ public sealed class TypeAttribute : System.Attribute
     /// The QCall's own frame, found by its method rather than assumed to be active: after a
     /// managed call it sits beneath the callee.
     let private qCallFrame (fixture : Fixture) (threadState : ThreadState) : MethodState =
-        threadState.MethodStates
-        |> Map.toList
-        |> List.find (fun (_, ms) ->
+        ThreadState.liveFrames threadState
+        |> Array.find (fun (_, ms) ->
             ms.ExecutingMethod.RequiredDeclaringType.Identity = fixture.CustomAttributeType.Identity
             && ms.ExecutingMethod.Name = fixture.QCallMethod.Name
         )

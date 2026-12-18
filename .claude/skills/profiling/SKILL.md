@@ -52,7 +52,7 @@ A sampled breakdown that contradicts what you expected is worth checking a secon
 There is no built-in guest profiler. The technique is a temporary patch, not something to commit:
 
 * The step loop of the command-line app is `pump` in `WoofWare.PawPrint.App/Program.fs`. Each `Program.ProgramStepOutcome.InstructionStepped` it receives carries the new state and the thread that ran.
-* Count those, and on every N-th record that thread's frames. In the state's `ThreadState` map the thread's `MethodStates` holds its frames by `FrameId`; `ActiveMethodState` names the innermost; each frame's `ReturnState` gives `JumpTo`, its caller's frame; and a frame's `ExecutingMethod` prints as assembly, type and method.
+* Count those, and on every N-th record that thread's frames. In the state's `ThreadState` map, `ThreadState.liveFrames` gives the thread's frames by `FrameId`; `ActiveMethodState` names the innermost; each frame's `ReturnState` gives `JumpTo`, its caller's frame; and a frame's `ExecutingMethod` prints as assembly, type and method.
 * Make N a prime such as 997, so that a guest loop whose length divides N is not sampled at the same instruction every time.
 * Histogram the leaf method, and separately the innermost frame from the assembly you care about, since the leaf is usually deep in CoreLib.
 

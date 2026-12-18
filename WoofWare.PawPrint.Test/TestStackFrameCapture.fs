@@ -143,8 +143,7 @@ module TestStackFrameCapture =
                 }
                 |> MethodState.setProgramCounter pc
 
-            let calleeFrameId, thread = ThreadState.appendFrame callee thread
-            let thread = ThreadState.setActiveFrame calleeFrameId thread
+            let calleeFrameId, thread = ThreadState.pushActiveFrame callee thread
 
             (thread, calleeFrameId), (callSites |> List.tail)
         )

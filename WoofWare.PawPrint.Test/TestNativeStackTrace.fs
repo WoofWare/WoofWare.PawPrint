@@ -190,8 +190,7 @@ public static class Entry
                     ReturnState = Some returnState
                 }
 
-            let calleeFrameId, threadState = ThreadState.appendFrame callee threadState
-            let threadState = ThreadState.setActiveFrame calleeFrameId threadState
+            let calleeFrameId, threadState = ThreadState.pushActiveFrame callee threadState
 
             { state with
                 ThreadState = state.ThreadState |> Map.add thread threadState
@@ -307,8 +306,7 @@ public static class Entry
             | Error missing ->
                 failwith $"unexpected missing assembly references building a dynamic-method frame: %O{missing}"
 
-        let frameId, threadState = ThreadState.appendFrame frame threadState
-        let threadState = ThreadState.setActiveFrame frameId threadState
+        let frameId, threadState = ThreadState.pushActiveFrame frame threadState
 
         { state with
             ThreadState = state.ThreadState |> Map.add thread threadState
@@ -369,8 +367,7 @@ public static class Entry
         // A runtime-provided method's frame really does sit at the synthetic 0.
         frame.IlOpIndex |> shouldEqual 0
 
-        let frameId, threadState = ThreadState.appendFrame frame threadState
-        let threadState = ThreadState.setActiveFrame frameId threadState
+        let frameId, threadState = ThreadState.pushActiveFrame frame threadState
 
         { state with
             ThreadState = state.ThreadState |> Map.add thread threadState
@@ -444,8 +441,7 @@ public static class Entry
             | Ok frame -> frame
             | Error missing -> failwith $"unexpected missing assembly references building a generic frame: %O{missing}"
 
-        let frameId, threadState = ThreadState.appendFrame frame threadState
-        let threadState = ThreadState.setActiveFrame frameId threadState
+        let frameId, threadState = ThreadState.pushActiveFrame frame threadState
 
         { state with
             ThreadState = state.ThreadState |> Map.add thread threadState

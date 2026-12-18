@@ -709,8 +709,7 @@ module TestNullaryIlOp =
             // documents, and the reason these opcodes cannot share the success path's
             // `advanceProgramCounter`.
             let faulted =
-                threadState.MethodStates
-                |> Map.tryFind faultingFrame
+                ThreadState.tryGetFrame faultingFrame threadState
                 |> Option.defaultWith (fun () -> failwith $"%s{opName} discarded the faulting frame")
 
             faulted.IlOpIndex |> shouldEqual 0
@@ -1075,8 +1074,7 @@ module TestNullaryIlOp =
             // that executed `conv.ovf.i` must still be sitting on it. It is no longer
             // the active frame, so find it by frame id.
             let faultingFrame =
-                threadState.MethodStates
-                |> Map.toSeq
+                ThreadState.liveFrames threadState
                 |> Seq.filter (fun (frameId, _) -> frameId <> threadState.ActiveMethodState)
                 |> Seq.exactlyOne
                 |> snd
@@ -1350,8 +1348,7 @@ module TestNullaryIlOp =
             // that executed `conv.ovf.i.un` must still be sitting on it. It is no longer
             // the active frame, so find it by frame id.
             let faultingFrame =
-                threadState.MethodStates
-                |> Map.toSeq
+                ThreadState.liveFrames threadState
                 |> Seq.filter (fun (frameId, _) -> frameId <> threadState.ActiveMethodState)
                 |> Seq.exactlyOne
                 |> snd
@@ -1411,8 +1408,7 @@ module TestNullaryIlOp =
             // that executed `conv.ovf.u2` must still be sitting on it. It is no longer
             // the active frame, so find it by frame id.
             let faultingFrame =
-                threadState.MethodStates
-                |> Map.toSeq
+                ThreadState.liveFrames threadState
                 |> Seq.filter (fun (frameId, _) -> frameId <> threadState.ActiveMethodState)
                 |> Seq.exactlyOne
                 |> snd
@@ -3065,8 +3061,7 @@ module TestNullaryIlOp =
                 && executing.RequiredDeclaringType.Name = "OverflowException"
             then
                 let faultingFrame =
-                    threadState.MethodStates
-                    |> Map.toSeq
+                    ThreadState.liveFrames threadState
                     |> Seq.filter (fun (frameId, _) -> frameId <> threadState.ActiveMethodState)
                     |> Seq.exactlyOne
                     |> snd

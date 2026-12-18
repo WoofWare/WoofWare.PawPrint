@@ -309,12 +309,11 @@ type ThreadStatus =
 
 [<RequireQualifiedAccess>]
 module ThreadStatus =
-    /// True iff the thread's `ActiveMethodState` references no live frame
-    /// — i.e. the sentinel `FrameId -1` set up by `allocateUnstartedThread`
-    /// / `allocateParkedThread` is still in place. Callers reading
-    /// `threadState.MethodState` / `ActiveAssembly` / `ActiveMethodState`
-    /// must check this first to avoid dereferencing the sentinel and
-    /// crashing.
+    /// True iff the thread has no live frames — the state set up by
+    /// `allocateUnstartedThread` / `allocateParkedThread` and restored by
+    /// `reParkDispatcher`. Callers reading `threadState.MethodState` /
+    /// `ActiveAssemblyFullName` / `ActiveMethodState` must check this (or
+    /// `TryActiveMethodState`) first to avoid failing on a frameless thread.
     ///
     /// `Terminated` is *not* frame-less: a terminating thread keeps its
     /// final frames around so other threads can observe state for Join
@@ -529,9 +528,9 @@ module ThreadStatus =
 type ThreadState =
     {
         // TODO: thread-local storage, synchronisation state, exception handling context
-        MethodStates : Map<FrameId, MethodState>
-        NextFrameId : int
-        ActiveMethodState : FrameId
+        /// This thread's frames. None for a thread that has run no IL yet (`NotStarted`), and for
+        /// the signal dispatcher while it is `Parked`: `ThreadStatus.hasNoActiveFrame`.
+        _Frames : LiveFrames
         Status : ThreadStatus
         /// Mirrors the CoreCLR `Thread.IsBackground` flag, written by the
         /// `ThreadNative_SetIsBackground` QCall and read back by its getter.
@@ -604,15 +603,86 @@ type ThreadState =
         InWaitSleepJoin : bool
     }
 
-    // --- Frame resolution primitives ---
+    // --- Frame primitives: each is one `LiveFrames` operation ---
+
+    /// The active frame's id, if this thread has any live frames.
+    member this.TryActiveMethodState : FrameId option =
+        if LiveFrames.isEmpty this._Frames then
+            None
+        else
+            Some (LiveFrames.activeId this._Frames)
+
+    /// The active frame's id. Fails if this thread has no live frames; callers that may see a
+    /// frameless thread should use `TryActiveMethodState`.
+    member this.ActiveMethodState : FrameId = LiveFrames.activeId this._Frames
+
+    /// The active frame. Fails if this thread has no live frames.
+    member this.MethodState : MethodState = LiveFrames.activeFrame this._Frames
+
+    member this.LiveFrameCount : int = LiveFrames.count this._Frames
 
     /// The frame, if it is still live on this thread. A frame stops being live when it is unwound
     /// — by an ordinary return, or by exception dispatch passing through it — so a caller holding a
     /// `FrameId` across an operation that can unwind wants this rather than `getFrame`, which
-    /// treats absence as a bug. No such caller exists today; this is the honest lookup that
-    /// `getFrame` is defined in terms of.
+    /// treats absence as a bug.
     static member tryGetFrame (frameId : FrameId) (s : ThreadState) : MethodState option =
-        s.MethodStates |> Map.tryFind frameId
+        LiveFrames.tryFind frameId s._Frames
+
+    /// All live frames on this thread in ascending `FrameId` order, including the active frame.
+    static member liveFrames (s : ThreadState) : (FrameId * MethodState) array = LiveFrames.toArray s._Frames
+
+    static member mapFrame (frameId : FrameId) (f : MethodState -> MethodState) (s : ThreadState) : ThreadState =
+        { s with
+            _Frames = LiveFrames.update frameId f s._Frames
+        }
+
+    /// Replaces the active frame's `MethodState` without changing which frame is active.
+    /// Fails if this thread has no live frames.
+    static member setActiveFrameValue (frame : MethodState) (s : ThreadState) : ThreadState =
+        { s with
+            _Frames = LiveFrames.withActiveFrame frame s._Frames
+        }
+
+    /// Adds `callee` as a new frame, whose id is returned, and makes it the active frame.
+    /// Fails if this thread has no active frame; use `replaceFrames` to install the initial frame.
+    static member pushActiveFrame (callee : MethodState) (s : ThreadState) : FrameId * ThreadState =
+        let struct (newId, frames) = LiveFrames.push callee s._Frames
+
+        newId,
+        { s with
+            _Frames = frames
+        }
+
+    /// Discards every live frame and makes `methodState` the thread's only frame, and so its
+    /// active one.
+    static member replaceFrames (methodState : MethodState) (s : ThreadState) : ThreadState =
+        { s with
+            _Frames = LiveFrames.replaceAll methodState s._Frames
+        }
+
+    /// Makes `frameId` the active frame, leaving the frame that was active live. Fails if
+    /// `frameId` is not live on this thread.
+    static member setActiveFrame (frameId : FrameId) (s : ThreadState) : ThreadState =
+        { s with
+            _Frames = LiveFrames.activate frameId s._Frames
+        }
+
+    /// Discards the frame `frameId`. Fails if it is the active frame, or is not live on this
+    /// thread.
+    static member removeFrame (frameId : FrameId) (s : ThreadState) : ThreadState =
+        { s with
+            _Frames = LiveFrames.remove frameId s._Frames
+        }
+
+    /// Removes the currently active frame and makes `targetFrameId` the new active frame.
+    /// Fails if this thread has no live frames, if `targetFrameId` is the active frame itself,
+    /// or if `targetFrameId` is not live on this thread.
+    static member popActiveFrameTo (targetFrameId : FrameId) (s : ThreadState) : ThreadState =
+        { s with
+            _Frames = LiveFrames.popTo targetFrameId s._Frames
+        }
+
+    // --- Derived operations (implemented via the primitives above) ---
 
     static member getFrame (frameId : FrameId) (s : ThreadState) : MethodState =
         match ThreadState.tryGetFrame frameId s with
@@ -620,65 +690,24 @@ type ThreadState =
         | None -> failwith $"Frame %O{frameId} is not live in this thread"
 
     static member setFrame (frameId : FrameId) (frame : MethodState) (s : ThreadState) : ThreadState =
-        if not (s.MethodStates |> Map.containsKey frameId) then
-            failwith $"Cannot update frame %O{frameId} because it is not live in this thread"
+        ThreadState.mapFrame frameId (fun _ -> frame) s
 
-        { s with
-            MethodStates = s.MethodStates |> Map.add frameId frame
-        }
-
-    static member mapFrame (frameId : FrameId) (f : MethodState -> MethodState) (s : ThreadState) : ThreadState =
-        ThreadState.setFrame frameId (f (ThreadState.getFrame frameId s)) s
-
-    static member appendFrame (frame : MethodState) (s : ThreadState) : FrameId * ThreadState =
-        let newId = FrameId s.NextFrameId
-
-        let s =
-            { s with
-                NextFrameId = s.NextFrameId + 1
-                MethodStates = s.MethodStates |> Map.add newId frame
-            }
-
-        newId, s
-
-    static member removeFrame (frameId : FrameId) (s : ThreadState) : ThreadState =
-        if frameId = s.ActiveMethodState then
-            failwith $"Cannot remove active frame %O{frameId}; switch active frames first"
-
-        if not (s.MethodStates |> Map.containsKey frameId) then
-            failwith $"Cannot remove frame %O{frameId} because it is not live in this thread"
-
-        { s with
-            MethodStates = s.MethodStates |> Map.remove frameId
-        }
-
-    static member setActiveFrame (frameId : FrameId) (s : ThreadState) : ThreadState =
-        if not (s.MethodStates |> Map.containsKey frameId) then
-            failwith $"Cannot make frame %O{frameId} active because it is not live in this thread"
-
-        { s with
-            ActiveMethodState = frameId
-        }
-
-    static member replaceFrames (methodState : MethodState) (s : ThreadState) : ThreadState =
-        let newId = FrameId s.NextFrameId
-
-        { s with
-            ActiveMethodState = newId
-            MethodStates = Map.empty |> Map.add newId methodState
-            NextFrameId = s.NextFrameId + 1
-        }
-
-    // --- Derived operations (implemented via the primitives above) ---
-
-    member this.MethodState : MethodState =
-        ThreadState.getFrame this.ActiveMethodState this
+    /// Replaces the current active frame with `updatedCaller`, adds `callee` as a new frame, whose
+    /// id is returned, and makes `callee` the active frame.
+    /// Fails if this thread has no active frame; use `replaceFrames` to install the initial frame.
+    static member pushActiveFrameWithCaller
+        (updatedCaller : MethodState)
+        (callee : MethodState)
+        (s : ThreadState)
+        : FrameId * ThreadState
+        =
+        s
+        |> ThreadState.setActiveFrameValue updatedCaller
+        |> ThreadState.pushActiveFrame callee
 
     /// The definition identity of the assembly whose token space the running method's IL is spelled in.
     member this.ActiveAssemblyFullName : string =
         this.MethodState.ExecutingMethod.DeclaringAssemblyFullName
-
-    member this.LiveFrameCount : int = this.MethodStates.Count
 
     /// The caller must also make sure the thread has a task in the kernel
     /// (`UnixThreadLifecycle.spawn`, or the leader `EmulatedKernel.create`
@@ -686,11 +715,9 @@ type ThreadState =
     /// cannot do that itself — `EmulatedKernel` is compiled after this file —
     /// and `EmulatedKernel.checkTaskInvariants` reports a thread without a
     /// task.
-    static member New (methodState : MethodState) =
+    static member New (methodState : MethodState) : ThreadState =
         {
-            ActiveMethodState = FrameId 0
-            MethodStates = Map.empty |> Map.add (FrameId 0) methodState
-            NextFrameId = 1
+            _Frames = LiveFrames.empty |> LiveFrames.replaceAll methodState
             Status = ThreadStatus.Runnable
             IsBackground = false
             Name = None
@@ -700,28 +727,26 @@ type ThreadState =
         }
 
     static member peekEvalStack (state : ThreadState) : EvalStackValue option =
-        MethodState.peekEvalStack (ThreadState.getFrame state.ActiveMethodState state)
+        MethodState.peekEvalStack state.MethodState
 
     static member popFromEvalStack (state : ThreadState) : EvalStackValue * ThreadState =
-        let activeFrame = ThreadState.getFrame state.ActiveMethodState state
-        let ret, popped = activeFrame |> MethodState.popFromStack
-        let state = ThreadState.setFrame state.ActiveMethodState popped state
-        ret, state
+        let ret, popped = state.MethodState |> MethodState.popFromStack
+        ret, ThreadState.setActiveFrameValue popped state
 
-    static member pushToEvalStack (o : CliType) (frameId : FrameId) (state : ThreadState) : ThreadState =
-        ThreadState.mapFrame frameId (MethodState.pushToEvalStack o) state
+    static member pushToActiveEvalStack (o : CliType) (state : ThreadState) : ThreadState =
+        ThreadState.setActiveFrameValue (MethodState.pushToEvalStack o state.MethodState) state
 
-    static member pushToEvalStack' (e : EvalStackValue) (frameId : FrameId) (state : ThreadState) : ThreadState =
-        ThreadState.mapFrame frameId (MethodState.pushToEvalStack' e) state
+    static member pushToActiveEvalStack' (e : EvalStackValue) (state : ThreadState) : ThreadState =
+        ThreadState.setActiveFrameValue (MethodState.pushToEvalStack' e state.MethodState) state
 
     static member jumpProgramCounter (bytes : int) (state : ThreadState) : ThreadState =
-        ThreadState.mapFrame state.ActiveMethodState (MethodState.jumpProgramCounter bytes) state
+        ThreadState.setActiveFrameValue (MethodState.jumpProgramCounter bytes state.MethodState) state
 
     static member advanceProgramCounter (state : ThreadState) : ThreadState =
-        ThreadState.mapFrame state.ActiveMethodState MethodState.advanceProgramCounter state
+        ThreadState.setActiveFrameValue (MethodState.advanceProgramCounter state.MethodState) state
 
     static member loadArgument (i : int) (state : ThreadState) : ThreadState =
-        ThreadState.mapFrame state.ActiveMethodState (MethodState.loadArgument i) state
+        ThreadState.setActiveFrameValue (MethodState.loadArgument i state.MethodState) state
 
     static member setLocalVariable
         (frameId : FrameId)
@@ -773,9 +798,9 @@ type ThreadState =
     ///     observable effects (writes, I/O, syscalls).
     ///
     /// Fails loudly if:
-    ///   - the thread has no active frame (`NotStarted`, `Parked`, sentinel
-    ///     `FrameId -1`) — calling this on a non-runnable thread is a caller
-    ///     bug; the scheduler only peeks at Runnable threads.
+    ///   - the thread has no active frame (`NotStarted` or `Parked`) — calling
+    ///     this on a non-runnable thread is a caller bug; the scheduler only
+    ///     peeks at Runnable threads.
     ///   - the body is `Abstract` — virtual dispatch should already have
     ///     resolved to a concrete override, so reaching this here mirrors
     ///     `AbstractMachine.executeOneStep`'s own BUG path for the same case.
@@ -787,7 +812,7 @@ type ThreadState =
             failwith
                 $"ThreadState.peekNextOp: thread has no active frame (status: %O{state.Status}); the scheduler should only peek at threads with a live frame."
 
-        let frame = ThreadState.getFrame state.ActiveMethodState state
+        let frame = state.MethodState
 
         match frame.ExecutingMethod.Body with
         | MethodBody.Il instr ->

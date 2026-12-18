@@ -58,20 +58,9 @@ module TestSchedulerYieldDebt =
         }
 
     /// Frame-less stub thread state. See `TestSchedulerVoluntaryYield.stubThreadState`: the
-    /// paths under test here read `Status` and `YieldDebt` only, so a sentinel FrameId that
-    /// would crash loudly on dereference is the right stub.
-    let private stubThreadState (status : ThreadStatus) : ThreadState =
-        {
-            MethodStates = Map.empty
-            YieldDebt = Set.empty
-            NextFrameId = 0
-            ActiveMethodState = FrameId -1
-            Status = status
-            IsBackground = false
-            IsRaisingForeignException = false
-            InWaitSleepJoin = false
-            Name = None
-        }
+    /// paths under test here read `Status` and `YieldDebt` only, so a frameless stub that
+    /// crashes loudly on any frame access is the right stub.
+    let private stubThreadState (status : ThreadStatus) : ThreadState = FramelessThread.ofStatus status
 
     /// Each thread's task, as the thread-creation paths spawn one: a thread's exit
     /// removes its task, so a stub thread with none could not terminate.

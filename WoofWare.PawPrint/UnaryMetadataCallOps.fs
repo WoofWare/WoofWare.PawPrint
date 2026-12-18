@@ -2505,13 +2505,11 @@ module internal UnaryMetadataCallOps =
 
         let state = IlMachineState.advanceProgramCounter thread state
         let threadState = state.ThreadState.[thread]
-        let frameId, threadState = ThreadState.appendFrame frame threadState
+        let _, threadState = ThreadState.pushActiveFrame frame threadState
 
         let state =
             { state with
-                ThreadState =
-                    state.ThreadState
-                    |> Map.add thread (ThreadState.setActiveFrame frameId threadState)
+                ThreadState = state.ThreadState |> Map.add thread threadState
             }
 
         match rethrowing with

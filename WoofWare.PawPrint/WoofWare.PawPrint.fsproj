@@ -77,6 +77,8 @@
     <Compile Include="CatchClauseRefusal.fs" />
     <Compile Include="MethodState.fs" />
     <Compile Include="SuspendedFrames.fs" />
+    <Compile Include="LiveFrames.fsi" />
+    <Compile Include="LiveFrames.fs" />
     <Compile Include="ThreadState.fs" />
     <Compile Include="StackFrameCapture.fs" />
     <Compile Include="StackCrawlMark.fs" />
