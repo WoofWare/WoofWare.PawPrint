@@ -2,6 +2,8 @@ namespace WoofWare.PawPrint.Test
 
 open System
 open System.Collections.Immutable
+open FsCheck
+open FsCheck.FSharp
 open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
@@ -454,3 +456,312 @@ module TestThreadStateFrames =
         ts2.LiveFrameCount |> shouldEqual 0
         ts2.NextFrameId |> shouldEqual 0
         (ThreadState.liveFrames ts2).Length |> shouldEqual 0
+
+    // ---- model-based property (reviewer's probe) ----
+
+    type private Target =
+        | Live of int
+        | Raw of int
+
+    type private Op =
+        | PushActive of int
+        | PushWithCaller of int * int
+        | Append of int
+        | PopTo of Target
+        | SetActive of Target
+        | Remove of Target
+        | SetFrame of Target * int
+        | MapFrame of Target * int
+        | SetLocal of Target * int
+        | SetArg of Target * int
+        | SetActiveValue of int
+        | Replace of int
+        | Clear
+        | PushEval of int
+        | PopEval
+        | AdvancePc
+
+    type private Model =
+        {
+            Frames : Map<int, MethodState>
+            Next : int
+            Active : int option
+        }
+
+    let private baseFrame : Lazy<MethodState> = lazy (makeFrame 0)
+
+    let private frame (tag : int) : MethodState =
+        { baseFrame.Force () with
+            Arguments = ImmutableArray.Create (CliType.Numeric (CliNumericType.Int32 tag))
+        }
+
+    let private int32 (v : int) : CliType = CliType.Numeric (CliNumericType.Int32 v)
+
+    let private withLocal (v : int) (f : MethodState) : MethodState =
+        { f with
+            LocalVariables = f.LocalVariables.SetItem (0, int32 v)
+        }
+
+    let private withArg (v : int) (f : MethodState) : MethodState =
+        { f with
+            Arguments = f.Arguments.SetItem (0, int32 v)
+        }
+
+    let private resolve (m : Model) (t : Target) : int =
+        match t with
+        | Raw r -> r
+        | Live k ->
+            let ids = m.Frames |> Map.toArray |> Array.map fst
+            if ids.Length = 0 then k else ids.[k % ids.Length]
+
+    /// The specification: one FrameId-keyed map and an optional active id.
+    let private stepModel (op : Op) (m : Model) : Model option =
+        let requireLive (r : int) : MethodState option = Map.tryFind r m.Frames
+
+        let update (r : int) (f : MethodState -> MethodState) : Model option =
+            requireLive r
+            |> Option.map (fun existing ->
+                { m with
+                    Frames = Map.add r (f existing) m.Frames
+                }
+            )
+
+        let push (fr : MethodState) (m : Model) : Model =
+            {
+                Frames = Map.add m.Next fr m.Frames
+                Next = m.Next + 1
+                Active = Some m.Next
+            }
+
+        match op with
+        | PushActive t -> m.Active |> Option.map (fun _ -> push (frame t) m)
+        | PushWithCaller (c, t) ->
+            m.Active
+            |> Option.map (fun a ->
+                push
+                    (frame t)
+                    { m with
+                        Frames = Map.add a (frame c) m.Frames
+                    }
+            )
+        | Append t ->
+            m.Active
+            |> Option.map (fun _ ->
+                { m with
+                    Frames = Map.add m.Next (frame t) m.Frames
+                    Next = m.Next + 1
+                }
+            )
+        | PopTo t ->
+            let r = resolve m t
+
+            match m.Active with
+            | None -> None
+            | Some a when a = r -> None
+            | Some a ->
+                requireLive r
+                |> Option.map (fun _ ->
+                    { m with
+                        Frames = Map.remove a m.Frames
+                        Active = Some r
+                    }
+                )
+        | SetActive t ->
+            let r = resolve m t
+
+            requireLive r
+            |> Option.map (fun _ ->
+                { m with
+                    Active = Some r
+                }
+            )
+        | Remove t ->
+            let r = resolve m t
+
+            if m.Active = Some r then
+                None
+            else
+                requireLive r
+                |> Option.map (fun _ ->
+                    { m with
+                        Frames = Map.remove r m.Frames
+                    }
+                )
+        | SetFrame (t, tag) -> update (resolve m t) (fun _ -> frame tag)
+        | MapFrame (t, v) -> update (resolve m t) (withLocal v)
+        | SetLocal (t, v) -> update (resolve m t) (withLocal v)
+        | SetArg (t, v) -> update (resolve m t) (withArg v)
+        | SetActiveValue tag -> m.Active |> Option.bind (fun a -> update a (fun _ -> frame tag))
+        | Replace tag ->
+            Some
+                {
+                    Frames = Map.empty |> Map.add m.Next (frame tag)
+                    Next = m.Next + 1
+                    Active = Some m.Next
+                }
+        | Clear ->
+            Some
+                {
+                    Frames = Map.empty
+                    Next = 0
+                    Active = None
+                }
+        | PushEval v ->
+            m.Active
+            |> Option.bind (fun a -> update a (MethodState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim v))))
+        | PopEval ->
+            m.Active
+            |> Option.bind (fun a ->
+                let f = m.Frames.[a]
+
+                match f.EvaluationStack.Values with
+                | [] -> None
+                | _ -> update a (fun f -> MethodState.popFromStack f |> snd)
+            )
+        | AdvancePc ->
+            m.Active
+            |> Option.bind (fun a ->
+                try
+                    update a MethodState.advanceProgramCounter
+                with _ ->
+                    None
+            )
+
+    let private stepReal (m : Model) (op : Op) (ts : ThreadState) : ThreadState option =
+        let fid (t : Target) : FrameId = FrameId.FrameId (resolve m t)
+
+        try
+            match op with
+            | PushActive t ->
+                let id, ts = ThreadState.pushActiveFrame (frame t) ts
+                id |> shouldEqual (FrameId.FrameId m.Next)
+                ts
+            | PushWithCaller (c, t) ->
+                let id, ts = ThreadState.pushActiveFrameWithCaller (frame c) (frame t) ts
+                id |> shouldEqual (FrameId.FrameId m.Next)
+                ts
+            | Append t ->
+                let id, ts = ThreadState.appendFrame (frame t) ts
+                id |> shouldEqual (FrameId.FrameId m.Next)
+                ts
+            | PopTo t -> ThreadState.popActiveFrameTo (fid t) ts
+            | SetActive t -> ThreadState.setActiveFrame (fid t) ts
+            | Remove t -> ThreadState.removeFrame (fid t) ts
+            | SetFrame (t, tag) -> ThreadState.setFrame (fid t) (frame tag) ts
+            | MapFrame (t, v) -> ThreadState.mapFrame (fid t) (withLocal v) ts
+            | SetLocal (t, v) -> ThreadState.setLocalVariable (fid t) 0us (int32 v) ts
+            | SetArg (t, v) -> ThreadState.setArgument (fid t) 0us (int32 v) ts
+            | SetActiveValue tag -> ThreadState.setActiveFrameValue (frame tag) ts
+            | Replace tag -> ThreadState.replaceFrames (frame tag) ts
+            | Clear -> ThreadState.clearFrames ts
+            | PushEval v -> ThreadState.pushToActiveEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim v)) ts
+            | PopEval -> ThreadState.popFromEvalStack ts |> snd
+            | AdvancePc -> ThreadState.advanceProgramCounter ts
+            |> Some
+        with
+        | :? AssertionException -> reraise ()
+        | _ -> None
+
+    let private observe (f : MethodState) : int * int * int * EvalStackValue list =
+        frameTag f, localTag f, f.IlOpIndex, f.EvaluationStack.Values
+
+    let private agree (m : Model) (ts : ThreadState) : unit =
+        ThreadState.liveFrames ts
+        |> Array.map (fun (FrameId.FrameId raw, f) -> raw, observe f)
+        |> shouldEqual (m.Frames |> Map.toArray |> Array.map (fun (raw, f) -> raw, observe f))
+
+        ts.TryActiveMethodState |> shouldEqual (m.Active |> Option.map FrameId.FrameId)
+        ts.LiveFrameCount |> shouldEqual m.Frames.Count
+        ts.NextFrameId |> shouldEqual m.Next
+
+        for raw in -1 .. m.Next + 1 do
+            let id = FrameId.FrameId raw
+            ThreadState.hasFrame id ts |> shouldEqual (Map.containsKey raw m.Frames)
+
+            ThreadState.tryGetFrame id ts
+            |> Option.map observe
+            |> shouldEqual (Map.tryFind raw m.Frames |> Option.map observe)
+
+        match m.Active with
+        | Some a -> observe ts.MethodState |> shouldEqual (observe m.Frames.[a])
+        | None -> ()
+
+    let private genOp : Gen<Op> =
+        let target : Gen<Target> =
+            Gen.frequency [ 8, Gen.choose (0, 20) |> Gen.map Live ; 1, Gen.choose (-2, 30) |> Gen.map Raw ]
+
+        let tag : Gen<int> = Gen.choose (1, 1000)
+
+        Gen.frequency
+            [
+                6, tag |> Gen.map PushActive
+                4, Gen.zip tag tag |> Gen.map PushWithCaller
+                2, tag |> Gen.map Append
+                6, target |> Gen.map PopTo
+                4, target |> Gen.map SetActive
+                2, target |> Gen.map Remove
+                2, Gen.zip target tag |> Gen.map SetFrame
+                2, Gen.zip target tag |> Gen.map MapFrame
+                2, Gen.zip target tag |> Gen.map SetLocal
+                2, Gen.zip target tag |> Gen.map SetArg
+                2, tag |> Gen.map SetActiveValue
+                1, tag |> Gen.map Replace
+                1, Gen.constant Clear
+                4, tag |> Gen.map PushEval
+                3, Gen.constant PopEval
+                2, Gen.constant AdvancePc
+            ]
+
+    [<Test>]
+    let ``LiveFrames agrees with a single-map model on every operation sequence`` () : unit =
+        let mutable accepted = 0
+        let mutable rejected = 0
+        let mutable maxDepth = 0
+        let mutable activeNotNewest = 0
+
+        let property (startFrameless : bool, ops : Op list) : unit =
+            let mutable model, real =
+                if startFrameless then
+                    {
+                        Frames = Map.empty
+                        Next = 0
+                        Active = None
+                    },
+                    ThreadState.frameless ThreadStatus.Parked
+                else
+                    {
+                        Frames = Map.empty |> Map.add 0 (frame 0)
+                        Next = 1
+                        Active = Some 0
+                    },
+                    ThreadState.New (frame 0)
+
+            agree model real
+
+            for op in ops do
+                match stepModel op model, stepReal model op real with
+                | Some m, Some r ->
+                    accepted <- accepted + 1
+                    model <- m
+                    real <- r
+                | None, None -> rejected <- rejected + 1
+                | Some _, None -> failwith $"model accepts %A{op} but ThreadState refuses it"
+                | None, Some _ -> failwith $"model refuses %A{op} but ThreadState accepts it"
+
+                maxDepth <- max maxDepth model.Frames.Count
+
+                match model.Active with
+                | Some a when a <> (model.Frames |> Map.toSeq |> Seq.map fst |> Seq.max) ->
+                    activeNotNewest <- activeNotNewest + 1
+                | _ -> ()
+
+                agree model real
+
+        let gen = Gen.zip (Gen.elements [ true ; false ]) (Gen.listOfLength 60 genOp)
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 3000, Prop.forAll (Arb.fromGen gen) property)
+
+        printfn
+            $"accepted=%d{accepted} rejected=%d{rejected} maxDepth=%d{maxDepth} activeNotNewest=%d{activeNotNewest}"
+
+        accepted |> shouldBeGreaterThan 10000
+        rejected |> shouldBeGreaterThan 1000
