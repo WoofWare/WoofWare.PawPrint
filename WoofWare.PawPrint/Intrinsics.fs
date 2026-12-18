@@ -2085,6 +2085,29 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Cos" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Cos(float)` is declared as `Math.Cos(double)` is (MathF.CoreCLR.cs in the pinned
+            // runtime source), and lowered to the C library's `cosf`. `DeterministicMath.cosSingle`
+            // rounds the exact cosine once, straight to binary32, rather than narrowing the double
+            // `Math.Cos` would give. The argument is taken at its own width, as for `MathF.Exp` below.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Cos: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Cos: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.cosSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Sin" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // The twin of `Math.Cos` above, and the same shape: `[Intrinsic]` +
             // `MethodImplOptions.InternalCall` with no IL body, lowered by the JIT to the
