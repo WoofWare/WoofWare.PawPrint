@@ -1310,9 +1310,9 @@ module DeterministicMath =
     /// it with room to spare. A float32 is below 2^128 in magnitude, far inside the 2^1024
     /// `piBits` is chosen for. Below pi/4 no quarter-turn is taken, and `r` is the argument
     /// itself, exactly, since every float32 is a multiple of 2^-149; from pi/4 up, a float32 is
-    /// at least 2^-29.2 from every non-zero multiple of pi/2 (16367173 * 2^72 is the nearest, which
-    /// `TestDeterministicMath` finds exactly, binade by binade), so `r` keeps at least 225
-    /// significant bits, where a double can leave it as few as 195. So the unrounded value is
+    /// more than 2^-30 from every non-zero multiple of pi/2 (16367173 * 2^72 is the nearest, about
+    /// 2^-29.21 away, which `TestDeterministicMath` finds exactly, binade by binade), so `r` keeps
+    /// at least 225 significant bits, where a double can leave it as few as 195. So the unrounded value is
     /// within 2^-120 relative of the sine at every float32 (the series' truncation against the
     /// smallest sine it is asked for, about 2^-128, sets that), and rounds correctly unless the
     /// sine lies that near a binary32 midpoint. It never lies on one, the sine of a non-zero

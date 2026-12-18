@@ -7615,8 +7615,9 @@ module TestDeterministicMath =
         | LeavingFirstTerm
         /// Above that, below 1/2.
         | Small
-        /// From 1/2, within 2^-(p - p/2 - 4) of an odd multiple of pi/2: `|sin x|` is within about 2^-(p + 1) of 1,
-        /// half an ulp below it.
+        /// From 1/2, within 2^-(p - p/2 - 4) of an odd multiple of pi/2, as for `TanRegion.NearPole`: `1 - |sin x|` is
+        /// under half the square of that, so `|sin x|` is within 2^-(2(p - p/2) - 7) of 1, among the 128 values of
+        /// the format next below it.
         | NearExtremum
         /// From 1/2, within that of a non-zero multiple of pi: `|sin x|` is small, and the reduced argument has
         /// cancelled.
@@ -7700,7 +7701,10 @@ module TestDeterministicMath =
         |> reportFailures
 
     [<Test>]
-    let ``no float32 from 1/2 up is nearer a non-zero multiple of pi/2 than 16367173 * 2^72, 2^-29.2 away`` () : unit =
+    let ``no float32 from 1/2 up is nearer a non-zero multiple of pi/2 than 16367173 * 2^72, about 2^-29.21 away``
+        ()
+        : unit
+        =
         // `sinSingle` answers `sin r` or `cos r` for the reduced argument `r`, and in the quadrants answering `sin r`
         // its relative accuracy is the reduction's absolute accuracy over `|r|`; so its accuracy argument rests on
         // how near zero `r` can get for a float32 argument that takes any quarter-turns. This finds the nearest of
