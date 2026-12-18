@@ -1460,6 +1460,13 @@ module DeterministicMath =
     /// it, near `1025 ln 2 ≈ 710.48` and `129 ln 2 ≈ 89.42`, and there the rounding decides.
     let private largeHyperbolicThreshold : float = 1024.0
 
+    /// `x^2` in fixed point, floored, for `x` given as `decompose` gives it: off by under 2^-256, and zero for
+    /// `|x|` below 2^-128.
+    let private squaredToFixed (mantissa : BigInteger, exponent : int) : BigInteger =
+        let squared = mantissa * mantissa
+        let shift = 2 * exponent + fractionBits
+        if shift >= 0 then squared <<< shift else squared >>> -shift
+
     /// `sum over j >= 0 of x^(2j) / (2j + i)!` in fixed point, for `|x|` below 1 given as `decompose` gives it
     /// and `i` of 0 or 1: `cosh x` for `i = 0`, and `sinh x / x` for `i = 1`. Every term is non-negative, so
     /// there is no cancellation, and the first is exactly 1. `x^2` is floored to fixed point, off by under
@@ -1467,11 +1474,7 @@ module DeterministicMath =
     /// before, and each is truncated twice; there are at most thirty. So the sum is off by under 2^-248, on a
     /// value of at least 1.
     let private hyperbolicSeries (i : int) (mantissa : BigInteger, exponent : int) : BigInteger =
-        let squared = mantissa * mantissa
-        let shift = 2 * exponent + fractionBits
-
-        let xSquared = if shift >= 0 then squared <<< shift else squared >>> -shift
-
+        let xSquared = squaredToFixed (mantissa, exponent)
         let mutable term = scale
         let mutable series = BigInteger.Zero
         let mutable k = i
@@ -1657,11 +1660,7 @@ module DeterministicMath =
             // and is zero below 2^-128, where S and C are exactly 1 and the result is x itself. The sign is the
             // mantissa's, and S and C read x only through its square, so the result is exactly odd.
             let mantissa, exponent = decompose x
-            let squared = mantissa * mantissa
-            let shift = 2 * exponent + fractionBits
-
-            let xSquared = if shift >= 0 then squared <<< shift else squared >>> -shift
-
+            let xSquared = squaredToFixed (mantissa, exponent)
             let ratio = divFixed (trigSeries scale 1 xSquared) (trigSeries scale 0 xSquared)
             Unrounded.Dyadic (mantissa * ratio, exponent - fractionBits)
         else
