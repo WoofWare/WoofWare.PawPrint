@@ -7496,6 +7496,695 @@ module TestDeterministicMath =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
 
+    /// `(sin m, cos m)` with `bits` fractional bits, for a dyadic `m = n * 2^e` in [0, 2] with `e >= -bits`, by
+    /// their Taylor series summed term by term. `m` is exact at `bits` places and `m^2` is floored; each term is
+    /// the last times `m^2 / ((j + 1)(j + 2))`, at most two thirds, and is truncated twice, so it carries an error
+    /// under three units, and there are under `bits / 4` terms of either series; so each is off by under
+    /// 2^-(bits - 10). `DeterministicMath.atan` evaluates no sine or cosine.
+    let private referenceSinCosOfDyadic (bits : int) (n : BigInteger, e : int) : BigInteger * BigInteger =
+        if n.Sign < 0 || e < -bits then
+            failwith $"referenceSinCosOfDyadic: %O{n} * 2^%d{e} is negative or below 2^-%d{bits}"
+
+        let m = n <<< (e + bits)
+
+        if m > (BigInteger 2 <<< bits) then
+            failwith $"referenceSinCosOfDyadic: %O{n} * 2^%d{e} is above 2"
+
+        let mSquared = (m * m) >>> bits
+
+        let series (first : BigInteger) (firstIndex : int) : BigInteger =
+            let mutable term = first
+            let mutable acc = BigInteger.Zero
+            let mutable j = firstIndex
+
+            while not term.IsZero do
+                acc <- acc + term
+                term <- -((term * mSquared) >>> bits) / BigInteger ((j + 1) * (j + 2))
+                j <- j + 2
+
+            acc
+
+        series m 1, series (BigInteger.One <<< bits) 0
+
+    /// The fractional bits the atan oracle works to for a non-zero finite `x`: 1400, and one more for each octave
+    /// `|x|` lies below 1, so that it resolves `|x|`, and every midpoint near `atan |x|`, to at least 1400 bits of
+    /// its own magnitude. At most 2474, for the smallest subnormal.
+    let private atanOracleBits (x : float) : int =
+        let mantissa, exponent = DeterministicMath.decompose (abs x)
+        let floorLog2 = int (mantissa.GetBitLength ()) - 1 + exponent
+        1400 + max 0 -floorLog2
+
+    /// The sign of `atan |x| - m`, for a finite non-zero double `x` and a strictly positive dyadic `m = n * 2^e`.
+    /// `atan |x|` lies in (0, pi/2), so a midpoint at or above pi/2, by `tanReferencePi`, is above it. Below pi/2,
+    /// `tan` is increasing and `cos m` positive, so this is the sign of `|x| - tan m`, and of `|x| cos m - sin m`,
+    /// which `referenceSinCosOfDyadic` gives at `atanOracleBits x` places off by under `(|x| + 1) 2^-(bits - 11)`.
+    /// Fails rather than guessing when that is within `(|x| + 1) 2^-(bits - 100)` of zero.
+    let private compareAtanWith (x : float) (n : BigInteger, e : int) : int =
+        if n.Sign <= 0 then
+            failwith $"compareAtanWith: %O{n} * 2^%d{e} is not strictly positive"
+
+        // `e` is at least one below the exponent of the smallest subnormal, so every shift here is left and exact.
+        let againstHalfPi = (n <<< (e + tanReferencePiBits + 1)) - tanReferencePi
+
+        if BigInteger.Abs againstHalfPi <= (BigInteger.One <<< 100) then
+            failwith $"compareAtanWith: %O{n} * 2^%d{e} is too near pi/2 for the reference to decide"
+
+        if againstHalfPi.Sign > 0 then
+            -1
+        else
+
+        let bits = atanOracleBits x
+        let mantissa, exponent = DeterministicMath.decompose (abs x)
+        let magnitude = mantissa <<< (exponent + bits)
+        let one = BigInteger.One <<< bits
+        let sine, cosine = referenceSinCosOfDyadic bits (n, e)
+        let difference = magnitude * cosine - sine * one
+
+        if BigInteger.Abs difference <= ((magnitude + one) <<< 100) then
+            failwith
+                $"compareAtanWith: atan |%.17g{x}| is too near %O{n} * 2^%d{e} for the reference to decide; the gap is under (|x| + 1) 2^-%d{bits - 100}"
+
+        difference.Sign
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `atan x`
+    /// rounded to nearest, for a finite double `x`. Decided without computing any arctangent: `atan` is odd, so the
+    /// answer carries the sign of `x`, a zero's included, as C17 F.10.1.3 asks of `atan(±0)`; and it is increasing,
+    /// so the magnitude is the nearest exactly when `atan |x|` lies between the midpoints the pattern makes with its
+    /// neighbours, which `gridValue` and `midpointDyadic` form exactly and `compareAtanWith` places by evaluating
+    /// `tan` at each. The bottom of the grid has no lower midpoint.
+    ///
+    /// No tie can occur, so the bracketing is strict. A midpoint is a non-zero rational `q`, and `atan |x| = q` would
+    /// make `tan q = |x|` rational, which for a non-zero rational `q` it is not: `e^(2iq)` is transcendental by
+    /// Lindemann–Weierstrass, and a rational `tan q = t` would make it `(1 + it) / (1 - it)`, which is algebraic.
+    let private isCorrectlyRoundedAtanIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        let top = infinityBits layout
+
+        if
+            isNegative <> Double.IsNegative x
+            || magnitudeBits.Sign < 0
+            || magnitudeBits > top
+        then
+            false
+        elif x = 0.0 then
+            magnitudeBits.IsZero
+        else
+
+        let here = gridValue layout magnitudeBits
+
+        let aboveLowerMidpoint =
+            magnitudeBits.IsZero
+            || compareAtanWith x (midpointDyadic (gridValue layout (magnitudeBits - BigInteger.One)) here) > 0
+
+        let belowUpperMidpoint =
+            magnitudeBits = top
+            || compareAtanWith x (midpointDyadic here (gridValue layout (magnitudeBits + BigInteger.One))) < 0
+
+        aboveLowerMidpoint && belowUpperMidpoint
+
+    /// PawPrint's `atan x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a float32
+    /// value.
+    let private pawPrintAtan (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.atan x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.atanSingle (asSingle x))
+
+    /// The host's `Math.Atan` or `MathF.Atan`, as `pawPrintAtan`.
+    let private hostAtan (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Atan x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Atan (asSingle x))
+
+    /// pi/2 rounded to `width`, from `tanReferencePi`: the value `atan` saturates to.
+    let private roundedHalfPi (width : Width) : float =
+        nearestOfWidth width (tanReferencePi, -(tanReferencePiBits + 1))
+
+    /// Approximately the argument above which `atan` at `width` rounds to `roundedHalfPi`: where `pi/2 - 1/x`, the
+    /// first two terms of `atan x` for large `x`, crosses the midpoint below `roundedHalfPi`. It only classifies and
+    /// generates arguments, and never judges an answer.
+    let private atanSaturationLandmark (width : Width) : float =
+        let layout = layoutOfWidth width
+        // `roundedHalfPi` is in [1, 2), so the value below it is one ulp, 2^-(p-1), down, and the midpoint half that.
+        let n, e =
+            subtractDyadic
+                (DeterministicMath.decompose (roundedHalfPi width))
+                (BigInteger.One, -(layout.FractionBits + 1))
+
+        let gap = tanReferencePi - (n <<< (e + tanReferencePiBits + 1))
+        nearestOfWidth width ((BigInteger.One <<< (2 * tanReferencePiBits + 2)) / gap, -(tanReferencePiBits + 1))
+
+    /// Where a finite `atan` argument lies, for a result of a given width with `p` significand bits. Only `|x|`
+    /// matters, `atan` being odd. Below 1/2 the regions are `TanRegion`'s, for the same reason: `atan x` is `x`
+    /// until `x^3 / 3` reaches half an ulp of it, near `|x| = 2^-(p/2)`. From 2 up, `atan x` is `pi/2 - 1/x` to
+    /// within `1/(3 x^3)`, and rounds to `roundedHalfPi` from `atanSaturationLandmark`, near 2^(p-1) at binary64 and
+    /// 2^(p+2) at binary32.
+    [<RequireQualifiedAccess>]
+    type private AtanRegion =
+        /// A zero or a subnormal of the width.
+        | Subnormal
+        /// A normal below 2^-(p/2 + 2): `x - atan x` is under a sixteenth of an ulp of `x`.
+        | FirstTermOnly
+        /// `|x|` in [2^-(p/2 + 2), 2^-(p/2 - 3)]: straddles where `atan x` first rounds to something other than `x`,
+        /// near `cbrt(3 ulp(x) / 2)`.
+        | LeavingFirstTerm
+        /// Above that, below 1/2.
+        | Small
+        /// [1/2, 2]: around 1, where `atan x` is pi/4 and `atan(1/x)` crosses over to be the smaller.
+        | NearOne
+        /// Above 2, below 2^(p-3).
+        | Large
+        /// [2^(p-3), 2^(p+3)]: straddles `atanSaturationLandmark`.
+        | NearSaturation
+        /// Above 2^(p+3), to the largest finite value: the result is `roundedHalfPi`.
+        | Saturated
+
+    let private everyAtanRegion : AtanRegion list =
+        [
+            AtanRegion.Subnormal
+            AtanRegion.FirstTermOnly
+            AtanRegion.LeavingFirstTerm
+            AtanRegion.Small
+            AtanRegion.NearOne
+            AtanRegion.Large
+            AtanRegion.NearSaturation
+            AtanRegion.Saturated
+        ]
+
+    let private classifyAtanArgument (width : Width) (x : float) : AtanRegion =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+        let half = p / 2
+        let a = abs x
+
+        if a < Math.ScaleB (1.0, 1 - bias) then
+            AtanRegion.Subnormal
+        elif a < Math.ScaleB (1.0, -(half + 2)) then
+            AtanRegion.FirstTermOnly
+        elif a <= Math.ScaleB (1.0, -(half - 3)) then
+            AtanRegion.LeavingFirstTerm
+        elif a < 0.5 then
+            AtanRegion.Small
+        elif a <= 2.0 then
+            AtanRegion.NearOne
+        elif a < Math.ScaleB (1.0, p - 3) then
+            AtanRegion.Large
+        elif a <= Math.ScaleB (1.0, p + 3) then
+            AtanRegion.NearSaturation
+        else
+            AtanRegion.Saturated
+
+    /// Finite arguments of `atan` that are values of `width`, of either sign, weighted evenly across every
+    /// `AtanRegion`.
+    let private genAtanArgument (width : Width) : Gen<float> =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+        let half = p / 2
+
+        let fraction : Gen<float> =
+            Gen.choose64 (0L, (1L <<< 52) - 1L)
+            |> Gen.map (fun u -> float u / float (1L <<< 52))
+
+        // A magnitude with binary exponent uniform in [lo, hi] and a uniform significand.
+        let logUniform (lo : int) (hi : int) : Gen<float> =
+            gen {
+                let! exponent = Gen.choose (lo, hi)
+                let! f = fraction
+                return Math.ScaleB (1.0 + f, exponent)
+            }
+
+        // Zeros included.
+        let subnormal =
+            Gen.choose64 (0L, (1L <<< layout.FractionBits) - 1L)
+            |> Gen.map (uint64 >> ofMagnitudePattern width)
+
+        let regions =
+            [
+                subnormal
+                logUniform (1 - bias) (-(half + 3))
+                logUniform (-(half + 2)) (-(half - 2))
+                logUniform (-(half - 3)) -2
+                fraction |> Gen.map (fun f -> 0.5 + 1.5 * f)
+                logUniform 1 (p - 4)
+                logUniform (p - 3) (p + 2)
+                // Below the largest binade, so that narrowing to float32 cannot round up to infinity.
+                logUniform (p + 3) (bias - 1)
+            ]
+
+        gen {
+            let! magnitude = Gen.oneof regions
+            let! negative = Gen.elements [ false ; true ]
+            let x = if negative then -magnitude else magnitude
+
+            return
+                match width with
+                | Width.Binary64 -> x
+                | Width.Binary32 -> float (float32 x)
+        }
+
+    let private checkAtanIsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : AtanRegion -> unit) (x : float) : bool =
+            cover (classifyAtanArgument width x)
+            isCorrectlyRoundedAtanIn layout x (pawPrintAtan width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genAtanArgument width)) property
+
+        requireCoverage coverage (everyAtanRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``atan is correctly rounded`` () : unit =
+        checkAtanIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``atanSingle is correctly rounded`` () : unit =
+        checkAtanIsCorrectlyRounded Width.Binary32
+
+    /// Arguments of `width` that a random draw is unlikely to produce, each with its negation: four places either
+    /// side of 1/8, 16/63 and 2016/3713 (where `tan` of a halving of `atan` lands on 1/8, once and twice) and their
+    /// reciprocals, of 1 and of 1/2 and 2, and of each argument in the binades near where `atan x` first rounds to
+    /// something other than `x` and near where it first rounds to `roundedHalfPi`; every power of two with its
+    /// neighbours; the subnormals next to zero and to the smallest normal; and the ends of the range.
+    let private atanBoundaryArguments (width : Width) : float list =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+
+        let neighbourhood (radius : int) (x : float) : float list =
+            let x = nearestOfWidth width (DeterministicMath.decompose x)
+            [ -radius .. radius ] |> List.map (fun steps -> stepPattern width steps x)
+
+        let ratios =
+            [ 1.0 / 8.0 ; 16.0 / 63.0 ; 2016.0 / 3713.0 ; 0.5 ; 1.0 ]
+            |> List.collect (fun r -> neighbourhood 4 r @ neighbourhood 4 (1.0 / r))
+
+        // In the binade [2^k, 2^(k+1)), `x - atan x ≈ x^3 / 3` first reaches half an ulp, 2^(k - p), at
+        // `cbrt(3 * 2^(k - p))`.
+        let leavingX =
+            [ -(p / 2 + 3) .. -(p / 2 - 3) ]
+            |> List.collect (fun k -> neighbourhood 4 (Math.Cbrt (3.0 * Math.ScaleB (1.0, k - p))))
+
+        let powersOfTwo =
+            [ 1 - bias - layout.FractionBits .. bias ]
+            |> List.collect (fun k -> neighbourhood 1 (Math.ScaleB (1.0, k)))
+
+        let maxValue, epsilon, minNormal =
+            match width with
+            | Width.Binary64 -> Double.MaxValue, Double.Epsilon, Math.ScaleB (1.0, -1022)
+            | Width.Binary32 -> float Single.MaxValue, float Single.Epsilon, Math.ScaleB (1.0, -126)
+
+        let others =
+            neighbourhood 4 (atanSaturationLandmark width)
+            @ neighbourhood 4 epsilon
+            @ neighbourhood 4 minNormal
+            @ [ maxValue ; stepPattern width -1 maxValue ]
+
+        ratios @ leavingX @ powersOfTwo @ others
+        |> List.filter (fun x -> Double.IsFinite x && x > 0.0)
+        |> List.collect (fun x -> [ x ; -x ])
+        |> List.distinct
+
+    [<Test>]
+    let ``atan is correctly rounded where it leaves its argument, where it reaches pi/2, at powers of two and ends of the range``
+        ()
+        : unit
+        =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            atanBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintAtan width x
+
+                if isCorrectlyRoundedAtanIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} atan(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the atan oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedAtanIn` is what every other atan test leans on, so check it is not vacuous: of a correctly
+        // rounded answer, the patterns either side of it in the order of the reals, and its negation, it accepts
+        // exactly the answer. Next to a zero answer the neighbours are the smallest subnormals of either sign.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+
+            let property (x : float) : bool =
+                let answer = pawPrintAtan width x
+                let below, above = signedNeighbours layout answer
+
+                let wrong =
+                    [
+                        yield! Option.toList below
+                        yield! Option.toList above
+                        yield not (fst answer), snd answer
+                    ]
+
+                isCorrectlyRoundedAtanIn layout x answer
+                && wrong
+                   |> List.forall (fun wrong -> not (isCorrectlyRoundedAtanIn layout x wrong))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAtanArgument width)) property)
+
+    [<Test>]
+    let ``atan is odd, bit for bit, at both widths`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an operation defined by an odd function to be odd under roundTiesToEven,
+        // so the sign is the only bit `-x` may change.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintAtan width x
+                pawPrintAtan width -x = (not isNegative, magnitudeBits)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAtanArgument width)) property)
+
+    [<Test>]
+    let ``atan moves towards zero and stays within pi/2, at both widths`` () : unit =
+        // `|atan x| < |x|` and `|atan x| < pi/2` with the sign of `x` for every non-zero `x`, and `|x|` and
+        // `roundedHalfPi` are values of the format, so rounding cannot take the answer past either.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let halfPi = BigInteger (magnitudePatternOf width (roundedHalfPi width))
+
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintAtan width x
+
+                isNegative = Double.IsNegative x
+                && magnitudeBits <= BigInteger (magnitudePatternOf width x)
+                && magnitudeBits <= halfPi
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAtanArgument width)) property)
+
+    [<Test>]
+    let ``atan is monotone`` () : unit =
+        // Correct rounding of an increasing function is non-decreasing. Each draw checks a pair of adjacent
+        // arguments, the pair most likely to be reordered, and a pair of draws.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (x : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement x
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle x))
+
+            let property (a : float, b : float) : bool =
+                let above = nextUp a
+
+                let adjacent =
+                    not (Double.IsFinite above)
+                    || orderedPattern (pawPrintAtan width a)
+                       <= orderedPattern (pawPrintAtan width above)
+
+                let smaller, larger = if a <= b then a, b else b, a
+
+                adjacent
+                && orderedPattern (pawPrintAtan width smaller)
+                   <= orderedPattern (pawPrintAtan width larger)
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genAtanArgument width) (genAtanArgument width))) property
+            )
+
+    [<Test>]
+    let ``atan x and atan (1/x) sum to pi/2 to within two ulps`` () : unit =
+        // For x > 0, atan x + atan(1/x) = pi/2. Each arctangent is correctly rounded, within half an ulp of pi/2
+        // (they are at most pi/2); `1/x` rounds once, which moves `atan(1/x)` by under a quarter of one; and the
+        // sum rounds once more, by at most half: under two ulps of pi/2 in all. A check on the reciprocal branch
+        // through an identity rather than an oracle.
+        let halfPi = roundedHalfPi Width.Binary64
+
+        let property (x : float) : bool =
+            let x = abs x
+
+            x = 0.0
+            || ulpDistance (DeterministicMath.atan x + DeterministicMath.atan (1.0 / x)) halfPi
+               <= 2.0
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAtanArgument Width.Binary64)) property)
+
+    [<Test>]
+    let ``atan agrees with the host libm to within one ulp, at both widths`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
+        // `atan is correctly rounded` asserts. Measured against MPFR, on six million doubles drawn from ranges like
+        // `genAtanArgument`'s and on every positive finite float32, no libm was ever more than one ulp out: glibc's
+        // `atan` on x86-64, 2.40 and 2.44 alike, on 552 of the doubles, and macOS/Arm's on 17 648; glibc 2.44's `atanf`
+        // was correctly rounded everywhere, glibc 2.40's one ulp out on 10 544 732 float32s, and macOS/Arm's on
+        // 863 002 519, two in five of them.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                BigInteger.Abs (orderedPattern (pawPrintAtan width x) - orderedPattern (hostAtan width x))
+                <= BigInteger.One
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAtanArgument width)) property)
+
+    [<Test>]
+    let ``atan is a pure function of its argument`` () : unit =
+        let property (x : float) : bool =
+            let single = float (float32 x)
+
+            pawPrintAtan Width.Binary64 x = pawPrintAtan Width.Binary64 x
+            && pawPrintAtan Width.Binary32 single = pawPrintAtan Width.Binary32 single
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
+
+    /// The IEEE 754-2019 / C17 F.10.1.3 `atan` special cases at binary64, as (x, expected bits).
+    let private atanSpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+
+        [
+            // atan(±0) is ±0: the sign is specified.
+            0.0, 0x0000000000000000UL
+            -0.0, 0x8000000000000000UL
+            // atan(±infinity) is ±pi/2, correctly rounded.
+            infinity, 0x3FF921FB54442D18UL
+            -infinity, 0xBFF921FB54442D18UL
+            // The smallest subnormals are their own answers.
+            Double.Epsilon, 0x0000000000000001UL
+            -Double.Epsilon, 0x8000000000000001UL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Double.NaN` is the
+            // *negative* quiet NaN.
+            nan, 0xFFF8000000000000UL
+            ofBits 0x7FF8000000000000UL, 0x7FF8000000000000UL
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    /// The same cases at binary32, as (x, expected bits).
+    let private atanSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            0.0f, 0x00000000u
+            -0.0f, 0x80000000u
+            infinityf, 0x3FC90FDBu
+            -infinityf, 0xBFC90FDBu
+            Single.Epsilon, 0x00000001u
+            -Single.Epsilon, 0x80000001u
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``atan matches the C99 special cases`` () : unit =
+        let doubles =
+            atanSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.atan x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"atan(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            atanSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.atanSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"atanSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the special-case table's pi/2 is the one the oracle rounds`` () : unit =
+        // The table gives atan(±infinity) as literal bits; check them against `tanReferencePi`, rounded by the
+        // test's own grid, rather than trusting the transcription.
+        let double = roundedHalfPi Width.Binary64
+        let single = float32 (roundedHalfPi Width.Binary32)
+
+        BitConverter.DoubleToUInt64Bits double |> shouldEqual 0x3FF921FB54442D18UL
+        BitConverter.SingleToUInt32Bits single |> shouldEqual 0x3FC90FDBu
+
+        isCorrectlyRoundedIn binary64Layout (tanReferencePi, -(tanReferencePiBits + 1)) (doubleSignAndMagnitude double)
+        |> shouldEqual true
+
+        isCorrectlyRoundedIn binary32Layout (tanReferencePi, -(tanReferencePiBits + 1)) (singleSignAndMagnitude single)
+        |> shouldEqual true
+
+    [<Test>]
+    let ``atan is correctly rounded at 1, at pi/2 and pi as the formats round them, either side of where it leaves its argument, near where it reaches pi/2, and at the largest finite value``
+        ()
+        : unit
+        =
+        // From MPFR. Not in the special-case tables, which the host is held to as well: macOS/Arm's `atan` is a ulp
+        // out at `Math.PI` and its `atanf` at the largest float32, and glibc 2.40's `atanf` at 2^25.
+        let doubles =
+            [
+                1.0, 0x3FE921FB54442D18UL
+                Math.PI / 2.0, 0x3FF00FE987ED02FFUL
+                Math.PI, 0x3FF433B8A322DDD3UL
+                Math.ScaleB (1.0, -27), 0x3E40000000000000UL
+                Math.ScaleB (1.0, -26), 0x3E4FFFFFFFFFFFFFUL
+                Math.ScaleB (1.0, 53), 0x3FF921FB54442D18UL
+                Double.MaxValue, 0x3FF921FB54442D18UL
+            ]
+            |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ^^^ 0x8000000000000000UL ])
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.atan x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"atan(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            [
+                1.0f, 0x3F490FDBu
+                MathF.PI / 2.0f, 0x3F807F4Cu
+                MathF.PI, 0x3FA19DC5u
+                MathF.ScaleB (1.0f, -12), 0x39800000u
+                MathF.ScaleB (1.0f, -11), 0x39FFFFFFu
+                MathF.ScaleB (1.0f, 24), 0x3FC90FDAu
+                MathF.ScaleB (1.0f, 25), 0x3FC90FDAu
+                Single.MaxValue, 0x3FC90FDBu
+            ]
+            |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ^^^ 0x8000_0000u ])
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.atanSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"atanSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``atanSingle rounds once at the one float32 where narrowing the correctly rounded double atan is wrong``
+        ()
+        : unit
+        =
+        // An exhaustive MPFR search of the positive float32s found exactly one argument, `0x1.1ad646p-4`, whose atan
+        // correctly rounded to binary64 is `0x1.1a6385p-4`, a binary32 midpoint; the real value is just above it, so
+        // the correctly rounded float32 is `0x1.1a6386p-4`, but narrowing the double breaks the tie to the even
+        // `0x1.1a6384p-4`. It is the only float32 at which that double rounding goes wrong.
+        let x = BitConverter.UInt32BitsToSingle 0x3D8D6B23u
+        let narrowed = float32 (BitConverter.UInt64BitsToDouble 0x3FB1A63850000000UL)
+
+        if BitConverter.SingleToUInt32Bits narrowed <> 0x3D8D31C2u then
+            failwith $"narrowing the double midpoint gave bits %08x{BitConverter.SingleToUInt32Bits narrowed}"
+
+        [ x, 0x3D8D31C3u, 0x3FB1A63850000000UL ; -x, 0xBD8D31C3u, 0xBFB1A63850000000UL ]
+        |> List.collect (fun (x, expectedSingle, expectedDouble) ->
+            let single = BitConverter.SingleToUInt32Bits (DeterministicMath.atanSingle x)
+            let double = BitConverter.DoubleToUInt64Bits (DeterministicMath.atan (float x))
+
+            [
+                if single <> expectedSingle then
+                    $"atanSingle(%.9g{x}): expected bits %08x{expectedSingle}, got %08x{single}"
+                if double <> expectedDouble then
+                    $"atan(%.9g{x}): expected bits %016x{expectedDouble}, got %016x{double}"
+                if
+                    not (
+                        isCorrectlyRoundedAtanIn
+                            binary32Layout
+                            (float x)
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expectedSingle))
+                    )
+                then
+                    $"the oracle rejects atanSingle(%.9g{x}) = bits %08x{expectedSingle}"
+                if
+                    not (
+                        isCorrectlyRoundedAtanIn
+                            binary64Layout
+                            (float x)
+                            (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expectedDouble))
+                    )
+                then
+                    $"the oracle rejects atan(%.9g{x}) = bits %016x{expectedDouble}"
+            ]
+        )
+        |> reportFailures
+
+
+    /// Where a host libm may answer a row of `atanSpecialCases` other than as PawPrint does, as (x bits, permitted
+    /// host bits): nowhere. glibc 2.40 and 2.44 on x86-64 and macOS/Arm all give every row exactly, NaNs included,
+    /// measured.
+    let private atanHostAlternatives : Map<uint64, uint64> = Map.empty
+
+    /// `atanHostAlternatives` for `atanSingleSpecialCases`.
+    let private atanSingleHostAlternatives : Map<uint32, uint32> =
+        [
+            // macOS/Arm's `atanf` rounds pi/2 down, a ulp below the correctly rounded `0x3FC90FDB`, at either
+            // infinity (and at the largest finite value). glibc 2.40 and 2.44 give it correctly. Measured.
+            BitConverter.SingleToUInt32Bits infinityf, 0x3FC90FDAu
+            BitConverter.SingleToUInt32Bits -infinityf, 0xBFC90FDAu
+        ]
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the atan special cases`` () : unit =
+        let doubles =
+            atanSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.DoubleToUInt64Bits x, expected, BitConverter.DoubleToUInt64Bits (Math.Atan x)
+            )
+            |> hostSpecialCaseFailures "Math.Atan" atanHostAlternatives (sprintf "%016x")
+
+        let singles =
+            atanSingleSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Atan x)
+            )
+            |> hostSpecialCaseFailures "MathF.Atan" atanSingleHostAlternatives (sprintf "%08x")
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``atanSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        let property (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.atanSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                     ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
+
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.
     let private genAnyDouble : Gen<float> =

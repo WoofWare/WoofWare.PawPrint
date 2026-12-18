@@ -1734,3 +1734,11 @@ module DeterministicMath =
     /// is widened exactly, and the same unrounded value is rounded once, straight to binary32.
     let tanSingle (x : float32) : float32 =
         unroundedToSingle (tanUnrounded (widenSingle x))
+
+    /// Not yet implemented.
+    let atan (x : float) : float =
+        failwith $"DeterministicMath.atan is not yet implemented (argument %.17g{x})"
+
+    /// Not yet implemented.
+    let atanSingle (x : float32) : float32 =
+        failwith $"DeterministicMath.atanSingle is not yet implemented (argument %.9g{x})"
