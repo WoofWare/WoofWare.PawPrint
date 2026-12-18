@@ -2481,6 +2481,54 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "Math", "Atan2" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
+            // Declared as `Math.Pow` above is, and lowered by the JIT to the platform C library's `atan2`, which is not
+            // correctly rounded everywhere either; so `DeterministicMath.atan2` computes it from integer arithmetic alone.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteDouble state.TypeSystem.ConcreteTypes ; ConcreteDouble state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"Math.Atan2: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            // `x` was pushed last, so it pops first.
+            let x, state = IlMachineState.popEvalStack currentThread state
+            let y, state = IlMachineState.popEvalStack currentThread state
+
+            let asFloat (name : string) (value : EvalStackValue) : float =
+                match value with
+                | EvalStackValue.Float f -> EvalStackFloat.toDouble f
+                | _ -> failwith $"Math.Atan2: unexpected eval stack value for %s{name}: %O{value}"
+
+            let result = DeterministicMath.atan2 (asFloat "y" y) (asFloat "x" x)
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Atan2" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Atan2(float, float)` is declared as `Math.Atan2(double, double)` is (MathF.CoreCLR.cs in the pinned
+            // runtime source), and lowered to the C library's `atan2f`. `DeterministicMath.atan2Single` rounds the exact
+            // angle once, straight to binary32, rather than narrowing the double `Math.Atan2` would give. The arguments
+            // are taken at their own width, as for `MathF.Exp` above.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ; ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Atan2: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            // `x` was pushed last, so it pops first.
+            let x, state = IlMachineState.popEvalStack currentThread state
+            let y, state = IlMachineState.popEvalStack currentThread state
+
+            let asSingle (name : string) (value : EvalStackValue) : float32 =
+                match value with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Atan2: unexpected eval stack value for %s{name}: %O{value}"
+
+            let result = DeterministicMath.atan2Single (asSingle "y" y) (asSingle "x" x)
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Sqrt" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared the same way as the transcendental functions above -- `[Intrinsic]` +
             // `MethodImplOptions.InternalCall`, no IL body -- so it likewise has no IL to run.
