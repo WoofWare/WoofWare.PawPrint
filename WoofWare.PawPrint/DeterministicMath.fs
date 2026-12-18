@@ -310,13 +310,12 @@ module DeterministicMath =
             // Every float32 number is a double, and IEEE 754 makes widening it exact.
             float x
 
-    /// A strictly positive finite `x` as `m * 2^e` with `m` in [sqrt(1/2), sqrt 2), returned as
-    /// `(e, ln m)` with `ln m` in fixed point. Centring `m` on 1 rather than taking it from
-    /// [1, 2) is what keeps `ln m` small exactly when `ln x` is: an `x` just below 1 comes out
-    /// as `e = 0` and an `m` just below 1, rather than as `e = -1` and an `m` just below 2,
-    /// whose two contributions would cancel.
-    let private reduceForLogarithm (x : float) : int * BigInteger =
-        let mantissa, exponent = decompose x
+    /// `x = mantissa * 2^exponent`, for any positive integer `mantissa` (`decompose` gives a positive finite double
+    /// in this form), as `m * 2^e` with `m` in [sqrt(1/2), sqrt 2), returned as `(e, ln m)` with `ln m` in fixed
+    /// point, off by under 2^-247. Centring `m` on 1 rather than taking it from [1, 2) is what keeps `ln m` small
+    /// exactly when `ln x` is: an `x` just below 1 comes out as `e = 0` and an `m` just below 1, rather than as
+    /// `e = -1` and an `m` just below 2, whose two contributions would cancel.
+    let private reduceForLogarithm (mantissa : BigInteger, exponent : int) : int * BigInteger =
         let bitLength = int (mantissa.GetBitLength ())
 
         // x = m * 2^e, where m = mantissa / 2^(bitLength - 1) lies in [1, 2).
@@ -337,7 +336,7 @@ module DeterministicMath =
 
     /// log2 of a strictly positive finite `x`, in fixed point with `fractionBits` fractional bits, unrounded.
     let internal log2Fixed (x : float) : BigInteger =
-        let e, lnMantissa = reduceForLogarithm x
+        let e, lnMantissa = reduceForLogarithm (decompose x)
 
         // A power of two takes s = 0 exactly, so log2 comes out exactly integral there.
         (BigInteger e <<< fractionBits) + divFixed lnMantissa lnTwo
@@ -611,7 +610,7 @@ module DeterministicMath =
             infinity
         else
 
-        let e, lnMantissa = reduceForLogarithm x
+        let e, lnMantissa = reduceForLogarithm (decompose x)
 
         // x = 1 takes e = 0 and m = 1 exactly, so this is exactly zero there, and
         // `roundToDouble` gives the +0 that F.10.3.7 asks for.
@@ -659,7 +658,7 @@ module DeterministicMath =
             infinity
         else
 
-        let e, lnMantissa = reduceForLogarithm x
+        let e, lnMantissa = reduceForLogarithm (decompose x)
         roundToDouble (divFixed ((BigInteger e * lnTwo) + lnMantissa) lnTen) -fractionBits
 
     /// The integer square root of a non-negative `n`: the greatest `r` with `r * r <= n`.
