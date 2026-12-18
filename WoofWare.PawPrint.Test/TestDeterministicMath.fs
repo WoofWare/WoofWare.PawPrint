@@ -9210,6 +9210,8 @@ module TestDeterministicMath =
                 Single.Epsilon, 2.0f, 0x00000000u
                 7.0f * Single.Epsilon, 2.0f, 0x00000003u
                 11.0f * Single.Epsilon, 2.0f, 0x00000005u
+                // The largest subnormal: here t^2 does not floor to zero.
+                BitConverter.UInt32BitsToSingle 0x007FFFFFu, 2.0f, 0x003FFFFFu
                 3.0f * Single.Epsilon, -2.0f, 0x40490FDBu
             ]
             |> List.collect (fun (y, x, bits) -> [ y, x, bits ; -y, x, bits ^^^ 0x8000_0000u ])

@@ -1985,9 +1985,12 @@ module DeterministicMath =
     /// One family of arguments comes far nearer a midpoint than that, and is handled exactly. The ratio `t` of two
     /// values of either format can itself be a midpoint, when the midpoint is a subnormal one with a short significand:
     /// atan2(3 * 2^-1074, 2) has `t = 3 * 2^-1075`, halfway between the two smallest subnormals. The angle `atan t` is
-    /// below `t` by under `t^3 / 3`, and for so small a `t` that is far inside any error budget; but `t^2` floors to
-    /// zero there, `T` is exactly 1, and `q` is exact, so the product is `t` itself, and only the half unit taken off
-    /// it puts it below the midpoint, where the angle is. Nothing else in the family is near: a ratio that is not
+    /// below `t` by under `t^3 / 3`, and for so small a `t` that is far inside any error budget. Such a `t` is under
+    /// 2^-126, so `t^2` floors to fewer than 16 units. Where it floors to zero, as at every binary64 subnormal midpoint,
+    /// `T` is exactly 1 and `q` is exact, so the product is `t` itself, and only the half unit taken off it puts it
+    /// below the midpoint, where the angle is. Where it does not, as at the largest binary32 subnormal midpoints, `T` is
+    /// below 1 and the product is already below `t`, by under 2^-252 relative, as the angle is; nothing of the format
+    /// lies between them, so either rounds to the value below the midpoint. Nothing else in the family is near: a ratio that is not
     /// itself a midpoint is at least 2^-161 relative from every midpoint (the difference has a denominator under 2^53
     /// and the midpoint a significand under 2^54, within 54 octaves of `t`'s), while `t - atan t` is under `t^2 / 3`
     /// relative, which is under 2^-165 below `t` = 2^-82; and from 2^-82 up, a ratio that is a midpoint has its angle at
