@@ -160,9 +160,8 @@ module MinipalRandom =
     /// than `length`, and `None` otherwise. The answer is `Overran` as soon as
     /// the bytes moved would pass it, before they are built.
     ///
-    /// Refused, by name, for a `length` longer than one host array can be, once
-    /// any of it would be built: on Linux, at the first read that moves bytes,
-    /// so a read failing first still fails as minipal's does.
+    /// Refused, by name, when the bytes it hands back would be more than one
+    /// host array holds.
     let systemNativeSecureRandomBytes
         (operation : string)
         (thread : ThreadId)
@@ -194,25 +193,41 @@ module MinipalRandom =
         | Error error, kernel -> SecureRandomFill.Failed (ImmutableArray.Empty, error), kernel
         | Ok fd, kernel ->
 
-        // Sized only once a read moves bytes, so that a read failing first
-        // allocates nothing.
-        let builder = ImmutableArray.CreateBuilder<byte> 0
+        // The `moved` bytes the reads have moved so far, from `reads`, newest
+        // first, built in one host array. Only now are any of them made.
+        let build (moved : int) (reads : CopyOutBytes list) : ImmutableArray<byte> =
+            requireHostArrayHolds operation moved
+            let builder = ImmutableArray.CreateBuilder<byte> moved
+
+            for read in List.rev reads do
+                builder.AddRange (CopyOutBytes.bytes read)
+
+            builder.MoveToImmutable ()
 
         // A `do ... while (offset != bufferLength)`: one read even of nothing,
-        // which a descriptor the guest has closed answers EBADF. `Ok` once the
-        // request is full; `Error` the fill's answer otherwise.
+        // which a descriptor the guest has closed answers EBADF.
         let rec fill
             (first : bool)
+            (moved : int)
+            (reads : CopyOutBytes list)
             (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-            : Result<unit, SecureRandomFill> * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+            : SecureRandomFill * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
             =
-            let remaining = length - builder.Count
+            let remaining = length - moved
 
             if remaining = 0 && not first then
-                Ok (), system
+                SecureRandomFill.Filled (build moved reads), system
             else
 
-            let checkMoved (count : int) : unit =
+            // What a read that moved `read` leaves the fill to do next. Its
+            // count builds none of its bytes.
+            let took
+                (read : CopyOutBytes)
+                (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+                : SecureRandomFill * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+                =
+                let count = CopyOutBytes.count read
+
                 if count = 0 && remaining > 0 then
                     failwith
                         $"%s{operation}: read of fd %d{fd}, minipal's /dev/urandom descriptor, answered 0 with %d{remaining} bytes still wanted, and minipal would read again for ever; the descriptor no longer names /dev/urandom."
@@ -221,20 +236,12 @@ module MinipalRandom =
                     failwith
                         $"%s{operation}: read of %d{remaining} bytes from fd %d{fd} moved %d{count} (this is a bug in the kernel library)."
 
-            // At most `length`, because a read moves at most what remains.
-            let overrun (count : int) : int option =
+                // At most `length`, because a read moves at most what remains.
+                let moved = moved + count
+
                 match room with
-                | Some room when builder.Count + count > room -> Some (builder.Count + count)
-                | _ -> None
-
-            // Before the bytes a read moved are built. Once any are held, the
-            // whole request may have to be, so the host's limit applies to it.
-            let prepareToRetain () : unit =
-                requireHostArrayHolds operation length
-                let capacity = Option.defaultValue length room
-
-                if builder.Capacity < capacity then
-                    builder.Capacity <- capacity
+                | Some room when moved > room -> SecureRandomFill.Overran moved, system
+                | _ -> fill false moved (read :: reads) system
 
             let outcome =
                 try
@@ -248,22 +255,11 @@ module MinipalRandom =
                     KernelRefusal.fail $"%s{operation}: read of fd %d{fd} was refused" e
 
             match outcome with
-            | ReadOutcome.Answered (ReadAnswer.Completed bytes), system ->
-                // The bytes are built only when fetched, so a read that
-                // would overrun the buffer costs nothing to refuse.
-                let count = CopyOutBytes.count bytes
-                checkMoved count
-
-                match overrun count with
-                | Some moved -> Error (SecureRandomFill.Overran moved), system
-                | None ->
-                    prepareToRetain ()
-                    builder.AddRange (CopyOutBytes.bytes bytes)
-                    fill false system
+            | ReadOutcome.Answered (ReadAnswer.Completed bytes), system -> took bytes system
             // minipal reads again after EINTR.
-            | ReadOutcome.Answered (ReadAnswer.Failed UnixError.EINTR), system -> fill first system
+            | ReadOutcome.Answered (ReadAnswer.Failed UnixError.EINTR), system -> fill first moved reads system
             | ReadOutcome.Answered (ReadAnswer.Failed error), system ->
-                Error (SecureRandomFill.Failed (builder.ToImmutable (), error)), system
+                SecureRandomFill.Failed (build moved reads, error), system
             | ReadOutcome.WouldBlock condition, _ ->
                 failwith
                     $"%s{operation}: read of fd %d{fd}, minipal's /dev/urandom descriptor, would sleep until %A{condition}; the descriptor no longer names /dev/urandom, and a sleep inside minipal is not modelled."
@@ -271,12 +267,8 @@ module MinipalRandom =
                 failwith
                     $"%s{operation}: read of fd %d{fd} was interrupted by a signal, though it never slept (this is a bug in the kernel library)."
 
-        let stopped, system = fill true kernel.System
-        let kernel = EmulatedKernel.withUnix system kernel
-
-        match stopped with
-        | Ok () -> SecureRandomFill.Filled (builder.MoveToImmutable ()), kernel
-        | Error answer -> answer, kernel
+        let answer, system = fill true 0 [] kernel.System
+        answer, EmulatedKernel.withUnix system kernel
 
     /// `minipal_get_non_cryptographically_secure_random_bytes` in System.Native's
     /// copy, called on `thread`, for `length` bytes.
