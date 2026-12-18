@@ -1313,12 +1313,18 @@ module DeterministicMath =
     /// more than 2^-30 from every non-zero multiple of pi/2 (16367173 * 2^72 is the nearest, about
     /// 2^-29.21 away, which `TestDeterministicMath` finds exactly, binade by binade), so `r` keeps
     /// at least 225 significant bits, where a double can leave it as few as 195. So the unrounded value is
-    /// within 2^-120 relative of the sine at every float32 (the series' truncation against the
-    /// smallest sine it is asked for, about 2^-128, sets that), and rounds correctly unless the
-    /// sine lies that near a binary32 midpoint. It never lies on one, the sine of a non-zero
-    /// rational being transcendental (Lindemann–Weierstrass). How near one it can come is the
-    /// table maker's dilemma, which an error budget cannot settle; but there are only 2^32
-    /// float32s, and checked against MPFR, `sinSingle` is correctly rounded on every one.
+    /// within 2^-120 relative of the sine at every float32 (the series' truncation, under 2^-249,
+    /// against the smallest sine it is asked for, about 2^-128, sets that), which is under 2^-96 of a
+    /// binary32 ulp of the result, an ulp being more than 2^-24 of the value it belongs to. So it
+    /// rounds correctly at every float32 whose sine lies further than that from a binary32 midpoint.
+    /// It never lies on one, the sine of a non-zero rational being transcendental
+    /// (Lindemann–Weierstrass). How near one it can come is the table maker's dilemma, which an error
+    /// budget cannot settle, so it was searched: MPFR, at 120 bits, put the sine of every positive
+    /// normal float32 further than 2^-26 ulp from every binary32 midpoint except at 41 of them, the
+    /// nearest about 2^-31 ulp from one. Outside those 41, 2^-26 ulp is far more than the 2^-96 the
+    /// value can be off by, so it rounds correctly; `TestDeterministicMath` checks `sinSingle` on each
+    /// of the 41 at both signs. A negative argument's sine is the negation of its magnitude's, and a
+    /// subnormal argument's lies within 2^-200 ulp of the argument itself, so far from any midpoint.
     let sin (x : float) : float = unroundedToDouble (sinUnrounded x)
 
     /// The sine at binary32, with the semantics of C17 `sinf` (F.10.1.6) — which is what CoreCLR's

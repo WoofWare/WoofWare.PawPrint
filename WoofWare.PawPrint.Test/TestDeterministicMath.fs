@@ -8064,6 +8064,79 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
+    [<Test>]
+    let ``sinSingle is correctly rounded at every float32 whose sine lies within 2^-26 ulp of a binary32 midpoint``
+        ()
+        : unit
+        =
+        // An MPFR search of every positive normal float32, computing the sine at 120 bits, found exactly these 41
+        // arguments whose sine lies within 2^-26 binary32 ulp of a midpoint; the nearest, 0x1.487e0cp+103, is about
+        // 2^-31 ulp from one. Everywhere else the margin is far wider than `sinSingle`'s unrounded error, so these are
+        // the float32s where rounding is hardest. As (x bits, the correctly rounded float32 bits, from MPFR).
+        [
+            0x3D06_50EAu, 0x3D064AC0u
+            0x3DCF_5597u, 0x3DCEFAF9u
+            0x3EF3_830Fu, 0x3EEA6F45u
+            0x42D4_4528u, 0xBF20C9A7u
+            0x4371_ADE3u, 0x3E62DA56u
+            0x45A8_ABB3u, 0x3E51ADE2u
+            0x4619_9998u, 0xBEB1FA5Du
+            0x4967_CB9Bu, 0x3EC9DF85u
+            0x4A98_7933u, 0xBF70F319u
+            0x4AA5_A796u, 0x3F7FF108u
+            0x4DF9_47F3u, 0xBF1F1F91u
+            0x4ECD_11C7u, 0x3F37516Cu
+            0x4F45_DCABu, 0x3F3539DDu
+            0x4FB5_6937u, 0xBF7FFCB7u
+            0x5219_45EDu, 0xBD933A00u
+            0x55CA_FB2Au, 0xBF7E7A17u
+            0x55DA_572Eu, 0x3D9ED773u
+            0x58DF_B085u, 0xBF5585AEu
+            0x5A93_5F4Cu, 0x3F5F0FA8u
+            0x5DAD_D689u, 0xBF74FC9Eu
+            0x5DE7_8921u, 0xBE4A4B3Au
+            0x5F20_8D82u, 0x3F2C7688u
+            0x616D_8730u, 0x3F67EF01u
+            0x61DF_C847u, 0xBF0094DFu
+            0x6446_CEC0u, 0xBF6995BDu
+            0x64E5_A461u, 0xBE9D4F71u
+            0x6504_CEF1u, 0xBF141A50u
+            0x653C_EE8Fu, 0x3F30DF39u
+            0x6705_1B8Du, 0xBE7CCF49u
+            0x67A9_242Bu, 0xBF7FAB81u
+            0x6A3F_60FFu, 0xBF79EE5Fu
+            0x6D73_4599u, 0xBF5B5135u
+            0x6DCE_A82Eu, 0x3F40F5E1u
+            0x6E64_9053u, 0xBEDF21A7u
+            0x7324_3F06u, 0x3E943A84u
+            0x79D1_F6D3u, 0xBF7A88EEu
+            0x7A5A_ACDBu, 0x3EDA83BBu
+            0x7A81_7B08u, 0x3E1B493Eu
+            0x7C2E_964Au, 0xBEF4A5ECu
+            0x7C5D_6B82u, 0x3EA0DDCFu
+            0x7F2A_2CA7u, 0x3EFDC03Du
+        ]
+        |> List.collect (fun (bits, single) -> [ bits, single ; bits ^^^ 0x8000_0000u, single ^^^ 0x8000_0000u ])
+        |> List.collect (fun (bits, expected) ->
+            let x = BitConverter.UInt32BitsToSingle bits
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.sinSingle x)
+
+            [
+                if actual <> expected then
+                    $"sinSingle(bits %08x{bits}): expected bits %08x{expected}, got %08x{actual}"
+                if
+                    not (
+                        isCorrectlyRoundedSinIn
+                            binary32Layout
+                            (float x)
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                    )
+                then
+                    $"the oracle rejects sinSingle(bits %08x{bits}) = bits %08x{expected}"
+            ]
+        )
+        |> reportFailures
+
     /// `(sin m, cos m)` with `bits` fractional bits, for a dyadic `m = n * 2^e` in [0, 2] with `e >= -bits`, by
     /// their Taylor series summed term by term. `m` is exact at `bits` places and `m^2` is floored; each term is
     /// the last times `m^2 / ((j + 1)(j + 2))`, at most two thirds, and is truncated twice, so it carries an error
