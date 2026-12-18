@@ -5668,73 +5668,78 @@ module TestDeterministicMath =
     let private orderedPattern (isNegative : bool, magnitudeBits : BigInteger) : BigInteger =
         if isNegative then -magnitudeBits else magnitudeBits
 
-    /// Approximately where `sinh` overflows at `width`: `asinh 2^(emax + 1) ≈ (emax + 2) ln 2`, from the host's
-    /// `Math.Log`. It only classifies and generates arguments, and never judges an answer.
-    let private sinhOverflowLandmark (width : Width) : float =
+    /// Approximately where `sinh` and `cosh` overflow at `width`: `asinh 2^(emax + 1)` and `acosh 2^(emax + 1)`
+    /// are both about `(emax + 2) ln 2`, from the host's `Math.Log`. It only classifies and generates
+    /// arguments, and never judges an answer.
+    let private hyperbolicOverflowLandmark (width : Width) : float =
         let layout = layoutOfWidth width
         let bias = (1 <<< (layout.ExponentBits - 1)) - 1
         float (bias + 2) * Math.Log 2.0
 
-    /// Where a finite `sinh` argument lies, for a result of a given width with `p` significand bits. Only
-    /// `|x|` matters, since `sinh` is odd.
+    /// Where a finite `sinh` or `cosh` argument lies, for a result of a given width with `p` significand bits.
+    /// Only `|x|` matters, since `sinh` is odd and `cosh` even. The two functions share their landmarks: each
+    /// is the first term of its series, `x` or 1, until the second, `x^3 / 6` or `x^2 / 2`, reaches half an
+    /// ulp of the first, which happens near `|x| = 2^-(p/2)` for both, and each overflows near
+    /// `hyperbolicOverflowLandmark`.
     [<RequireQualifiedAccess>]
-    type private SinhRegion =
+    type private HyperbolicRegion =
         /// A zero or a subnormal of the width.
         | Subnormal
-        /// A normal below 2^-(p/2 + 2): `sinh x - x`, about `x^3 / 6`, is under a sixteenth of an ulp of `x`.
-        | ReturnsArgument
+        /// A normal below 2^-(p/2 + 2): `sinh x - x` is under a sixteenth of an ulp of `x`, and `cosh x - 1`
+        /// under a sixteenth of an ulp of 1.
+        | FirstTermOnly
         /// `|x|` in [2^-(p/2 + 2), 2^-(p/2 - 3)]: straddles where `sinh x` first rounds to something other than
-        /// `x`, near `cbrt(3 ulp(x))`.
-        | LeavingArgument
+        /// `x`, near `cbrt(3 ulp(x))`, and `cosh x` to something other than 1, near `sqrt(ulp(1))`.
+        | LeavingFirstTerm
         /// Above that, below 1.
         | Small
         /// `1 <= |x| < Overflow - 2`.
         | Moderate
-        /// Within 2 of `sinhOverflowLandmark`: straddles the largest finite result.
+        /// Within 2 of `hyperbolicOverflowLandmark`: straddles the largest finite result.
         | NearOverflow
-        /// Above `sinhOverflowLandmark + 2`, to the largest finite argument: the result is infinite.
+        /// Above `hyperbolicOverflowLandmark + 2`, to the largest finite argument: the result is infinite.
         | Overflow
 
-    let private everySinhRegion : SinhRegion list =
+    let private everyHyperbolicRegion : HyperbolicRegion list =
         [
-            SinhRegion.Subnormal
-            SinhRegion.ReturnsArgument
-            SinhRegion.LeavingArgument
-            SinhRegion.Small
-            SinhRegion.Moderate
-            SinhRegion.NearOverflow
-            SinhRegion.Overflow
+            HyperbolicRegion.Subnormal
+            HyperbolicRegion.FirstTermOnly
+            HyperbolicRegion.LeavingFirstTerm
+            HyperbolicRegion.Small
+            HyperbolicRegion.Moderate
+            HyperbolicRegion.NearOverflow
+            HyperbolicRegion.Overflow
         ]
 
-    let private classifySinhArgument (width : Width) (x : float) : SinhRegion =
+    let private classifyHyperbolicArgument (width : Width) (x : float) : HyperbolicRegion =
         let layout = layoutOfWidth width
         let bias = (1 <<< (layout.ExponentBits - 1)) - 1
         let half = (layout.FractionBits + 1) / 2
-        let overflow = sinhOverflowLandmark width
+        let overflow = hyperbolicOverflowLandmark width
         let a = abs x
 
         if a < Math.ScaleB (1.0, 1 - bias) then
-            SinhRegion.Subnormal
+            HyperbolicRegion.Subnormal
         elif a < Math.ScaleB (1.0, -(half + 2)) then
-            SinhRegion.ReturnsArgument
+            HyperbolicRegion.FirstTermOnly
         elif a <= Math.ScaleB (1.0, -(half - 3)) then
-            SinhRegion.LeavingArgument
+            HyperbolicRegion.LeavingFirstTerm
         elif a < 1.0 then
-            SinhRegion.Small
+            HyperbolicRegion.Small
         elif a < overflow - 2.0 then
-            SinhRegion.Moderate
+            HyperbolicRegion.Moderate
         elif a <= overflow + 2.0 then
-            SinhRegion.NearOverflow
+            HyperbolicRegion.NearOverflow
         else
-            SinhRegion.Overflow
+            HyperbolicRegion.Overflow
 
-    /// Finite arguments of `sinh` that are values of `width`, of either sign, weighted evenly across every
-    /// `SinhRegion`.
-    let private genSinhArgument (width : Width) : Gen<float> =
+    /// Finite arguments of `sinh` or `cosh` that are values of `width`, of either sign, weighted evenly across
+    /// every `HyperbolicRegion`.
+    let private genHyperbolicArgument (width : Width) : Gen<float> =
         let layout = layoutOfWidth width
         let bias = (1 <<< (layout.ExponentBits - 1)) - 1
         let half = (layout.FractionBits + 1) / 2
-        let overflow = sinhOverflowLandmark width
+        let overflow = hyperbolicOverflowLandmark width
 
         let fraction : Gen<float> =
             Gen.choose64 (0L, (1L <<< 52) - 1L)
@@ -5751,7 +5756,7 @@ module TestDeterministicMath =
         let uniform (lo : float) (hi : float) : Gen<float> =
             fraction |> Gen.map (fun f -> lo + (hi - lo) * f)
 
-        // Zeros included, which are their own answers.
+        // Zeros included.
         let subnormal =
             Gen.choose64 (0L, (1L <<< layout.FractionBits) - 1L)
             |> Gen.map (uint64 >> ofMagnitudePattern width)
@@ -5782,14 +5787,14 @@ module TestDeterministicMath =
     let private checkSinhIsCorrectlyRounded (width : Width) : unit =
         let layout = layoutOfWidth width
 
-        let property (cover : SinhRegion -> unit) (x : float) : bool =
-            cover (classifySinhArgument width x)
+        let property (cover : HyperbolicRegion -> unit) (x : float) : bool =
+            cover (classifyHyperbolicArgument width x)
             isCorrectlyRoundedSinhIn layout x (pawPrintSinh width x)
 
         let coverage =
-            CoverageSample.check propertyConfig (Arb.fromGen (genSinhArgument width)) property
+            CoverageSample.check propertyConfig (Arb.fromGen (genHyperbolicArgument width)) property
 
-        requireCoverage coverage (everySinhRegion |> List.map (fun region -> region, 25))
+        requireCoverage coverage (everyHyperbolicRegion |> List.map (fun region -> region, 25))
 
     [<Test>]
     let ``sinh is correctly rounded`` () : unit =
@@ -5799,16 +5804,15 @@ module TestDeterministicMath =
     let ``sinhSingle is correctly rounded`` () : unit =
         checkSinhIsCorrectlyRounded Width.Binary32
 
-    /// Arguments of `width` that a random draw is unlikely to produce, each with its negation: the values
-    /// around where `sinh` overflows and, in each binade near it, around where `sinh x` first rounds to
-    /// something other than `x`; one ulp either side of every multiple of ln 2 up to the overflow (four either
-    /// side of the first few and of every 23rd), where the exponent of `e^x` steps; every power of two up to
-    /// 2^10 with its neighbours, `1024` among them; the subnormals next to zero and to the smallest normal; and
-    /// the ends of the range.
-    let private sinhBoundaryArguments (width : Width) : float list =
+    /// Arguments of `width` that a random draw is unlikely to produce, each with its negation: four ulps either
+    /// side of each of `centres`, where the function in hand has a boundary of its own; the values around
+    /// where `sinh` and `cosh` overflow; one ulp either side of every multiple of ln 2 up to the overflow (four
+    /// either side of the first few and of every 23rd), where the exponent of `e^x` steps; every power of two
+    /// up to 2^10 with its neighbours, `1024` among them; the subnormals next to zero and to the smallest
+    /// normal; and the ends of the range.
+    let private hyperbolicBoundaryArguments (width : Width) (centres : float list) : float list =
         let layout = layoutOfWidth width
         let bias = (1 <<< (layout.ExponentBits - 1)) - 1
-        let p = layout.FractionBits + 1
         let lnTwo = Math.Log 2.0
 
         let step (direction : int) (x : float) : float =
@@ -5836,12 +5840,7 @@ module TestDeterministicMath =
             let down = List.scan (fun v _ -> step -1 v) x [ 1..radius ] |> List.tail
             up @ down
 
-        // In the binade [2^k, 2^(k+1)), `sinh x - x ≈ x^3 / 6` first reaches half an ulp, 2^(k - p), at
-        // `cbrt(3 * 2^(k - p + 1))`.
-        let leavingArgument =
-            [ -(p / 2 + 3) .. -(p / 2 - 3) ]
-            |> List.map (fun k -> Math.Cbrt (3.0 * Math.ScaleB (1.0, k - p + 1)))
-            |> List.collect (neighbourhood 4)
+        let ownBoundaries = centres |> List.collect (neighbourhood 4)
 
         let multiplesOfLnTwo =
             [ 1 .. bias + 3 ]
@@ -5857,15 +5856,26 @@ module TestDeterministicMath =
             | Width.Binary32 -> float Single.MaxValue, float Single.Epsilon, Math.ScaleB (1.0, -126)
 
         let others =
-            neighbourhood 8 (sinhOverflowLandmark width)
+            neighbourhood 8 (hyperbolicOverflowLandmark width)
             @ neighbourhood 4 epsilon
             @ neighbourhood 4 minNormal
             @ [ maxValue ; step -1 maxValue ]
 
-        leavingArgument @ multiplesOfLnTwo @ powersOfTwo @ others
+        ownBoundaries @ multiplesOfLnTwo @ powersOfTwo @ others
         |> List.filter (fun x -> Double.IsFinite x && x > 0.0)
         |> List.collect (fun x -> [ x ; -x ])
         |> List.distinct
+
+    /// `hyperbolicBoundaryArguments` with, in each binade near where `sinh x` first rounds to something other
+    /// than `x`, the argument where it does.
+    let private sinhBoundaryArguments (width : Width) : float list =
+        let p = (layoutOfWidth width).FractionBits + 1
+
+        // In the binade [2^k, 2^(k+1)), `sinh x - x ≈ x^3 / 6` first reaches half an ulp, 2^(k - p), at
+        // `cbrt(3 * 2^(k - p + 1))`.
+        [ -(p / 2 + 3) .. -(p / 2 - 3) ]
+        |> List.map (fun k -> Math.Cbrt (3.0 * Math.ScaleB (1.0, k - p + 1)))
+        |> hyperbolicBoundaryArguments width
 
     [<Test>]
     let ``sinh is correctly rounded at the overflow, where it leaves its argument, at multiples of ln 2, powers of two and ends of the range``
@@ -5913,7 +5923,7 @@ module TestDeterministicMath =
                 && wrong
                    |> List.forall (fun answer -> not (isCorrectlyRoundedSinhIn layout x answer))
 
-            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinhArgument width)) property)
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genHyperbolicArgument width)) property)
 
     [<Test>]
     let ``sinh is odd, bit for bit, at both widths`` () : unit =
@@ -5924,7 +5934,7 @@ module TestDeterministicMath =
                 let isNegative, magnitudeBits = pawPrintSinh width x
                 pawPrintSinh width -x = (not isNegative, magnitudeBits)
 
-            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinhArgument width)) property)
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genHyperbolicArgument width)) property)
 
     [<Test>]
     let ``sinh moves away from zero, at both widths`` () : unit =
@@ -5937,7 +5947,7 @@ module TestDeterministicMath =
                 isNegative = Double.IsNegative x
                 && magnitudeBits >= BigInteger (magnitudePatternOf width x)
 
-            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinhArgument width)) property)
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genHyperbolicArgument width)) property)
 
     [<Test>]
     let ``sinh is monotone`` () : unit =
@@ -5961,14 +5971,14 @@ module TestDeterministicMath =
 
             Check.One (
                 propertyConfig,
-                Prop.forAll (Arb.fromGen (Gen.zip (genSinhArgument width) (genSinhArgument width))) property
+                Prop.forAll (Arb.fromGen (Gen.zip (genHyperbolicArgument width) (genHyperbolicArgument width))) property
             )
 
     [<Test>]
     let ``sinh agrees with the host libm to within two ulps, at both widths`` () : unit =
         // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
         // `sinh is correctly rounded` asserts. Measured against MPFR, glibc 2.44's `sinh` on x86-64 was correctly
-        // rounded on all of six million doubles spread like `genSinhArgument`'s, and its `sinhf` on every positive
+        // rounded on all of six million doubles spread like `genHyperbolicArgument`'s, and its `sinhf` on every positive
         // finite float32. macOS/Arm's was not: one ulp out on 7 408 of the doubles and on 390 187 of the float32s,
         // and never more. The bound is two because a host outside the devshell may have an older glibc, which is
         // further out: 2.40's `sinhf` gives `0x3e66748e` for `0x3e648d8f`, on x86-64 and arm64 alike, two ulps
@@ -5978,7 +5988,7 @@ module TestDeterministicMath =
                 BigInteger.Abs (orderedPattern (pawPrintSinh width x) - orderedPattern (hostSinh width x))
                 <= BigInteger 2
 
-            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinhArgument width)) property)
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genHyperbolicArgument width)) property)
 
     [<Test>]
     let ``sinh is a pure function of its argument`` () : unit =
