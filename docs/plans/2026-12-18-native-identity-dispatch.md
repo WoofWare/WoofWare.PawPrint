@@ -56,8 +56,10 @@ run the guest corpus and collect each `NativeDispatch.failUnimplemented`.
 * **Any other P/Invoke** is bound by loading the library its import names and looking up the entry point.
 * **A method flagged both `PinvokeImpl` and `InternalCall`** is a P/Invoke when it has an import:
   `MethodTableBuilder` (`vm/methodtablebuilder.cpp`) asks `PInvoke::HasNAT_LAttribute` before it considers the
-  method an FCall. Domain's `MethodBody` reads such a method as an `InternalCall`, so the classifier decides by the
-  import, not by the body.
+  method an FCall. Domain's `MethodBody` reads such a method as an `InternalCall`, and every reader of `MethodBody`
+  inherits that. Until `MethodBody` follows CoreCLR, which is a change of its own, the classifier refuses such a
+  method (`UnnamedNative.InternalCallWithImport`) rather than name it differently from those readers. No compiler
+  emits one, and no supported framework declares one.
 
 ## The identity
 
@@ -92,7 +94,7 @@ Choices within it:
    Tests: every native of every assembly of each runtime's linux-x64 and osx-arm64 packs has an identity; each
    FCall identity names a class and method that `vm/ecalllist.h` binds; each QCall's entry point is one that
    `vm/qcallentrypoints.cpp` lists, but for two that .NET 10's CoreLib declares and only NativeAOT implements;
-   fabricated images check each refusal, a P/Invoke flagged `InternalCall` too, and (generated) that a P/Invoke is
+   fabricated images check each refusal, the refusal of a P/Invoke flagged `InternalCall` too, and (generated) that a P/Invoke is
    named by its import and is a QCall exactly when CoreLib imports from `QCall`.
 2. **The interpreter dispatches by identity, one module at a time.** Other agents keep implementing natives
    throughout, so no stage may need them to stop. A single PR that rewrote every handler module would conflict with

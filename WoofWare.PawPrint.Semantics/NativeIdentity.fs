@@ -38,6 +38,11 @@ type UnnamedNative =
     /// that name in the type's table, which a name alone does not say. No supported CoreLib
     /// declares one.
     | InternalCallNameShared
+    /// Flagged `InternalCall` and with an import as well. CoreCLR binds it as a P/Invoke
+    /// (`MethodTableBuilder`, `vm/methodtablebuilder.cpp`, asks `PInvoke::HasNAT_LAttribute` first),
+    /// but `MethodBody` reads it as an `InternalCall`, so a name given here would disagree with every
+    /// reader of `MethodBody`. No compiler emits one, and no supported framework declares one.
+    | InternalCallWithImport
 
 [<RequireQualifiedAccess>]
 module NativeIdentity =
@@ -55,12 +60,9 @@ module NativeIdentity =
         let inCoreLib = assembly.ThisAssemblyDefinition.Name.Name = corelib
 
         match definition.Body, definition.TryNativeImport with
-        // `MethodTableBuilder` (`vm/methodtablebuilder.cpp`) binds a method with an import as a
-        // P/Invoke even when it is flagged `InternalCall` too, which `MethodBody` reads as an
-        // `InternalCall`. `vm/dllimport.cpp` marks a P/Invoke a QCall only when CoreLib declares
-        // it, and compares the library's name with `strcmp`.
-        | MethodBody.PInvoke, Some import
-        | MethodBody.InternalCall, Some import ->
+        // `vm/dllimport.cpp` marks a P/Invoke a QCall only when CoreLib declares it, and compares the
+        // library's name with `strcmp`.
+        | MethodBody.PInvoke, Some import ->
             if inCoreLib && import.ModuleName = "QCall" then
                 Ok (NativeIdentity.CoreLib (TabulatedNative.QCall import.EntryPointName))
             else
@@ -68,6 +70,7 @@ module NativeIdentity =
         | MethodBody.PInvoke, None ->
             failwith
                 $"BUG: %s{declaringType.Name}::%s{definition.Name} is a P/Invoke with no import, which reading the image should have refused"
+        | MethodBody.InternalCall, Some _ -> Error UnnamedNative.InternalCallWithImport
         | MethodBody.InternalCall, None ->
             if not inCoreLib then
                 Error UnnamedNative.InternalCallOutsideCoreLib
@@ -85,10 +88,13 @@ module NativeIdentity =
             then
                 Ok NativeIdentity.StringConstructor
             else
+                // A method with an import is bound as a P/Invoke, not by `vm/ecalllist.h`, even when
+                // it is flagged `InternalCall` too.
                 let sharesName =
                     declaringType.Methods
                     |> List.filter (fun candidate ->
                         candidate.Name = definition.Name
+                        && candidate.TryNativeImport.IsNone
                         && (
                             match candidate.Body with
                             | MethodBody.InternalCall -> true

@@ -274,11 +274,12 @@ module TestNativeIdentity =
         m.SetImplementationFlags MethodImplAttributes.InternalCall
         m
 
-    let private definePInvoke
+    let private definePInvokeTaking
         (ty : TypeBuilder)
         (name : string)
         (library : string)
         (entryPoint : string)
+        (parameters : Type[])
         : MethodBuilder
         =
         ty.DefinePInvokeMethod (
@@ -288,10 +289,19 @@ module TestNativeIdentity =
             staticMethod ||| MethodAttributes.PinvokeImpl,
             CallingConventions.Standard,
             typeof<Void>,
-            [||],
+            parameters,
             CallingConvention.Cdecl,
             CharSet.Ansi
         )
+
+    let private definePInvoke
+        (ty : TypeBuilder)
+        (name : string)
+        (library : string)
+        (entryPoint : string)
+        : MethodBuilder
+        =
+        definePInvokeTaking ty name library entryPoint [||]
 
     /// A P/Invoke flagged `InternalCall` too. `MethodBody` reads it as an `InternalCall`, but CoreCLR
     /// binds it as a P/Invoke, since it has an import (`MethodTableBuilder`,
@@ -301,9 +311,10 @@ module TestNativeIdentity =
         (name : string)
         (library : string)
         (entryPoint : string)
+        (parameters : Type[])
         : unit
         =
-        let m = definePInvoke ty name library entryPoint
+        let m = definePInvokeTaking ty name library entryPoint parameters
         m.SetImplementationFlags (m.GetMethodImplementationFlags () ||| MethodImplAttributes.InternalCall)
 
     /// An image named `assemblyName` declaring one native of each shape a CoreLib's natives can
@@ -337,8 +348,13 @@ module TestNativeIdentity =
         definePInvoke natives "ToLibrary" "libSomething" "some_function"
         |> ignore<MethodBuilder>
 
-        definePInvokeAlsoInternalCall natives "BothToQCall" "QCall" "Both_QCall"
-        definePInvokeAlsoInternalCall natives "BothToLibrary" "libSomething" "both_function"
+        definePInvokeAlsoInternalCall natives "BothToQCall" "QCall" "Both_QCall" [||]
+        definePInvokeAlsoInternalCall natives "BothToLibrary" "libSomething" "both_function" [||]
+        // A QCall the contract table describes, which must not lend this method its contract.
+        definePInvokeAlsoInternalCall natives "BothToTabulated" "QCall" "TypeHandle_GetCorElementType" [||]
+        // Shares the name of the FCall `Static`, which it must not make ambiguous: CoreCLR does not
+        // bind it as an FCall.
+        definePInvokeAlsoInternalCall natives "Static" "libSomething" "static_function" [| typeof<int> |]
 
         let nested =
             natives.DefineNestedType ("Nested", TypeAttributes.NestedPublic ||| TypeAttributes.Class)
@@ -367,10 +383,17 @@ module TestNativeIdentity =
 
         save builder
 
+    /// Sorted by method, then by identity, so that methods of one name compare in any order.
+    let private sorted
+        (identities : (string * Result<NativeIdentity, UnnamedNative>) list)
+        : (string * Result<NativeIdentity, UnnamedNative>) list
+        =
+        identities |> List.sortBy (fun (method, identity) -> method, $"%A{identity}")
+
     let private identities (assembly : DumpedAssembly) : (string * Result<NativeIdentity, UnnamedNative>) list =
         classifyAll assembly
         |> List.map (fun n -> $"%s{n.DeclaringType}::%s{n.Method}", n.Identity)
-        |> List.sortBy fst
+        |> sorted
 
     [<Test>]
     let ``a fabricated CoreLib's natives are named as CoreCLR binds them, or refused`` () : unit =
@@ -379,15 +402,14 @@ module TestNativeIdentity =
         // The P/Invokes flagged `InternalCall` too are the case under test only while the reader takes
         // them for `InternalCall`s.
         for method in corelib.Methods.Values do
-            if method.Name.StartsWith "Both" then
+            if method.TryNativeImport.IsSome && not (method.Name.StartsWith "To") then
                 match method.Body with
                 | MethodBody.InternalCall -> ()
                 | _ -> failwith $"%s{method.Name} was not read as an InternalCall"
 
         identities corelib
         |> shouldEqual (
-            List.sortBy
-                fst
+            sorted
                 [
                     "System.Natives::Static",
                     Ok (NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Natives", "Static")))
@@ -398,8 +420,10 @@ module TestNativeIdentity =
                     "System.Natives::Generic", Error UnnamedNative.GenericInternalCall
                     "System.Natives::ToQCall", Ok (NativeIdentity.CoreLib (TabulatedNative.QCall "Some_QCall"))
                     "System.Natives::ToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "some_function"))
-                    "System.Natives::BothToQCall", Ok (NativeIdentity.CoreLib (TabulatedNative.QCall "Both_QCall"))
-                    "System.Natives::BothToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "both_function"))
+                    "System.Natives::BothToQCall", Error UnnamedNative.InternalCallWithImport
+                    "System.Natives::BothToLibrary", Error UnnamedNative.InternalCallWithImport
+                    "System.Natives::BothToTabulated", Error UnnamedNative.InternalCallWithImport
+                    "System.Natives::Static", Error UnnamedNative.InternalCallWithImport
                     ".Nested::InNested", Error UnnamedNative.InternalCallOnNestedType
                     "System.GenericNatives`1::InGeneric", Error UnnamedNative.InternalCallOnGenericType
                     "System.String::.ctor", Ok NativeIdentity.StringConstructor
@@ -411,8 +435,7 @@ module TestNativeIdentity =
     let ``outside CoreLib, an InternalCall is refused and a QCall import is an ordinary P/Invoke`` () : unit =
         identities (fabricate "NotCoreLib")
         |> shouldEqual (
-            List.sortBy
-                fst
+            sorted
                 [
                     "System.Natives::Static", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.Natives::Instance", Error UnnamedNative.InternalCallOutsideCoreLib
@@ -421,14 +444,28 @@ module TestNativeIdentity =
                     "System.Natives::Generic", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.Natives::ToQCall", Ok (NativeIdentity.PInvoke ("QCall", "Some_QCall"))
                     "System.Natives::ToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "some_function"))
-                    "System.Natives::BothToQCall", Ok (NativeIdentity.PInvoke ("QCall", "Both_QCall"))
-                    "System.Natives::BothToLibrary", Ok (NativeIdentity.PInvoke ("libSomething", "both_function"))
+                    "System.Natives::BothToQCall", Error UnnamedNative.InternalCallWithImport
+                    "System.Natives::BothToLibrary", Error UnnamedNative.InternalCallWithImport
+                    "System.Natives::BothToTabulated", Error UnnamedNative.InternalCallWithImport
+                    "System.Natives::Static", Error UnnamedNative.InternalCallWithImport
                     ".Nested::InNested", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.GenericNatives`1::InGeneric", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.String::.ctor", Error UnnamedNative.InternalCallOutsideCoreLib
                     "System.String::.ctor", Error UnnamedNative.InternalCallOutsideCoreLib
                 ]
         )
+
+    [<Test>]
+    let ``a P/Invoke flagged InternalCall too is lent no QCall's contract`` () : unit =
+        let corelib = fabricate "System.Private.CoreLib"
+
+        let handle =
+            corelib.Methods
+            |> Seq.filter (fun (KeyValue (_, method)) -> method.Name = "BothToTabulated")
+            |> Seq.exactlyOne
+            |> fun (KeyValue (handle, _)) -> handle
+
+        NativeMethod.recognise corelib handle |> shouldEqual None
 
     /// A library name, biased towards `QCall` and the names that differ from it only in case, which
     /// CoreCLR (`strcmp`) does not treat as `QCall`.
