@@ -336,7 +336,9 @@ module AppProgram =
                         { GuestConfig.Default dotnetRuntimes with
                             Kernel = kernelConfig
                             Argv = args
-                            AssemblyPath = Some dllPath
+                            // The full path, as hostfxr resolves an app's path before running it: the guest's
+                            // `APP_CONTEXT_BASE_DIRECTORY` and its `GetCommandLineArgs()[0]` both come from this.
+                            AssemblyPath = Some (Path.GetFullPath dllPath)
                             AppContext = HostRuntimeConfig.forAssembly dllPath
                         }
                     PctSeed = pctSeed

@@ -159,13 +159,16 @@ The empty string is simply true, and it is what the runtime already reports for 
 
 **Module names follow**: `Module.FullyQualifiedName` and `Module.Name` come from `RuntimeModule_GetFullyQualifiedName`, which reads the same `PEAssembly::GetPath` and answers `<Unknown>` when it is empty (`commodule.cpp`). So under PawPrint every module that is not Reflection.Emit's reports `<Unknown>` for both, as an `Assembly.Load(byte[])` image does on CoreCLR (measured on .NET 10). A Reflection.Emit module reports `<In Memory Module>` on both runtimes.
 
-**Knock-on effect**: `AppContext.BaseDirectory` is likewise empty. Its fallback `GetBaseDirectoryCore()` computes `Path.GetDirectoryName(Assembly.GetEntryAssembly()?.Location)`, and `GetDirectoryName("")` returns `null`, so the fallback returns `string.Empty`. Note this is only the *fallback*: on a real host `BaseDirectory` never reaches it, because `hostpolicy` always supplies the `APP_CONTEXT_BASE_DIRECTORY` property (see CoreCLR's own comment in `gcheaputilities.cpp`, "The APP_CONTEXT_BASE_DIRECTORY is always set by the host"). PawPrint does not yet populate that property; when it does, guests will see a real directory there by the same route a real host uses, and this entry will cover only `Location` itself.
+**Knock-on effect**: `AppContext.BaseDirectory` is likewise empty. Its fallback `GetBaseDirectoryCore()` computes `Path.GetDirectoryName(Assembly.GetEntryAssembly()?.Location)`, and `GetDirectoryName("")` returns `null`, so the fallback returns `string.Empty`. Note this is only the *fallback*: on a real host `BaseDirectory` never reaches it, because `hostpolicy` always supplies the `APP_CONTEXT_BASE_DIRECTORY` property (see CoreCLR's own comment in `gcheaputilities.cpp`, "The APP_CONTEXT_BASE_DIRECTORY is always set by the host"). PawPrint populates that property too, from `GuestConfig.AssemblyPath`, whenever the host names a path (see "The host-populated `AppContext` properties are absent, except the base directory" below); the fallback, and so the empty `BaseDirectory`, is what a guest sees only when the host names none, as the test harness does.
+
+With a path named, a PawPrint guest is in the state of a single-file app on CoreCLR: a real base directory beside an empty `Location` and a `<Unknown>` module name. Code that builds a file name from the module name sees the difference. `System.Configuration.ConfigurationManager`'s `ClientConfigPaths` looks for the app's configuration file at `BaseDirectory + ManifestModule.Name + ".config"`, so under PawPrint it looks for `<Unknown>.config` where `dotnet app.dll` looks for `app.dll.config`, and an app configuration file seeded into the emulated filesystem is not found.
 
 **Observable example**:
 
 ```csharp
-// dotnet app.dll:  "/path/to/app.dll", then "/path/to/", then "app.dll"
-// PawPrint:        "",                 then "",          then "<Unknown>"
+// dotnet app.dll:                     "/path/to/app.dll", then "/path/to/", then "app.dll"
+// PawPrint, AssemblyPath "/path/to/app.dll": "",          then "/path/to/", then "<Unknown>"
+// PawPrint, no AssemblyPath:                 "",          then "",          then "<Unknown>"
 Console.WriteLine(typeof(Program).Assembly.Location);
 Console.WriteLine(AppContext.BaseDirectory);
 Console.WriteLine(typeof(Program).Module.Name);
@@ -493,17 +496,19 @@ One consequence is visible in that classification. An unpaired surrogate escape 
 
 **Where this lives in code**: `parseRootValue` and `renderValue` in `RuntimeConfig.fs`; the overflow check is `rejectUnparseableNumbers`, run over every occurrence before duplicate resolution, and `classificationCases` in `TestRuntimeConfig.fs` pins which faults land in which case.
 
-## The host-populated `AppContext` properties are absent
+## The host-populated `AppContext` properties are absent, except the base directory
 
 **CoreCLR**: Before `hostpolicy` looks at `runtimeOptions.configProperties` at all, it populates eight properties of its own and passes them to `AppContext.Setup` in the same arrays: `TRUSTED_PLATFORM_ASSEMBLIES`, `NATIVE_DLL_SEARCH_DIRECTORIES`, `PLATFORM_RESOURCE_ROOTS`, `APP_CONTEXT_BASE_DIRECTORY`, `APP_CONTEXT_DEPS_FILES`, `FX_DEPS_FILE`, `PROBING_DIRECTORIES` and `RUNTIME_IDENTIFIER` (`hostpolicy_context.cpp`), plus `HOST_RUNTIME_CONTRACT`, and conditionally `APP_PATHS` and `STARTUP_HOOKS`. They come from deps resolution and the host's filesystem layout, never from the config file — a `configProperties` entry that reuses one of those names is a fatal `LibHostDuplicateProperty` rather than an override, so the two sets are disjoint by construction. Every .NET process therefore starts with them, whatever its `runtimeconfig.json` says, and a config with no `configProperties` section still yields nine.
 
-**PawPrint**: Populates none of them. `AppContext` contains exactly the `configProperties` the host passed in `HostConfig.AppContext`, plus `AppContextProperties.runtimeBaseline` beneath them — which today is the single dynamic-code switch described under "Dynamic code is declared unsupported" below, and is a claim about the runtime rather than one of the host-populated properties this entry is about. None of the eleven names above is ever among them.
+**PawPrint**: Populates one of them, `APP_CONTEXT_BASE_DIRECTORY`, and only when the host names the assembly's path in `GuestConfig.AssemblyPath`. Its value is that path's directory, ending in `/`, which is what hostpolicy computes from the path it launches (`get_directory`, then `get_app_dir`). Otherwise `AppContext` contains exactly the `configProperties` the host passed in `HostConfig.AppContext`, plus `AppContextProperties.runtimeBaseline` beneath them — which today is the single dynamic-code switch described under "Dynamic code is declared unsupported" below, and is a claim about the runtime rather than one of the host-populated properties this entry is about. No other of the eleven names above is ever among them.
 
 That baseline is why `AppContext.Setup` now runs on every guest and `s_dataStore` is always non-null. Before it existed, a host supplying no properties meant `Setup` was never called and `s_dataStore` stayed null — indistinguishable from an empty store through the public API, since `GetData` returns null for a null store and `SetData` lazily installs one, so nothing observable turned on it.
 
 **Spec status**: Outside ECMA-335, which says nothing about host properties — this is the hosting contract rather than the CLI. Non-compliant with that contract, deliberately.
 
-**Why we chose this**: These properties describe a host PawPrint does not have. There is no deps resolution, no probing, no runtime identifier and no assembly directory layout to derive them from: the interpreter is handed a list of framework directories directly, and binds by simple name against the first hit. Synthesising plausible-looking values would be worse than omitting them, because a guest that branches on a TPA entry would then take a path justified by a path list that describes nothing real. Omission at least fails in the direction the guest can detect.
+**Why we chose this**: The base directory is derived from a fact PawPrint has, the path the host names. hostpolicy takes it from the same path that becomes `GetCommandLineArgs()[0]`, so deriving it here keeps the two in step as a real launch does, where a separate setting could make them disagree. It is not resolved against the emulated filesystem, as `Environment.ProcessPath` and the current directory are not. hostfxr passes every app path through `realpath(3)` first, so PawPrint refuses a path that `realpath` could not have returned (one that is relative, or has a `.` or `..` segment, a repeated separator or a trailing separator): the directory a real host reports for it would depend on a filesystem walk PawPrint does not make. A host that sets the property itself as well is refused, as hostpolicy refuses the same collision (`LibHostDuplicateProperty`). The property matters in practice: `System.Configuration.ConfigurationManager` builds a `Uri` from it, which throws for an empty base directory, and log4net's first `LogManager.GetLogger` goes through that path.
+
+The rest describe a host PawPrint does not have. There is no deps resolution, no probing, no runtime identifier and no assembly directory layout to derive them from: the interpreter is handed a list of framework directories directly, and binds by simple name against the first hit. Synthesising plausible-looking values would be worse than omitting them, because a guest that branches on a TPA entry would then take a path justified by a path list that describes nothing real. Omission at least fails in the direction the guest can detect.
 
 The same gap covers framework-supplied properties. `hostfxr` builds its property bag by walking every resolved framework's own `runtimeconfig.json` and merging each one's `configProperties` (`runtime_config_t::combine_properties`, first writer wins, and the app is walked first so the app's value survives). PawPrint reads only the app's `runtimeconfig.json` and its `.dev.json` sidecar, because it has no framework-resolution chain to walk — it is handed runtime directories, not a framework graph. In practice this merges nothing today: the shipped `Microsoft.NETCore.App.runtimeconfig.json` for 10.0.7 declares only `tfm` and no `configProperties` at all, so the set being dropped is currently empty. It is recorded here because that is a fact about today's framework, not a guarantee.
 
@@ -518,12 +523,15 @@ var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES");
 
 Console.WriteLine(AppContext.BaseDirectory);
 // CoreCLR:  the APP_CONTEXT_BASE_DIRECTORY property, i.e. the app's directory.
-// PawPrint: falls through to AppContext's GetBaseDirectoryCore() fallback.
+// PawPrint: the same, if GuestConfig.AssemblyPath names a path; otherwise
+//           AppContext's GetBaseDirectoryCore() fallback, which is "".
 ```
 
 What PawPrint does *not* do is let a config file fill the hole itself: `RuntimeConfig.parse` refuses a `configProperties` entry that claims one of these names, exactly as a real host refuses to launch such a file. The absence above is a gap in what PawPrint can tell a guest; a forged `TRUSTED_PLATFORM_ASSEMBLIES` that the guest could not tell from the real thing would be worse than the gap.
 
-**Where this lives in code**: `AppContextProperties.empty` in `RuntimeConfig.fs` documents the gap; `hostOwnedNames` in the same file is the refusal; `HostConfig.AppContext` is where a host would supply values if it had any. Closing this would mean deciding what a simulated app's filesystem layout *is*, which is a larger question than the seeding change that surfaced it.
+**Where this lives in code**: `AppContextProperties.empty` in `RuntimeConfig.fs` documents the gap; `hostOwnedNames` in the same file is the refusal; `AppContextProperties.baseDirectoryOf` derives the base directory, and `ProgramStartup.start` populates it. Closing the rest would mean deciding what a simulated app's filesystem layout *is*, which is a larger question than the seeding change that surfaced it.
+
+**Testing note**: `TestAppContextBaseDirectory.fs` holds the derivation to a transcription of hostpolicy's `get_directory` and `get_app_dir` over generated strings, and runs a guest under both runtimes that checks the property is the directory of `GetCommandLineArgs()[0]`, the one relationship a real launch fixes whatever directory it runs from.
 
 ## Dynamic code is declared unsupported
 
@@ -551,7 +559,7 @@ The wart in that choice, stated plainly: a guest that explicitly declares the sw
 
 Only the *silent* case therefore diverges from CoreCLR. A guest that sets the switch either way is reproduced exactly.
 
-One consequence worth stating: this is the first property PawPrint seeds unconditionally, so `AppContext.Setup` now runs on every guest, where previously an empty property set skipped it entirely. That is a behaviour change in its own right — `s_dataStore` is now always non-null — and it interacts with the entry in this document about absent host-populated properties, which remains true of the other nine.
+One consequence worth stating: this is the first property PawPrint seeds unconditionally, so `AppContext.Setup` now runs on every guest, where previously an empty property set skipped it entirely. That is a behaviour change in its own right — `s_dataStore` is now always non-null — and it interacts with the entry in this document about the host-populated properties.
 
 What the seed is worth is measured rather than asserted. On `96f548f9` (2026-11-08), emptying `runtimeBaseline` and running the default suite and the four guest categories fails the five tests that pin the policy itself (the four in `TestDynamicCodeSupport.fs` and `DynamicCodeUnsupportedByDefault.cs`), and regresses 35 guests (49 test cases) on five blockers, each of which is the first refusal the guest reaches:
 

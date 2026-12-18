@@ -36,7 +36,10 @@ type GuestConfig =
         Argv : string list
         /// How the host names the assembly it is launching: what CoreCLR passes
         /// to `ExecuteAssembly`, and hence what the guest reads back as
-        /// `Environment.GetCommandLineArgs().[0]`.
+        /// `Environment.GetCommandLineArgs().[0]`. A path here also populates the
+        /// `APP_CONTEXT_BASE_DIRECTORY` property, which `AppContext.BaseDirectory`
+        /// reports, with its directory (`AppContextProperties.baseDirectoryOf`), as
+        /// hostpolicy does from the same path.
         ///
         /// This is *not* the executable that started the process — under
         /// `dotnet app.dll` that is the muxer, and it is reported separately as
@@ -47,15 +50,20 @@ type GuestConfig =
         /// as `Full_path_to_Foo arg1`.
         ///
         /// `None` takes the file name the compiler stamped into the image
-        /// (`DumpedAssembly.ScopeName`, such as `"Guest.dll"`). That is a real
-        /// fact about the image rather than an invented path, and since a bare
-        /// file name is a shape CoreCLR itself contemplates here, a host with no
-        /// meaningful path to give need not invent one. A command line is
+        /// (`DumpedAssembly.ScopeName`, such as `"Guest.dll"`), and populates no
+        /// `APP_CONTEXT_BASE_DIRECTORY`, so `AppContext.BaseDirectory` is empty.
+        /// That is a real fact about the image rather than an invented path, and
+        /// since a bare file name is a shape CoreCLR itself contemplates here, a
+        /// host with no meaningful path to give need not invent one. A command line is
         /// installed either way: every route to `Main` runs through
         /// `ExecuteAssembly`, which refuses a null assembly path outright, so
         /// "a guest running with no command line at all" is not a state to model.
         ///
-        /// Refused if it contains a NUL, for the reason given on `Argv`.
+        /// Refused if it contains a NUL, for the reason given on `Argv`, and
+        /// unless it is an absolute path with no `.` or `..` segment, no repeated
+        /// separator and no trailing separator, which is the shape hostfxr's
+        /// `realpath(3)` gives every app path before hostpolicy takes its
+        /// directory.
         AssemblyPath : string option
         /// Properties to seed `System.AppContext` with before any guest code
         /// runs, as `hostpolicy` does from `runtimeOptions.configProperties` in
@@ -74,6 +82,8 @@ type GuestConfig =
         ///
         /// Refused when the run starts if it sets `APP_PATHS`, which PawPrint's
         /// binder does not model: see `AppContextProperties.appPathsRefusal`.
+        /// Refused too if it sets `APP_CONTEXT_BASE_DIRECTORY` while `AssemblyPath`
+        /// names a path, which populates that property itself.
         AppContext : AppContextProperties
     }
 

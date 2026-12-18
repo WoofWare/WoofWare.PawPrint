@@ -679,7 +679,9 @@ module DebuggerServer =
                         { GuestConfig.Default dotnetRuntimeDirs with
                             Kernel = kernelConfig
                             Argv = argv
-                            AssemblyPath = Some dllPath
+                            // The full path, as hostfxr resolves an app's path before running it: the guest's
+                            // `APP_CONTEXT_BASE_DIRECTORY` and its `GetCommandLineArgs()[0]` both come from this.
+                            AssemblyPath = Some (Path.GetFullPath dllPath)
                             AppContext = HostRuntimeConfig.forAssembly dllPath
                         }
                     PctSeed = pctSeed
