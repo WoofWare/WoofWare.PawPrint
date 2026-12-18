@@ -8696,6 +8696,80 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
+    [<Test>]
+    let ``cosSingle is correctly rounded at every float32 whose cosine lies within 2^-26 ulp of a binary32 midpoint``
+        ()
+        : unit
+        =
+        // An MPFR search of every non-negative finite float32, computing the cosine at 120 bits, found exactly these
+        // 41 arguments whose cosine lies within 2^-26 binary32 ulp of a midpoint; the nearest, 0x1.2b9622p+67, is
+        // about 2^-32 ulp from one. Everywhere else the margin is far wider than `cosSingle`'s unrounded error, so
+        // these are the float32s where rounding is hardest. As (x bits, the correctly rounded float32 bits, from
+        // MPFR's 120-bit value).
+        [
+            0x3980_0000u, 0x3F800000u
+            0x3A0F_1BBDu, 0x3F7FFFFDu
+            0x3A54_4395u, 0x3F7FFFFBu
+            0x3C10_7FE6u, 0x3F7FFD74u
+            0x3E5F_A70Eu, 0x3F79EB10u
+            0x4237_8DB8u, 0xBEA87A07u
+            0x4247_90CEu, 0x3F6E4C01u
+            0x46F8_5A22u, 0xBF4232B9u
+            0x47A0_E238u, 0x3F7E19DDu
+            0x4986_AFEEu, 0x3F090D16u
+            0x4A01_DCA4u, 0x3F30B318u
+            0x4E5B_65FFu, 0xBF62075Du
+            0x504B_E581u, 0x3DF8DC9Cu
+            0x51AB_F5AAu, 0xBCC6B7A4u
+            0x52D9_D3FEu, 0xBF5E187Bu
+            0x52F8_8494u, 0x3F5C5971u
+            0x543F_6E04u, 0x3F0F0187u
+            0x55E5_235Du, 0xBE83C11Au
+            0x5922_AA80u, 0x3F08AEBFu
+            0x5944_3C0Au, 0x3F425F62u
+            0x5A1A_3626u, 0xBF5FDC79u
+            0x5A8C_921Bu, 0x3F5EA913u
+            0x5F18_B878u, 0x3F7F14BBu
+            0x6115_CB11u, 0x3F78142Fu
+            0x6170_3976u, 0x3EDACC56u
+            0x6493_3B14u, 0x3D4BF754u
+            0x6502_47D7u, 0x3F25BDC8u
+            0x6978_E912u, 0xBD769CA5u
+            0x7403_C71Cu, 0xBE84072Cu
+            0x744F_D5D8u, 0x3F6CB54Au
+            0x75DA_4C95u, 0x3F7AEABBu
+            0x76D7_173Fu, 0x3F266B3Eu
+            0x77F7_B624u, 0x3F67741Eu
+            0x7908_CD73u, 0x3F798BB5u
+            0x797C_EF4Fu, 0x3F7DE018u
+            0x7A38_AB34u, 0x3F7B3195u
+            0x7A4B_1A27u, 0x3F7C54DAu
+            0x7C64_841Eu, 0xBF7FC6F8u
+            0x7C69_AE1Eu, 0xBF7FF9FEu
+            0x7DB9_1687u, 0x3EDFE26Du
+            0x7E82_FEA4u, 0xBE0D7DA7u
+        ]
+        |> List.collect (fun (bits, single) -> [ bits, single ; bits ^^^ 0x8000_0000u, single ])
+        |> List.collect (fun (bits, expected) ->
+            let x = BitConverter.UInt32BitsToSingle bits
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.cosSingle x)
+
+            [
+                if actual <> expected then
+                    $"cosSingle(bits %08x{bits}): expected bits %08x{expected}, got %08x{actual}"
+                if
+                    not (
+                        isCorrectlyRoundedCosIn
+                            binary32Layout
+                            (float x)
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                    )
+                then
+                    $"the oracle rejects cosSingle(bits %08x{bits}) = bits %08x{expected}"
+            ]
+        )
+        |> reportFailures
+
     /// `(sin m, cos m)` with `bits` fractional bits, for a dyadic `m = n * 2^e` in [0, 2] with `e >= -bits`, by
     /// their Taylor series summed term by term. `m` is exact at `bits` places and `m^2` is floored; each term is
     /// the last times `m^2 / ((j + 1)(j + 2))`, at most two thirds, and is truncated twice, so it carries an error
