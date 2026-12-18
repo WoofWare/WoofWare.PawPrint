@@ -1182,26 +1182,28 @@ module DeterministicMath =
                 $"DeterministicMath: reducing %.17g{x} modulo pi/2 left a remainder with only %i{significantBits} significant bits, below the %i{reducedArgumentFloor} this implementation's accuracy argument assumes; the reduced argument needs to be carried at more than %i{fractionBits} places"
 
     /// `sin r` or `cos r` for a reduced argument `r`, which both entry points below want
-    /// depending on which residue their argument fell into. `x` is passed only so that a
-    /// failure can name the argument that produced it.
+    /// depending on which residue their argument fell into, in fixed point with `fractionBits`
+    /// fractional bits. `x` is passed only so that a failure can name the argument that produced
+    /// it.
     ///
     /// The precision floor is checked on the sine branch alone: `cos r` is at least
     /// cos(pi/4) in magnitude for any `r` the reduction can return, so it is insensitive to
     /// how many bits `r` kept, whereas `sin r` is proportional to `r` itself and inherits
     /// whatever cancellation the reduction suffered.
-    let private evaluateReduced (x : float) (isSine : bool) (r : BigInteger) : float =
+    let private evaluateReducedFixed (x : float) (isSine : bool) (r : BigInteger) : BigInteger =
         if isSine then
             requireReducedArgumentFloor x r
 
         let rSquared = mulFixed r r
 
-        let value =
-            if isSine then
-                trigSeries r 1 rSquared
-            else
-                trigSeries scale 0 rSquared
+        if isSine then
+            trigSeries r 1 rSquared
+        else
+            trigSeries scale 0 rSquared
 
-        roundToDouble value -fractionBits
+    /// `evaluateReducedFixed`, rounded to binary64.
+    let private evaluateReduced (x : float) (isSine : bool) (r : BigInteger) : float =
+        roundToDouble (evaluateReducedFixed x isSine r) -fractionBits
 
     /// The cosine of `x` in radians, with the semantics of IEEE 754 / C99 `cos` — which is
     /// what CoreCLR's `Math.Cos` inherits from the platform C library.
@@ -1249,7 +1251,7 @@ module DeterministicMath =
     /// Two facts meet here. Downwards: the reduction narrows its result to `fractionBits`
     /// fractional bits, so an argument below 2^-`fractionBits` reduces to nothing at all and
     /// one below 2^-(`fractionBits` - `reducedArgumentFloor`) keeps too few bits for the
-    /// accuracy argument — this is exactly the magnitude at which `evaluateReduced` would
+    /// accuracy argument — this is exactly the magnitude at which `evaluateReducedFixed` would
     /// start to complain, hence the definition in terms of those two constants rather than
     /// a literal. `cos` needs no such bound because its answer near zero is 1 regardless.
     ///
@@ -1257,33 +1259,28 @@ module DeterministicMath =
     /// reaches roughly 2^-25.2, so returning the argument is the correctly rounded answer
     /// anywhere below that. The threshold sits a hundred octaves inside that region, and
     /// `TestDeterministicMath` checks the whole of the gap rather than the boundary alone.
-    ///
-    /// It also disposes of the zeros: clause 9.2.1 of IEEE 754-2019 asks for sin(+0) = +0 and
-    /// sin(-0) = -0, and returning the argument gives both.
     let private smallArgumentThreshold : float =
         roundToDouble BigInteger.One (reducedArgumentFloor - fractionBits)
 
-    /// The sine of `x` in radians, with the semantics of IEEE 754 / C99 `sin` — which is what
-    /// CoreCLR's `Math.Sin` inherits from the platform C library.
-    ///
-    /// The accuracy argument is the one written out over `cos`, with the two branches
-    /// exchanged: here it is the *even* residues that answer ±sin(r) and so depend on how
-    /// much of `r` survived the reduction.
-    let sin (x : float) : float =
+    /// `sin x`, unrounded; see `sin` for the accuracy argument.
+    let private sinUnrounded (x : float) : Unrounded =
         if Double.IsNaN x then
-            quieted x
+            Unrounded.NaN (quieted x)
         elif Double.IsInfinity x then
             // A domain error, as for `cos`.
-            quietNaN
+            Unrounded.NaN quietNaN
+        elif x = 0.0 then
+            // Clause 9.2.1 gives sin(±0) = ±0. A `Dyadic` zero would lose the sign.
+            Unrounded.Zero (Double.IsNegative x)
         elif abs x < smallArgumentThreshold then
-            x
+            Unrounded.Dyadic (decompose x)
         else
 
         let quadrant, r = reduceModuloQuarterTurn x
 
         // sin(k pi/2 + r) is sin(r), cos(r), -sin(r), -cos(r) as k runs through the
         // residues mod 4 — the cosine table rotated by one, since the reduction is shared.
-        let magnitude = evaluateReduced x (quadrant % 2 = 0) r
+        let magnitude = evaluateReducedFixed x (quadrant % 2 = 0) r
 
         // Quadrants 2 and 3 are the half-turn on which the sine of |x| is negative.
         let atMagnitude =
@@ -1292,11 +1289,16 @@ module DeterministicMath =
             else
                 magnitude
 
-        // The reduction took |x|, so the oddness of sine is applied here. `Double.IsNegative`
-        // rather than `< 0.0`: the latter is false for -0.0, and clause 9.2.1 wants -0 back.
-        // (A negative zero never reaches this line, being below the threshold above, but a
-        // sign rule that is wrong on it is a trap for anyone who moves the threshold.)
-        if Double.IsNegative x then -atMagnitude else atMagnitude
+        // The reduction took |x|, so the oddness of sine is applied here.
+        Unrounded.Dyadic ((if Double.IsNegative x then -atMagnitude else atMagnitude), -fractionBits)
+
+    /// The sine of `x` in radians, with the semantics of IEEE 754 / C99 `sin` — which is what
+    /// CoreCLR's `Math.Sin` inherits from the platform C library.
+    ///
+    /// The accuracy argument is the one written out over `cos`, with the two branches
+    /// exchanged: here it is the *even* residues that answer ±sin(r) and so depend on how
+    /// much of `r` survived the reduction.
+    let sin (x : float) : float = unroundedToDouble (sinUnrounded x)
 
     /// Below this magnitude `tanh x` is answered by `x` itself rather than by the fixed-point
     /// exponential.
