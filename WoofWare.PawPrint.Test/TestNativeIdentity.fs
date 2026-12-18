@@ -5,6 +5,9 @@ open System.Collections.Concurrent
 open System.IO
 open System.Reflection
 open System.Reflection.Emit
+open System.Reflection.Metadata
+open System.Reflection.Metadata.Ecma335
+open System.Reflection.PortableExecutable
 open System.Runtime.InteropServices
 open System.Text.RegularExpressions
 open FsCheck
@@ -532,6 +535,89 @@ module TestNativeIdentity =
         |> shouldEqual (Ok (NativeIdentity.PInvoke ("libm", "sin")))
 
         NativeMethod.recognise corelib handle |> shouldEqual None
+
+    [<Test>]
+    let ``an FCall on a type whose name holds a dot is refused, not taken for a namespaced type`` () : unit =
+        // Reflection.Emit splits a type's full name at its last dot, so this image is built by hand.
+        let metadata = MetadataBuilder ()
+
+        metadata.AddModule (
+            0,
+            metadata.GetOrAddString "System.Private.CoreLib.dll",
+            metadata.GetOrAddGuid (Guid "5d0b3c4e-8f61-4a2b-9c7d-1e2f3a4b5c6d"),
+            GuidHandle (),
+            GuidHandle ()
+        )
+        |> ignore<ModuleDefinitionHandle>
+
+        metadata.AddAssembly (
+            metadata.GetOrAddString "System.Private.CoreLib",
+            hostCoreLibVersion,
+            StringHandle (),
+            BlobHandle (),
+            enum<AssemblyFlags> 0,
+            AssemblyHashAlgorithm.None
+        )
+        |> ignore<AssemblyDefinitionHandle>
+
+        let voidSignature =
+            let blob = BlobBuilder ()
+
+            BlobEncoder(blob).MethodSignature().Parameters (0, (fun returnType -> returnType.Void ()), (fun _ -> ()))
+
+            metadata.GetOrAddBlob blob
+
+        let addInternalCall () : MethodDefinitionHandle =
+            metadata.AddMethodDefinition (
+                MethodAttributes.Public ||| MethodAttributes.Static,
+                MethodImplAttributes.InternalCall,
+                metadata.GetOrAddString "Start",
+                voidSignature,
+                -1,
+                ParameterHandle ()
+            )
+
+        let dotted = addInternalCall ()
+        let namespaced = addInternalCall ()
+
+        for ns, name, methods in
+            [
+                "", "<Module>", dotted
+                "System", "Threading.Thread", dotted
+                "System.Threading", "Thread", namespaced
+            ] do
+            metadata.AddTypeDefinition (
+                TypeAttributes.Public ||| TypeAttributes.Class,
+                (if ns = "" then
+                     StringHandle ()
+                 else
+                     metadata.GetOrAddString ns),
+                metadata.GetOrAddString name,
+                EntityHandle (),
+                MetadataTokens.FieldDefinitionHandle 1,
+                methods
+            )
+            |> ignore<TypeDefinitionHandle>
+
+        let image = BlobBuilder ()
+
+        ManagedPEBuilder(PEHeaderBuilder.CreateLibraryHeader (), MetadataRootBuilder metadata, BlobBuilder ()).Serialize
+            image
+        |> ignore<BlobContentId>
+
+        use stream = new MemoryStream (image.ToArray ())
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use corelib = Assembly.read loggerFactory None stream
+
+        identities corelib
+        |> shouldEqual (
+            sorted
+                [
+                    "System.Threading.Thread::Start", Error UnnamedNative.InternalCallOnDottedTypeName
+                    "System.Threading.Thread::Start",
+                    Ok (NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Threading.Thread", "Start")))
+                ]
+        )
 
     /// A library name, biased towards `QCall` and the names that differ from it only in case, which
     /// CoreCLR (`strcmp`) does not treat as `QCall`.

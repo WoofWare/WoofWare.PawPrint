@@ -42,6 +42,10 @@ type UnnamedNative =
     | InternalCallOnNestedType
     /// An `InternalCall` of CoreLib's declared on a generic type. No supported CoreLib declares one.
     | InternalCallOnGenericType
+    /// An `InternalCall` of CoreLib's whose declaring type's name contains a dot, so that the type's
+    /// namespace and name joined do not say where one ends. `FindImplsIndexForClass`
+    /// (`vm/ecall.cpp`) compares the two apart. No supported CoreLib declares one.
+    | InternalCallOnDottedTypeName
     /// An `InternalCall` that is a generic method. CoreCLR binds it to nothing: it refuses to load
     /// the declaring type, in CoreLib too, since a generic method must be an instantiated
     /// `MethodDesc` (`BFA_GENERIC_METHODS_INST`, `vm/methodtablebuilder.cpp`). No supported CoreLib
@@ -131,6 +135,8 @@ module NativeIdentity =
                 Error UnnamedNative.InternalCallOnGenericType
             elif definition.Signature.GenericParameterCount <> 0 then
                 Error UnnamedNative.GenericInternalCall
+            elif declaringType.Name.Contains '.' then
+                Error UnnamedNative.InternalCallOnDottedTypeName
             elif
                 declaringType.Namespace = "System"
                 && declaringType.Name = "String"
