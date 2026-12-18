@@ -703,7 +703,8 @@ module Intrinsics =
 
         let value =
             match value with
-            // A float32 widens exactly, so it converts as its widening does.
+            // A float32 number widens exactly, and every NaN converts alike, so a float32 converts as its
+            // widening does.
             | EvalStackValue.Float f -> EvalStackFloat.toDouble f
             | other -> failwith $"%A{width}.ConvertToIntegerNative: expected a float argument, got %O{other}"
 

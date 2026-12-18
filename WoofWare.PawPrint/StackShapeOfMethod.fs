@@ -642,8 +642,8 @@ module StackShapeOfMethod =
                             frame.EvaluationStack.Values
                             |> List.mapi (fun slot value ->
                                 match value with
-                                | EvalStackValue.Float (EvalStackFloat.Single f) when List.contains slot slots ->
-                                    EvalStackValue.Float (EvalStackFloat.Double (float<float32> f))
+                                | EvalStackValue.Float (EvalStackFloat.Single _ as f) when List.contains slot slots ->
+                                    EvalStackValue.Float (EvalStackFloat.Double (EvalStackFloat.toDouble f))
                                 | other -> other
                             )
 

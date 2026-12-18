@@ -1273,36 +1273,272 @@ module TestEvalStack =
             Prop.forAll (Arb.fromGen (Gen.choose (Int32.MinValue, Int32.MaxValue))) property
         )
 
+    /// What CoreCLR makes of a float32 NaN, given as bits, when it widens it to double (`conv.r8`, and
+    /// the cast its importer inserts wherever a float32 meets a double): the quiet double NaN with
+    /// the same sign, whose payload is the float32's, at the top of the double's. Measured the same
+    /// on arm64 (macOS and Linux) and on x64 (Linux, under Rosetta), at every JIT tier, for every
+    /// sign, quiet bit and payload; it is also what CoreCLR's JIT folds a constant widening to
+    /// (`FloatingPointUtils::convertToDouble`, utils.cpp).
+    let private coreClrWidenNaN (bits : uint32) : uint64 =
+        let sign = uint64 (bits &&& 0x8000_0000u) <<< 32
+        let payload = uint64 (bits &&& 0x003F_FFFFu) <<< 29
+        sign ||| 0x7FF8_0000_0000_0000UL ||| payload
+
+    /// What CoreCLR makes of a double NaN, given as bits, when it narrows it to float32 (`conv.r4`, and
+    /// a store to a float32 location): the quiet float32 NaN with the same sign, whose payload is the
+    /// top 22 bits of the double's. Measured as `coreClrWidenNaN` was.
+    let private coreClrNarrowNaN (bits : uint64) : uint32 =
+        let sign = uint32 (bits >>> 32) &&& 0x8000_0000u
+        let payload = uint32 (bits >>> 29) &&& 0x003F_FFFFu
+        sign ||| 0x7FC0_0000u ||| payload
+
+    /// The bits CoreCLR widens the float32 with bits `bits` to. A number widens to the double of the same
+    /// value, which IEEE 754 makes exact, so the host's own widening of a number is an oracle for it.
+    let private coreClrWiden (bits : uint32) : uint64 =
+        let x = BitConverter.UInt32BitsToSingle bits
+
+        if Single.IsNaN x then
+            coreClrWidenNaN bits
+        else
+            BitConverter.DoubleToUInt64Bits (float x)
+
+    /// The bits CoreCLR narrows the double with bits `bits` to. A number rounds to nearest, ties to even,
+    /// as IEEE 754 requires of any host's narrowing, so the host's own narrowing of a number is an oracle
+    /// for it.
+    let private coreClrNarrow (bits : uint64) : uint32 =
+        let x = BitConverter.UInt64BitsToDouble bits
+
+        if Double.IsNaN x then
+            coreClrNarrowNaN bits
+        else
+            BitConverter.SingleToUInt32Bits (float32 x)
+
+    /// Every way the interpreter widens a stack float32 to a double, as the bits it gives.
+    let private interpreterWidenings : (string * (float32 -> uint64)) list =
+        let ofDouble (d : float) : uint64 = BitConverter.DoubleToUInt64Bits d
+
+        [
+            "EvalStackFloat.toDouble", (fun f -> EvalStackFloat.toDouble (EvalStackFloat.Single f) |> ofDouble)
+            "conv.r8",
+            (fun f ->
+                EvalStackValue.convToFloat64 (EvalStackValue.Float (EvalStackFloat.Single f))
+                |> ofDouble
+            )
+            "conv.r.un",
+            (fun f ->
+                EvalStackValue.convUnsignedToFloat (EvalStackValue.Float (EvalStackFloat.Single f))
+                |> ofDouble
+            )
+            "store to a float64 location",
+            (fun f ->
+                match
+                    EvalStackValue.toCliTypeCoerced
+                        (CliType.Numeric (CliNumericType.Float64 0.0))
+                        (EvalStackValue.Float (EvalStackFloat.Single f))
+                with
+                | CliType.Numeric (CliNumericType.Float64 stored) -> ofDouble stored
+                | other -> failwith $"expected a float64 cell, got %O{other}"
+            )
+            "float32 operand of a mixed-width operation",
+            (fun f ->
+                match
+                    EvalStackFloat.map2
+                        (fun _ _ -> failwith "a mixed-width pair is not single precision")
+                        (fun a _ -> a)
+                        (EvalStackFloat.Single f)
+                        (EvalStackFloat.Double 1.0)
+                with
+                | EvalStackFloat.Double d -> ofDouble d
+                | EvalStackFloat.Single s -> failwith $"expected a double result, got Single %f{s}"
+            )
+        ]
+
+    /// Every way the interpreter narrows a stack double to a float32, as the bits it gives.
+    let private interpreterNarrowings : (string * (float -> uint32)) list =
+        let ofSingle (f : float32) : uint32 = BitConverter.SingleToUInt32Bits f
+
+        [
+            "EvalStackFloat.toSingle", (fun d -> EvalStackFloat.toSingle (EvalStackFloat.Double d) |> ofSingle)
+            "conv.r4",
+            (fun d ->
+                EvalStackValue.convToFloat32 (EvalStackValue.Float (EvalStackFloat.Double d))
+                |> ofSingle
+            )
+            "conv.r.un; conv.r4",
+            (fun d ->
+                EvalStackValue.convUnsignedToFloat32 (EvalStackValue.Float (EvalStackFloat.Double d))
+                |> ofSingle
+            )
+            "store to a float32 location",
+            (fun d ->
+                match
+                    EvalStackValue.toCliTypeCoerced
+                        (CliType.Numeric (CliNumericType.Float32 0.0f))
+                        (EvalStackValue.Float (EvalStackFloat.Double d))
+                with
+                | CliType.Numeric (CliNumericType.Float32 stored) -> ofSingle stored
+                | other -> failwith $"expected a float32 cell, got %O{other}"
+            )
+        ]
+
+    /// A float32 NaN's bits: either sign, either value of the quiet bit, and a 22-bit payload that is
+    /// sometimes empty, full or 1, and otherwise uniform, without ever being an infinity.
+    let private genSingleNaNBits : Gen<uint32> =
+        gen {
+            let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
+            let! quiet = Gen.elements [ 0u ; 0x0040_0000u ]
+
+            let! payload =
+                Gen.oneof
+                    [
+                        Gen.constant 0u
+                        Gen.constant 0x003F_FFFFu
+                        Gen.constant 1u
+                        Gen.choose (0, 0x003F_FFFF) |> Gen.map uint32
+                    ]
+
+            // The quiet bit clear and no payload is an infinity, not a NaN.
+            let payload = if quiet = 0u && payload = 0u then 1u else payload
+            return sign ||| 0x7F80_0000u ||| quiet ||| payload
+        }
+
+    /// A double NaN's bits: either sign, either value of the quiet bit, and a payload drawn so that each
+    /// of its two halves that narrowing treats differently (the top 22 bits it keeps, the low 29 it drops)
+    /// is sometimes zero, sometimes full, and sometimes uniform, without ever being an infinity.
+    let private genDoubleNaNBits : Gen<uint64> =
+        gen {
+            let! sign = Gen.elements [ 0UL ; 0x8000_0000_0000_0000UL ]
+            let! quiet = Gen.elements [ 0UL ; 0x0008_0000_0000_0000UL ]
+
+            let half (bitCount : int) : Gen<uint64> =
+                let full = (1UL <<< bitCount) - 1UL
+
+                Gen.oneof
+                    [
+                        Gen.constant 0UL
+                        Gen.constant full
+                        Gen.constant 1UL
+                        Gen.choose64 (0L, int64 full) |> Gen.map uint64
+                    ]
+
+            let! high = half 22
+            let! low = half 29
+            let payload = (high <<< 29) ||| low
+            // The quiet bit clear and no payload is an infinity, not a NaN.
+            let payload = if quiet = 0UL && payload = 0UL then 1UL else payload
+            return sign ||| 0x7FF0_0000_0000_0000UL ||| quiet ||| payload
+        }
+
     [<Test>]
-    let ``storing a stack float into a slot of the other width converts by value`` () : unit =
-        // A double stored to a float32 slot is `conv.r4`; a float32 stored to a float64 slot
-        // widens exactly. Both are the host's own conversions, so the oracle is `float32` /
-        // `float` applied to the same value.
+    let ``every float32 NaN widens to the double CoreCLR gives, however the interpreter widens it`` () : unit =
+        // On x64, and on arm64 with FPCR.DN clear (as .NET runs), the host's own widening already gives
+        // these bits, so on such a host this fails only if an implementation departs from them; the
+        // default-NaN-mode test below checks against a host that does not.
+        let property (bits : uint32) : unit =
+            for name, widen in interpreterWidenings do
+                let got = widen (BitConverter.UInt32BitsToSingle bits)
+
+                if got <> coreClrWidenNaN bits then
+                    failwith $"%s{name}: %08x{bits} widened to %016x{got}, expected %016x{coreClrWidenNaN bits}"
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 10_000, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
+
+    [<Test>]
+    let ``every double NaN narrows to the float32 CoreCLR gives, however the interpreter narrows it`` () : unit =
+        // As with widening, the host's own narrowing already gives these bits on x64, and on arm64 with
+        // FPCR.DN clear.
+        let property (bits : uint64) : unit =
+            for name, narrow in interpreterNarrowings do
+                let got = narrow (BitConverter.UInt64BitsToDouble bits)
+
+                if got <> coreClrNarrowNaN bits then
+                    failwith $"%s{name}: %016x{bits} narrowed to %08x{got}, expected %08x{coreClrNarrowNaN bits}"
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 10_000, Prop.forAll (Arb.fromGen genDoubleNaNBits) property)
+
+    [<Test>]
+    let ``every number converts between the widths as IEEE 754 does, however the interpreter converts it`` () : unit =
         let property (hi : int32, lo : int32) : unit =
-            let d = BitConverter.Int64BitsToDouble ((int64 hi <<< 32) ||| int64 (uint32 lo))
-            let s = BitConverter.Int32BitsToSingle lo
+            let doubleBits = (uint64 (uint32 hi) <<< 32) ||| uint64 (uint32 lo)
+            let singleBits = uint32 lo
 
-            match
-                EvalStackValue.toCliTypeCoerced
-                    (CliType.Numeric (CliNumericType.Float32 0.0f))
-                    (EvalStackValue.Float (EvalStackFloat.Double d))
-            with
-            | CliType.Numeric (CliNumericType.Float32 stored) ->
-                BitConverter.SingleToInt32Bits stored
-                |> shouldEqual (BitConverter.SingleToInt32Bits (float32 d))
-            | other -> failwith $"expected a float32 cell, got %O{other}"
+            for name, narrow in interpreterNarrowings do
+                let got = narrow (BitConverter.UInt64BitsToDouble doubleBits)
 
-            match
-                EvalStackValue.toCliTypeCoerced
-                    (CliType.Numeric (CliNumericType.Float64 0.0))
-                    (EvalStackValue.Float (EvalStackFloat.Single s))
-            with
-            | CliType.Numeric (CliNumericType.Float64 stored) ->
-                BitConverter.DoubleToInt64Bits stored
-                |> shouldEqual (BitConverter.DoubleToInt64Bits (float s))
-            | other -> failwith $"expected a float64 cell, got %O{other}"
+                if got <> coreClrNarrow doubleBits then
+                    failwith
+                        $"%s{name}: %016x{doubleBits} narrowed to %08x{got}, expected %08x{coreClrNarrow doubleBits}"
+
+            for name, widen in interpreterWidenings do
+                let got = widen (BitConverter.UInt32BitsToSingle singleBits)
+
+                if got <> coreClrWiden singleBits then
+                    failwith
+                        $"%s{name}: %08x{singleBits} widened to %016x{got}, expected %016x{coreClrWiden singleBits}"
 
         Check.One (
-            Config.QuickThrowOnFailure.WithMaxTest 500,
+            Config.QuickThrowOnFailure.WithMaxTest 10_000,
             Prop.forAll (Arb.fromGen (Gen.two (Gen.choose (Int32.MinValue, Int32.MaxValue)))) property
         )
+
+    [<Test>]
+    let ``the interpreter's conversions give CoreCLR's NaN bits even where the host's own conversion would not``
+        ()
+        : unit
+        =
+        // In arm64's default-NaN mode the host's own widening and narrowing return the default NaN, with
+        // neither the sign nor the payload of their operand, so the interpreter's conversions are checked
+        // here against a host that disagrees with CoreCLR.
+        let singles =
+            Gen.sampleWithSeed (Rnd 20261218UL) 30 2000 genSingleNaNBits
+            |> Array.map BitConverter.UInt32BitsToSingle
+
+        let doubles =
+            Gen.sampleWithSeed (Rnd 20261218UL) 30 2000 genDoubleNaNBits
+            |> Array.map BitConverter.UInt64BitsToDouble
+
+        let convertAll () : uint64[][] * uint32[][] * uint64 * uint32 =
+            let widened =
+                interpreterWidenings
+                |> List.map (fun (_, widen) -> Array.map widen singles)
+                |> Array.ofList
+
+            let narrowed =
+                interpreterNarrowings
+                |> List.map (fun (_, narrow) -> Array.map narrow doubles)
+                |> Array.ofList
+
+            // The host's own conversions, to show the mode is in force: a test run outside it would pass
+            // without checking anything.
+            let hostWidened = BitConverter.DoubleToUInt64Bits (float singles.[0])
+            let hostNarrowed = BitConverter.SingleToUInt32Bits (float32 doubles.[0])
+            widened, narrowed, hostWidened, hostNarrowed
+
+        // Everything the mode's window calls is compiled first, outside it (see `HostDefaultNaNMode.tryRun`).
+        convertAll () |> ignore
+
+        match HostDefaultNaNMode.tryRun convertAll with
+        | None -> Assert.Ignore "default-NaN mode is only entered on macOS arm64"
+        | Some (widened, narrowed, hostWidened, hostNarrowed) ->
+            hostWidened |> shouldEqual 0x7FF8_0000_0000_0000UL
+            hostNarrowed |> shouldEqual 0x7FC0_0000u
+
+            let failures =
+                [
+                    for (name, _), results in Seq.zip interpreterWidenings widened do
+                        for f, got in Seq.zip singles results do
+                            let bits = BitConverter.SingleToUInt32Bits f
+
+                            if got <> coreClrWidenNaN bits then
+                                yield
+                                    $"%s{name}: %08x{bits} widened to %016x{got}, expected %016x{coreClrWidenNaN bits}"
+                    for (name, _), results in Seq.zip interpreterNarrowings narrowed do
+                        for d, got in Seq.zip doubles results do
+                            let bits = BitConverter.DoubleToUInt64Bits d
+
+                            if got <> coreClrNarrowNaN bits then
+                                yield
+                                    $"%s{name}: %016x{bits} narrowed to %08x{got}, expected %08x{coreClrNarrowNaN bits}"
+                ]
+
+            List.truncate 10 failures |> shouldEqual []

@@ -270,25 +270,36 @@ module DeterministicMath =
         | Unrounded.Zero isNegative -> if isNegative then -0.0 else 0.0
         | Unrounded.Dyadic (mantissa, exponent) -> roundToDouble mantissa exponent
 
-    /// `value` rounded to binary32. A NaN keeps its sign, its quiet bit, and the top 22 bits of its
-    /// payload: for a NaN `widenSingle` produced, that is all of the float32's own payload, so a NaN
-    /// argument comes back as itself, quieted. This is done by bits, because converting a NaN is the
-    /// host CPU's business.
-    let private unroundedToSingle (value : Unrounded) : float32 =
-        match value with
-        | Unrounded.NaN nan ->
-            let bits = BitConverter.DoubleToUInt64Bits nan
+    /// `x` narrowed to float32 as CoreCLR narrows a double (`conv.r4`, or a store to a float32 location)
+    /// on every target it supports: a number rounded to nearest, ties to even, and a NaN to the quiet
+    /// float32 NaN with its sign and the top 22 bits of its payload. Built from bits rather than by
+    /// conversion, so that a NaN's answer does not depend on how the host CPU narrows one.
+    let internal narrowDouble (x : float) : float32 =
+        if Double.IsNaN x then
+            let bits = BitConverter.DoubleToUInt64Bits x
             let sign = uint32 (bits >>> 32) &&& 0x8000_0000u
             let payload = uint32 (bits >>> 29) &&& 0x003F_FFFFu
             BitConverter.UInt32BitsToSingle (sign ||| 0x7FC0_0000u ||| payload)
+        else
+            // IEEE 754 makes narrowing a number round to nearest, ties to even, on every host.
+            float32 x
+
+    /// `value` rounded to binary32. A NaN is narrowed as `narrowDouble` narrows it: for a NaN
+    /// `widenSingle` produced, that keeps all of the float32's own payload, so a NaN argument comes
+    /// back as itself, quieted.
+    let private unroundedToSingle (value : Unrounded) : float32 =
+        match value with
+        | Unrounded.NaN nan -> narrowDouble nan
         | Unrounded.Infinity isNegative -> if isNegative then -infinityf else infinityf
         | Unrounded.Zero isNegative -> if isNegative then -0.0f else 0.0f
         | Unrounded.Dyadic (mantissa, exponent) -> roundToSingle mantissa exponent
 
-    /// A float32 argument as the double the functions here take: the same value when it is a number,
-    /// and when it is a NaN the quiet double NaN with its sign and with its payload in the top bits of
-    /// the double's. Built from bits rather than by conversion, so that a signalling NaN's answer does
-    /// not depend on how the host CPU widens one.
+    /// `x` widened to double as CoreCLR widens a float32 (`conv.r8`, and the cast its JIT inserts where a
+    /// float32 meets a double) on every target it supports: the same value when it is a number, and when
+    /// it is a NaN the quiet double NaN with its sign and with its payload in the top bits of the
+    /// double's. This is also how a float32 argument becomes the double the functions here take. Built
+    /// from bits rather than by conversion, so that a NaN's answer does not depend on how the host CPU
+    /// widens one.
     let internal widenSingle (x : float32) : float =
         if Single.IsNaN x then
             let bits = uint64 (BitConverter.SingleToUInt32Bits x)
