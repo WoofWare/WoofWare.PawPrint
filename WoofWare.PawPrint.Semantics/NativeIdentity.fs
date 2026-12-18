@@ -57,6 +57,10 @@ module NativeIdentity =
 
     /// The native code that `method`, an `InternalCall` or P/Invoke of `assembly`, is bound to.
     /// Throws if `method` has an IL body or none of either kind.
+    ///
+    /// This models how CoreCLR binds a native, not how it validates the declaration. A P/Invoke that
+    /// CoreCLR refuses to load or to call for a reason `UnnamedNative` does not name, such as one
+    /// that is virtual or synchronized, is still named by its import.
     let ofMethod (assembly : DumpedAssembly) (method : MethodDefinitionHandle) : Result<NativeIdentity, UnnamedNative> =
         let definition = assembly.Methods.[method]
 
