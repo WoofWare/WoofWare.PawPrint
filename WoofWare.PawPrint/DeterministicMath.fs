@@ -2618,24 +2618,6 @@ module DeterministicMath =
                 common
             )
 
-    /// `x * y + z`, unrounded; see `fusedMultiplyAdd`.
-    let private fusedMultiplyAddUnrounded (x : float) (y : float) (z : float) : Unrounded =
-        // Each NaN operand, quieted. A lone one is the answer. Several that quieten alike are too, as every route a real
-        // runtime takes returns one of them. Several that do not are refused: which one comes back depends on how the
-        // call was compiled, not on the operands.
-        let nanOperands =
-            [ x ; y ; z ]
-            |> List.filter Double.IsNaN
-            |> List.map (fun operand -> BitConverter.DoubleToUInt64Bits (quieted operand))
-            |> List.distinct
-
-        match nanOperands with
-        | [ nan ] -> Unrounded.NaN (BitConverter.UInt64BitsToDouble nan)
-        | _ :: _ :: _ ->
-            failwith
-                $"FusedMultiplyAdd refuses NaN operands that quieten differently, at bits %016x{BitConverter.DoubleToUInt64Bits x}, %016x{BitConverter.DoubleToUInt64Bits y}, %016x{BitConverter.DoubleToUInt64Bits z} (for MathF, its float32 operands widened): real .NET returns one of them, and which depends on how the JIT compiled the call"
-        | [] -> fusedMultiplyAddOfNumbers x y z
-
     /// `x * y + z` computed exactly and rounded once to binary64: IEEE 754-2019 `fusedMultiplyAdd` (§5.4.1), and C17
     /// `fma` (F.10.10.1), which is what CoreCLR's `Math.FusedMultiplyAdd` computes on every route: the JIT's `fmadd` or
     /// `vfmadd`, or the C library's `fma`. `fusedMultiplyAddSingle` is the same function at binary32.
@@ -2647,21 +2629,25 @@ module DeterministicMath =
     ///
     /// An exact zero sum is +0, unless both `x * y` and `z` are zeros of negative sign, when it is -0 (§6.3); a non-zero
     /// sum that rounds to a zero keeps its own sign. An infinite times a zero is invalid, as is an exact infinity plus the
-    /// opposite one; either gives the positive quiet NaN, as every generated NaN here is, unless `z` is itself a NaN.
+    /// opposite one; either gives the positive quiet NaN, as every generated NaN here is.
     ///
-    /// A NaN operand comes back quieted, with its sign and payload, including when the product is an infinite times a
-    /// zero, as §6.2.3 recommends and x86 does; Arm returns its own positive quiet NaN there instead, for a quiet `z`.
-    /// Several NaN operands that quieten to the same NaN give that NaN. Several that quieten to different ones are
-    /// refused with an exception, because real .NET returns one of them and which depends on how the call was compiled:
-    /// Arm's `fmadd` prefers a signalling NaN and then the addend, and the JIT and the C library hand it the multiplicands
-    /// in opposite orders; x86's `vfmadd` takes them in the order of its encoding form, which register allocation picks.
+    /// A NaN operand is refused with an exception. Real .NET returns a NaN there, but its sign depends on whether the JIT
+    /// folded a negation of an operand into the call, which the operands' values do not show.
     let fusedMultiplyAdd (x : float) (y : float) (z : float) : float =
-        unroundedToDouble (fusedMultiplyAddUnrounded x y z)
+        if Double.IsNaN x || Double.IsNaN y || Double.IsNaN z then
+            failwith
+                $"Math.FusedMultiplyAdd refuses a NaN operand, at bits %016x{BitConverter.DoubleToUInt64Bits x}, %016x{BitConverter.DoubleToUInt64Bits y}, %016x{BitConverter.DoubleToUInt64Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
+
+        unroundedToDouble (fusedMultiplyAddOfNumbers x y z)
 
     /// `x * y + z` computed exactly and rounded once, straight to binary32: C17 `fmaf` (F.10.10.1), which is what
-    /// CoreCLR's `MathF.FusedMultiplyAdd` computes. The special cases, the NaN rule and the refusal are
+    /// CoreCLR's `MathF.FusedMultiplyAdd` computes. The special cases and the refusal of a NaN operand are
     /// `fusedMultiplyAdd`'s. The operands are widened exactly, and the exact sum is rounded once to binary32, never to a
     /// double first: narrowing the double `fusedMultiplyAdd` would round twice and be a ulp out wherever the exact sum
     /// lies within half a double ulp of a binary32 midpoint, such as `(1 + 2^-12)^2 + 2^-80`.
     let fusedMultiplyAddSingle (x : float32) (y : float32) (z : float32) : float32 =
-        unroundedToSingle (fusedMultiplyAddUnrounded (widenSingle x) (widenSingle y) (widenSingle z))
+        if Single.IsNaN x || Single.IsNaN y || Single.IsNaN z then
+            failwith
+                $"MathF.FusedMultiplyAdd refuses a NaN operand, at bits %08x{BitConverter.SingleToUInt32Bits x}, %08x{BitConverter.SingleToUInt32Bits y}, %08x{BitConverter.SingleToUInt32Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
+
+        unroundedToSingle (fusedMultiplyAddOfNumbers (widenSingle x) (widenSingle y) (widenSingle z))

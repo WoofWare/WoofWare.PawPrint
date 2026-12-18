@@ -2803,7 +2803,7 @@ module Intrinsics =
             // Declared as `Math.Pow` above is, and expanded by the JIT to Arm's `fmadd` or, with AVX2, x86's `vfmadd`,
             // and otherwise called through to the platform C library's `fma`. Every route is correctly rounded, as IEEE
             // 754 requires, so hosts disagree only about NaNs; `DeterministicMath.fusedMultiplyAdd` computes it from
-            // integer arithmetic alone, so that the answer depends on the operands alone, NaNs included.
+            // integer arithmetic alone, so that the answer depends on the operands alone, and refuses a NaN operand.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes
                 ConcreteDouble state.TypeSystem.ConcreteTypes
