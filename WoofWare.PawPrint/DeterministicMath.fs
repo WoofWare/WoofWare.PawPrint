@@ -1304,34 +1304,37 @@ module DeterministicMath =
     /// The accuracy argument is the one written out over `cos`, with the two branches
     /// exchanged: here it is the *even* residues that answer ±sin(r) and so depend on how
     /// much of `r` survived the reduction.
-    ///
-    /// `sinSingle` is the same function at binary32: the argument is widened exactly, and the
-    /// same unrounded value is rounded once, straight to binary32. The accuracy argument covers
-    /// it with room to spare. A float32 is below 2^128 in magnitude, far inside the 2^1024
-    /// `piBits` is chosen for. Below pi/4 no quarter-turn is taken, and `r` is the argument
-    /// itself, exactly, since every float32 is a multiple of 2^-149; from pi/4 up, a float32 is
-    /// more than 2^-30 from every non-zero multiple of pi/2 (16367173 * 2^72 is the nearest, about
-    /// 2^-29.21 away, which `TestDeterministicMath` finds exactly, binade by binade), so `r` keeps
-    /// at least 225 significant bits, where a double can leave it as few as 195. So the unrounded value is
-    /// within 2^-120 relative of the sine at every float32 (the series' truncation, under 2^-249,
-    /// against the smallest sine it is asked for, about 2^-128, sets that), which is under 2^-96 of a
-    /// binary32 ulp of the result, an ulp being more than 2^-24 of the value it belongs to. So it
-    /// rounds correctly at every float32 whose sine lies further than that from a binary32 midpoint.
-    /// It never lies on one, the sine of a non-zero rational being transcendental
-    /// (Lindemann–Weierstrass). How near one it can come is the table maker's dilemma, which an error
-    /// budget cannot settle, so it was searched: MPFR, at 120 bits, put the sine of every positive
-    /// normal float32 further than 2^-26 ulp from every binary32 midpoint except at 41 of them, the
-    /// nearest about 2^-31 ulp from one. Outside those 41, 2^-26 ulp is far more than the 2^-96 the
-    /// value can be off by, so it rounds correctly; `TestDeterministicMath` checks `sinSingle` on each
-    /// of the 41 at both signs. A negative argument's sine is the negation of its magnitude's, and a
-    /// subnormal argument's lies within 2^-200 ulp of the argument itself, so far from any midpoint.
     let sin (x : float) : float = unroundedToDouble (sinUnrounded x)
 
     /// The sine at binary32, with the semantics of C17 `sinf` (F.10.1.6) — which is what CoreCLR's
-    /// `MathF.Sin` inherits from the platform C library. The special cases and the accuracy
-    /// argument are `sin`'s: sin(±0) is ±0, sin(±infinity) is the positive quiet NaN, and a NaN
-    /// comes back quieted with its sign and payload.
+    /// `MathF.Sin` inherits from the platform C library: the same function as `sin`, correctly
+    /// rounded, once, straight to binary32. The special cases are `sin`'s: sin(±0) is ±0,
+    /// sin(±infinity) is the positive quiet NaN, and a NaN comes back quieted with its sign and
+    /// payload.
     let sinSingle (x : float32) : float32 =
+        // The argument is widened exactly, and the unrounded value `sin` rounds to binary64 is rounded
+        // to binary32 instead. Its accuracy argument covers binary32 with room to spare.
+        //
+        // A float32 is below 2^128 in magnitude, far inside the 2^1024 `piBits` is chosen for. Below
+        // pi/4 no quarter-turn is taken, and `r` is the argument itself, exactly, since every float32
+        // is a multiple of 2^-149; from pi/4 up, a float32 is more than 2^-30 from every non-zero
+        // multiple of pi/2 (16367173 * 2^72 is the nearest, about 2^-29.21 away, which
+        // `TestDeterministicMath` finds exactly, binade by binade), so `r` keeps at least 225
+        // significant bits, where a double can leave it as few as 195. So the unrounded value is
+        // within 2^-120 relative of the sine at every float32 (the series' truncation, under 2^-249,
+        // against the smallest sine it is asked for, about 2^-128, sets that), which is under 2^-96 of
+        // a binary32 ulp of the result, an ulp being more than 2^-24 of the value it belongs to. So it
+        // rounds correctly at every float32 whose sine lies further than that from a binary32
+        // midpoint. It never lies on one, the sine of a non-zero rational being transcendental
+        // (Lindemann–Weierstrass).
+        //
+        // How near one it can come is the table maker's dilemma, which an error budget cannot settle,
+        // so it was searched: MPFR, at 120 bits, put the sine of every positive normal float32 further
+        // than 2^-26 ulp from every binary32 midpoint except at 41 of them, the nearest about 2^-31
+        // ulp from one. Outside those 41, 2^-26 ulp is far more than the 2^-96 the value can be off
+        // by, so it rounds correctly; `TestDeterministicMath` checks `sinSingle` on each of the 41 at
+        // both signs. A negative argument's sine is the negation of its magnitude's, and a subnormal
+        // argument's lies within 2^-200 ulp of the argument itself, so far from any midpoint.
         unroundedToSingle (sinUnrounded (widenSingle x))
 
     /// Below this magnitude `tanh x` is answered by `x` itself rather than by the fixed-point
