@@ -2,21 +2,6 @@ namespace WoofWare.PawPrint
 
 [<RequireQualifiedAccess>]
 module NativeEventSource =
-    /// Encode `s` as UTF-16-LE bytes followed by a two-byte NUL terminator,
-    /// ready to be written into a freshly-allocated native-memory block whose
-    /// address is then handed back to the guest as a `char*`. The CoreLib
-    /// consumer (`new string((char*)EventSource_GetClrConfig(name))`) scans
-    /// for the terminator, so the trailing two zero bytes must be present.
-    let private packUtf16WithNullTerminator (s : string) : byte[] =
-        let buffer = Array.zeroCreate ((s.Length + 1) * 2)
-        let written = System.Text.Encoding.Unicode.GetBytes (s, 0, s.Length, buffer, 0)
-
-        if written <> s.Length * 2 then
-            failwith
-                $"NativeEventSource.packUtf16WithNullTerminator: expected %d{s.Length * 2} bytes for %d{s.Length} UTF-16 code units, got %d{written}"
-
-        buffer
-
     /// QCalls declared on `System.Diagnostics.Tracing.XplatEventLogger` and
     /// reached from CoreLib only when `FEATURE_EVENTSOURCE_XPLAT` was defined
     /// at CoreLib build time (i.e. the Linux-built `System.Private.CoreLib`).
@@ -83,7 +68,7 @@ module NativeEventSource =
                 |> Some
             | Some value ->
                 let ptr, state =
-                    NativeCall.allocateNativeHeapBlob operation (packUtf16WithNullTerminator value) state
+                    NativeCall.allocateNativeHeapBlob operation (NativeCall.nullTerminatedUtf16Bytes value) state
 
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptr) ctx.Thread

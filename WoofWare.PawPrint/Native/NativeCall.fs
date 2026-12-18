@@ -294,6 +294,20 @@ module NativeCall =
 
             loop 0 []
 
+    /// The bytes of `value` as a NUL-terminated `char*`: each of its UTF-16 code units as two
+    /// little-endian bytes, in order, then two zero bytes.
+    let internal nullTerminatedUtf16Bytes (value : string) : byte array =
+        let buffer = Array.zeroCreate ((value.Length + 1) * 2)
+
+        let written =
+            System.Text.Encoding.Unicode.GetBytes (value, 0, value.Length, buffer, 0)
+
+        if written <> value.Length * 2 then
+            failwith
+                $"NativeCall.nullTerminatedUtf16Bytes: expected %d{value.Length * 2} bytes for %d{value.Length} UTF-16 code units, got %d{written}"
+
+        buffer
+
     /// Read exactly `length` UTF-16 code units from `ptr`, returning the resulting
     /// `string`. Counterpart to `readNullTerminatedUtf16` for callers whose source
     /// passes an explicit length alongside the pointer (e.g. the

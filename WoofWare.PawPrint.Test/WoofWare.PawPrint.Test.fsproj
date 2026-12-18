@@ -246,6 +246,7 @@
     <Compile Include="TestUnsafeAccessorModifierStrip.fs" />
     <Compile Include="TestUnsafeAccessorRetype.fs" />
     <Compile Include="TestNativeKernel32.fs" />
+    <Compile Include="TestNullTerminatedUtf16Bytes.fs" />
     <Compile Include="TestNativeHeapFree.fs" />
     <Compile Include="TestFieldHandleRegistry.fs" />
     <Compile Include="TestRuntimeFieldInfoStubLayout.fs" />
