@@ -1377,10 +1377,57 @@ module DeterministicMath =
     let expSingle (x : float32) : float32 =
         unroundedToSingle (expUnrounded (widenSingle x))
 
-    /// Not yet implemented.
-    let log2 (x : float) : float =
-        failwith $"DeterministicMath.log2 is not yet implemented (argument %.17g{x})"
+    /// `log2 x`, unrounded; see `log2` for the accuracy argument.
+    let private log2Unrounded (x : float) : Unrounded =
+        // No case of C17 F.10.3.10 overrides a NaN operand, so as for `cos` no separate signalling test is
+        // needed: `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif x = 0.0 then
+            // A pole rather than a domain error, and the same for both zeros: F.10.3.10 gives
+            // log2(±0) = -infinity. This must precede the negative case, which -0 would otherwise fall into.
+            Unrounded.Infinity true
+        elif Double.IsNegative x then
+            // Every other negative, including -infinity, is a domain error.
+            Unrounded.NaN quietNaN
+        elif Double.IsPositiveInfinity x then
+            Unrounded.Infinity false
+        else
+            // x = 1 takes e = 0 and m = 1 exactly, so this is exactly zero there, and rounds to the +0 that
+            // F.10.3.10 asks for at either width.
+            Unrounded.Dyadic (log2Fixed x, -fractionBits)
 
-    /// Not yet implemented.
+    /// The binary logarithm of `x`, with the semantics of IEEE 754-2019 `log2` / C17 F.10.3.10 — which is
+    /// what CoreCLR's `Math.Log2` inherits from the platform C library. `log2Single` is the same function at
+    /// binary32.
+    ///
+    /// log2(1) is +0, log2(±0) is -infinity, log2(+infinity) is +infinity, log2 of every other negative
+    /// argument (-infinity included) is `quietNaN`, and a NaN comes back quieted with its sign and payload.
+    /// Nothing else is special-cased at either width: `|log2 x|` is at most 1074, far below either format's
+    /// overflow, and its smallest non-zero value, about 2^-52.5, is far above either format's subnormals.
+    ///
+    /// Accuracy, at either width: `log2 x = e + ln m / ln 2` with `m` in [sqrt(1/2), sqrt 2), as `log2Fixed`
+    /// computes it. `e` is exact. `ln m` is off by under 2^-247, as in `log`, and `lnTwo` by under 2^-247,
+    /// which is a relative 2^-246; `|ln m / ln 2|` is at most 1/2, and the quotient is truncated, so it is
+    /// off by under 2^-247/ln 2 + 2^-247 + 2^-256, which is under 2^-245. Relative to the answer that is
+    /// under 2^-244 when `e` is non-zero, since `|log2 x|` is then at least 1/2. When `e` is zero only the
+    /// quotient contributes, and the smallest `|log2 x|` of any double other than 1 is about 2^-52.5, at its
+    /// neighbours (of any float32, about 2^-23.5), so the relative error is under 2^-192.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `log2 x` lies
+    /// within 2^-192 relative of a midpoint between two values of that format. It never lies exactly on one.
+    /// If `log2 x = p/q` in lowest terms, with `x = n 2^a` and `n` odd, then `n^q 2^(aq) = 2^p`, which forces
+    /// `n = 1`: `log2 x` is rational only when `x` is a power of two. There it is the integer `a`, at most
+    /// 1074 in magnitude, which both formats represent; and it is computed exactly, since the mantissa of a
+    /// power of two reduces to `m = 1`, whose `ln m` is exactly zero. Every other answer is irrational, and
+    /// so not a midpoint. Whether some argument's comes within the bound of one is the table maker's dilemma,
+    /// which an error budget alone cannot settle; heuristically, the expected number of such doubles is under
+    /// 2^-120, and of such float32s far fewer.
+    let log2 (x : float) : float = unroundedToDouble (log2Unrounded x)
+
+    /// The binary logarithm at binary32, with the semantics of C17 `log2f` (F.10.3.10) — which is what
+    /// CoreCLR's `MathF.Log2` inherits from the platform C library. The special cases and the accuracy
+    /// argument are `log2`'s: the argument is widened exactly, and the same unrounded value is rounded once,
+    /// straight to binary32.
     let log2Single (x : float32) : float32 =
-        failwith $"DeterministicMath.log2Single is not yet implemented (argument %.9g{x})"
+        unroundedToSingle (log2Unrounded (widenSingle x))
