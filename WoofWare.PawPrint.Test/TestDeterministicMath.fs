@@ -6544,6 +6544,885 @@ module TestDeterministicMath =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
 
+    /// The fractional bits `tanReferencePi` carries. The tan oracle subtracts up to 2^1023 multiples of it from
+    /// an argument and still wants the difference good to 2474 places.
+    let private tanReferencePiBits : int = 2600
+
+    /// `atan(a / b)` with `bits` fractional bits, for integers with `0 <= a <= b / 2`, by Euler's accelerated
+    /// series `atan t = sum over n >= 0 of (2^(2n) (n!)^2 / (2n + 1)!) t^(2n + 1) / (1 + t^2)^(n + 1)`, whose
+    /// terms are positive and each at most `t^2 / (1 + t^2)`, a fifth here, of the one before. It is neither the
+    /// Taylor series `DeterministicMath.pi` is summed with nor the one `referenceAtanReciprocal` is. Each term is
+    /// truncated once, which with the shrinking carries an error under 1.25 units into the next, and there are
+    /// under `bits / 2` of them, so the sum is off by under 2^-(bits - 12).
+    let private eulerAtanSeries (bits : int) (a : BigInteger) (b : BigInteger) : BigInteger =
+        if a.Sign < 0 || b.Sign <= 0 || a * BigInteger 2 > b then
+            failwith $"eulerAtanSeries: %O{a} / %O{b} is not in [0, 1/2]"
+
+        let aSquared = a * a
+        let denominator = aSquared + b * b
+        let mutable term = ((a * b) <<< bits) / denominator
+        let mutable acc = BigInteger.Zero
+        let mutable n = 0
+
+        while not term.IsZero do
+            acc <- acc + term
+            n <- n + 1
+            term <- term * aSquared * BigInteger (2 * n) / (denominator * BigInteger (2 * n + 1))
+
+        acc
+
+    /// pi with `tanReferencePiBits` fractional bits, by Euler's 1755 formula `pi = 20 atan(1/7) + 8 atan(3/79)`,
+    /// each arctangent by `eulerAtanSeries`: neither the formula nor the series of `DeterministicMath.pi` or of
+    /// `referencePi`. Off by under 28 * 2^-2588, under 2^-2583.
+    let private tanReferencePi : BigInteger =
+        BigInteger 20 * eulerAtanSeries tanReferencePiBits BigInteger.One (BigInteger 7)
+        + BigInteger 8 * eulerAtanSeries tanReferencePiBits (BigInteger 3) (BigInteger 79)
+
+    [<Test>]
+    let ``the tan oracle's pi agrees with its published decimal expansion and with the other two`` () : unit =
+        (tanReferencePi * BigInteger.Pow (BigInteger 10, 60)) >>> tanReferencePiBits
+        |> shouldEqual (BigInteger.Parse "3141592653589793238462643383279502884197169399375105820974944")
+
+        let atReferenceBits = tanReferencePi >>> (tanReferencePiBits - referenceBits)
+
+        BigInteger.Abs (atReferenceBits - referencePi) >>> (referenceBits - 1300)
+        |> shouldEqual BigInteger.Zero
+
+        let machin = DeterministicMath.pi >>> (DeterministicMath.piBits - 1300)
+
+        BigInteger.Abs (machin - (tanReferencePi >>> (tanReferencePiBits - 1300)))
+        |> shouldBeSmallerThan (BigInteger 2)
+
+    /// `atan(a / b)` with `bits` fractional bits, for integers `a >= 0` and `b > 0` and `bits` at most
+    /// `tanReferencePiBits - 16`. The argument is brought into [0, 1/2] by `atan t = pi/2 - atan(1/t)` above 1 and
+    /// `atan t = pi/4 - atan((1 - t) / (1 + t))` above 1/2, with `tanReferencePi` floored to `bits` places; so the
+    /// result is off by under 2^-(bits - 13).
+    let private referenceAtanOfRatio (bits : int) (a : BigInteger) (b : BigInteger) : BigInteger =
+        let pi = tanReferencePi >>> (tanReferencePiBits - bits)
+
+        let atMostOne (a : BigInteger) (b : BigInteger) : BigInteger =
+            if a * BigInteger 2 > b then
+                (pi >>> 2) - eulerAtanSeries bits (b - a) (b + a)
+            else
+                eulerAtanSeries bits a b
+
+        if a > b then (pi >>> 1) - atMostOne b a else atMostOne a b
+
+    /// `atan(n * 2^e)` with `bits` fractional bits, as `referenceAtanOfRatio`.
+    let private referenceAtanOfDyadic (bits : int) (n : BigInteger, e : int) : BigInteger =
+        let a, b =
+            if e >= 0 then
+                BigInteger.Abs n <<< e, BigInteger.One
+            else
+                BigInteger.Abs n, BigInteger.One <<< -e
+
+        let magnitude = referenceAtanOfRatio bits a b
+        if n.Sign < 0 then -magnitude else magnitude
+
+    /// `(|x| - k pi, k)` for a finite double `x` and the integer `k` nearest `|x| / pi`, the first with
+    /// `tanReferencePiBits` fractional bits. `|x|` is exact at that precision and `k pi` is off by under
+    /// `k 2^-2583`, which is under 2^-1560 for any double.
+    let private reduceModuloHalfTurn (x : float) : BigInteger * BigInteger =
+        let mantissa, exponent = DeterministicMath.decompose (abs x)
+        let xFixed = mantissa <<< (exponent + tanReferencePiBits)
+        let k = (BigInteger 2 * xFixed + tanReferencePi) / (BigInteger 2 * tanReferencePi)
+        xFixed - k * tanReferencePi, k
+
+    /// The fractional bits the tan oracle works to for a non-zero finite `x`: 1400, and one more for each octave
+    /// `|x|` lies below 1, so that it always resolves `|x|` to at least 1400 bits of its own magnitude. At most
+    /// 2474, for the smallest subnormal.
+    let private tanOracleBits (x : float) : int =
+        let mantissa, exponent = DeterministicMath.decompose (abs x)
+        let floorLog2 = int (mantissa.GetBitLength ()) - 1 + exponent
+        1400 + max 0 -floorLog2
+
+    /// The sign of `tan |x| - m`, for a finite non-zero double `x` and a dyadic `m = n * 2^e` of either sign.
+    /// `|x|` lies in `(k pi - pi/2, k pi + pi/2)` for `k` the integer nearest `|x| / pi`, and on that interval
+    /// `tan` increases from -infinity to +infinity, so this is the sign of `(|x| - k pi) - atan m`, with `atan m`
+    /// in (-pi/2, pi/2). `reduceModuloHalfTurn` gives the first term and `referenceAtanOfDyadic` the second, and
+    /// at `tanOracleBits x` places their difference is off by under 2^-(bits - 14). Fails rather than guessing
+    /// when it is within 2^-(bits - 100).
+    let private compareTanWith (x : float) (m : BigInteger * int) : int =
+        let bits = tanOracleBits x
+        let reduced, _ = reduceModuloHalfTurn x
+
+        let difference =
+            (reduced >>> (tanReferencePiBits - bits)) - referenceAtanOfDyadic bits m
+
+        if BigInteger.Abs difference <= (BigInteger.One <<< 100) then
+            let n, e = m
+
+            failwith
+                $"compareTanWith: tan |%.17g{x}| is too near %O{n} * 2^%d{e} for the reference to decide; the gap is under 2^-%d{bits - 100}"
+
+        difference.Sign
+
+    /// The patterns of the values of `layout` next below and next above the value with sign `isNegative` and
+    /// magnitude bit pattern `magnitudeBits`, in the order of the reals, stepping through zero between the
+    /// smallest subnormals of either sign; `None` past an infinity.
+    let private signedNeighbours
+        (layout : BinaryLayout)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : (bool * BigInteger) option * (bool * BigInteger) option
+        =
+        let top = infinityBits layout
+
+        let below =
+            if isNegative then
+                if magnitudeBits = top then
+                    None
+                else
+                    Some (true, magnitudeBits + BigInteger.One)
+            elif magnitudeBits.IsZero then
+                Some (true, BigInteger.One)
+            else
+                Some (false, magnitudeBits - BigInteger.One)
+
+        let above =
+            if not isNegative then
+                if magnitudeBits = top then
+                    None
+                else
+                    Some (false, magnitudeBits + BigInteger.One)
+            elif magnitudeBits.IsZero then
+                Some (false, BigInteger.One)
+            else
+                Some (true, magnitudeBits - BigInteger.One)
+
+        below, above
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `tan x`
+    /// rounded to nearest, for a finite double `x`. Decided without computing any tangent, sine or cosine. `tan`
+    /// is odd, so the answer for `x` is the negation of the one for `|x|`, and C17 F.10.1.7 gives `tan(±0) = ±0`.
+    /// Otherwise the value claimed for `tan |x|` is the nearest exactly when `tan |x|` lies between the midpoints
+    /// it makes with its neighbours, which `gridValue` and `midpointDyadic` form exactly and `compareTanWith`
+    /// places; the midpoint with infinity is where IEEE 754 starts rounding to it.
+    ///
+    /// No tie can occur, so the bracketing is strict. For a non-zero rational `x`, `2ix` is a non-zero algebraic
+    /// number, so `e^(2ix)` is transcendental (Lindemann–Weierstrass); were `tan x` a rational `q`, `e^(2ix)`
+    /// would be `(1 + iq) / (1 - iq)`, which is algebraic.
+    let private isCorrectlyRoundedTanIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        if magnitudeBits.Sign < 0 || magnitudeBits > infinityBits layout then
+            false
+        elif x = 0.0 then
+            isNegative = Double.IsNegative x && magnitudeBits.IsZero
+        else
+
+        let claimed = (isNegative <> Double.IsNegative x), magnitudeBits
+        let here = signedGridValue layout claimed
+        let below, above = signedNeighbours layout claimed
+
+        let aboveLowerMidpoint =
+            match below with
+            | None -> true
+            | Some neighbour -> compareTanWith x (midpointDyadic (signedGridValue layout neighbour) here) > 0
+
+        aboveLowerMidpoint
+        && (
+            match above with
+            | None -> true
+            | Some neighbour -> compareTanWith x (midpointDyadic here (signedGridValue layout neighbour)) < 0
+        )
+
+    /// PawPrint's `tan x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a float32
+    /// value.
+    let private pawPrintTan (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.tan x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.tanSingle (asSingle x))
+
+    /// The host's `Math.Tan` or `MathF.Tan`, as `pawPrintTan`.
+    let private hostTan (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Tan x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Tan (asSingle x))
+
+    /// The value of `width` nearest the non-negative real `n * 2^e`.
+    let private nearestOfWidth (width : Width) (n : BigInteger, e : int) : float =
+        match width with
+        | Width.Binary64 -> DeterministicMath.roundToDouble n e
+        | Width.Binary32 -> float (DeterministicMath.roundToSingle n e)
+
+    /// The non-negative value of `width` `steps` places from the non-negative `x` along the bit patterns, stopping
+    /// at zero.
+    let private stepPattern (width : Width) (steps : int) (x : float) : float =
+        let pattern = int64 (magnitudePatternOf width x) + int64 steps
+        ofMagnitudePattern width (uint64 (max 0L pattern))
+
+    /// Where a finite `tan` argument lies, for a result of a given width with `p` significand bits. Only `|x|`
+    /// matters, `tan` being odd. Below 1/2 the regions are `HyperbolicRegion`'s, for the same reason: `tan x` is
+    /// `x` until `x^3 / 3` reaches half an ulp of it, near `|x| = 2^-(p/2)`.
+    [<RequireQualifiedAccess>]
+    type private TanRegion =
+        /// A zero or a subnormal of the width.
+        | Subnormal
+        /// A normal below 2^-(p/2 + 2): `tan x - x` is under a sixteenth of an ulp of `x`.
+        | FirstTermOnly
+        /// `|x|` in [2^-(p/2 + 2), 2^-(p/2 - 3)]: straddles where `tan x` first rounds to something other than `x`,
+        /// near `cbrt(3 ulp(x) / 2)`.
+        | LeavingFirstTerm
+        /// Above that, below 1/2.
+        | Small
+        /// From 1/2, within 2^-(p - p/2 - 4) of an odd multiple of pi/2 (2^-22 at binary64, 2^-8 at binary32):
+        /// `|tan x|` is large.
+        | NearPole
+        /// From 1/2, within that of a non-zero multiple of pi: `|tan x|` is small.
+        | NearZero
+        /// From 1/2 and below 2^10, and neither of those.
+        | Moderate
+        /// From 2^10 to the largest finite value, and neither of those.
+        | Huge
+
+    let private everyTanRegion : TanRegion list =
+        [
+            TanRegion.Subnormal
+            TanRegion.FirstTermOnly
+            TanRegion.LeavingFirstTerm
+            TanRegion.Small
+            TanRegion.NearPole
+            TanRegion.NearZero
+            TanRegion.Moderate
+            TanRegion.Huge
+        ]
+
+    let private classifyTanArgument (width : Width) (x : float) : TanRegion =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let half = (layout.FractionBits + 1) / 2
+        let a = abs x
+
+        if a < Math.ScaleB (1.0, 1 - bias) then
+            TanRegion.Subnormal
+        elif a < Math.ScaleB (1.0, -(half + 2)) then
+            TanRegion.FirstTermOnly
+        elif a <= Math.ScaleB (1.0, -(half - 3)) then
+            TanRegion.LeavingFirstTerm
+        elif a < 0.5 then
+            TanRegion.Small
+        else
+
+        let reduced, k = reduceModuloHalfTurn x
+
+        let near =
+            BigInteger.One <<< (tanReferencePiBits + half + 4 - (layout.FractionBits + 1))
+
+        if (tanReferencePi >>> 1) - BigInteger.Abs reduced <= near then
+            TanRegion.NearPole
+        elif not k.IsZero && BigInteger.Abs reduced <= near then
+            TanRegion.NearZero
+        elif a < 1024.0 then
+            TanRegion.Moderate
+        else
+            TanRegion.Huge
+
+    /// Finite arguments of `tan` that are values of `width`, of either sign, weighted evenly across every
+    /// `TanRegion`. The arguments near a multiple of pi/2 are within four places of the value nearest one, for
+    /// multiples below 2^(p/2) (2^27 at binary64, 2^12 at binary32), so below 2^(p/2 + 1), where four and a half
+    /// ulps is under the 2^-(p - p/2 - 4) that `TanRegion` calls near.
+    let private genTanArgument (width : Width) : Gen<float> =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let half = (layout.FractionBits + 1) / 2
+
+        let fraction : Gen<float> =
+            Gen.choose64 (0L, (1L <<< 52) - 1L)
+            |> Gen.map (fun u -> float u / float (1L <<< 52))
+
+        // A magnitude with binary exponent uniform in [lo, hi] and a uniform significand.
+        let logUniform (lo : int) (hi : int) : Gen<float> =
+            gen {
+                let! exponent = Gen.choose (lo, hi)
+                let! f = fraction
+                return Math.ScaleB (1.0 + f, exponent)
+            }
+
+        // Zeros included.
+        let subnormal =
+            Gen.choose64 (0L, (1L <<< layout.FractionBits) - 1L)
+            |> Gen.map (uint64 >> ofMagnitudePattern width)
+
+        // Within four places of the value nearest `j pi/2`, for `j` drawn from `multiple`.
+        let nearQuarterTurns (multiple : Gen<int>) : Gen<float> =
+            gen {
+                let! j = multiple
+                let! steps = Gen.choose (-4, 4)
+
+                let nearest =
+                    nearestOfWidth width (BigInteger j * tanReferencePi, -(tanReferencePiBits + 1))
+
+                return stepPattern width steps nearest
+            }
+
+        let regions =
+            [
+                subnormal
+                logUniform (1 - bias) (-(half + 3))
+                logUniform (-(half + 2)) (-(half - 2))
+                logUniform (-(half - 3)) -2
+                nearQuarterTurns (Gen.choose (0, (1 <<< (half - 1)) - 1) |> Gen.map (fun i -> 2 * i + 1))
+                nearQuarterTurns (Gen.choose (1, (1 <<< (half - 1)) - 1) |> Gen.map (fun i -> 2 * i))
+                fraction |> Gen.map (fun f -> 0.5 + 1023.5 * f)
+                // Below the largest binade, so that narrowing to float32 cannot round up to infinity.
+                logUniform 10 (bias - 1)
+            ]
+
+        gen {
+            let! magnitude = Gen.oneof regions
+            let! negative = Gen.elements [ false ; true ]
+            let x = if negative then -magnitude else magnitude
+
+            return
+                match width with
+                | Width.Binary64 -> x
+                | Width.Binary32 -> float (float32 x)
+        }
+
+    let private checkTanIsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : TanRegion -> unit) (x : float) : bool =
+            cover (classifyTanArgument width x)
+            isCorrectlyRoundedTanIn layout x (pawPrintTan width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genTanArgument width)) property
+
+        requireCoverage coverage (everyTanRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``tan is correctly rounded`` () : unit =
+        checkTanIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``tanSingle is correctly rounded`` () : unit =
+        checkTanIsCorrectlyRounded Width.Binary32
+
+    /// Of the values `m * 2^e` of `width` with `m` below 2^p (p its significand bits), for each exponent `e` that
+    /// reaches from 1/2 up to the largest finite value, the one nearest a non-zero multiple of pi/2, as
+    /// `(m, e, distance)`, with the distance from the multiple in fixed point at `tanReferencePiBits` places.
+    /// Together they cover every value of the width from 1/2 up, and every one is a value of the width.
+    ///
+    /// For `beta = 2^e (2/pi)`, `|m 2^e - k pi/2| = (pi/2) |m beta - k|`, and over `m` in [1, 2^p) the distance
+    /// from `m beta` to the nearest integer depends only on the fractional part of `beta`, and is least, by
+    /// Lagrange's best-approximation theorem, at the denominator `q` of the last convergent of its continued
+    /// fraction below 2^p. That convergent's numerator is at least 1 unless the fractional part is below about
+    /// 2^-p, and then the integer part is non-zero or no `m beta` reaches 1/2 but the largest. The fractional
+    /// part is floored from 2/pi at `tanReferencePiBits` places shifted by `e`, so off by under 2^-1620; the
+    /// distances found, about 2^-61 and up, are off by under 2^-1560.
+    let private nearestToQuarterTurns (width : Width) : (BigInteger * int * BigInteger) list =
+        let layout = layoutOfWidth width
+        let p = layout.FractionBits + 1
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let limit = BigInteger.One <<< p
+        let one = BigInteger.One <<< tanReferencePiBits
+        let twoOverPi = (BigInteger.One <<< (2 * tanReferencePiBits + 1)) / tanReferencePi
+        let halfPi = tanReferencePi >>> 1
+
+        [
+            for e in -(p + 1) .. bias - p + 1 do
+                let beta = if e >= 0 then twoOverPi <<< e else twoOverPi >>> -e
+
+                let integerPart = beta >>> tanReferencePiBits
+                let fractionalPart = beta - (integerPart <<< tanReferencePiBits)
+
+                // Convergents p/q of fractionalPart / one, the last with q below `limit`.
+                let mutable numerator = fractionalPart
+                let mutable denominator = one
+                let mutable pPrevious = BigInteger.One
+                let mutable qPrevious = BigInteger.Zero
+                let mutable pCurrent = BigInteger.Zero
+                let mutable qCurrent = BigInteger.One
+                let mutable finished = numerator.IsZero
+
+                while not finished do
+                    // Replace numerator/denominator by its reciprocal's fractional part, taking the partial quotient.
+                    let a = denominator / numerator
+                    let remainder = denominator - a * numerator
+                    let pNext = a * pCurrent + pPrevious
+                    let qNext = a * qCurrent + qPrevious
+
+                    if qNext >= limit then
+                        finished <- true
+                    else
+                        pPrevious <- pCurrent
+                        qPrevious <- qCurrent
+                        pCurrent <- pNext
+                        qCurrent <- qNext
+                        denominator <- numerator
+                        numerator <- remainder
+                        finished <- remainder.IsZero
+
+                let m, k =
+                    if not pCurrent.IsZero || not integerPart.IsZero then
+                        qCurrent, integerPart * qCurrent + pCurrent
+                    else
+                        // Every `m beta` is below 1, and the one nearest 1 is the largest.
+                        limit - BigInteger.One, BigInteger.One
+
+                let xFixed = m <<< (e + tanReferencePiBits)
+                let distance = BigInteger.Abs (xFixed - k * halfPi)
+
+                // Only those at least 1/2 reach `tan`'s reduction, and a value nearest 0 is no multiple at all.
+                if not k.IsZero && xFixed >= (one >>> 1) then
+                    yield m, e, distance
+        ]
+
+    [<Test>]
+    let ``no double from 1/2 up is nearer a non-zero multiple of pi/2 than Kahan's witness, 2^-60.9 away`` () : unit =
+        // `DeterministicMath.tan` divides by the reduced argument in the odd quadrants and multiplies by it in the
+        // even ones, so its accuracy rests on how near zero that can get. This finds the nearest of all, exactly,
+        // binade by binade, rather than trusting the literature; and finds what the literature says.
+        let m, e, distance =
+            nearestToQuarterTurns Width.Binary64 |> List.minBy (fun (_, _, d) -> d)
+
+        (m, e) |> shouldEqual (BigInteger 6381956970095103L, 797)
+        distance |> shouldBeGreaterThan (BigInteger.One <<< (tanReferencePiBits - 61))
+        distance |> shouldBeSmallerThan (BigInteger.One <<< (tanReferencePiBits - 60))
+
+        // And of the float32s, the same search gives the bound their own accuracy rests on.
+        let _, _, singleDistance =
+            nearestToQuarterTurns Width.Binary32 |> List.minBy (fun (_, _, d) -> d)
+
+        singleDistance
+        |> shouldBeGreaterThan (BigInteger.One <<< (tanReferencePiBits - 61))
+
+    [<Test>]
+    let ``tan is correctly rounded at each binade's value nearest a multiple of pi/2, at both widths`` () : unit =
+        // Where the reduced argument is smallest, so where `tan` is largest or smallest and its accuracy argument
+        // is tightest: every one of them, rather than a sample.
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            nearestToQuarterTurns width
+            |> List.collect (fun (m, e, _) ->
+                let x = DeterministicMath.roundToDouble m e
+                [ x ; -x ]
+            )
+            |> List.choose (fun x ->
+                let actual = pawPrintTan width x
+
+                if isCorrectlyRoundedTanIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} tan(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    /// Arguments of `width` that a random draw is unlikely to produce, each with its negation: two places either
+    /// side of the value nearest each of the first 64 multiples of pi/2; four either side of 1/2, of the value
+    /// nearest pi/4, and of each argument in the binades near where `tan x` first rounds to something other than
+    /// `x`; every power of two up to 2^10 with its neighbours; the subnormals next to zero and to the smallest
+    /// normal; and the ends of the range.
+    let private tanBoundaryArguments (width : Width) : float list =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+
+        let neighbourhood (radius : int) (x : float) : float list =
+            let x = nearestOfWidth width (DeterministicMath.decompose x)
+            [ -radius .. radius ] |> List.map (fun steps -> stepPattern width steps x)
+
+        let quarterTurns =
+            [ 1..64 ]
+            |> List.collect (fun j ->
+                neighbourhood 2 (nearestOfWidth width (BigInteger j * tanReferencePi, -(tanReferencePiBits + 1)))
+            )
+
+        // In the binade [2^k, 2^(k+1)), `tan x - x ≈ x^3 / 3` first reaches half an ulp, 2^(k - p), at
+        // `cbrt(3 * 2^(k - p))`.
+        let leavingX =
+            [ -(p / 2 + 3) .. -(p / 2 - 3) ]
+            |> List.collect (fun k -> neighbourhood 4 (Math.Cbrt (3.0 * Math.ScaleB (1.0, k - p))))
+
+        let powersOfTwo =
+            [ 1 - bias - layout.FractionBits .. 10 ]
+            |> List.collect (fun k -> neighbourhood 1 (Math.ScaleB (1.0, k)))
+
+        let maxValue, epsilon, minNormal =
+            match width with
+            | Width.Binary64 -> Double.MaxValue, Double.Epsilon, Math.ScaleB (1.0, -1022)
+            | Width.Binary32 -> float Single.MaxValue, float Single.Epsilon, Math.ScaleB (1.0, -126)
+
+        let others =
+            neighbourhood 4 0.5
+            @ neighbourhood 4 (nearestOfWidth width (tanReferencePi, -(tanReferencePiBits + 2)))
+            @ neighbourhood 4 epsilon
+            @ neighbourhood 4 minNormal
+            @ [ maxValue ; stepPattern width -1 maxValue ]
+
+        quarterTurns @ leavingX @ powersOfTwo @ others
+        |> List.filter (fun x -> Double.IsFinite x && x > 0.0)
+        |> List.collect (fun x -> [ x ; -x ])
+        |> List.distinct
+
+    [<Test>]
+    let ``tan is correctly rounded near multiples of pi/2, where it leaves its argument, at powers of two and ends of the range``
+        ()
+        : unit
+        =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            tanBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintTan width x
+
+                if isCorrectlyRoundedTanIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} tan(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the tan oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedTanIn` is what every other tan test leans on, so check it is not vacuous: of a correctly
+        // rounded answer, the patterns either side of it in the order of the reals, and its negation, it accepts
+        // exactly the answer. Next to a zero answer the neighbours are the smallest subnormals of either sign.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+
+            let property (x : float) : bool =
+                let answer = pawPrintTan width x
+                let below, above = signedNeighbours layout answer
+
+                let wrong =
+                    [
+                        yield! Option.toList below
+                        yield! Option.toList above
+                        yield not (fst answer), snd answer
+                    ]
+
+                isCorrectlyRoundedTanIn layout x answer
+                && wrong |> List.forall (fun wrong -> not (isCorrectlyRoundedTanIn layout x wrong))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genTanArgument width)) property)
+
+    [<Test>]
+    let ``tan is odd, bit for bit, at both widths`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an operation defined by an odd function to be odd under roundTiesToEven,
+        // so the sign is the only bit `-x` may change.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintTan width x
+                pawPrintTan width -x = (not isNegative, magnitudeBits)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genTanArgument width)) property)
+
+    [<Test>]
+    let ``tan moves away from zero below pi/2, at both widths`` () : unit =
+        // `|tan x| > |x|` with the sign of `x` for every non-zero `|x| < pi/2`, and `|x|` is a value of the format,
+        // so rounding cannot bring the answer below it.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                abs x >= 1.5
+                || (let isNegative, magnitudeBits = pawPrintTan width x
+
+                    isNegative = Double.IsNegative x
+                    && magnitudeBits >= BigInteger (magnitudePatternOf width x))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genTanArgument width)) property)
+
+    [<Test>]
+    let ``tan is monotone on each branch`` () : unit =
+        // Correct rounding of a function increasing on `(k pi - pi/2, k pi + pi/2)` is non-decreasing there. Each
+        // draw checks a pair of adjacent arguments, the pair most likely to be reordered, when no pole lies
+        // between them; and a pair of draws when both lie on the branch through zero.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (x : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement x
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle x))
+
+            // The `k` of the branch `(k pi - pi/2, k pi + pi/2)` holding `x`.
+            let branch (x : float) : BigInteger =
+                let _, k = reduceModuloHalfTurn x
+                if Double.IsNegative x then -k else k
+
+            let property (a : float, b : float) : bool =
+                let above = nextUp a
+
+                let adjacent =
+                    not (Double.IsFinite above)
+                    || branch a <> branch above
+                    || orderedPattern (pawPrintTan width a) <= orderedPattern (pawPrintTan width above)
+
+                let smaller, larger = if a <= b then a, b else b, a
+
+                let drawn =
+                    abs a >= 1.5
+                    || abs b >= 1.5
+                    || orderedPattern (pawPrintTan width smaller)
+                       <= orderedPattern (pawPrintTan width larger)
+
+                adjacent && drawn
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genTanArgument width) (genTanArgument width))) property
+            )
+
+    [<Test>]
+    let ``tan agrees with sin x / cos x to within four ulps`` () : unit =
+        // `sin` and `cos` are each correctly rounded, and their quotient rounds once more: a relative error under
+        // 3 * 2^-53, which is under three ulps of the quotient, and so under four from the correctly rounded `tan`.
+        // A check on which quadrant answers which, through an identity rather than an oracle.
+        let property (x : float) : bool =
+            let quotient = DeterministicMath.sin x / DeterministicMath.cos x
+            ulpDistance (DeterministicMath.tan x) quotient <= 4.0
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genTanArgument Width.Binary64)) property)
+
+    [<Test>]
+    let ``tan agrees with the host libm to within three ulps, at both widths`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
+        // `tan is correctly rounded` asserts. Measured against MPFR, on six million doubles drawn from the same
+        // ranges as `genTanArgument`'s and on every positive finite float32: glibc's `tan` on x86-64, 2.40 and 2.44
+        // alike, was one ulp out on 8 083 of the doubles and never more, and its `tanf` was correctly rounded
+        // everywhere in 2.44 and one ulp out on 41 705 625 float32s in 2.40. macOS/Arm's is further out, and sets
+        // the bound: its `tan` was one ulp out on 1 528 444 of the doubles, two on 49 977 and three on 126 (at
+        // `0x1.220a77b818effp+953`, for one), and its `tanf` one ulp out on 82 117 233 float32s, never more.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                BigInteger.Abs (orderedPattern (pawPrintTan width x) - orderedPattern (hostTan width x))
+                <= BigInteger 3
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genTanArgument width)) property)
+
+    [<Test>]
+    let ``tan is a pure function of its argument`` () : unit =
+        let property (x : float) : bool =
+            let single = float (float32 x)
+
+            pawPrintTan Width.Binary64 x = pawPrintTan Width.Binary64 x
+            && pawPrintTan Width.Binary32 single = pawPrintTan Width.Binary32 single
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
+
+    /// The IEEE 754-2019 / C17 F.10.1.7 `tan` special cases at binary64, as (x, expected bits).
+    let private tanSpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+
+        [
+            // tan(±0) is ±0: the sign is specified.
+            0.0, 0x0000000000000000UL
+            -0.0, 0x8000000000000000UL
+            // An infinite argument names no point on the circle: a domain error, and the NaN generated for it is
+            // the positive quiet NaN, as for `cos` and `sin`.
+            infinity, 0x7FF8000000000000UL
+            -infinity, 0x7FF8000000000000UL
+            // The smallest subnormals are their own answers.
+            Double.Epsilon, 0x0000000000000001UL
+            -Double.Epsilon, 0x8000000000000001UL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Double.NaN` is the
+            // *negative* quiet NaN.
+            nan, 0xFFF8000000000000UL
+            ofBits 0x7FF8000000000000UL, 0x7FF8000000000000UL
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    /// The same cases at binary32, as (x, expected bits).
+    let private tanSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            0.0f, 0x00000000u
+            -0.0f, 0x80000000u
+            infinityf, 0x7FC00000u
+            -infinityf, 0x7FC00000u
+            Single.Epsilon, 0x00000001u
+            -Single.Epsilon, 0x80000001u
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``tan matches the C99 special cases`` () : unit =
+        let doubles =
+            tanSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.tan x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"tan(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            tanSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.tanSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"tanSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``tan is correctly rounded at 1, at pi and pi/2 as the formats round them, and at the largest finite value``
+        ()
+        : unit
+        =
+        // From MPFR. Not in the special-case tables, which the host is held to as well: macOS/Arm's `tan` is a ulp
+        // out at 1 and at the largest double.
+        let doubles =
+            [
+                1.0, 0x3FF8EB245CBEE3A6UL
+                Math.PI / 2.0, 0x434D02967C31CDB5UL
+                Math.PI, 0xBCA1A62633145C07UL
+                Double.MaxValue, 0xBF74530CFE729484UL
+            ]
+            |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ^^^ 0x8000000000000000UL ])
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.tan x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"tan(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            [
+                1.0f, 0x3FC75923u
+                MathF.PI / 2.0f, 0xCBAE8A4Au
+                MathF.PI, 0x33BBBD2Eu
+                Single.MaxValue, 0xBF1C9ECAu
+            ]
+            |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ^^^ 0x8000_0000u ])
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.tanSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"tanSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``tanSingle rounds once at the one float32 whose correctly rounded double tan is a binary32 midpoint``
+        ()
+        : unit
+        =
+        // An exhaustive MPFR search of the positive float32s found exactly one argument, `0x1.fa6748p+64`, whose tan
+        // correctly rounded to binary64 is `0x1.a0d917p+0`, a binary32 midpoint; the real value is just above it.
+        // Narrowing that double breaks the tie to the even `0x1.a0d918p+0`, which happens also to be the value
+        // rounding once gives, so no float32 is a witness that narrowing the double result would be wrong; this is
+        // the argument nearest to being one, and the hardest float32 for `tanSingle` and the oracle to place.
+        let x = BitConverter.UInt32BitsToSingle 0x5FFD33A4u
+        let narrowed = float32 (BitConverter.UInt64BitsToDouble 0x3FFA0D9170000000UL)
+
+        if BitConverter.SingleToUInt32Bits narrowed <> 0x3FD06C8Cu then
+            failwith $"narrowing the double midpoint gave bits %08x{BitConverter.SingleToUInt32Bits narrowed}"
+
+        [ x, 0x3FD06C8Cu, 0x3FFA0D9170000000UL ; -x, 0xBFD06C8Cu, 0xBFFA0D9170000000UL ]
+        |> List.collect (fun (x, expectedSingle, expectedDouble) ->
+            let single = BitConverter.SingleToUInt32Bits (DeterministicMath.tanSingle x)
+            let double = BitConverter.DoubleToUInt64Bits (DeterministicMath.tan (float x))
+
+            [
+                if single <> expectedSingle then
+                    $"tanSingle(%.9g{x}): expected bits %08x{expectedSingle}, got %08x{single}"
+                if double <> expectedDouble then
+                    $"tan(%.9g{x}): expected bits %016x{expectedDouble}, got %016x{double}"
+                if
+                    not (
+                        isCorrectlyRoundedTanIn
+                            binary32Layout
+                            (float x)
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expectedSingle))
+                    )
+                then
+                    $"the oracle rejects tanSingle(%.9g{x}) = bits %08x{expectedSingle}"
+                if
+                    not (
+                        isCorrectlyRoundedTanIn
+                            binary64Layout
+                            (float x)
+                            (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expectedDouble))
+                    )
+                then
+                    $"the oracle rejects tan(%.9g{x}) = bits %016x{expectedDouble}"
+            ]
+        )
+        |> reportFailures
+
+    /// Where a host libm may answer a row of `tanSpecialCases` other than as PawPrint does, as (x bits, permitted
+    /// host bits).
+    let private tanHostAlternatives : Map<uint64, uint64> =
+        [
+            // The NaN generated for an infinite argument is the hardware's: glibc reaches it through arithmetic on
+            // the infinity rather than by naming a bit pattern, and x86 makes such a NaN the negative one. IEEE
+            // 754-2019 clause 6.3 does not specify the sign of a NaN result. macOS/Arm gives the positive one.
+            // Measured, with glibc 2.40 and 2.44 on x86-64.
+            BitConverter.DoubleToUInt64Bits infinity, 0xFFF8000000000000UL
+            BitConverter.DoubleToUInt64Bits -infinity, 0xFFF8000000000000UL
+        ]
+        |> Map.ofList
+
+    /// `tanHostAlternatives` for `tanSingleSpecialCases`.
+    let private tanSingleHostAlternatives : Map<uint32, uint32> =
+        [
+            BitConverter.SingleToUInt32Bits infinityf, 0xFFC00000u
+            BitConverter.SingleToUInt32Bits -infinityf, 0xFFC00000u
+        ]
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the tan special cases`` () : unit =
+        let doubles =
+            tanSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.DoubleToUInt64Bits x, expected, BitConverter.DoubleToUInt64Bits (Math.Tan x)
+            )
+            |> hostSpecialCaseFailures "Math.Tan" tanHostAlternatives (sprintf "%016x")
+
+        let singles =
+            tanSingleSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Tan x)
+            )
+            |> hostSpecialCaseFailures "MathF.Tan" tanSingleHostAlternatives (sprintf "%08x")
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``tanSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        let property (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.tanSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                    ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
+
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.
     let private genAnyDouble : Gen<float> =

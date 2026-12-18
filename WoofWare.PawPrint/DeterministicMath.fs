@@ -1616,3 +1616,11 @@ module DeterministicMath =
     /// straight to binary32.
     let coshSingle (x : float32) : float32 =
         unroundedToSingle (coshUnrounded (widenSingle x))
+
+    /// Not yet implemented.
+    let tan (x : float) : float =
+        failwith $"DeterministicMath.tan is not yet implemented (argument %.17g{x})"
+
+    /// Not yet implemented.
+    let tanSingle (x : float32) : float32 =
+        failwith $"DeterministicMath.tanSingle is not yet implemented (argument %.9g{x})"
