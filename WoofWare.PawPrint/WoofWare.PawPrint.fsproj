@@ -209,6 +209,7 @@
     <Compile Include="Native\NativeGcHandle.fs" />
     <Compile Include="Native\NativeDependentHandle.fs" />
     <Compile Include="Native\NativeBuffer.fs" />
+    <Compile Include="Native\NativeMath.fs" />
     <Compile Include="Native\NativeException.fs" />
     <Compile Include="Native\NativeRuntimeTypeHelpers.fs" />
     <!-- After NativeRuntimeTypeHelpers.fs: the Marshal QCalls name the type in CoreCLR's
