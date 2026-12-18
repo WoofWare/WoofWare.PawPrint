@@ -2094,8 +2094,9 @@ module DeterministicMath =
     /// would make it `±sqrt(1 - s^2) + is`, which is algebraic. Whether some argument comes within the bound of a
     /// midpoint is the table maker's dilemma, which an error budget alone cannot settle. Heuristically: below 2^-28 at
     /// binary64 (2^-14 at binary32) `asin x` is within a sixteenth of an ulp of `x`, a value of the format, so nearly
-    /// half an ulp from any midpoint; and the 2^62 or so doubles between there and 1 have a window of 2^-245 relative
-    /// against a midpoint spacing of at least 2^-53, so expect under 2^-129 of them, and of such float32s far fewer.
+    /// half an ulp from any midpoint; and the 2^58 or so doubles of either sign between there and 1 have a window of
+    /// 2^-245 relative either side of a midpoint against a midpoint spacing of at least 2^-53, so expect under 2^-132 of
+    /// them, and of such float32s far fewer.
     let asin (x : float) : float = unroundedToDouble (asinUnrounded x)
 
     /// The arcsine at binary32, with the semantics of C17 `asinf` (F.10.1.2) — which is what CoreCLR's `MathF.Asin`
