@@ -8478,7 +8478,8 @@ module TestDeterministicMath =
     let ``cosSingle agrees with the host libm to within one ulp`` () : unit =
         // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
         // `cosSingle is correctly rounded` asserts. Measured against MPFR on every non-negative finite float32: glibc's
-        // `cosf` on x86-64, 2.40 and 2.44 alike, was one ulp out on 14 104 821 of them, never more.
+        // `cosf` on x86-64, 2.40 and 2.44 alike, was one ulp out on 14 104 821 of them, and macOS/Arm's on 147 570 937,
+        // never more.
         let property (x : float) : bool =
             BigInteger.Abs (
                 orderedPattern (pawPrintCos Width.Binary32 x)
