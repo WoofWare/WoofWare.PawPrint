@@ -1123,6 +1123,18 @@ module DeterministicMath =
         // at most one unit in the last place of the result.
         (int (k &&& BigInteger 3)), (reduced >>> (piBits - fractionBits))
 
+    /// Fails unless `r`, the reduced argument `reduceModuloQuarterTurn` gave for `x`, keeps at least
+    /// `reducedArgumentFloor` significant bits, which the accuracy arguments below assume wherever a result is
+    /// proportional to `r`. `x` is passed only so that the failure can name the argument that produced it.
+    let private requireReducedArgumentFloor (x : float) (r : BigInteger) : unit =
+        // `r` is less than 1, so its bit length as a fixed-point value *is* its number
+        // of significant bits.
+        let significantBits = int ((BigInteger.Abs r).GetBitLength ())
+
+        if significantBits < reducedArgumentFloor then
+            failwith
+                $"DeterministicMath: reducing %.17g{x} modulo pi/2 left a remainder with only %i{significantBits} significant bits, below the %i{reducedArgumentFloor} this implementation's accuracy argument assumes; the reduced argument needs to be carried at more than %i{fractionBits} places"
+
     /// `sin r` or `cos r` for a reduced argument `r`, which both entry points below want
     /// depending on which residue their argument fell into. `x` is passed only so that a
     /// failure can name the argument that produced it.
@@ -1133,13 +1145,7 @@ module DeterministicMath =
     /// whatever cancellation the reduction suffered.
     let private evaluateReduced (x : float) (isSine : bool) (r : BigInteger) : float =
         if isSine then
-            // `r` is less than 1, so its bit length as a fixed-point value *is* its number
-            // of significant bits.
-            let significantBits = int ((BigInteger.Abs r).GetBitLength ())
-
-            if significantBits < reducedArgumentFloor then
-                failwith
-                    $"DeterministicMath: reducing %.17g{x} modulo pi/2 left a remainder with only %i{significantBits} significant bits, below the %i{reducedArgumentFloor} this implementation's accuracy argument assumes; the reduced argument needs to be carried at more than %i{fractionBits} places"
+            requireReducedArgumentFloor x r
 
         let rSquared = mulFixed r r
 
