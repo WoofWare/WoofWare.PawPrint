@@ -13748,9 +13748,9 @@ module TestDeterministicMath =
         /// `z` within three places along the bit patterns of `-(x * y)` rounded to the width, so that the sum cancels down
         /// to the product's rounding error or a few ulps of it.
         | Cancellation
-        /// `x * y` in the subnormal range or below it, down to the smallest product of two values of the width, and `z` a
-        /// zero, a subnormal, or a value cancelling the product: the result is subnormal or zero, and only the final
-        /// rounding makes it so.
+        /// `x * y` from a few binades above the subnormal range down to the smallest product of two values of the width,
+        /// and `z` a zero, a subnormal, or a value cancelling the product, such that the exact result is subnormal or zero:
+        /// only the final rounding makes it so.
         | TinyResult
         /// `x * y` within a binade of the overflow threshold, and `z` within a few binades of the largest finite value, of
         /// either sign.
@@ -13974,9 +13974,76 @@ module TestDeterministicMath =
         }
         |> Gen.filter (fun (_, (x, y, z)) -> Double.IsFinite x && Double.IsFinite y && Double.IsFinite z)
 
+    /// Whether the finite triple `(x, y, z)` of `width` satisfies `region`'s description, judged from the values
+    /// themselves rather than from how `genFmaCase` drew them.
+    let private fmaRegionHolds (width : Width) (region : FmaRegion) (x : float, y : float, z : float) : bool =
+        let layout = layoutOfWidth width
+        let p = layout.FractionBits + 1
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let emin = 1 - bias
+        let mx, ex = exactOfWidth width x
+        let my, ey = exactOfWidth width y
+        let mz, ez = exactOfWidth width z
+        let product = BigInteger.Abs (mx * my), ex + ey
+        let zMagnitude = BigInteger.Abs mz, ez
+        let productIsZero = (fst product).IsZero
+        let zIsZero = mz.IsZero
+
+        let oppositeSigns =
+            zIsZero
+            || productIsZero
+            || (Double.IsNegative z <> (Double.IsNegative x <> Double.IsNegative y))
+
+        /// The exponent of the top bit of a non-zero magnitude.
+        let topExponent (m : BigInteger, e : int) : int = int (m.GetBitLength ()) - 1 + e
+
+        match region with
+        | FmaRegion.AnyValues -> true
+        | FmaRegion.Cancellation ->
+            let rounded = nearestOfWidth width product
+
+            let distance =
+                abs (int64 (magnitudePatternOf width z) - int64 (magnitudePatternOf width rounded))
+
+            oppositeSigns && distance <= 3L
+        | FmaRegion.TinyResult ->
+            let sum = exactFma width (x, y, z)
+
+            not productIsZero
+            && topExponent product <= emin + 3
+            && ((fst sum).IsZero || topExponent (BigInteger.Abs (fst sum), snd sum) < emin)
+        | FmaRegion.Overflow ->
+            not productIsZero
+            && not zIsZero
+            && topExponent product >= bias - 1
+            && topExponent zMagnitude >= bias - p
+        | FmaRegion.NearTie ->
+            let rec stripTrailingZeros (m : BigInteger) : BigInteger =
+                if m.IsEven then stripTrailingZeros (m >>> 1) else m
+
+            not productIsZero
+            && topExponent product >= emin
+            && (let bits = int ((stripTrailingZeros (fst product)).GetBitLength ()) in bits = p + 1 || bits = p + 2)
+            && (zIsZero || topExponent zMagnitude < topExponent product - p - 1)
+        | FmaRegion.StickyProduct ->
+            // Half an ulp of a normal `z` is 2^(top exponent - p).
+            not productIsZero
+            && not zIsZero
+            && topExponent zMagnitude >= emin
+            && compareDyadic product (BigInteger.One, topExponent zMagnitude - p) < 0
+        | FmaRegion.PartialCancellation ->
+            not productIsZero
+            && not zIsZero
+            && oppositeSigns
+            && compareDyadic (fst zMagnitude, snd zMagnitude + 1) product >= 0
+            && compareDyadic zMagnitude product <= 0
+
     let private checkFmaIsCorrectlyRounded (width : Width) : unit =
         let property (cover : FmaRegion -> unit) (region : FmaRegion, triple : float * float * float) : bool =
-            cover region
+            // A triple counts towards its region's floor only if it satisfies the region's description.
+            if fmaRegionHolds width region triple then
+                cover region
+
             isCorrectlyRoundedFmaIn width triple (pawPrintFma width triple)
 
         let coverage =
@@ -14514,10 +14581,11 @@ module TestDeterministicMath =
     /// Triples of float32s, as bit patterns, at which narrowing the correctly rounded double `x * y + z` to float32
     /// rounds twice and lands a ulp from the correctly rounded float32, with that float32. In each the exact value lies
     /// within half a double ulp of a float32 midpoint, so the double is that midpoint and narrowing it breaks the tie to
-    /// even, the wrong way. `(1 + 2^-12)^2 + 2^-80` is the textbook one; the rest come from searching fifty million
-    /// triples drawn as `genFmaCase` draws them against MPFR, which found 451 801, nearly all with a product one or two
-    /// bits wider than a float32 and a power-of-two addend, and some with an addend that is not one.
+    /// even, the wrong way. `(1 + 2^-12)^2 + 2^-80` is the first; the rest include products one or two bits wider than a
+    /// float32 with a power-of-two addend, and addends that are not powers of two.
     let private fmaSingleDoubleRoundingWitnesses : (uint32 * uint32 * uint32 * uint32) list =
+        // All but the first come from searching fifty million triples drawn as `genFmaCase` draws them against MPFR, which
+        // found 451 801 such triples.
         [
             0x3F800800u, 0x3F800800u, 0x17800000u, 0x3F801001u
             0xBAEB9CE6u, 0x3AC00000u, 0x8A000000u, 0xB630B5ADu
