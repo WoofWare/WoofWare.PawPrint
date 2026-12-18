@@ -129,8 +129,9 @@ module internal IntrinsicHelpers =
     /// ranges anchored on cell-aware roots preserve non-`Verbatim` numeric provenance (e.g.
     /// `TypeHandlePtr`-tagged `IntPtr`s) and non-byte-addressable cell shapes across the copy.
     ///
-    /// A null endpoint with a nonzero length is `IntrinsicResult.RaiseException` with
-    /// NullReferenceException, as on real .NET; a zero length dereferences neither endpoint.
+    /// A null endpoint with a nonzero length, opposite a live endpoint or another null, is
+    /// `IntrinsicResult.RaiseException` with NullReferenceException, as on real .NET; opposite an
+    /// address PawPrint does not model it is refused. A zero length dereferences neither endpoint.
     val executeSpanHelpersMemmove :
         baseClassTypes : BaseClassTypes<DumpedAssembly> ->
         currentThread : ThreadId ->

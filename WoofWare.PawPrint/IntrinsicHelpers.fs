@@ -369,9 +369,14 @@ module internal IntrinsicHelpers =
 
         int count
 
-    let byteCountOfStackValue (operation : string) (arg : EvalStackValue) : int =
+    /// The bits of a `nuint` byte count, not yet bounded to the interpreter's byte-offset model:
+    /// zero exactly when the count is zero. A count PawPrint could never move still decides
+    /// whether there is anything to move at all, and a null endpoint faults on its first byte
+    /// whatever the count beyond it says; `checkedByteCount` applies the bound where bytes are
+    /// about to move.
+    let private byteCountBitsOfStackValue (operation : string) (arg : EvalStackValue) : int64 =
         match arg with
-        | EvalStackValue.NativeInt (NativeIntSource.Verbatim count) -> checkedByteCount operation count
+        | EvalStackValue.NativeInt (NativeIntSource.Verbatim count) -> count
         | EvalStackValue.NativeInt (NativeIntSource.SyntheticCrossArrayOffset count) ->
             failwith
                 $"%s{operation}: byte count came from synthetic cross-storage pointer subtraction %O{count}, which is not a valid UIntPtr length"
@@ -387,10 +392,13 @@ module internal IntrinsicHelpers =
                 | Int64Source.OpaqueHashBits bits ->
                     failwith
                         $"%s{operation}: byte count came from synthesised pointer-hash bits 0x%x{bits}; refusing to interpret hashed pointer provenance as byte count"
-                | Int64Source.Verbatim count -> checkedByteCount operation count
+                | Int64Source.Verbatim count -> count
             | _ -> failwith "unexpectedly got negative byte count"
-        | EvalStackValue.Int32 (Int32Source.Verbatim count) -> checkedByteCount operation (int64 count)
+        | EvalStackValue.Int32 (Int32Source.Verbatim count) -> int64 count
         | other -> failwith $"%s{operation}: expected UIntPtr byte count, got %O{other}"
+
+    let byteCountOfStackValue (operation : string) (arg : EvalStackValue) : int =
+        byteCountBitsOfStackValue operation arg |> checkedByteCount operation
 
     let splitTrailingByteView (src : ManagedPointerSource) : (ByrefRoot * ByrefProjection list * int) voption =
         match src with
@@ -1031,9 +1039,9 @@ module internal IntrinsicHelpers =
         let sourceArg, state = IlMachineState.popEvalStack currentThread state
         let destArg, state = IlMachineState.popEvalStack currentThread state
 
-        let byteCount = byteCountOfStackValue operation byteCountArg
+        let byteCountBits = byteCountBitsOfStackValue operation byteCountArg
 
-        if byteCount = 0 then
+        if byteCountBits = 0L then
             // A zero-length copy must not dereference either endpoint.
             state |> advanceCaller |> IntrinsicResult.Completed
         else
@@ -1046,18 +1054,27 @@ module internal IntrinsicHelpers =
         let destPtr = managedPointerOfPointerArgument operation destArg
 
         match sourcePtr, destPtr with
+        | ManagedPointerSource.NativeIntPlaceholder bits, ManagedPointerSource.Null
+        | ManagedPointerSource.Null, ManagedPointerSource.NativeIntPlaceholder bits ->
+            // Whichever endpoint real .NET touches first faults, and the guest can catch that
+            // only if it is the null one. CoreLib's managed paths read the source first and its
+            // native path reads the destination first. Measured on .NET 10.0.15 against the
+            // unmapped address 0x100000000, at lengths from 1 to 65536: on osx-arm64, which has
+            // no native path for buffers that do not overlap, a null source is always a
+            // NullReferenceException and a null destination always a fatal
+            // AccessViolationException; on linux-x64 that holds up to 2048 bytes and is the
+            // other way round from 2049.
+            failwith
+                $"%s{operation}: refusing a copy between a null endpoint and the unmodelled address 0x%x{bits}: on real .NET whichever endpoint is touched first faults, catchably only if that is the null one, and which is first depends on the length and the platform"
         | ManagedPointerSource.Null, _
         | _, ManagedPointerSource.Null ->
-            // Real .NET raises a NullReferenceException the guest can catch for a null endpoint,
-            // at every length: `Memmove` reads both endpoints itself before it hands a long copy
-            // to native code ("Implicit nullchecks", SpanHelpers.ByteMemOps.cs), and reads one
-            // even where the two are the same address, so there is no length above which the
-            // answer becomes a fatal fault instead (`docs/probes/null-block-operations/`).
-            //
-            // Both operands were converted before this match, so a null opposite an address
-            // PawPrint cannot model has already been refused, not answered here. Real .NET's
-            // short paths read the source first and its native path reads the destination
-            // first, so which fault that pairing gives depends on the length.
+            // Real .NET raises a NullReferenceException the guest can catch for a null endpoint
+            // opposite a live one or another null, at every length: `Memmove` reads both
+            // endpoints itself before it hands a long copy to native code ("Implicit nullchecks",
+            // SpanHelpers.ByteMemOps.cs), and reads one even where the two are the same address,
+            // so there is no length above which the answer becomes a fatal fault instead
+            // (`docs/probes/null-block-operations/`). That includes a length the interpreter
+            // could never copy, which is why the count has not been narrowed yet.
             IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
         | _ when sourcePtr = destPtr ->
             // CoreCLR's `SpanHelpers.Memmove` short-circuits perfectly
@@ -1080,7 +1097,14 @@ module internal IntrinsicHelpers =
         // precedes dest in the same flat byte storage, matching the
         // intent of CoreCLR's `Memmove` (which P/Invokes into native
         // memmove on overlap; see SpanHelpers.ByteMemOps.cs:37).
-        CellAwareMemOps.copy baseClassTypes operation CellAwareCopyPolicy.Memmove state destPtr sourcePtr byteCount
+        CellAwareMemOps.copy
+            baseClassTypes
+            operation
+            CellAwareCopyPolicy.Memmove
+            state
+            destPtr
+            sourcePtr
+            (checkedByteCount operation byteCountBits)
         |> advanceCaller
         |> IntrinsicResult.Completed
 
@@ -1097,13 +1121,13 @@ module internal IntrinsicHelpers =
         let byteCountArg, state = IlMachineState.popEvalStack currentThread state
         let destArg, state = IlMachineState.popEvalStack currentThread state
 
-        let byteCount = byteCountOfStackValue operation byteCountArg
+        let byteCountBits = byteCountBitsOfStackValue operation byteCountArg
 
         // CoreCLR returns immediately for `len == 0` (SpanHelpers.ByteMemOps.cs:248).
         // Honouring that explicitly matters here rather than falling out of an empty
         // loop: `Array.Clear` on a zero-length array hands us the byref to where
         // element 0 *would* have been, which must never be dereferenced.
-        if byteCount = 0 then
+        if byteCountBits = 0L then
             state |> advanceCaller |> IntrinsicResult.Completed
         else
 
@@ -1115,9 +1139,10 @@ module internal IntrinsicHelpers =
             // As for `executeSpanHelpersMemmove`: real .NET raises a NullReferenceException the
             // guest can catch, at every length, because `ClearWithoutReferences` writes or reads
             // the destination's first byte itself before its native path
-            // (`docs/probes/null-block-operations/`).
+            // (`docs/probes/null-block-operations/`). That includes a length the interpreter
+            // could never clear, which is why the count has not been narrowed yet.
             IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
         | destPtr ->
-            CellAwareMemOps.clear baseClassTypes operation state destPtr byteCount
+            CellAwareMemOps.clear baseClassTypes operation state destPtr (checkedByteCount operation byteCountBits)
             |> advanceCaller
             |> IntrinsicResult.Completed

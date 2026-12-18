@@ -73,6 +73,21 @@ public unsafe class Program
         return 0;
     }
 
+    // `MemoryMarshal.CreateSpan` does not validate its length, and `Clear` reads the length as
+    // unsigned, so a negative one is a nonzero count.
+    private static int ClearOfNegativeLengthOverNull()
+    {
+        try
+        {
+            MemoryMarshal.CreateSpan(ref Unsafe.NullRef<byte>(), -1).Clear();
+            return 13;
+        }
+        catch (NullReferenceException)
+        {
+            return 0;
+        }
+    }
+
     // The byte count the helper sees is the element count scaled by the element size.
     private static int ClearOfWiderElementsOverNull()
     {
@@ -218,6 +233,67 @@ public unsafe class Program
         return 0;
     }
 
+    // A length no buffer could have still faults on the endpoint's first byte, not on the length.
+    private static int NullEndpointOutranksAnImpossibleLength()
+    {
+        byte[] live = new byte[4] { 1, 2, 3, 4 };
+
+        fixed (byte* p = live)
+        {
+            try
+            {
+                NativeMemory.Copy(null, p, 0x80000000u);
+                return 50;
+            }
+            catch (NullReferenceException)
+            {
+            }
+
+            try
+            {
+                NativeMemory.Copy(p, null, 0x80000000u);
+                return 51;
+            }
+            catch (NullReferenceException)
+            {
+            }
+
+            try
+            {
+                NativeMemory.Copy(null, null, nuint.MaxValue);
+                return 52;
+            }
+            catch (NullReferenceException)
+            {
+            }
+
+            try
+            {
+                NativeMemory.Clear(null, 0x80000000u);
+                return 53;
+            }
+            catch (NullReferenceException)
+            {
+            }
+
+            try
+            {
+                NativeMemory.Clear(null, nuint.MaxValue);
+                return 54;
+            }
+            catch (NullReferenceException)
+            {
+            }
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            if (live[i] != i + 1) return 55;
+        }
+
+        return 0;
+    }
+
     // A zero length must not dereference either endpoint, so none of these faults.
     private static int NullWithZeroLengthIsLegal()
     {
@@ -249,6 +325,8 @@ public unsafe class Program
         if (r != 0) return r;
         r = ClearOverNullByref();
         if (r != 0) return r;
+        r = ClearOfNegativeLengthOverNull();
+        if (r != 0) return r;
         r = ClearOfWiderElementsOverNull();
         if (r != 0) return r;
         r = CopyFromNull();
@@ -260,6 +338,8 @@ public unsafe class Program
         r = CopyOfWiderElementsFromNull();
         if (r != 0) return r;
         r = PointerEntryPoints();
+        if (r != 0) return r;
+        r = NullEndpointOutranksAnImpossibleLength();
         if (r != 0) return r;
         r = NullWithZeroLengthIsLegal();
         if (r != 0) return r;
