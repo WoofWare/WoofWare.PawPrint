@@ -7505,6 +7505,560 @@ module TestDeterministicMath =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
 
+    /// The sign of `sin |x| - m`, for a finite non-zero double `x` and a dyadic `m = n * 2^e` of either sign.
+    /// `|x| = k pi + rho` for `k` the integer nearest `|x| / pi` and `rho` in [-pi/2, pi/2], so `sin |x|` is
+    /// `(-1)^k sin rho`; and `sin` increases from -1 to 1 on that interval, so with `m' = (-1)^k m` this is
+    /// `(-1)^k` times the sign of `-m'` where `|m'| >= 1`, and of `rho - asin m'` elsewhere. `rho` is
+    /// `reduceModuloHalfTurn`'s, off by under 2^-1560; `asin m'` is `atan(|m'| / sqrt(1 - m'^2))` with the sign of
+    /// `m'`, by `referenceAtanOfRatio` over a square root floored at `tanOracleBits x + 24` places, at least 2^-24
+    /// of a unit there since `1 - m'^2` is a positive multiple of `2^(2e)`, which moves the arctangent by under
+    /// 2^-(bits + 25). So at `tanOracleBits x` places the difference is off by under 2^-(bits - 14), and this
+    /// fails rather than guessing when it is within 2^-(bits - 100). Computes no sine: Euler's pi and his
+    /// arctangent series, neither of which `DeterministicMath.sin` uses.
+    let private compareSinWith (x : float) (n : BigInteger, e : int) : int =
+        if x = 0.0 || not (Double.IsFinite x) then
+            failwith $"compareSinWith: %.17g{x} is zero or not finite"
+
+        let bits = tanOracleBits x
+        let reduced, k = reduceModuloHalfTurn x
+        let parity = if k.IsEven then 1 else -1
+        // m' = n' 2^e.
+        let n' = if k.IsEven then n else -n
+        let a = BigInteger.Abs n'
+
+        let withinUnit = a.IsZero || (e < 0 && a < (BigInteger.One <<< -e))
+
+        if not withinUnit then
+            // `sin rho` is strictly inside (-1, 1): it is ±1 only where `|x|` is an odd multiple of pi/2.
+            parity * -n'.Sign
+        else
+
+        let asinOfM =
+            if a.IsZero then
+                BigInteger.Zero
+            else
+                let b = BigInteger.One <<< -e
+                let shift = bits + 24
+                let root = DeterministicMath.integerSqrt ((b * b - a * a) <<< (2 * shift))
+                let magnitude = referenceAtanOfRatio bits (a <<< shift) root
+                if n'.Sign < 0 then -magnitude else magnitude
+
+        let difference = (reduced >>> (tanReferencePiBits - bits)) - asinOfM
+
+        if BigInteger.Abs difference <= (BigInteger.One <<< 100) then
+            failwith
+                $"compareSinWith: sin |%.17g{x}| is too near %O{n} * 2^%d{e} for the reference to decide; the gap is under 2^-%d{bits - 100}"
+
+        parity * difference.Sign
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `sin x`
+    /// rounded to nearest, for a finite double `x`. Decided without computing any sine. `sin` is odd, so the answer
+    /// for `x` is the negation of the one for `|x|`, and IEEE 754-2019 clause 9.2.1 gives `sin(±0) = ±0`. Otherwise
+    /// the value claimed for `sin |x|` is the nearest exactly when `sin |x|` lies between the midpoints it makes with
+    /// its neighbours, which `gridValue` and `midpointDyadic` form exactly and `compareSinWith` places; the midpoint
+    /// with infinity is where IEEE 754 starts rounding to it.
+    ///
+    /// No tie can occur, so the bracketing is strict: for a non-zero rational `x`, `e^(ix)` is transcendental
+    /// (Lindemann–Weierstrass), and a rational `sin x = s` would make it `±sqrt(1 - s^2) + is`, which is algebraic.
+    let private isCorrectlyRoundedSinIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        if magnitudeBits.Sign < 0 || magnitudeBits > infinityBits layout then
+            false
+        elif x = 0.0 then
+            isNegative = Double.IsNegative x && magnitudeBits.IsZero
+        else
+
+        let claimed = (isNegative <> Double.IsNegative x), magnitudeBits
+        let here = signedGridValue layout claimed
+        let below, above = signedNeighbours layout claimed
+
+        let aboveLowerMidpoint =
+            match below with
+            | None -> true
+            | Some neighbour -> compareSinWith x (midpointDyadic (signedGridValue layout neighbour) here) > 0
+
+        aboveLowerMidpoint
+        && (
+            match above with
+            | None -> true
+            | Some neighbour -> compareSinWith x (midpointDyadic here (signedGridValue layout neighbour)) < 0
+        )
+
+    /// PawPrint's `sin x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a float32
+    /// value.
+    let private pawPrintSin (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.sin x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.sinSingle (asSingle x))
+
+    /// The host's `Math.Sin` or `MathF.Sin`, as `pawPrintSin`.
+    let private hostSin (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Sin x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Sin (asSingle x))
+
+    /// Where a finite `sin` argument lies, for a result of a given width with `p` significand bits. Only `|x|`
+    /// matters, `sin` being odd. Below 1/2 the regions are `TanRegion`'s, for the same reason: `sin x` is `x` until
+    /// `x^3 / 6` reaches half an ulp of it, near `|x| = 2^-(p/2)`.
+    [<RequireQualifiedAccess>]
+    type private SinRegion =
+        /// A zero or a subnormal of the width.
+        | Subnormal
+        /// A normal below 2^-(p/2 + 2): `x - sin x` is under a sixteenth of an ulp of `x`.
+        | FirstTermOnly
+        /// `|x|` in [2^-(p/2 + 2), 2^-(p/2 - 3)]: straddles where `sin x` first rounds to something other than `x`,
+        /// near `cbrt(6 ulp(x) / 2)`.
+        | LeavingFirstTerm
+        /// Above that, below 1/2.
+        | Small
+        /// From 1/2, within 2^-(p - p/2 - 4) of an odd multiple of pi/2: `|sin x|` is within about 2^-(p + 1) of 1,
+        /// half an ulp below it.
+        | NearExtremum
+        /// From 1/2, within that of a non-zero multiple of pi: `|sin x|` is small, and the reduced argument has
+        /// cancelled.
+        | NearZero
+        /// From 1/2 and below 2^10, and neither of those.
+        | Moderate
+        /// From 2^10 to the largest finite value, and neither of those.
+        | Huge
+
+    let private everySinRegion : SinRegion list =
+        [
+            SinRegion.Subnormal
+            SinRegion.FirstTermOnly
+            SinRegion.LeavingFirstTerm
+            SinRegion.Small
+            SinRegion.NearExtremum
+            SinRegion.NearZero
+            SinRegion.Moderate
+            SinRegion.Huge
+        ]
+
+    let private classifySinArgument (width : Width) (x : float) : SinRegion =
+        match classifyTanArgument width x with
+        | TanRegion.Subnormal -> SinRegion.Subnormal
+        | TanRegion.FirstTermOnly -> SinRegion.FirstTermOnly
+        | TanRegion.LeavingFirstTerm -> SinRegion.LeavingFirstTerm
+        | TanRegion.Small -> SinRegion.Small
+        | TanRegion.NearPole -> SinRegion.NearExtremum
+        | TanRegion.NearZero -> SinRegion.NearZero
+        | TanRegion.Moderate -> SinRegion.Moderate
+        | TanRegion.Huge -> SinRegion.Huge
+
+    /// `genTanArgument`'s draws, which weight `SinRegion`'s regions evenly because `classifySinArgument` is
+    /// `classifyTanArgument` renamed: an odd multiple of pi/2 is a pole of `tan` and an extremum of `sin`, and a
+    /// multiple of pi a zero of both.
+    let private genSinArgument (width : Width) : Gen<float> = genTanArgument width
+
+    let private checkSinIsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : SinRegion -> unit) (x : float) : bool =
+            cover (classifySinArgument width x)
+            isCorrectlyRoundedSinIn layout x (pawPrintSin width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genSinArgument width)) property
+
+        requireCoverage coverage (everySinRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``sin is correctly rounded`` () : unit =
+        checkSinIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``sinSingle is correctly rounded`` () : unit =
+        checkSinIsCorrectlyRounded Width.Binary32
+
+    [<Test>]
+    let ``sin is correctly rounded at each binade's value nearest a multiple of pi/2, at both widths`` () : unit =
+        // Where the reduced argument is nearest zero or nearest a quarter-turn, so where `sin` is nearest zero, or
+        // nearest ±1: every one of them, rather than a sample.
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            nearestToQuarterTurns width
+            |> List.collect (fun (m, e, _) ->
+                let x = DeterministicMath.roundToDouble m e
+                [ x ; -x ]
+            )
+            |> List.choose (fun x ->
+                let actual = pawPrintSin width x
+
+                if isCorrectlyRoundedSinIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} sin(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``no float32 from 1/2 up is nearer a non-zero multiple of pi/2 than 16367173 * 2^72, 2^-29.2 away`` () : unit =
+        // `sinSingle` answers `sin r` or `cos r` for the reduced argument `r`, and in the quadrants answering `sin r`
+        // its relative accuracy is the reduction's absolute accuracy over `|r|`; so its accuracy argument rests on
+        // how near zero `r` can get for a float32 argument that takes any quarter-turns. This finds the nearest of
+        // all, exactly, binade by binade, as the binary64 search above does.
+        let m, e, distance =
+            nearestToQuarterTurns Width.Binary32 |> List.minBy (fun (_, _, d) -> d)
+
+        (m, e) |> shouldEqual (BigInteger 16367173, 72)
+        distance |> shouldBeGreaterThan (BigInteger.One <<< (tanReferencePiBits - 30))
+        distance |> shouldBeSmallerThan (BigInteger.One <<< (tanReferencePiBits - 29))
+
+    /// Arguments of `width` that a random draw is unlikely to produce, each with its negation: two places either
+    /// side of the value nearest each of the first 64 multiples of pi/2; four either side of 1/2, of the value
+    /// nearest pi/4, of the small-argument threshold 2^-128, and of each argument in the binades near where `sin x`
+    /// first rounds to something other than `x`; every power of two up to 2^10 with its neighbours; the subnormals
+    /// next to zero and to the smallest normal; and the ends of the range.
+    let private sinBoundaryArguments (width : Width) : float list =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let p = layout.FractionBits + 1
+
+        let neighbourhood (radius : int) (x : float) : float list =
+            let x = nearestOfWidth width (DeterministicMath.decompose x)
+            [ -radius .. radius ] |> List.map (fun steps -> stepPattern width steps x)
+
+        let quarterTurns =
+            [ 1..64 ]
+            |> List.collect (fun j ->
+                neighbourhood 2 (nearestOfWidth width (BigInteger j * tanReferencePi, -(tanReferencePiBits + 1)))
+            )
+
+        // In the binade [2^k, 2^(k+1)), `x - sin x ≈ x^3 / 6` first reaches half an ulp, 2^(k - p), at
+        // `cbrt(6 * 2^(k - p))`.
+        let leavingX =
+            [ -(p / 2 + 3) .. -(p / 2 - 3) ]
+            |> List.collect (fun k -> neighbourhood 4 (Math.Cbrt (6.0 * Math.ScaleB (1.0, k - p))))
+
+        let powersOfTwo =
+            [ 1 - bias - layout.FractionBits .. 10 ]
+            |> List.collect (fun k -> neighbourhood 1 (Math.ScaleB (1.0, k)))
+
+        let maxValue, epsilon, minNormal =
+            match width with
+            | Width.Binary64 -> Double.MaxValue, Double.Epsilon, Math.ScaleB (1.0, -1022)
+            | Width.Binary32 -> float Single.MaxValue, float Single.Epsilon, Math.ScaleB (1.0, -126)
+
+        let others =
+            neighbourhood 4 0.5
+            @ neighbourhood 4 (nearestOfWidth width (tanReferencePi, -(tanReferencePiBits + 2)))
+            @ neighbourhood 4 (Math.ScaleB (1.0, -128))
+            @ neighbourhood 4 epsilon
+            @ neighbourhood 4 minNormal
+            @ [ maxValue ; stepPattern width -1 maxValue ]
+
+        quarterTurns @ leavingX @ powersOfTwo @ others
+        |> List.filter (fun x -> Double.IsFinite x && x > 0.0)
+        |> List.collect (fun x -> [ x ; -x ])
+        |> List.distinct
+
+    [<Test>]
+    let ``sin is correctly rounded near multiples of pi/2, where it leaves its argument, at powers of two and ends of the range``
+        ()
+        : unit
+        =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            sinBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintSin width x
+
+                if isCorrectlyRoundedSinIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} sin(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the sin oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedSinIn` is what every other sin test at binary32 leans on, so check it is not vacuous: of
+        // a correctly rounded answer, the patterns either side of it in the order of the reals, and its negation, it
+        // accepts exactly the answer.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+
+            let property (x : float) : bool =
+                let answer = pawPrintSin width x
+                let below, above = signedNeighbours layout answer
+
+                let wrong =
+                    [
+                        yield! Option.toList below
+                        yield! Option.toList above
+                        yield not (fst answer), snd answer
+                    ]
+
+                isCorrectlyRoundedSinIn layout x answer
+                && wrong |> List.forall (fun wrong -> not (isCorrectlyRoundedSinIn layout x wrong))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinArgument width)) property)
+
+    [<Test>]
+    let ``sin is odd, bit for bit, at both widths`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an operation defined by an odd function to be odd under roundTiesToEven,
+        // so the sign is the only bit `-x` may change.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintSin width x
+                pawPrintSin width -x = (not isNegative, magnitudeBits)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinArgument width)) property)
+
+    [<Test>]
+    let ``sin is no further from zero than its argument or 1, with its argument's sign below pi, at both widths``
+        ()
+        : unit
+        =
+        // `|sin x| <= min (|x|, 1)`, and both bounds are values of the format, so rounding cannot carry the answer
+        // past either; and on (-pi, pi) `sin x` has the sign of `x`, zeros included.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let one = BigInteger (magnitudePatternOf width 1.0)
+
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintSin width x
+
+                magnitudeBits <= BigInteger (magnitudePatternOf width x)
+                && magnitudeBits <= one
+                && (abs x >= 3.0 || isNegative = Double.IsNegative x)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinArgument width)) property)
+
+    [<Test>]
+    let ``sin is monotone between -pi/2 and pi/2, at both widths`` () : unit =
+        // Correct rounding of a function increasing on [-pi/2, pi/2] is non-decreasing there. Each draw checks the
+        // pair of adjacent arguments most likely to be reordered, and a pair of draws, when they lie inside it.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (x : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement x
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle x))
+
+            let property (a : float, b : float) : bool =
+                let above = nextUp a
+
+                let adjacent =
+                    abs a >= 1.5
+                    || abs above >= 1.5
+                    || orderedPattern (pawPrintSin width a) <= orderedPattern (pawPrintSin width above)
+
+                let smaller, larger = if a <= b then a, b else b, a
+
+                let drawn =
+                    abs a >= 1.5
+                    || abs b >= 1.5
+                    || orderedPattern (pawPrintSin width smaller)
+                       <= orderedPattern (pawPrintSin width larger)
+
+                adjacent && drawn
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genSinArgument width) (genSinArgument width))) property
+            )
+
+    [<Test>]
+    let ``sinSingle agrees with the host libm to within one ulp`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
+        // `sinSingle is correctly rounded` asserts. Measured against MPFR on every positive finite float32: glibc's `sinf`
+        // on x86-64, 2.40 and 2.44 alike, was one ulp out on 14 681 406 of them and never more.
+        let property (x : float) : bool =
+            BigInteger.Abs (
+                orderedPattern (pawPrintSin Width.Binary32 x)
+                - orderedPattern (hostSin Width.Binary32 x)
+            )
+            <= BigInteger.One
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSinArgument Width.Binary32)) property)
+
+    [<Test>]
+    let ``sinSingle returns its argument on every float32 below 2^-12`` () : unit =
+        // In the binade [2^k, 2^(k+1)), `x - sin x` is under `x^3 / 6`, under 2^(3k + 3) / 6, which for `k <= -13`
+        // is under 2^(k - 25): half the gap to the float32 below `x` even where that gap is the narrower one, at a
+        // power of two. So below 2^-12 the correctly rounded `sin x` is `x`. The draws straddle `sin`'s own
+        // small-argument threshold, 2^-128, which is a subnormal float32: draws below it are answered by `x` and
+        // draws above it by the reduction and the series.
+        let genTinySingle : Gen<float32> =
+            gen {
+                let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
+                // Biased exponent 114 is the binade [2^-13, 2^-12).
+                let! biasedExponent = Gen.choose (0, 114)
+                let! fraction = Gen.choose (0, 0x7F_FFFF)
+                return BitConverter.UInt32BitsToSingle (sign ||| (uint32 biasedExponent <<< 23) ||| uint32 fraction)
+            }
+
+        let property (x : float32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.sinSingle x) = BitConverter.SingleToUInt32Bits x
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genTinySingle) property)
+
+    /// The IEEE 754-2019 / C17 F.10.1.6 `sin` special cases at binary32, and the finite values every libm measured
+    /// rounds correctly, as (x, expected bits).
+    let private sinSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            // sin(±0) is ±0: the sign is specified (clause 9.2.1).
+            0.0f, 0x00000000u
+            -0.0f, 0x80000000u
+            // An infinite argument names no point on the circle: a domain error, and the NaN generated for it is
+            // the positive quiet NaN, as for `cos`, `sin` and `tan`.
+            infinityf, 0x7FC00000u
+            -infinityf, 0x7FC00000u
+            // The smallest subnormals and the smallest normal are their own answers.
+            Single.Epsilon, 0x00000001u
+            -Single.Epsilon, 0x80000001u
+            ofBits 0x00800000u, 0x00800000u
+            // From MPFR, at 1, at pi/2, pi and 2 pi as float32 rounds them, and at the largest finite value.
+            1.0f, 0x3F576AA4u
+            -1.0f, 0xBF576AA4u
+            ofBits 0x3FC90FDBu, 0x3F800000u
+            ofBits 0x40490FDBu, 0xB3BBBD2Eu
+            ofBits 0x40C90FDBu, 0x343BBD2Eu
+            Single.MaxValue, 0xBF0599B3u
+            -Single.MaxValue, 0x3F0599B3u
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Single.NaN` is the
+            // *negative* quiet NaN.
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``sinSingle matches the special cases`` () : unit =
+        sinSingleSpecialCases
+        |> List.choose (fun (x, expected) ->
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.sinSingle x)
+
+            if actual = expected then
+                None
+            else
+                Some
+                    $"sinSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the sinSingle special-case table agrees with the oracle wherever the argument is finite`` () : unit =
+        sinSingleSpecialCases
+        |> List.filter (fun (x, _) -> Single.IsFinite x)
+        |> List.choose (fun (x, expected) ->
+            let claimed = singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected)
+
+            if isCorrectlyRoundedSinIn binary32Layout (float x) claimed then
+                None
+            else
+                Some
+                    $"the oracle rejects sinSingle(bits %08x{BitConverter.SingleToUInt32Bits x}) = bits %08x{expected}"
+        )
+        |> reportFailures
+
+    /// Where a host libm may answer a row of `sinSingleSpecialCases` other than as PawPrint does, as (x bits,
+    /// permitted host bits).
+    let private sinSingleHostAlternatives : Map<uint32, uint32> =
+        [
+            // The NaN generated for an infinite argument is the hardware's: glibc reaches it through arithmetic on
+            // the infinity rather than by naming a bit pattern, and x86 makes such a NaN the negative one. IEEE
+            // 754-2019 clause 6.3 does not specify the sign of a NaN result. macOS/Arm gives the positive one.
+            // Measured, with glibc 2.40 and 2.44 on x86-64.
+            BitConverter.SingleToUInt32Bits infinityf, 0xFFC00000u
+            BitConverter.SingleToUInt32Bits -infinityf, 0xFFC00000u
+        ]
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the sinSingle special cases`` () : unit =
+        sinSingleSpecialCases
+        |> List.map (fun (x, expected) ->
+            BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Sin x)
+        )
+        |> hostSpecialCaseFailures "MathF.Sin" sinSingleHostAlternatives (sprintf "%08x")
+        |> reportFailures
+
+    [<Test>]
+    let ``sinSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        let property (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.sinSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                    ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
+
+    [<Test>]
+    let ``sinSingle rounds once at the two float32s whose correctly rounded double sin is a binary32 midpoint``
+        ()
+        : unit
+        =
+        // An exhaustive MPFR search of the positive float32s found exactly two arguments whose sine, correctly rounded
+        // to binary64, is a binary32 midpoint. At `0x1.33333p+13` the real value lies just inside the midpoint,
+        // towards zero, and narrowing breaks the tie away from it, to the even neighbour, a ulp from the right answer:
+        // with its negation, the only float32s where narrowing the double result would be wrong. At
+        // `0x1.487e0cp+103` the real value lies just beyond the midpoint, and the tie happens to break the right way.
+        // As (x bits, the correctly rounded float32 bits, the correctly rounded double bits, whether narrowing that
+        // double misses).
+        [
+            0x4619_9998u, 0xBEB1FA5Du, 0xBFD63F4BB0000000UL, true
+            0x7324_3F06u, 0x3E943A84u, 0x3FD2875070000000UL, false
+        ]
+        |> List.collect (fun (bits, single, double, narrowingMisses) ->
+            [
+                bits, single, double, narrowingMisses
+                bits ^^^ 0x8000_0000u, single ^^^ 0x8000_0000u, double ^^^ 0x8000_0000_0000_0000UL, narrowingMisses
+            ]
+        )
+        |> List.collect (fun (bits, expectedSingle, expectedDouble, narrowingMisses) ->
+            let x = BitConverter.UInt32BitsToSingle bits
+            let single = BitConverter.SingleToUInt32Bits (DeterministicMath.sinSingle x)
+            let double = BitConverter.DoubleToUInt64Bits (DeterministicMath.sin (float x))
+
+            let narrowed =
+                BitConverter.SingleToUInt32Bits (float32 (BitConverter.UInt64BitsToDouble expectedDouble))
+
+            [
+                if single <> expectedSingle then
+                    $"sinSingle(bits %08x{bits}): expected bits %08x{expectedSingle}, got %08x{single}"
+                if double <> expectedDouble then
+                    $"sin(bits %08x{bits}): expected bits %016x{expectedDouble}, got %016x{double}"
+                if (narrowed <> expectedSingle) <> narrowingMisses then
+                    $"narrowing sin(bits %08x{bits}) gave bits %08x{narrowed}, against %08x{expectedSingle}"
+                if
+                    not (
+                        isCorrectlyRoundedSinIn
+                            binary32Layout
+                            (float x)
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expectedSingle))
+                    )
+                then
+                    $"the oracle rejects sinSingle(bits %08x{bits}) = bits %08x{expectedSingle}"
+                if
+                    not (
+                        isCorrectlyRoundedSinIn
+                            binary64Layout
+                            (float x)
+                            (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expectedDouble))
+                    )
+                then
+                    $"the oracle rejects sin(bits %08x{bits}) = bits %016x{expectedDouble}"
+            ]
+        )
+        |> reportFailures
+
     /// `(sin m, cos m)` with `bits` fractional bits, for a dyadic `m = n * 2^e` in [0, 2] with `e >= -bits`, by
     /// their Taylor series summed term by term. `m` is exact at `bits` places and `m^2` is floored; each term is
     /// the last times `m^2 / ((j + 1)(j + 2))`, at most two thirds, and is truncated twice, so it carries an error

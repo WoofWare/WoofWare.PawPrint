@@ -1300,6 +1300,10 @@ module DeterministicMath =
     /// much of `r` survived the reduction.
     let sin (x : float) : float = unroundedToDouble (sinUnrounded x)
 
+    /// The sine at binary32.
+    let sinSingle (x : float32) : float32 =
+        failwith "TODO: DeterministicMath.sinSingle is not implemented yet"
+
     /// Below this magnitude `tanh x` is answered by `x` itself rather than by the fixed-point
     /// exponential.
     ///
