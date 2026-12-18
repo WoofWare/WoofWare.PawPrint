@@ -2011,3 +2011,11 @@ module DeterministicMath =
     /// (`0x1.e8d342p+23`, `0x1.039fd8p+22`), whose angle correctly rounded to binary64 is a binary32 midpoint.
     let atan2Single (y : float32) (x : float32) : float32 =
         unroundedToSingle (atan2Unrounded (widenSingle y) (widenSingle x))
+
+    /// Not yet implemented.
+    let asin (x : float) : float =
+        failwith $"DeterministicMath.asin is not yet implemented (argument %.17g{x})"
+
+    /// Not yet implemented.
+    let asinSingle (x : float32) : float32 =
+        failwith $"DeterministicMath.asinSingle is not yet implemented (argument %.9g{x})"
