@@ -745,23 +745,23 @@ module TestDeterministicMath =
         Check.One (roundingConfig, Prop.forAll (Arb.fromGen genFloat32AndShift) property)
 
     [<Test>]
-    let ``exp2 inverts log2`` () : unit =
-        // log2 carries far more precision than a double, so composing the two must land
+    let ``exp2 inverts log2Fixed`` () : unit =
+        // log2Fixed carries far more precision than a double, so composing the two must land
         // back on exactly the input. This pins the whole fixed-point pipeline (the atanh
         // series, the ln 2 constant, the exponential series and the final rounding)
         // without needing any oracle beyond the input itself.
         let property (x : float) : bool =
-            DeterministicMath.exp2 (DeterministicMath.log2 x) = x
+            DeterministicMath.exp2 (DeterministicMath.log2Fixed x) = x
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genPositiveFiniteDouble) property)
 
     [<Test>]
-    let ``log2 is exact on powers of two`` () : unit =
+    let ``log2Fixed is exact on powers of two`` () : unit =
         // Powers of two are the inputs on which the range reduction must produce an atanh
         // argument of exactly zero; if it does not, `Math.Pow(2.0, n)` stops being exact.
         let property (exponent : int) : bool =
             let x = DeterministicMath.roundToDouble BigInteger.One exponent
-            DeterministicMath.log2 x = (BigInteger exponent <<< DeterministicMath.fractionBits)
+            DeterministicMath.log2Fixed x = (BigInteger exponent <<< DeterministicMath.fractionBits)
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.choose (-1074, 1023))) property)
 
@@ -4421,16 +4421,16 @@ module TestDeterministicMath =
 
         aboveLowerMidpoint && belowUpperMidpoint
 
-    /// The two widths `exp` is offered at: `Math.Exp` and `MathF.Exp`.
+    /// The two widths a function is offered at: `System.Math`'s binary64 and `System.MathF`'s binary32.
     [<RequireQualifiedAccess>]
-    type private ExpWidth =
+    type private Width =
         | Binary64
         | Binary32
 
-    let private layoutOfWidth (width : ExpWidth) : BinaryLayout =
+    let private layoutOfWidth (width : Width) : BinaryLayout =
         match width with
-        | ExpWidth.Binary64 -> binary64Layout
-        | ExpWidth.Binary32 -> binary32Layout
+        | Width.Binary64 -> binary64Layout
+        | Width.Binary32 -> binary32Layout
 
     /// `x` as a float32, for an `x` that is one exactly.
     let private asSingle (x : float) : float32 =
@@ -4443,16 +4443,16 @@ module TestDeterministicMath =
 
     /// PawPrint's `exp x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a
     /// float32 value.
-    let private pawPrintExp (width : ExpWidth) (x : float) : bool * BigInteger =
+    let private pawPrintExp (width : Width) (x : float) : bool * BigInteger =
         match width with
-        | ExpWidth.Binary64 -> doubleSignAndMagnitude (DeterministicMath.exp x)
-        | ExpWidth.Binary32 -> singleSignAndMagnitude (DeterministicMath.expSingle (asSingle x))
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.exp x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.expSingle (asSingle x))
 
     /// The host's `Math.Exp` or `MathF.Exp`, as `pawPrintExp`.
-    let private hostExp (width : ExpWidth) (x : float) : bool * BigInteger =
+    let private hostExp (width : Width) (x : float) : bool * BigInteger =
         match width with
-        | ExpWidth.Binary64 -> doubleSignAndMagnitude (Math.Exp x)
-        | ExpWidth.Binary32 -> singleSignAndMagnitude (MathF.Exp (asSingle x))
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Exp x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Exp (asSingle x))
 
     /// The arguments at which the results of `exp` in a format change character. Approximate, from the
     /// host's `Math.Log`: they only classify and generate arguments, and never judge an answer.
@@ -4472,7 +4472,7 @@ module TestDeterministicMath =
             RoundsToZero : float
         }
 
-    let private expLandmarks (width : ExpWidth) : ExpLandmarks =
+    let private expLandmarks (width : Width) : ExpLandmarks =
         let layout = layoutOfWidth width
         let bias = (1 <<< (layout.ExponentBits - 1)) - 1
         let lnTwo = Math.Log 2.0
@@ -4551,7 +4551,7 @@ module TestDeterministicMath =
         ]
 
     /// Finite arguments of `exp` that are values of `width`, weighted evenly across every `ExpRegion`.
-    let private genExpArgument (width : ExpWidth) : Gen<float> =
+    let private genExpArgument (width : Width) : Gen<float> =
         let landmarks = expLandmarks width
         let p = landmarks.Precision
 
@@ -4605,11 +4605,11 @@ module TestDeterministicMath =
         Gen.oneof regions
         |> Gen.map (fun x ->
             match width with
-            | ExpWidth.Binary64 -> x
-            | ExpWidth.Binary32 -> float (float32 x)
+            | Width.Binary64 -> x
+            | Width.Binary32 -> float (float32 x)
         )
 
-    let private checkExpIsCorrectlyRounded (width : ExpWidth) : unit =
+    let private checkExpIsCorrectlyRounded (width : Width) : unit =
         let landmarks = expLandmarks width
         let layout = layoutOfWidth width
 
@@ -4624,28 +4624,28 @@ module TestDeterministicMath =
 
     [<Test>]
     let ``exp is correctly rounded`` () : unit =
-        checkExpIsCorrectlyRounded ExpWidth.Binary64
+        checkExpIsCorrectlyRounded Width.Binary64
 
     [<Test>]
     let ``expSingle is correctly rounded`` () : unit =
-        checkExpIsCorrectlyRounded ExpWidth.Binary32
+        checkExpIsCorrectlyRounded Width.Binary32
 
     /// Arguments of `width` that a random draw is unlikely to produce: each landmark and the doubles or
     /// float32s around it, every multiple of ln 2 across the range (where the exponent of the result
     /// steps), every power of two, the ends of the range, and the bounds of `DeterministicMath`'s
     /// fixed-point band for `exp2` at `±1024` and `-1080` in base 2.
-    let private expBoundaryArguments (width : ExpWidth) : float list =
+    let private expBoundaryArguments (width : Width) : float list =
         let landmarks = expLandmarks width
         let lnTwo = Math.Log 2.0
 
         let step (direction : int) (x : float) : float =
             match width with
-            | ExpWidth.Binary64 ->
+            | Width.Binary64 ->
                 if direction > 0 then
                     Math.BitIncrement x
                 else
                     Math.BitDecrement x
-            | ExpWidth.Binary32 ->
+            | Width.Binary32 ->
                 float (
                     if direction > 0 then
                         MathF.BitIncrement (float32 x)
@@ -4656,8 +4656,8 @@ module TestDeterministicMath =
         let neighbourhood (radius : int) (x : float) : float list =
             let x =
                 match width with
-                | ExpWidth.Binary64 -> x
-                | ExpWidth.Binary32 -> float (float32 x)
+                | Width.Binary64 -> x
+                | Width.Binary32 -> float (float32 x)
 
             let up = List.scan (fun v _ -> step 1 v) x [ 1..radius ]
             let down = List.scan (fun v _ -> step -1 v) x [ 1..radius ] |> List.tail
@@ -4665,8 +4665,8 @@ module TestDeterministicMath =
 
         let maxValue, epsilon =
             match width with
-            | ExpWidth.Binary64 -> Double.MaxValue, Double.Epsilon
-            | ExpWidth.Binary32 -> float Single.MaxValue, float Single.Epsilon
+            | Width.Binary64 -> Double.MaxValue, Double.Epsilon
+            | Width.Binary32 -> float Single.MaxValue, float Single.Epsilon
 
         let p = landmarks.Precision
 
@@ -4705,7 +4705,7 @@ module TestDeterministicMath =
         ()
         : unit
         =
-        [ ExpWidth.Binary64 ; ExpWidth.Binary32 ]
+        [ Width.Binary64 ; Width.Binary32 ]
         |> List.collect (fun width ->
             let layout = layoutOfWidth width
 
@@ -4725,7 +4725,7 @@ module TestDeterministicMath =
     let ``the exp oracle rejects the neighbours of the right answer`` () : unit =
         // `isCorrectlyRoundedExpIn` is what every other exp test leans on, so check it is not vacuous: of a
         // correctly rounded answer and its neighbours in the grid, it accepts exactly the answer.
-        for width in [ ExpWidth.Binary64 ; ExpWidth.Binary32 ] do
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
             let layout = layoutOfWidth width
             let top = infinityBits layout
 
@@ -4755,11 +4755,11 @@ module TestDeterministicMath =
             DeterministicMath.expSingle (asSingle smaller)
             <= DeterministicMath.expSingle (asSingle larger)
 
-        let pairs (width : ExpWidth) : Arbitrary<float * float> =
+        let pairs (width : Width) : Arbitrary<float * float> =
             Arb.fromGen (Gen.zip (genExpArgument width) (genExpArgument width))
 
-        Check.One (propertyConfig, Prop.forAll (pairs ExpWidth.Binary64) property)
-        Check.One (propertyConfig, Prop.forAll (pairs ExpWidth.Binary32) propertySingle)
+        Check.One (propertyConfig, Prop.forAll (pairs Width.Binary64) property)
+        Check.One (propertyConfig, Prop.forAll (pairs Width.Binary32) propertySingle)
 
     [<Test>]
     let ``exp agrees with the host libm to within one ulp`` () : unit =
@@ -4769,7 +4769,7 @@ module TestDeterministicMath =
         let property (x : float) : bool =
             ulpDistance (DeterministicMath.exp x) (Math.Exp x) <= 1.0
 
-        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genExpArgument ExpWidth.Binary64)) property)
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genExpArgument Width.Binary64)) property)
 
     [<Test>]
     let ``expSingle agrees with the host libm to within one ulp`` () : unit =
@@ -4778,20 +4778,20 @@ module TestDeterministicMath =
         // one ulp out on 170 648 arguments (as at 0x1.fefe02p-16, where it is 0.50000006 ulp from exact)
         // and never more.
         let property (x : float) : bool =
-            let pawPrintNegative, pawPrintBits = pawPrintExp ExpWidth.Binary32 x
-            let hostNegative, hostBits = hostExp ExpWidth.Binary32 x
+            let pawPrintNegative, pawPrintBits = pawPrintExp Width.Binary32 x
+            let hostNegative, hostBits = hostExp Width.Binary32 x
 
             not pawPrintNegative
             && not hostNegative
             && BigInteger.Abs (pawPrintBits - hostBits) <= BigInteger.One
 
-        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genExpArgument ExpWidth.Binary32)) property)
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genExpArgument Width.Binary32)) property)
 
     [<Test>]
     let ``exp is a pure function of its argument`` () : unit =
         let property (x : float) : bool =
-            pawPrintExp ExpWidth.Binary64 x = pawPrintExp ExpWidth.Binary64 x
-            && pawPrintExp ExpWidth.Binary32 (float (float32 x)) = pawPrintExp ExpWidth.Binary32 (float (float32 x))
+            pawPrintExp Width.Binary64 x = pawPrintExp Width.Binary64 x
+            && pawPrintExp Width.Binary32 (float (float32 x)) = pawPrintExp Width.Binary32 (float (float32 x))
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
 
@@ -4943,6 +4943,636 @@ module TestDeterministicMath =
                                                                                                                     ||| 0x0040_0000u)
 
         Check.One (propertyConfig, property)
+
+    /// The signed dyadic value of a finite bit pattern of `layout`, with sign `isNegative`.
+    let private signedGridValue
+        (layout : BinaryLayout)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : BigInteger * int
+        =
+        let n, e = gridValue layout magnitudeBits
+        (if isNegative then -n else n), e
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is
+    /// `log2 x` rounded to nearest, for a strictly positive finite double `x`. Decided without computing
+    /// any logarithm: since `2^t` is increasing, the pattern is the nearest exactly when `x` lies strictly
+    /// between 2 raised to the midpoints the pattern makes with its neighbours below and above, which
+    /// `gridValue` and `midpointDyadic` form exactly. `2^t` is `e^(t ln 2)`, by `compareWithExp`'s Taylor
+    /// series of `exp` and `referenceLnTwo`'s `sum 1/(k 2^k)`, neither of which `DeterministicMath.log2`
+    /// uses. `t ln 2` is off by under 2^-1370 for any midpoint here (|t| is under 1100), far inside the
+    /// 2^-1300 at which `compareWithExp` refuses.
+    ///
+    /// No tie can occur, so the bracketing is strict. If `log2 x = p/q` in lowest terms, with `x = n 2^a`
+    /// and `n` odd, then `n^q 2^(aq) = 2^p`, which forces `n = 1`: `log2 x` is rational only at a power of
+    /// two, where it is an integer of at most eleven bits, a value of either format rather than a midpoint.
+    /// The one zero result, `log2 1`, is +0 (C17 F.10.3.10), so a negative zero is never right.
+    let private isCorrectlyRoundedLog2In
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        if magnitudeBits.Sign < 0 || magnitudeBits >= infinityBits layout then
+            false
+        elif isNegative && magnitudeBits.IsZero then
+            false
+        else
+
+        let here = signedGridValue layout (isNegative, magnitudeBits)
+
+        // The patterns of the next values down and up, in the order of the reals, stepping through zero
+        // from the smallest positive subnormal to the smallest negative one.
+        let below =
+            if isNegative then (true, magnitudeBits + BigInteger.One)
+            elif magnitudeBits.IsZero then (true, BigInteger.One)
+            else (false, magnitudeBits - BigInteger.One)
+
+        let above =
+            if not isNegative then
+                (false, magnitudeBits + BigInteger.One)
+            elif magnitudeBits.IsOne then
+                (false, BigInteger.Zero)
+            else
+                (true, magnitudeBits - BigInteger.One)
+
+        // The sign of `x - 2^m`, for `m` the midpoint of `here` and `neighbour`.
+        let compareWithPowerOfTwo (neighbour : bool * BigInteger) : int =
+            let n, e = midpointDyadic (signedGridValue layout neighbour) here
+            // `e` is at least one below the smallest subnormal's exponent, far above -referenceBits, so the
+            // shift is left and exact.
+            let midpoint = n <<< (e + referenceBits)
+            compareWithExp x (floorDivide (midpoint * referenceLnTwo) referenceScale)
+
+        compareWithPowerOfTwo below > 0 && compareWithPowerOfTwo above < 0
+
+    /// The non-negative bit pattern of `x`'s magnitude at `width`. At `Binary32`, `x` must be a float32
+    /// value.
+    let private magnitudePatternOf (width : Width) (x : float) : uint64 =
+        match width with
+        | Width.Binary64 -> BitConverter.DoubleToUInt64Bits (abs x)
+        | Width.Binary32 -> uint64 (BitConverter.SingleToUInt32Bits (abs (asSingle x)))
+
+    /// The positive value of `width` whose bit pattern is `bits`, as a double.
+    let private ofMagnitudePattern (width : Width) (bits : uint64) : float =
+        match width with
+        | Width.Binary64 -> BitConverter.UInt64BitsToDouble bits
+        | Width.Binary32 -> float (BitConverter.UInt32BitsToSingle (uint32 bits))
+
+    /// PawPrint's `log2 x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a
+    /// float32 value.
+    let private pawPrintLog2 (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.log2 x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.log2Single (asSingle x))
+
+    /// The host's `Math.Log2` or `MathF.Log2`, as `pawPrintLog2`.
+    let private hostLog2 (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Log2 x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Log2 (asSingle x))
+
+    /// Whether the finite positive pattern `bits` of `layout` is a power of two: a normal with an all-zero
+    /// fraction, or a subnormal with a single bit set.
+    let private isPowerOfTwoPattern (layout : BinaryLayout) (bits : uint64) : bool =
+        let fraction = bits &&& ((1UL <<< layout.FractionBits) - 1UL)
+
+        if bits >>> layout.FractionBits = 0UL then
+            fraction <> 0UL && (fraction &&& (fraction - 1UL)) = 0UL
+        else
+            fraction = 0UL
+
+    /// Where a strictly positive finite `log2` argument of a given width lies, among the places a uniform
+    /// draw over the bit patterns rarely or never reaches. The first case that applies is the one.
+    [<RequireQualifiedAccess>]
+    type private Log2Region =
+        /// An exact power of two, subnormal ones included: the answer is an integer.
+        | PowerOfTwo
+        /// Within four ulps of a power of two: the answer is just off an integer.
+        | NextToPowerOfTwo
+        /// Below the smallest normal, where `decompose` supplies no implicit leading bit.
+        | Subnormal
+        /// Within 2^-12 of 1: the answer is tiny, and only the mantissa contributes to it.
+        | NearOne
+        /// A normal in the 32 binades at either end of the range: the largest answers of either sign.
+        | ExtremeExponent
+        | Elsewhere
+
+    let private classifyLog2Argument (width : Width) (x : float) : Log2Region =
+        let layout = layoutOfWidth width
+        let bits = magnitudePatternOf width x
+        let biased = int (bits >>> layout.FractionBits)
+        let maxBiased = (1 <<< layout.ExponentBits) - 2
+
+        if isPowerOfTwoPattern layout bits then
+            Log2Region.PowerOfTwo
+        elif
+            [ -4L .. 4L ]
+            |> List.exists (fun offset ->
+                let neighbour = int64 bits + offset
+                neighbour > 0L && isPowerOfTwoPattern layout (uint64 neighbour)
+            )
+        then
+            Log2Region.NextToPowerOfTwo
+        elif biased = 0 then
+            Log2Region.Subnormal
+        elif abs (x - 1.0) <= Math.ScaleB (1.0, -12) then
+            Log2Region.NearOne
+        elif biased <= 32 || biased > maxBiased - 32 then
+            Log2Region.ExtremeExponent
+        else
+            Log2Region.Elsewhere
+
+    let private everyLog2Region : Log2Region list =
+        [
+            Log2Region.PowerOfTwo
+            Log2Region.NextToPowerOfTwo
+            Log2Region.Subnormal
+            Log2Region.NearOne
+            Log2Region.ExtremeExponent
+            Log2Region.Elsewhere
+        ]
+
+    /// Strictly positive finite arguments of `log2` that are values of `width`, weighted evenly across
+    /// uniform bit patterns and each `Log2Region` other than `Elsewhere`.
+    let private genLog2Argument (width : Width) : Gen<float> =
+        let layout = layoutOfWidth width
+        let f = layout.FractionBits
+        let largestFinite = int64 (infinityBits layout) - 1L
+        let maxBiased = (1 <<< layout.ExponentBits) - 2
+        let fraction = Gen.choose64 (0L, (1L <<< f) - 1L)
+        let ofBits (bits : int64) : float = ofMagnitudePattern width (uint64 bits)
+
+        // Every power of two of the format, as an exponent of the smallest subnormal and up.
+        let powerOfTwoBits =
+            Gen.choose (0, f + maxBiased - 1)
+            |> Gen.map (fun k -> if k < f then 1L <<< k else int64 (k - f + 1) <<< f)
+
+        let uniform = Gen.choose64 (1L, largestFinite) |> Gen.map ofBits
+
+        let powerOfTwo = powerOfTwoBits |> Gen.map ofBits
+
+        let nextToPowerOfTwo =
+            gen {
+                let! bits = powerOfTwoBits
+                let! offset = Gen.elements [ -4L ; -3L ; -2L ; -1L ; 1L ; 2L ; 3L ; 4L ]
+                // Below the smallest subnormal the step goes upwards instead.
+                let stepped = bits + offset
+                return ofBits (if stepped > 0L then stepped else bits - offset)
+            }
+
+        let subnormal = Gen.choose64 (1L, (1L <<< f) - 1L) |> Gen.map ofBits
+
+        let nearOne =
+            gen {
+                // Stepping the bit pattern steps through adjacent values, so this is a count of ulps
+                // whichever side of 1 it lands; at most 2^(f - 12) of them is within 2^-12 of 1.
+                let! magnitude = Gen.choose (0, f - 12)
+                let! steps = Gen.choose64 (1L, 1L <<< magnitude)
+                let! sign = Gen.elements [ 1L ; -1L ]
+                return ofBits (int64 (magnitudePatternOf width 1.0) + sign * steps)
+            }
+
+        let extremeExponent =
+            gen {
+                let! biased = Gen.oneof [ Gen.choose (1, 32) ; Gen.choose (maxBiased - 31, maxBiased) ]
+                let! fraction = fraction
+                return ofBits ((int64 biased <<< f) ||| fraction)
+            }
+
+        Gen.oneof
+            [
+                uniform
+                powerOfTwo
+                nextToPowerOfTwo
+                subnormal
+                nearOne
+                extremeExponent
+            ]
+
+    let private checkLog2IsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : Log2Region -> unit) (x : float) : bool =
+            cover (classifyLog2Argument width x)
+            isCorrectlyRoundedLog2In layout x (pawPrintLog2 width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genLog2Argument width)) property
+
+        requireCoverage coverage (everyLog2Region |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``log2 is correctly rounded`` () : unit =
+        checkLog2IsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``log2Single is correctly rounded`` () : unit =
+        checkLog2IsCorrectlyRounded Width.Binary32
+
+    /// Arguments of `width` that a random draw is unlikely to produce: every power of two and its
+    /// neighbours (four either side of every 23rd, one either side of the rest), the 64 values either
+    /// side of 1, both roundings of sqrt 2 and sqrt(1/2) with their neighbours (where the implementation
+    /// halves its mantissa), and the ends of the range.
+    let private log2BoundaryArguments (width : Width) : float list =
+        let layout = layoutOfWidth width
+        let f = layout.FractionBits
+        let maxBiased = (1 <<< layout.ExponentBits) - 2
+        let largestFinite = int64 (infinityBits layout) - 1L
+
+        let around (radius : int) (bits : int64) : int64 list =
+            [ -radius .. radius ] |> List.map (fun offset -> bits + int64 offset)
+
+        let powersOfTwo =
+            [ 0 .. f + maxBiased - 1 ]
+            |> List.collect (fun k ->
+                let bits = if k < f then 1L <<< k else int64 (k - f + 1) <<< f
+                around (if k % 23 = 0 then 4 else 1) bits
+            )
+
+        let one = int64 (magnitudePatternOf width 1.0)
+
+        let nearestBits (x : float) : int64 =
+            match width with
+            | Width.Binary64 -> BitConverter.DoubleToInt64Bits x
+            | Width.Binary32 -> int64 (BitConverter.SingleToInt32Bits (float32 x))
+
+        let squareRoots =
+            [ Math.Sqrt 2.0 ; Math.Sqrt 0.5 ] |> List.collect (nearestBits >> around 2)
+
+        let ends = around 2 1L @ around 2 (1L <<< f) @ around 2 largestFinite
+
+        powersOfTwo @ around 64 one @ squareRoots @ ends
+        |> List.filter (fun bits -> bits > 0L && bits <= largestFinite)
+        |> List.distinct
+        |> List.map (uint64 >> ofMagnitudePattern width)
+
+    [<Test>]
+    let ``log2 is correctly rounded at powers of two, next to one, at the reduction's boundary and at the ends of the range``
+        ()
+        : unit
+        =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            log2BoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintLog2 width x
+
+                if isCorrectlyRoundedLog2In layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} log2(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``log2 of every power of two is exactly its exponent, at both widths`` () : unit =
+        // The answer is an integer there, so it is pinned bit for bit; subnormal powers included, which reach
+        // the implementation through a mantissa without its implicit leading bit.
+        let doubles =
+            [ -1074 .. 1023 ]
+            |> List.choose (fun k ->
+                let x = Math.ScaleB (1.0, k)
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.log2 x)
+                let expected = BitConverter.DoubleToUInt64Bits (float k)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"log2(2^%d{k}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            [ -149 .. 127 ]
+            |> List.choose (fun k ->
+                let x = MathF.ScaleB (1.0f, k)
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.log2Single x)
+                let expected = BitConverter.SingleToUInt32Bits (float32 k)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"log2Single(2^%d{k}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the log2 oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedLog2In` is what every other log2 test leans on, so check it is not vacuous: of a
+        // correctly rounded answer, the patterns either side of it with the same sign, and its negation, it
+        // accepts exactly the answer.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintLog2 width x
+
+                let wrong =
+                    [
+                        isNegative, magnitudeBits - BigInteger.One
+                        isNegative, magnitudeBits + BigInteger.One
+                        not isNegative, magnitudeBits
+                    ]
+                    |> List.filter (fun (_, bits) -> bits.Sign >= 0)
+
+                isCorrectlyRoundedLog2In layout x (isNegative, magnitudeBits)
+                && wrong
+                   |> List.forall (fun answer -> not (isCorrectlyRoundedLog2In layout x answer))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genLog2Argument width)) property)
+
+    [<Test>]
+    let ``log2Fixed is within its error budget, absolutely and relative to the answer`` () : unit =
+        // `DeterministicMath.log2`'s docstring budgets the fixed-point value under 2^-245 from log2 x, and
+        // under 2^-192 of it relative to log2 x for any x other than 1, which is what makes the tiny answers
+        // next to 1 correctly rounded. Checked against `referenceLnOfDyadic` divided by `referenceLnTwo`, at
+        // `referenceBits` places.
+        let shift = referenceBits - DeterministicMath.fractionBits
+
+        let property (x : float) : bool =
+            let reference =
+                (referenceLnOfDyadic (DeterministicMath.decompose x) <<< referenceBits)
+                / referenceLnTwo
+
+            let error = BigInteger.Abs ((DeterministicMath.log2Fixed x <<< shift) - reference)
+
+            error < (BigInteger.One <<< (referenceBits - 245))
+            && (x = 1.0 || (error <<< 192) < BigInteger.Abs reference)
+
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genLog2Argument width)) property)
+
+    [<Test>]
+    let ``log2 is monotone`` () : unit =
+        // Correct rounding of an increasing function gives a non-decreasing one. Adjacent arguments are the
+        // pairs most likely to be reordered, so each draw checks one such pair too.
+        let ordered (isNegative : bool, magnitudeBits : BigInteger) : BigInteger =
+            if isNegative then -magnitudeBits else magnitudeBits
+
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let largestFinite = infinityBits (layoutOfWidth width) - BigInteger.One
+
+            let property (a : float, b : float) : bool =
+                let smaller, larger = if a <= b then a, b else b, a
+                let aBits = magnitudePatternOf width a
+
+                let nextUp =
+                    if BigInteger aBits < largestFinite then
+                        ofMagnitudePattern width (aBits + 1UL)
+                    else
+                        a
+
+                ordered (pawPrintLog2 width smaller) <= ordered (pawPrintLog2 width larger)
+                && ordered (pawPrintLog2 width a) <= ordered (pawPrintLog2 width nextUp)
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genLog2Argument width) (genLog2Argument width))) property
+            )
+
+    [<Test>]
+    let ``log2 agrees with the host libm to within one ulp, at both widths`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right,
+        // as `log2 is correctly rounded` asserts. Measured against MPFR, glibc 2.44 on x86-64 was never more
+        // than one ulp out. Its `log2` was one ulp out on 4 492 of six million doubles, drawn uniformly over
+        // the bit patterns, from [1, 2), from within 2^40 ulps of 1 and from the subnormals; its `log2f`, on
+        // x86-64 and arm64 alike, on 313 550 of the 2.14 billion positive finite float32s. Both were exact
+        // on every power of two.
+        let ordered (isNegative : bool, magnitudeBits : BigInteger) : BigInteger =
+            if isNegative then -magnitudeBits else magnitudeBits
+
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                BigInteger.Abs (ordered (pawPrintLog2 width x) - ordered (hostLog2 width x))
+                <= BigInteger.One
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genLog2Argument width)) property)
+
+    [<Test>]
+    let ``log2 of every negative argument is the positive quiet NaN`` () : unit =
+        // A domain error for every x < 0, -infinity included; the payload of the NaN it generates is
+        // PawPrint's choice, as for every other generated NaN in this module.
+        let property (x : float) : bool =
+            let negative = -(abs x)
+
+            if negative = 0.0 then
+                true
+            else
+                BitConverter.DoubleToUInt64Bits (DeterministicMath.log2 negative) = BitConverter.DoubleToUInt64Bits
+                    DeterministicMath.quietNaN
+                && (
+                    // Narrowing can underflow to -0, whose logarithm is the pole rather than a domain error.
+                    let single = float32 negative
+
+                    single = 0.0f
+                    || BitConverter.SingleToUInt32Bits (DeterministicMath.log2Single single) = 0x7FC0_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
+
+    [<Test>]
+    let ``log2 is a pure function of its argument`` () : unit =
+        let property (x : float) : bool =
+            let single = float32 x
+
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.log2 x) = BitConverter.DoubleToUInt64Bits (
+                DeterministicMath.log2 x
+            )
+            && BitConverter.SingleToUInt32Bits (DeterministicMath.log2Single single) = BitConverter.SingleToUInt32Bits (
+                DeterministicMath.log2Single single
+            )
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
+
+    /// The IEEE 754-2019 / C17 F.10.3.10 `log2` special cases at binary64, and a few exact answers, as
+    /// (x, expected bits).
+    let private log2SpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+        let positiveNaN = 0x7FF8000000000000UL
+        let negativeNaN = 0xFFF8000000000000UL
+
+        [
+            // log2(1) is +0: the sign of this zero is specified.
+            1.0, 0x0000000000000000UL
+            // log2(±0) is -infinity, a pole: both zeros alike.
+            0.0, 0xFFF0000000000000UL
+            -0.0, 0xFFF0000000000000UL
+            infinity, 0x7FF0000000000000UL
+            // Every negative argument, -infinity included, is a domain error.
+            -1.0, positiveNaN
+            -Double.Epsilon, positiveNaN
+            Double.MinValue, positiveNaN
+            -infinity, positiveNaN
+            // Exact answers: powers of two, the smallest subnormal among them, and the largest double, whose
+            // logarithm is within 2^-52 of 1024 and so rounds to it.
+            2.0, 0x3FF0000000000000UL
+            0.5, 0xBFF0000000000000UL
+            8.0, 0x4008000000000000UL
+            Double.Epsilon, 0xC090C80000000000UL
+            Double.MaxValue, 0x4090000000000000UL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Double.NaN` is
+            // the *negative* quiet NaN.
+            nan, negativeNaN
+            ofBits 0x7FF8000000000000UL, positiveNaN
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    /// The same cases at binary32, as (x, expected bits).
+    let private log2SingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+        let positiveNaN = 0x7FC00000u
+
+        [
+            1.0f, 0x00000000u
+            0.0f, 0xFF800000u
+            -0.0f, 0xFF800000u
+            infinityf, 0x7F800000u
+            -1.0f, positiveNaN
+            -Single.Epsilon, positiveNaN
+            Single.MinValue, positiveNaN
+            -infinityf, positiveNaN
+            2.0f, 0x3F800000u
+            0.5f, 0xBF800000u
+            8.0f, 0x40400000u
+            // -149, and 128, within 2^-23 of which log2 of the largest float32 lies.
+            Single.Epsilon, 0xC3150000u
+            Single.MaxValue, 0x43000000u
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, positiveNaN
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``log2 matches the C99 special cases`` () : unit =
+        let doubles =
+            log2SpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.log2 x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"log2(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            log2SingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.log2Single x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"log2Single(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    /// The rows of `log2SpecialCases` on which the host is allowed to disagree, with the one other answer it
+    /// may give. Every row here is a NaN's payload or sign; the zeros, infinities and exact answers admit no
+    /// alternative.
+    let private log2HostAlternatives : Map<uint64, uint64> =
+        let negativeNaN = 0xFFF8000000000000UL
+
+        [
+            // The payload of a *freshly generated* NaN is the hardware's: glibc computes it as an invalid
+            // arithmetic operation, for which x86 produces the negative quiet NaN. Measured with glibc 2.44:
+            // x86-64 gives it at both widths, and arm64 answers every row of both tables as PawPrint does.
+            BitConverter.DoubleToUInt64Bits -1.0, negativeNaN
+            BitConverter.DoubleToUInt64Bits -Double.Epsilon, negativeNaN
+            BitConverter.DoubleToUInt64Bits Double.MinValue, negativeNaN
+            BitConverter.DoubleToUInt64Bits -infinity, negativeNaN
+            // macOS/Arm's libm hands a *signalling* NaN back unquietened, as its `log` does, where IEEE 754
+            // clause 7.2 asks for the quiet one. Measured; its quiet NaNs it returns unchanged, sign included.
+            0x7FF0000000000123UL, 0x7FF0000000000123UL
+            0xFFF0000000000123UL, 0xFFF0000000000123UL
+            0x7FF0000000000001UL, 0x7FF0000000000001UL
+        ]
+        |> Map.ofList
+
+    /// `log2HostAlternatives` for `log2SingleSpecialCases`, for the same reasons.
+    let private log2SingleHostAlternatives : Map<uint32, uint32> =
+        let negativeNaN = 0xFFC00000u
+
+        [
+            BitConverter.SingleToUInt32Bits -1.0f, negativeNaN
+            BitConverter.SingleToUInt32Bits -Single.Epsilon, negativeNaN
+            BitConverter.SingleToUInt32Bits Single.MinValue, negativeNaN
+            BitConverter.SingleToUInt32Bits -infinityf, negativeNaN
+            0x7F800123u, 0x7F800123u
+            0xFF800123u, 0xFF800123u
+            0x7F800001u, 0x7F800001u
+            0x7FBFFFFFu, 0x7FBFFFFFu
+        ]
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the log2 special cases`` () : unit =
+        let check
+            (name : string)
+            (alternatives : Map<'bits, 'bits>)
+            (format : 'bits -> string)
+            (cases : ('bits * 'bits * 'bits) list)
+            : string list
+            =
+            cases
+            |> List.choose (fun (x, expected, host) ->
+                let permitted =
+                    match Map.tryFind x alternatives with
+                    | None -> [ expected ]
+                    | Some alternative -> [ expected ; alternative ]
+
+                if List.contains host permitted then
+                    None
+                else
+                    let permitted = permitted |> List.map format |> String.concat " or "
+                    Some $"host %s{name}(bits %s{format x}): expected bits %s{permitted}, got %s{format host}"
+            )
+
+        let doubles =
+            log2SpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.DoubleToUInt64Bits x, expected, BitConverter.DoubleToUInt64Bits (Math.Log2 x)
+            )
+            |> check "Math.Log2" log2HostAlternatives (sprintf "%016x")
+
+        let singles =
+            log2SingleSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Log2 x)
+            )
+            |> check "MathF.Log2" log2SingleHostAlternatives (sprintf "%08x")
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``log2Single returns every NaN quieted, with its sign and payload`` () : unit =
+        // Payloads drawn uniformly over all 23 bits, so that every bit is as likely set as clear.
+        let nanBits =
+            gen {
+                let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
+                let! payload = Gen.choose (1, 0x7F_FFFF)
+                return sign ||| 0x7F80_0000u ||| uint32 payload
+            }
+
+        let property (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.log2Single (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                     ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen nanBits) property)
 
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.
