@@ -2384,3 +2384,11 @@ module DeterministicMath =
     /// `0x1.6351d8p+94`, whose inverse hyperbolic cosine correctly rounded to binary64 is a binary32 midpoint.
     let acoshSingle (x : float32) : float32 =
         unroundedToSingle (acoshUnrounded (widenSingle x))
+
+    /// The inverse hyperbolic tangent of `x`. Not yet implemented.
+    let atanh (x : float) : float =
+        failwith $"DeterministicMath.atanh: not yet implemented, called with %.17g{x}"
+
+    /// The inverse hyperbolic tangent at binary32. Not yet implemented.
+    let atanhSingle (x : float32) : float32 =
+        failwith $"DeterministicMath.atanhSingle: not yet implemented, called with %.9g{x}"

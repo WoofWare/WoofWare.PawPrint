@@ -12170,6 +12170,763 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
+    /// `tanh m` for a strictly positive dyadic `m = n * 2^e` below 1024, as `(value, exponent)` with
+    /// `tanh m ≈ value * 2^exponent`, good to under 2^-1368 relative. Evaluated on the test side from
+    /// `referenceHyperbolicSeries` below 1 and from `referenceExpAndInverse` above, neither of which shares anything
+    /// with `DeterministicMath.atanh`'s logarithm or series.
+    ///
+    /// Below 1, `tanh m = m S / C` with `S = sinh m / m` and `C = cosh m = 1 + m^2 (cosh m - 1) / m^2`, both series of
+    /// `m^2` floored, which moves them by under 2^-1399: `S` is off by under 2^-1390 on a value of at least 1, and `C`,
+    /// floored once more, by under 2^-1389 on a value of at least 1. `m S` is formed exactly and the quotient truncated
+    /// far below that, so the result is good to under 2^-1388 relative to `tanh m` however small `m` is, subnormal
+    /// midpoints included. From 1, `tanh m = (E - 1/E) / (E + 1/E)` with `E = e^m`, each from `referenceExpAndInverse`
+    /// good to under 2^-1370 relative: the difference is then good to `coth 1` times that, the sum to that, and the
+    /// quotient, at least `tanh 1`, is truncated to `referenceBits` places, so it is good to under 2^-1368 relative.
+    let private referenceTanhOfDyadic (n : BigInteger, e : int) : BigInteger * int =
+        if n.Sign <= 0 then
+            failwith $"referenceTanhOfDyadic: %O{n} * 2^%d{e} is not strictly positive"
+
+        if compareDyadic (n, e) (BigInteger.One, 10) >= 0 then
+            failwith $"referenceTanhOfDyadic: %O{n} * 2^%d{e} is not below 1024"
+
+        if compareDyadic (n, e) (BigInteger.One, 0) < 0 then
+            // m < 1 with n a positive integer, so e is negative and m^2 S2 * 2^(2e - referenceBits) is brought to
+            // `referenceBits` places by a right shift.
+            let squared = referenceSquare (n, e)
+            let sinhOverM = referenceHyperbolicSeries 1 squared
+            let coshMinusOne = (n * n * referenceHyperbolicSeries 2 squared) >>> (-2 * e)
+            ((n * sinhOverM) <<< referenceBits) / (referenceScale + coshMinusOne), e - referenceBits
+        else
+            let up, down, _ = referenceExpAndInverse "referenceTanhOfDyadic" (n, e)
+            ((up - down) <<< referenceBits) / (up + down), -referenceBits
+
+    /// The sign of `a - tanh(n * 2^e)`, for a finite double `a` in (0, 1) and a strictly positive dyadic `n * 2^e`,
+    /// with `tanh` from `referenceTanhOfDyadic`. From 1024 up, `tanh m > 1 - 2 e^-2048`, above every double below 1,
+    /// so the answer there is -1 without evaluating it. Near `a = 1` the two sides agree in their leading bits, `tanh`
+    /// being flat there, but `referenceTanhOfDyadic` is good to 2^-1368 absolute on a value under 1, and the
+    /// difference to be decided is at least what a midpoint's distance from the answer moves `tanh` by, which is far
+    /// larger. Fails rather than guessing when the two are within 2^-1300 of each other relative to `tanh`.
+    let private compareWithTanhOf (a : float) (n : BigInteger, e : int) : int =
+        if not (Double.IsFinite a) || not (a > 0.0 && a < 1.0) then
+            failwith $"compareWithTanhOf: %.17g{a} is not in (0, 1)"
+
+        if n.Sign <= 0 then
+            failwith $"compareWithTanhOf: %O{n} * 2^%d{e} is not strictly positive"
+
+        if compareDyadic (n, e) (BigInteger.One, 10) >= 0 then
+            -1
+        else
+
+        match signAgainstReference (DeterministicMath.decompose a) (referenceTanhOfDyadic (n, e)) with
+        | Some sign -> sign
+        | None ->
+            failwith
+                $"compareWithTanhOf: %.17g{a} is within 2^-1300 of tanh(%O{n} * 2^%d{e}); the reference cannot decide"
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `atanh x`
+    /// rounded to nearest, for a double `x` in (-1, 1). Decided without computing any logarithm or inverse hyperbolic
+    /// function. `atanh` is odd, so the answer carries the sign of `x`, a zero's included, as C17 F.10.2.3 asks of
+    /// `atanh(±0)`; and it is increasing, so the magnitude is the nearest exactly when `|x|` lies between the
+    /// hyperbolic tangents of the midpoints the pattern makes with its neighbours, which `gridValue` and
+    /// `midpointDyadic` form exactly and `compareWithTanhOf` places. The bottom of the grid has no lower midpoint; the
+    /// top is infinity, which no `x` in (-1, 1) reaches.
+    ///
+    /// No tie can occur, so the bracketing is strict. A midpoint is a non-zero rational `q`, and `atanh x = q` would
+    /// make `tanh q = x` rational, which it is not: `e^(2q)` is transcendental by Lindemann–Weierstrass, and
+    /// `tanh q = t` makes it `(1 + t) / (1 - t)`, which is rational for a rational `t`.
+    let private isCorrectlyRoundedAtanhIn
+        (layout : BinaryLayout)
+        (x : float)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        if not (abs x < 1.0) then
+            failwith $"isCorrectlyRoundedAtanhIn: %.17g{x} is not in (-1, 1)"
+
+        let top = infinityBits layout
+
+        if
+            isNegative <> Double.IsNegative x
+            || magnitudeBits.Sign < 0
+            || magnitudeBits > top
+        then
+            false
+        elif x = 0.0 then
+            magnitudeBits.IsZero
+        else
+
+        let a = abs x
+        let here = gridValue layout magnitudeBits
+
+        let aboveLowerMidpoint =
+            magnitudeBits.IsZero
+            || compareWithTanhOf a (midpointDyadic (gridValue layout (magnitudeBits - BigInteger.One)) here) > 0
+
+        let belowUpperMidpoint =
+            magnitudeBits = top
+            || compareWithTanhOf a (midpointDyadic here (gridValue layout (magnitudeBits + BigInteger.One))) < 0
+
+        aboveLowerMidpoint && belowUpperMidpoint
+
+    /// PawPrint's `atanh x` at `width`, as a sign and a magnitude bit pattern. At `Binary32`, `x` must be a float32
+    /// value.
+    let private pawPrintAtanh (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (DeterministicMath.atanh x)
+        | Width.Binary32 -> singleSignAndMagnitude (DeterministicMath.atanhSingle (asSingle x))
+
+    /// The host's `Math.Atanh` or `MathF.Atanh`, as `pawPrintAtanh`.
+    let private hostAtanh (width : Width) (x : float) : bool * BigInteger =
+        match width with
+        | Width.Binary64 -> doubleSignAndMagnitude (Math.Atanh x)
+        | Width.Binary32 -> singleSignAndMagnitude (MathF.Atanh (asSingle x))
+
+    /// Where an `atanh` argument in (-1, 1) lies, for a result of a given width with `p` significand bits, `half` being
+    /// `p / 2` rounded down. Only `|x|` matters, `atanh` being odd. `atanh x` is `x` until `x^3 / 3` reaches half an
+    /// ulp of it, near `|x| = 2^-half`; and next to 1 it is `ln(2 / (1 - |x|)) / 2` to first order, large and steep.
+    [<RequireQualifiedAccess>]
+    type private AtanhRegion =
+        /// A zero or a subnormal of the width.
+        | Subnormal
+        /// A normal below 2^-(half + 2): `atanh x - x` is under a sixteenth of an ulp of `x`.
+        | ReturnsArgument
+        /// `|x|` in [2^-(half + 2), 2^-(half - 3)]: straddles where `atanh x` first rounds to something other than `x`.
+        | LeavingArgument
+        /// Above that, below 1/8.
+        | Small
+        /// [1/8, 1/2).
+        | Moderate
+        /// `1 - |x|` above 128 ulps of the values below 1, up to 1/2.
+        | NearOne
+        /// The 128 values below 1, where `1 - |x|` is a few ulps and the result is largest.
+        | NextToOne
+
+    let private everyAtanhRegion : AtanhRegion list =
+        [
+            AtanhRegion.Subnormal
+            AtanhRegion.ReturnsArgument
+            AtanhRegion.LeavingArgument
+            AtanhRegion.Small
+            AtanhRegion.Moderate
+            AtanhRegion.NearOne
+            AtanhRegion.NextToOne
+        ]
+
+    let private classifyAtanhArgument (width : Width) (x : float) : AtanhRegion =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let half = (layout.FractionBits + 1) / 2
+        let a = abs x
+
+        // Exact wherever the last two tests can hold, `a` being in [1/2, 1) there.
+        let offset = 1.0 - a
+
+        if a < Math.ScaleB (1.0, 1 - bias) then
+            AtanhRegion.Subnormal
+        elif a < Math.ScaleB (1.0, -(half + 2)) then
+            AtanhRegion.ReturnsArgument
+        elif a <= Math.ScaleB (1.0, -(half - 3)) then
+            AtanhRegion.LeavingArgument
+        elif a < 0.125 then
+            AtanhRegion.Small
+        elif a < 0.5 then
+            AtanhRegion.Moderate
+        elif offset > Math.ScaleB (128.0, -(layout.FractionBits + 1)) then
+            AtanhRegion.NearOne
+        else
+            AtanhRegion.NextToOne
+
+    /// Arguments of `atanh` in (-1, 1) that are values of `width`, of either sign, weighted evenly across every
+    /// `AtanhRegion`.
+    let private genAtanhArgument (width : Width) : Gen<float> =
+        let layout = layoutOfWidth width
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let half = (layout.FractionBits + 1) / 2
+        let onePattern = magnitudePatternOf width 1.0
+
+        let fraction : Gen<float> =
+            Gen.choose64 (0L, (1L <<< 52) - 1L)
+            |> Gen.map (fun u -> float u / float (1L <<< 52))
+
+        // A magnitude with binary exponent uniform in [lo, hi] and a uniform significand.
+        let logUniform (lo : int) (hi : int) : Gen<float> =
+            gen {
+                let! exponent = Gen.choose (lo, hi)
+                let! f = fraction
+                return Math.ScaleB (1.0 + f, exponent)
+            }
+
+        // Zeros included.
+        let subnormal =
+            Gen.choose64 (0L, (1L <<< layout.FractionBits) - 1L)
+            |> Gen.map (uint64 >> ofMagnitudePattern width)
+
+        // `1 - |x|` from 2^(8 - p), 256 ulps of the values below 1, to 1/2, before rounding to the width; the
+        // subtraction is exact for a double.
+        let nearOne =
+            logUniform (8 - (layout.FractionBits + 1)) -2 |> Gen.map (fun t -> 1.0 - t)
+
+        // The largest value below 1 included.
+        let nextToOne =
+            Gen.choose (1, 128)
+            |> Gen.map (fun steps -> ofMagnitudePattern width (onePattern - uint64 steps))
+
+        let regions =
+            [
+                subnormal
+                logUniform (1 - bias) (-(half + 3))
+                logUniform (-(half + 2)) (-(half - 3) - 1)
+                logUniform (-(half - 3)) -4
+                fraction |> Gen.map (fun f -> 0.125 + 0.375 * f)
+                nearOne
+                nextToOne
+            ]
+
+        gen {
+            let! magnitude = Gen.oneof regions
+            let! negative = Gen.elements [ false ; true ]
+            let x = if negative then -magnitude else magnitude
+
+            return
+                match width with
+                | Width.Binary64 -> x
+                // No region but `nextToOne`, which is drawn at the width, comes within 2^-16 of 1, so narrowing stays
+                // below it.
+                | Width.Binary32 -> float (float32 x)
+        }
+
+    let private checkAtanhIsCorrectlyRounded (width : Width) : unit =
+        let layout = layoutOfWidth width
+
+        let property (cover : AtanhRegion -> unit) (x : float) : bool =
+            cover (classifyAtanhArgument width x)
+            isCorrectlyRoundedAtanhIn layout x (pawPrintAtanh width x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen (genAtanhArgument width)) property
+
+        requireCoverage coverage (everyAtanhRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``atanh is correctly rounded`` () : unit =
+        checkAtanhIsCorrectlyRounded Width.Binary64
+
+    [<Test>]
+    let ``atanhSingle is correctly rounded`` () : unit =
+        checkAtanhIsCorrectlyRounded Width.Binary32
+
+    /// Arguments of `width` in (0, 1) that a random draw is unlikely to produce, each with its negation: in each binade
+    /// near where `atanh x` first rounds to something other than `x`, the argument where it does, with four neighbours
+    /// either side; four places either side of 1/8, 1/4, 1/2 and 3/4; one place either side of `tanh(j ln 2 / 2)` for
+    /// every `j` until it rounds to 1, where `(1 + x) / (1 - x)` is `2^j` and the result crosses a multiple of
+    /// `ln 2 / 2`; one place either side of `1 - 2^-k` for every `k` the width can hold, where `1 - x` is a power of
+    /// two; every power of two below 1 with its neighbours; the subnormals next to zero and to the smallest normal; and
+    /// the sixteen values below 1.
+    let private atanhBoundaryArguments (width : Width) : float list =
+        let layout = layoutOfWidth width
+        let p = layout.FractionBits + 1
+        let half = p / 2
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+
+        let neighbourhood (radius : int) (x : float) : float list =
+            let x = nearestOfWidth width (DeterministicMath.decompose x)
+            [ -radius .. radius ] |> List.map (fun steps -> stepPattern width steps x)
+
+        // In the binade [2^k, 2^(k+1)), `atanh x - x ≈ x^3 / 3` first reaches half an ulp, 2^(k - p), at
+        // `cbrt(3 * 2^(k - p))`.
+        let leavingArgument =
+            [ -(half + 3) .. -(half - 3) ]
+            |> List.collect (fun k -> neighbourhood 4 (Math.Cbrt (3.0 * Math.ScaleB (1.0, k - p))))
+
+        let landmarks = [ 0.125 ; 0.25 ; 0.5 ; 0.75 ] |> List.collect (neighbourhood 4)
+
+        // tanh(j ln 2 / 2) = (2^j - 1) / (2^j + 1), to 200 places and rounded to the width.
+        let multiplesOfHalfLnTwo =
+            [ 1 .. p + 2 ]
+            |> List.map (fun j ->
+                let power = BigInteger.One <<< j
+                nearestOfWidth width (((power - BigInteger.One) <<< 200) / (power + BigInteger.One), -200)
+            )
+            |> List.collect (neighbourhood 1)
+
+        let complementsOfPowersOfTwo =
+            [ 2..p ]
+            |> List.collect (fun k -> neighbourhood 1 (1.0 - Math.ScaleB (1.0, -k)))
+
+        let powersOfTwo =
+            [ 1 - bias - layout.FractionBits .. -1 ]
+            |> List.collect (fun k -> neighbourhood 1 (Math.ScaleB (1.0, k)))
+
+        let epsilon, minNormal =
+            match width with
+            | Width.Binary64 -> Double.Epsilon, Math.ScaleB (1.0, -1022)
+            | Width.Binary32 -> float Single.Epsilon, Math.ScaleB (1.0, -126)
+
+        let nextToOne = [ 1..16 ] |> List.map (fun steps -> stepPattern width -steps 1.0)
+
+        leavingArgument
+        @ landmarks
+        @ multiplesOfHalfLnTwo
+        @ complementsOfPowersOfTwo
+        @ powersOfTwo
+        @ neighbourhood 4 epsilon
+        @ neighbourhood 4 minNormal
+        @ nextToOne
+        |> List.filter (fun x -> x > 0.0 && x < 1.0)
+        |> List.collect (fun x -> [ x ; -x ])
+        |> List.distinct
+
+    [<Test>]
+    let ``atanh is correctly rounded where it leaves its argument, at multiples of ln 2 / 2, powers of two and next to 1``
+        ()
+        : unit
+        =
+        [ Width.Binary64 ; Width.Binary32 ]
+        |> List.collect (fun width ->
+            let layout = layoutOfWidth width
+
+            atanhBoundaryArguments width
+            |> List.choose (fun x ->
+                let actual = pawPrintAtanh width x
+
+                if isCorrectlyRoundedAtanhIn layout x actual then
+                    None
+                else
+                    Some
+                        $"%A{width} atanh(%.17g{x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+            )
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the atanh oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedAtanhIn` is what every other atanh test leans on, so check it is not vacuous: of a correctly
+        // rounded answer, the patterns either side of it in the order of the reals, and its negation, it accepts
+        // exactly the answer. Next to a zero the neighbours are the smallest subnormals of either sign.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let layout = layoutOfWidth width
+
+            let property (x : float) : bool =
+                let answer = pawPrintAtanh width x
+                let below, above = signedNeighbours layout answer
+
+                let wrong =
+                    [
+                        yield! Option.toList below
+                        yield! Option.toList above
+                        yield not (fst answer), snd answer
+                    ]
+
+                isCorrectlyRoundedAtanhIn layout x answer
+                && wrong
+                   |> List.forall (fun wrong -> not (isCorrectlyRoundedAtanhIn layout x wrong))
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAtanhArgument width)) property)
+
+    [<Test>]
+    let ``atanh is odd, bit for bit, at both widths`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an operation defined by an odd function to be odd under roundTiesToEven, so
+        // the sign is the only bit `-x` may change.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintAtanh width x
+                pawPrintAtanh width -x = (not isNegative, magnitudeBits)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAtanhArgument width)) property)
+
+    [<Test>]
+    let ``atanh keeps its argument's sign and moves away from zero, at both widths`` () : unit =
+        // `atanh x > x` for every x in (0, 1), and `x` is a value of the format, so rounding cannot take the answer below
+        // it.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                let isNegative, magnitudeBits = pawPrintAtanh width x
+
+                isNegative = Double.IsNegative x
+                && magnitudeBits >= BigInteger (magnitudePatternOf width x)
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAtanhArgument width)) property)
+
+    [<Test>]
+    let ``atanh is monotone`` () : unit =
+        // Correct rounding of an increasing function gives a non-decreasing one. Adjacent arguments are the pairs most
+        // likely to be reordered, so each draw checks one such pair too.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let nextUp (x : float) : float =
+                match width with
+                | Width.Binary64 -> Math.BitIncrement x
+                | Width.Binary32 -> float (MathF.BitIncrement (asSingle x))
+
+            let property (a : float, b : float) : bool =
+                let smaller, larger = if a <= b then a, b else b, a
+                let above = nextUp a
+
+                orderedPattern (pawPrintAtanh width smaller)
+                <= orderedPattern (pawPrintAtanh width larger)
+                && (not (above < 1.0)
+                    || orderedPattern (pawPrintAtanh width a)
+                       <= orderedPattern (pawPrintAtanh width above))
+
+            Check.One (
+                propertyConfig,
+                Prop.forAll (Arb.fromGen (Gen.zip (genAtanhArgument width) (genAtanhArgument width))) property
+            )
+
+    [<Test>]
+    let ``atanh agrees with the host libm to within two ulps, at both widths`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as `atanh is
+        // correctly rounded` asserts. Measured against MPFR, on six million doubles in (-1, 1) spread like
+        // `genAtanhArgument`'s and on every float32 in (-1, 1): glibc 2.44's `atanh` and `atanhf` on x86-64 were
+        // correctly rounded on every one; macOS/Arm's `atanh` was one ulp out on 505 375 of the doubles and two on 114,
+        // and its `atanhf` one ulp out on 92 678 of the float32s, never more. The bound is two because a host outside
+        // the devshell may have an older glibc: 2.40's `atanh` was one ulp out on 481 145 of the doubles and two on 12,
+        // and its `atanhf` one ulp out on 52 056 558 of the float32s and two on 5 790, never more.
+        for width in [ Width.Binary64 ; Width.Binary32 ] do
+            let property (x : float) : bool =
+                BigInteger.Abs (orderedPattern (pawPrintAtanh width x) - orderedPattern (hostAtanh width x))
+                <= BigInteger 2
+
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAtanhArgument width)) property)
+
+    [<Test>]
+    let ``atanh is a pure function of its argument`` () : unit =
+        let property (x : float) : bool =
+            let single = float (float32 x)
+
+            pawPrintAtanh Width.Binary64 x = pawPrintAtanh Width.Binary64 x
+            && (not (abs single < 1.0)
+                || pawPrintAtanh Width.Binary32 single = pawPrintAtanh Width.Binary32 single)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genAtanhArgument Width.Binary64)) property)
+
+    /// The IEEE 754-2019 / C17 F.10.2.3 `atanh` special cases at binary64, and a few exact answers on which every libm
+    /// measured agrees, as (x, expected bits).
+    let private atanhSpecialCases : (float * uint64) list =
+        let ofBits (bits : uint64) : float = BitConverter.UInt64BitsToDouble bits
+
+        [
+            // atanh(±0) is ±0, and atanh(±1) is ±infinity, a pole: the signs are specified.
+            0.0, 0x0000000000000000UL
+            -0.0, 0x8000000000000000UL
+            1.0, 0x7FF0000000000000UL
+            -1.0, 0xFFF0000000000000UL
+            // The smallest subnormals, the largest subnormal and the smallest normal are their own answers, as is
+            // 2^-27, where x^3 / 3 is far under half an ulp.
+            Double.Epsilon, 0x0000000000000001UL
+            -Double.Epsilon, 0x8000000000000001UL
+            ofBits 0x000FFFFFFFFFFFFFUL, 0x000FFFFFFFFFFFFFUL
+            Math.ScaleB (1.0, -1022), 0x0010000000000000UL
+            Math.ScaleB (1.0, -27), 0x3E40000000000000UL
+            // atanh(1/8) = ln(9/7) / 2, correctly rounded.
+            0.125, 0x3FC015891C9EAEF7UL
+            -0.125, 0xBFC015891C9EAEF7UL
+            // Next to 1, where 1 - x is an ulp or two and the result largest.
+            ofBits 0x3FEFFFFFFFFFFFFFUL, 0x4032B708872320E2UL
+            ofBits 0xBFEFFFFFFFFFFFFFUL, 0xC032B708872320E2UL
+            ofBits 0x3FEFFFFFFFFFFFFEUL, 0x40325E4F7B2737FAUL
+            // |x| > 1 is a domain error, infinities included, and gives `DeterministicMath.quietNaN`.
+            ofBits 0x3FF0000000000001UL, 0x7FF8000000000000UL
+            ofBits 0xBFF0000000000001UL, 0x7FF8000000000000UL
+            2.0, 0x7FF8000000000000UL
+            -2.0, 0x7FF8000000000000UL
+            Double.MaxValue, 0x7FF8000000000000UL
+            Double.MinValue, 0x7FF8000000000000UL
+            infinity, 0x7FF8000000000000UL
+            -infinity, 0x7FF8000000000000UL
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Double.NaN` is the
+            // *negative* quiet NaN.
+            nan, 0xFFF8000000000000UL
+            ofBits 0x7FF8000000000000UL, 0x7FF8000000000000UL
+            ofBits 0x7FF8000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF8000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000123UL, 0x7FF8000000000123UL
+            ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
+            ofBits 0x7FF0000000000001UL, 0x7FF8000000000001UL
+        ]
+
+    /// The same cases at binary32, as (x, expected bits).
+    let private atanhSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            0.0f, 0x00000000u
+            -0.0f, 0x80000000u
+            1.0f, 0x7F800000u
+            -1.0f, 0xFF800000u
+            Single.Epsilon, 0x00000001u
+            -Single.Epsilon, 0x80000001u
+            ofBits 0x007FFFFFu, 0x007FFFFFu
+            MathF.ScaleB (1.0f, -126), 0x00800000u
+            0.125f, 0x3E00AC49u
+            0.5f, 0x3F0C9F54u
+            -0.5f, 0xBF0C9F54u
+            ofBits 0x3F7FFFFFu, 0x410AA123u
+            ofBits 0xBF7FFFFFu, 0xC10AA123u
+            ofBits 0x3F7FFFFEu, 0x41051592u
+            ofBits 0x3F800001u, 0x7FC00000u
+            ofBits 0xBF800001u, 0x7FC00000u
+            2.0f, 0x7FC00000u
+            -2.0f, 0x7FC00000u
+            Single.MaxValue, 0x7FC00000u
+            Single.MinValue, 0x7FC00000u
+            infinityf, 0x7FC00000u
+            -infinityf, 0x7FC00000u
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``atanh matches the C99 special cases`` () : unit =
+        let doubles =
+            atanhSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.atanh x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"atanh(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            atanhSingleSpecialCases
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.atanhSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"atanhSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the atanh special-case tables agree with the oracle wherever the argument is inside the poles`` () : unit =
+        // The tables give atanh of 1/8, 1/2 and the values next to 1 as literal bits, from MPFR; check every row with
+        // |x| < 1 against `isCorrectlyRoundedAtanhIn` rather than trusting the transcription.
+        let doubles =
+            atanhSpecialCases
+            |> List.filter (fun (x, _) -> abs x < 1.0)
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedAtanhIn
+                        binary64Layout
+                        x
+                        (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects atanh(%.17g{x}) = bits %016x{expected}"
+            )
+
+        let singles =
+            atanhSingleSpecialCases
+            |> List.filter (fun (x, _) -> abs x < 1.0f)
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedAtanhIn
+                        binary32Layout
+                        (float x)
+                        (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects atanhSingle(%.9g{x}) = bits %08x{expected}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    /// Where a host libm may answer a row of `atanhSpecialCases` other than as PawPrint does, as (x bits, permitted host
+    /// bits): where the argument is beyond 1 in magnitude, the negative quiet NaN, which glibc's `atanh` on x86-64, 2.40
+    /// and 2.44 alike, gives at every such argument; macOS/Arm's gives `DeterministicMath.quietNaN`. Measured; every
+    /// libm measured agrees with every other row, keeping a NaN argument's sign and payload and quietening it.
+    let private atanhHostAlternatives : Map<uint64, uint64> =
+        atanhSpecialCases
+        |> List.filter (fun (x, _) -> abs x > 1.0)
+        |> List.map (fun (x, _) -> BitConverter.DoubleToUInt64Bits x, 0xFFF8000000000000UL)
+        |> Map.ofList
+
+    /// `atanhHostAlternatives` for `atanhSingleSpecialCases`: where the argument is beyond 1 in magnitude, the negative
+    /// quiet NaN, which glibc's `atanhf` on x86-64, 2.40 and 2.44 alike, gives at every such float32; macOS/Arm's gives
+    /// the positive one. Measured; every libm measured agrees with every other row.
+    let private atanhSingleHostAlternatives : Map<uint32, uint32> =
+        atanhSingleSpecialCases
+        |> List.filter (fun (x, _) -> abs x > 1.0f)
+        |> List.map (fun (x, _) -> BitConverter.SingleToUInt32Bits x, 0xFFC00000u)
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the atanh special cases`` () : unit =
+        let doubles =
+            atanhSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.DoubleToUInt64Bits x, expected, BitConverter.DoubleToUInt64Bits (Math.Atanh x)
+            )
+            |> hostSpecialCaseFailures "Math.Atanh" atanhHostAlternatives (sprintf "%016x")
+
+        let singles =
+            atanhSingleSpecialCases
+            |> List.map (fun (x, expected) ->
+                BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Atanh x)
+            )
+            |> hostSpecialCaseFailures "MathF.Atanh" atanhSingleHostAlternatives (sprintf "%08x")
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``atanh of an argument beyond 1 in magnitude is the quiet NaN, at both widths`` () : unit =
+        // Patterns above 1's, within sixteen ulps of 1 a third of the time and otherwise anywhere up to and including
+        // infinity's, of either sign.
+        let beyondOne (onePattern : int64) (infinityPattern : int64) : Gen<int64 * bool> =
+            gen {
+                let! pattern =
+                    Gen.oneof
+                        [
+                            Gen.choose (1, 16) |> Gen.map (fun steps -> onePattern + int64 steps)
+                            Gen.choose64 (onePattern + 1L, infinityPattern)
+                            Gen.choose64 (onePattern + 1L, infinityPattern)
+                        ]
+
+                let! negative = Gen.elements [ false ; true ]
+                return pattern, negative
+            }
+
+        let doubleProperty (pattern : int64, negative : bool) : bool =
+            let magnitude = BitConverter.Int64BitsToDouble pattern
+            let x = if negative then -magnitude else magnitude
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.atanh x) = 0x7FF8000000000000UL
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen (beyondOne (BitConverter.DoubleToInt64Bits 1.0) (BitConverter.DoubleToInt64Bits infinity)))
+                doubleProperty
+        )
+
+        let singleProperty (pattern : int64, negative : bool) : bool =
+            let magnitude = BitConverter.Int32BitsToSingle (int32 pattern)
+            let x = if negative then -magnitude else magnitude
+            BitConverter.SingleToUInt32Bits (DeterministicMath.atanhSingle x) = 0x7FC00000u
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen (
+                    beyondOne
+                        (int64 (BitConverter.SingleToInt32Bits 1.0f))
+                        (int64 (BitConverter.SingleToInt32Bits infinityf))
+                ))
+                singleProperty
+        )
+
+    [<Test>]
+    let ``atanh returns every NaN quieted, with its sign and payload, at both widths`` () : unit =
+        let doubleProperty (bits : uint64) : bool =
+            BitConverter.DoubleToUInt64Bits (DeterministicMath.atanh (BitConverter.UInt64BitsToDouble bits)) = (bits
+                                                                                                                ||| 0x0008_0000_0000_0000UL)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genDoubleNaNBits) doubleProperty)
+
+        let singleProperty (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.atanhSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                      ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) singleProperty)
+
+    /// Answers from MPFR that the special-case tables leave out, because the host is held to those as well, as
+    /// (x, expected bits). glibc 2.40's `atanh` is a ulp low at 1/2. The others are arguments at which glibc 2.40's or
+    /// macOS/Arm's `atanh` was measured a ulp or two out; `0x1.90d7c4bf661ecp-26` is where `atanh x` has just left `x`.
+    let private atanhPinnedAnswers : (float * uint64) list =
+        [
+            0.5, 0x3FE193EA7AAD030BUL
+            BitConverter.UInt64BitsToDouble 0x3F71049C2741A580UL, 0x3F7104A292265D0FUL
+            BitConverter.UInt64BitsToDouble 0x3E590D7C4BF661ECUL, 0x3E590D7C4BF661EDUL
+            BitConverter.UInt64BitsToDouble 0x3FD7C3D3020EA0BBUL, 0x3FD8F521B242EB4BUL
+            BitConverter.UInt64BitsToDouble 0x3FDDDB9A0E2C9196UL, 0x3FE02E11D9A0801FUL
+        ]
+        |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ||| 0x8000000000000000UL ])
+
+    /// `atanhPinnedAnswers` at binary32. glibc 2.40's `atanhf` is a ulp high at 2^-12, whose answer is 2^-12 itself,
+    /// and misses `x` itself on either side at `0x1.fffffep-24` and `0x1.f7efbp-21`; at `0x1.713744p-12`, where
+    /// `atanh x` has just left `x`, macOS/Arm's `atanhf` gives `x`, and at `0x1.43608ep-9` the float32 below the answer.
+    let private atanhSinglePinnedAnswers : (float32 * uint32) list =
+        [
+            MathF.ScaleB (1.0f, -12), 0x39800000u
+            BitConverter.UInt32BitsToSingle 0x39B89BA2u, 0x39B89BA3u
+            BitConverter.UInt32BitsToSingle 0x3B21B047u, 0x3B21B05Du
+            BitConverter.UInt32BitsToSingle 0x33FFFFFFu, 0x33FFFFFFu
+            BitConverter.UInt32BitsToSingle 0x357BF7D8u, 0x357BF7D8u
+        ]
+        |> List.collect (fun (x, bits) -> [ x, bits ; -x, bits ||| 0x80000000u ])
+
+    [<Test>]
+    let ``atanh is correctly rounded at 1/2, 2^-12 and where hosts were measured out`` () : unit =
+        let doubles =
+            atanhPinnedAnswers
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.atanh x)
+
+                if actual = expected then
+                    None
+                else
+                    Some $"atanh(%.17g{x}): expected bits %016x{expected}, got %016x{actual}"
+            )
+
+        let singles =
+            atanhSinglePinnedAnswers
+            |> List.choose (fun (x, expected) ->
+                let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.atanhSingle x)
+
+                if actual = expected then
+                    None
+                else
+                    Some
+                        $"atanhSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+            )
+
+        doubles @ singles |> reportFailures
+
+    [<Test>]
+    let ``the pinned atanh answers agree with the oracle`` () : unit =
+        // Check each transcription from MPFR against `isCorrectlyRoundedAtanhIn` rather than trusting it.
+        let doubles =
+            atanhPinnedAnswers
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedAtanhIn
+                        binary64Layout
+                        x
+                        (doubleSignAndMagnitude (BitConverter.UInt64BitsToDouble expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects atanh(%.17g{x}) = bits %016x{expected}"
+            )
+
+        let singles =
+            atanhSinglePinnedAnswers
+            |> List.choose (fun (x, expected) ->
+                if
+                    isCorrectlyRoundedAtanhIn
+                        binary32Layout
+                        (float x)
+                        (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                then
+                    None
+                else
+                    Some $"the oracle rejects atanhSingle(%.9g{x}) = bits %08x{expected}"
+            )
+
+        doubles @ singles |> reportFailures
+
     /// Every double bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
     /// arrive as operands at about the rate of any other exponent.
     let private genAnyDouble : Gen<float> =
