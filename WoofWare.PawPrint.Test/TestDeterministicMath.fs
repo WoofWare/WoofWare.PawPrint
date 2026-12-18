@@ -14345,6 +14345,14 @@ module TestDeterministicMath =
 
     [<Test>]
     let ``the host agrees about the fma special cases`` () : unit =
+        // An x86-64 CPU without the FMA instruction reaches glibc's software `fma` and `fmaf`, whose NaNs vary by glibc
+        // version: 2.44's returns the positive quiet NaN even for a lone NaN addend, and 2.40's and 2.44's return the
+        // negative one for an invalid product plus a NaN. Such a host is held only to returning some NaN where the row's
+        // answer is one; every other host is held to the measured alternatives.
+        let softwareFma =
+            System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture = System.Runtime.InteropServices.Architecture.X64
+            && not System.Runtime.Intrinsics.X86.Fma.IsSupported
+
         let doubleBits (v : float) : uint64 = BitConverter.DoubleToUInt64Bits v
 
         let doubleAlternative =
@@ -14368,7 +14376,12 @@ module TestDeterministicMath =
                     else
                         [ expected ]
 
-                if List.contains host permitted then
+                if
+                    List.contains host permitted
+                    || (softwareFma
+                        && Double.IsNaN (BitConverter.UInt64BitsToDouble expected)
+                        && Double.IsNaN (BitConverter.UInt64BitsToDouble host))
+                then
                     None
                 else
                     let permitted = permitted |> List.map (sprintf "%016x") |> String.concat " or "
@@ -14400,7 +14413,12 @@ module TestDeterministicMath =
                     else
                         [ expected ]
 
-                if List.contains host permitted then
+                if
+                    List.contains host permitted
+                    || (softwareFma
+                        && Single.IsNaN (BitConverter.UInt32BitsToSingle expected)
+                        && Single.IsNaN (BitConverter.UInt32BitsToSingle host))
+                then
                     None
                 else
                     let permitted = permitted |> List.map (sprintf "%08x") |> String.concat " or "
