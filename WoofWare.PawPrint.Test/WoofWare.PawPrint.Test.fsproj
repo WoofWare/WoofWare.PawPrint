@@ -565,6 +565,7 @@
     <Compile Include="TestLinuxCoreLibFlavour.fs" />
     <Compile Include="TestLowLevelFutex.fs" />
     <Compile Include="TestEvpDigestNatives.fs" />
+    <Compile Include="TestCryptoNativeRandom.fs" />
     <Compile Include="TestInlineArrayLayout.fs" />
     <Compile Include="TestReinterpretCellAccess.fs" />
     <Compile Include="TestBulkMoveCellAccess.fs" />
