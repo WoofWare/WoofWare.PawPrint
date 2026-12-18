@@ -6902,75 +6902,148 @@ module TestDeterministicMath =
     let ``tanSingle is correctly rounded`` () : unit =
         checkTanIsCorrectlyRounded Width.Binary32
 
-    /// Of the values `m * 2^e` of `width` with `m` below 2^p (p its significand bits), for each exponent `e` that
-    /// reaches from 1/2 up to the largest finite value, the one nearest a non-zero multiple of pi/2, as
-    /// `(m, e, distance)`, with the distance from the multiple in fixed point at `tanReferencePiBits` places.
-    /// Together they cover every value of the width from 1/2 up, and every one is a value of the width.
+    /// `v mod modulus`, in `[0, modulus)` whatever the sign of `v`.
+    let private nonNegativeModulo (v : BigInteger) (modulus : BigInteger) : BigInteger =
+        let r = BigInteger.Remainder (v, modulus)
+        if r.Sign < 0 then r + modulus else r
+
+    /// The least of `(a x + b) mod modulus` over `0 <= x < n`, for `n >= 1` and `0 <= a, b < modulus`, in about
+    /// `log2 modulus` steps.
+    let rec private minOfLinearModulo
+        (n : BigInteger)
+        (modulus : BigInteger)
+        (a : BigInteger)
+        (b : BigInteger)
+        : BigInteger
+        =
+        if a.IsZero || n.IsOne then
+            b
+        elif a * BigInteger 2 > modulus then
+            // Read backwards, from x = n - 1, the sequence climbs by `modulus - a` instead, which is the smaller.
+            minOfLinearModulo n modulus (modulus - a) (nonNegativeModulo (a * (n - BigInteger.One) + b) modulus)
+        else
+            // The sequence climbs by `a` from `b`, so its least is `b` or the first value after one of its `wraps`
+            // drops past a multiple of `modulus`; after the k-th that is `(b - k modulus) mod a`, itself a sequence
+            // of the same shape modulo `a`, at most half of `modulus`.
+            let wraps = (a * (n - BigInteger.One) + b) / modulus
+
+            if wraps.IsZero then
+                b
+            else
+                BigInteger.Min (
+                    b,
+                    minOfLinearModulo wraps a (nonNegativeModulo -modulus a) (nonNegativeModulo (b - modulus) a)
+                )
+
+    /// For each exponent `e` from `-p` to `maxExponent`, the value `m * 2^e` with `2^(p-1) <= m < 2^p` nearest a
+    /// non-zero multiple of pi/2, as `(m, e, distance)`, with the distance from the multiple in fixed point at
+    /// `tanReferencePiBits` places: so each binade's nearest, from the one holding 1/2 up.
     ///
-    /// For `beta = 2^e (2/pi)`, `|m 2^e - k pi/2| = (pi/2) |m beta - k|`, and over `m` in [1, 2^p) the distance
-    /// from `m beta` to the nearest integer depends only on the fractional part of `beta`, and is least, by
-    /// Lagrange's best-approximation theorem, at the denominator `q` of the last convergent of its continued
-    /// fraction below 2^p. That convergent's numerator is at least 1 unless the fractional part is below about
-    /// 2^-p, and then the integer part is non-zero or no `m beta` reaches 1/2 but the largest. The fractional
-    /// part is floored from 2/pi at `tanReferencePiBits` places shifted by `e`, so off by under 2^-1620; the
-    /// distances found, about 2^-61 and up, are off by under 2^-1560.
-    let private nearestToQuarterTurns (width : Width) : (BigInteger * int * BigInteger) list =
-        let layout = layoutOfWidth width
-        let p = layout.FractionBits + 1
-        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
-        let limit = BigInteger.One <<< p
+    /// For `beta = 2^e (2/pi)`, `|m 2^e - k pi/2| = (pi/2) |m beta - k|`, so the nearest from above is the `m`
+    /// whose `m beta` has the least fractional part, and the nearest from below the one whose `-m beta` does;
+    /// `minOfLinearModulo` finds each exactly over the binade, with `beta`'s fractional part held as an integer
+    /// over 2^`tanReferencePiBits`, and the `m` it belongs to is recovered by inverting that integer's odd part.
+    /// The fractional part is floored from 2/pi at `tanReferencePiBits` places shifted by `e`, so off by under
+    /// 2^-1620; the distances found, about 2^-61 and up, are recomputed from `m` and so exact to the reference pi.
+    let private nearestToQuarterTurnsIn (p : int) (maxExponent : int) : (BigInteger * int * BigInteger) list =
+        let low = BigInteger.One <<< (p - 1)
         let one = BigInteger.One <<< tanReferencePiBits
         let twoOverPi = (BigInteger.One <<< (2 * tanReferencePiBits + 1)) / tanReferencePi
         let halfPi = tanReferencePi >>> 1
 
         [
-            for e in -(p + 1) .. bias - p + 1 do
+            for e in -p .. maxExponent do
                 let beta = if e >= 0 then twoOverPi <<< e else twoOverPi >>> -e
+                let fraction = nonNegativeModulo beta one
 
-                let integerPart = beta >>> tanReferencePiBits
-                let fractionalPart = beta - (integerPart <<< tanReferencePiBits)
+                if fraction.IsZero then
+                    failwith $"2^%i{e} (2/pi) came out an integer at %i{tanReferencePiBits} places"
 
-                // Convergents p/q of fractionalPart / one, the last with q below `limit`.
-                let mutable numerator = fractionalPart
-                let mutable denominator = one
-                let mutable pPrevious = BigInteger.One
-                let mutable qPrevious = BigInteger.Zero
-                let mutable pCurrent = BigInteger.Zero
-                let mutable qCurrent = BigInteger.One
-                let mutable finished = numerator.IsZero
+                // `m` from the residue `fraction * m mod one`, which fixes `m` modulo 2^(tanReferencePiBits - z),
+                // `z` the trailing zeros of `fraction`, far above 2^p. The odd part's inverse is by Newton's
+                // iteration, each step doubling the bits it is right to.
+                let zeros = int (BigInteger.TrailingZeroCount fraction)
+                let oddPart = fraction >>> zeros
+                let oddModulus = one >>> zeros
+                let mutable inverse = BigInteger.One
 
-                while not finished do
-                    // Replace numerator/denominator by its reciprocal's fractional part, taking the partial quotient.
-                    let a = denominator / numerator
-                    let remainder = denominator - a * numerator
-                    let pNext = a * pCurrent + pPrevious
-                    let qNext = a * qCurrent + qPrevious
+                for _ in 1..13 do
+                    inverse <- nonNegativeModulo (inverse * (BigInteger 2 - oddPart * inverse)) oddModulus
 
-                    if qNext >= limit then
-                        finished <- true
+                if not (nonNegativeModulo (inverse * oddPart) oddModulus).IsOne then
+                    failwith $"no inverse found for the odd part of 2^%i{e} (2/pi)"
+
+                let recover (residue : BigInteger) : BigInteger =
+                    if not (nonNegativeModulo residue (BigInteger.One <<< zeros)).IsZero then
+                        failwith $"residue %O{residue} is not a multiple of 2^%i{zeros}"
+
+                    let m = nonNegativeModulo ((residue >>> zeros) * inverse) oddModulus
+
+                    if m < low || m >= low * BigInteger 2 then
+                        failwith $"recovered %O{m}, outside the binade, at 2^%i{e}"
+
+                    m
+
+                let first = nonNegativeModulo (fraction * low) one
+
+                let aboveResidue = minOfLinearModulo low one fraction first
+
+                let belowResidue =
+                    minOfLinearModulo low one (nonNegativeModulo -fraction one) (nonNegativeModulo -first one)
+
+                let candidate (m : BigInteger) (k : BigInteger) : (BigInteger * int * BigInteger) option =
+                    if k.IsZero then
+                        None
                     else
-                        pPrevious <- pCurrent
-                        qPrevious <- qCurrent
-                        pCurrent <- pNext
-                        qCurrent <- qNext
-                        denominator <- numerator
-                        numerator <- remainder
-                        finished <- remainder.IsZero
+                        Some (m, e, BigInteger.Abs ((m <<< (e + tanReferencePiBits)) - k * halfPi))
 
-                let m, k =
-                    if not pCurrent.IsZero || not integerPart.IsZero then
-                        qCurrent, integerPart * qCurrent + pCurrent
-                    else
-                        // Every `m beta` is below 1, and the one nearest 1 is the largest.
-                        limit - BigInteger.One, BigInteger.One
+                let above =
+                    let m = recover aboveResidue
+                    candidate m ((m * beta) >>> tanReferencePiBits)
 
-                let xFixed = m <<< (e + tanReferencePiBits)
-                let distance = BigInteger.Abs (xFixed - k * halfPi)
+                let below =
+                    let m = recover (nonNegativeModulo -belowResidue one)
+                    candidate m (((m * beta) >>> tanReferencePiBits) + BigInteger.One)
 
-                // Only those at least 1/2 reach `tan`'s reduction, and a value nearest 0 is no multiple at all.
-                if not k.IsZero && xFixed >= (one >>> 1) then
-                    yield m, e, distance
+                match List.choose id [ above ; below ] with
+                | [] -> failwith $"no non-zero multiple of pi/2 near the binade of 2^%i{e}"
+                | candidates -> yield candidates |> List.minBy (fun (_, _, distance) -> distance)
         ]
+
+    /// `nearestToQuarterTurnsIn` for the binades of `width` from the one holding 1/2 to the largest.
+    let private nearestToQuarterTurns (width : Width) : (BigInteger * int * BigInteger) list =
+        let layout = layoutOfWidth width
+        let p = layout.FractionBits + 1
+        let bias = (1 <<< (layout.ExponentBits - 1)) - 1
+        let binades = nearestToQuarterTurnsIn p (bias - p + 1)
+
+        // One per binade, from [1/2, 1) to the one holding the largest finite value.
+        binades |> List.length |> shouldEqual (bias + 2)
+        binades
+
+    [<Test>]
+    let ``each binade's value nearest a multiple of pi/2 is the one a search of every value finds`` () : unit =
+        // At small precisions, where every significand of each binade can be tried.
+        [
+            for p in 2..12 do
+                let low = BigInteger.One <<< (p - 1)
+                let halfPi = tanReferencePi >>> 1
+
+                for m, e, distance in nearestToQuarterTurnsIn p 40 do
+                    let bruteForce =
+                        [ low .. low * BigInteger 2 - BigInteger.One ]
+                        |> List.map (fun candidate ->
+                            let x = candidate <<< (e + tanReferencePiBits)
+                            // The non-zero multiple nearest x: its quotient by pi/2, rounded, but at least 1.
+                            let k = BigInteger.Max (BigInteger.One, (x + (halfPi >>> 1)) / halfPi)
+                            BigInteger.Abs (x - k * halfPi)
+                        )
+                        |> List.min
+
+                    if distance <> bruteForce then
+                        $"p = %i{p}, binade of 2^%i{e}: the search found m = %O{m} at distance %O{distance}, but the least is %O{bruteForce}"
+        ]
+        |> reportFailures
 
     [<Test>]
     let ``no double from 1/2 up is nearer a non-zero multiple of pi/2 than Kahan's witness, 2^-60.9 away`` () : unit =

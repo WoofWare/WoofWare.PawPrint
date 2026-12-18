@@ -1698,8 +1698,8 @@ module DeterministicMath =
     /// `r` instead of `r*` moves it by a relative `|r - r*| / |sin r cos r|`, which for `|r| <= pi/4` is at most
     /// `(pi/2) |r - r*| / |r|`. When `k` is zero, `|r| = |x| >= 1/2`. Otherwise `|r*|` is the distance from `|x|` to
     /// the nearest non-zero multiple of pi/2, which over every double is least, about 2^-60.9, at Kahan's witness
-    /// 6381956970095103 * 2^797 (`TestDeterministicMath` finds it, binade by binade, by the continued fraction of
-    /// 2^e (2/pi), rather than taking it from the literature); so `|r| > 2^-61` and the relative error is under
+    /// 6381956970095103 * 2^797 (`TestDeterministicMath` finds it, exactly, binade by binade, rather than taking it
+    /// from the literature); so `|r| > 2^-61` and the relative error is under
     /// 2^-193. The series and the final quotient add under 2^-246 more, as below 1/2: the quotient `S / C` formed
     /// for even `k` is at least 0.9, and `C / (r S)` for odd `k` at least 1, so truncating either costs under 2^-255
     /// relative.
