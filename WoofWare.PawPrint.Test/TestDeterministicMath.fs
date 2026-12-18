@@ -3219,14 +3219,12 @@ module TestDeterministicMath =
         else
             quotient
 
-    /// The sign of `x - e^t`, for a strictly positive finite double `x` and a real `t` given
-    /// exactly as a fixed-point value with `referenceBits` fractional bits. `e^t` is computed
-    /// by the Taylor series of `exp` after reducing `t` modulo `referenceLnTwo`, which shares
-    /// nothing with the implementation's logarithm but `decompose`.
-    ///
-    /// Fails rather than guessing when the two are too close to tell apart at this precision:
-    /// the reference is good to about 2^-1380 relative, so that bound is 2^-1300.
-    let private compareWithExp (x : float) (t : BigInteger) : int =
+    /// `e^t` for a real `t` given exactly as a fixed-point value with `referenceBits` fractional
+    /// bits, as `(expR, k)` with `e^t ≈ expR * 2^(k - referenceBits)`: `e^r` in fixed point for
+    /// `r = t - k ln 2` in [-ln 2 / 2, ln 2 / 2). Computed by the Taylor series of `exp` after
+    /// reducing `t` modulo `referenceLnTwo`, which shares nothing with the implementation's
+    /// logarithm or exponential; good to about 2^-1380 relative for `|t|` up to a few thousand.
+    let private referenceExpOfFixed (t : BigInteger) : BigInteger * int =
         // t = k ln 2 + r with r in [-ln 2 / 2, ln 2 / 2), so that the series converges fast.
         let k = floorDivide (t + (referenceLnTwo >>> 1)) referenceLnTwo
         let r = t - k * referenceLnTwo
@@ -3240,10 +3238,21 @@ module TestDeterministicMath =
             term <- referenceMultiply term r / BigInteger n
             n <- n + 1
 
+        expR, int k
+
+    /// The sign of `x - e^t`, for a strictly positive finite double `x` and a real `t` given
+    /// exactly as a fixed-point value with `referenceBits` fractional bits, with `e^t` from
+    /// `referenceExpOfFixed`.
+    ///
+    /// Fails rather than guessing when the two are too close to tell apart at this precision:
+    /// the reference is good to about 2^-1380 relative, so that bound is 2^-1300.
+    let private compareWithExp (x : float) (t : BigInteger) : int =
+        let expR, k = referenceExpOfFixed t
+
         // e^t = expR * 2^(k - referenceBits), and x = mantissa * 2^exponent; bring x to the
         // same scale as `expR` and compare the integers.
         let mantissa, exponent = DeterministicMath.decompose x
-        let shift = exponent - int k + referenceBits
+        let shift = exponent - k + referenceBits
 
         let lhs, rhs =
             if shift >= 0 then
