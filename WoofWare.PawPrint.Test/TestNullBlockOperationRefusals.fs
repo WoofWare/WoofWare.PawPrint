@@ -153,3 +153,81 @@ public unsafe class Program
         exc.Message
         |> shouldContainText
             "Span`1.Clear: refusing to clear 3 elements, of a type containing references, through a null reference"
+
+    [<Test>]
+    let ``cpblk from null to an unmodelled address is refused`` () : unit =
+        // Real .NET raises at this length, and on linux-x64 dies above 2048 bytes, where the copy
+        // goes to native code and the destination is read first.
+        let exc =
+            runRefused
+                "CpblkFromNullToUnmodelledAddress.cs"
+                "Unsafe.CopyBlock(ref Unsafe.AsRef<byte>((void*)0x100000000UL), ref Unsafe.NullRef<byte>(), 1);"
+
+        exc.Message
+        |> shouldContainText
+            "Unsafe.CopyBlock: refusing a copy between a null endpoint and the unmodelled address 0x100000000"
+
+    [<Test>]
+    let ``cpblk from an unmodelled address to null is refused`` () : unit =
+        let exc =
+            runRefused
+                "CpblkFromUnmodelledAddressToNull.cs"
+                "Unsafe.CopyBlock(ref Unsafe.NullRef<byte>(), ref Unsafe.AsRef<byte>((void*)0x100000000UL), 1);"
+
+        exc.Message
+        |> shouldContainText
+            "Unsafe.CopyBlock: refusing a copy between a null endpoint and the unmodelled address 0x100000000"
+
+    [<Test>]
+    let ``cpblk from null to an unmanaged pointer value is refused`` () : unit =
+        let exc =
+            runRefused "CpblkFromNullToUnmanagedPointer.cs" "Unsafe.CopyBlock((void*)0x100000000UL, null, 1);"
+
+        exc.Message
+        |> shouldContainText "Unsafe.CopyBlock: refusing to dereference unmanaged pointer value 4294967296"
+
+    [<Test>]
+    let ``cpblk to null from a source that runs past the end of its storage is refused`` () : unit =
+        // Real .NET reads all eight bytes before it writes to null, and seven of them are whatever
+        // follows the block.
+        let exc =
+            runRefused
+                "CpblkFromStraddlingSourceToNull.cs"
+                "byte* p = (byte*)NativeMemory.AllocZeroed(16); Unsafe.CopyBlock(null, p + 15, 8);"
+
+        exc.Message
+        |> shouldContainText
+            "Unsafe.CopyBlock: refusing a copy of 8 bytes from a source that does not lie within its storage to a null destination"
+
+    [<Test>]
+    let ``cpblk to null of more bytes than the interpreter can address is refused`` () : unit =
+        // Real .NET raises here, having read sixty bytes past the end of the array.
+        let exc =
+            runRefused
+                "CpblkOfTwoGigabytesToNull.cs"
+                "byte[] live = new byte[4]; Unsafe.CopyBlock(ref Unsafe.NullRef<byte>(), ref live[0], 0x80000000u);"
+
+        exc.Message
+        |> shouldContainText "Unsafe.CopyBlock: byte count 2147483648 exceeds the interpreter Int32 byte-offset model"
+
+    [<Test>]
+    let ``cpblk from null to a destination outside its storage is refused`` () : unit =
+        let exc =
+            runRefused
+                "CpblkFromNullToOutsideStorage.cs"
+                "byte* p = (byte*)NativeMemory.AllocZeroed(16); Unsafe.CopyBlock(p + 16, null, 4);"
+
+        exc.Message
+        |> shouldContainText
+            "Unsafe.CopyBlock: refusing a copy from a null source to a destination whose first byte does not lie within its storage"
+
+    [<Test>]
+    let ``cpblk to null from a freed native block is refused`` () : unit =
+        let exc =
+            runRefused
+                "CpblkFromFreedBlockToNull.cs"
+                "byte* p = (byte*)NativeMemory.AllocZeroed(16); NativeMemory.Free(p); Unsafe.CopyBlock(null, p, 4);"
+
+        exc.Message
+        |> shouldContainText
+            "Unsafe.CopyBlock: refusing a copy of 4 bytes from a source that does not lie within its storage to a null destination"
