@@ -2315,10 +2315,68 @@ module DeterministicMath =
     let asinhSingle (x : float32) : float32 =
         unroundedToSingle (asinhUnrounded (widenSingle x))
 
-    /// The inverse hyperbolic cosine of `x`. Not yet implemented.
-    let acosh (x : float) : float =
-        failwith $"DeterministicMath.acosh: not yet implemented, called with %.17g{x}"
+    /// `acosh x`, unrounded; see `acosh` for the accuracy argument.
+    let private acoshUnrounded (x : float) : Unrounded =
+        // No case of C17 F.10.2.1 overrides a NaN operand, so as for `cos` no separate signalling test is needed:
+        // `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif x < 1.0 then
+            // A domain error, -infinity and both zeros included.
+            Unrounded.NaN quietNaN
+        elif Double.IsPositiveInfinity x then
+            Unrounded.Infinity false
+        elif x = 1.0 then
+            // F.10.2.1 gives acosh(1) = +0.
+            Unrounded.Zero false
+        else
 
-    /// The inverse hyperbolic cosine at binary32. Not yet implemented.
+        // x = mantissa * 2^exponent exactly, and x is above 1, so `exponent` is at least -52 and x is exact in fixed
+        // point, however large. Then x^2 - 1 = (x - 1)(x + 1) is exact at twice as many places, however near 1 x lies,
+        // and its root floored to fixed point. Nothing here is a double, so nothing overflows: at the largest double,
+        // y = x + sqrt(x^2 - 1) is just under 2^1025.
+        let mantissa, exponent = decompose x
+        let magnitude = mantissa <<< (exponent + fractionBits)
+        let y = magnitude + integerSqrt (magnitude * magnitude - scale * scale)
+
+        // acosh x = ln y; y is above 1, so `lnOfDyadic` takes no negative multiple of ln 2.
+        Unrounded.Dyadic (lnOfDyadic (y, -fractionBits), -fractionBits)
+
+    /// The inverse hyperbolic cosine of `x`, with the semantics of IEEE 754-2019 `acosh` / C17 F.10.2.1 — which is what
+    /// CoreCLR's `Math.Acosh` inherits from the platform C library. `acoshSingle` is the same function at binary32.
+    ///
+    /// acosh(1) is +0 and acosh(+infinity) is +infinity; an argument below 1, -infinity and both zeros included, is a
+    /// domain error and gives `quietNaN`; and a NaN comes back quieted with its sign and payload. IEEE 754-2019 clause
+    /// 6.2.3 leaves the NaN of a domain error open, and libms differ on it: measured, glibc's `acosh` and `acoshf` on
+    /// x86-64, 2.40 and 2.44 alike, give the negative quiet NaN at every such argument, and macOS/Arm's the positive one,
+    /// as PawPrint does for every NaN it generates. Nothing else is special-cased at either width: an argument next to 1
+    /// gives a small, steep result, and the largest arguments, whose squares overflow either format many times over,
+    /// are handled exactly like any other.
+    ///
+    /// Accuracy, at either width. `acosh x = ln y` with `y = x + sqrt(x^2 - 1)`: `x` is exact in fixed point and
+    /// `x^2 - 1` exact at twice the places, its root floored, so `y` is off by under 2^-256 on a value above 1, which
+    /// moves its logarithm by no more. Then `ln y = e ln 2 + ln m` with `y = m 2^e` and `m` in [sqrt(1/2), sqrt 2), as
+    /// `lnOfDyadic` computes it, off by under `(e + 1) 2^-247` with `e` from 0 to 1025. Where `e` is 0 the result is off
+    /// by under 2^-246.9, and it is smallest next to 1: `acosh(1 + t)` is at least `sqrt(2t) (1 - t / 12)`, and `t`,
+    /// the double above 1 minus 1, is at least 2^-52, so the result is above 2^-25.6 and the error under 2^-221.3 relative
+    /// to it. Nothing is lost there to the logarithm's error being absolute: `x - 1` enters exactly, through `x^2 - 1`,
+    /// and the smallest result is far above 2^-247. Where `e` is not 0, the error is under `(e + 1) 2^-247 + 2^-256` on
+    /// a value of at least `(e - 1/2) ln 2`, which relative to it is largest at `e = 1`, under 2^-244.4.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `acosh x` lies within
+    /// 2^-221 relative of a midpoint between two values of that format. It never lies exactly on one. Every midpoint is
+    /// a non-zero dyadic rational `q`, and acosh 1 is zero; otherwise `acosh x = q` would make `cosh q = x` rational,
+    /// which it is not: `e^q` is transcendental by Lindemann–Weierstrass, and `cosh q = c` makes `e^q` a root of
+    /// `t^2 - 2 c t + 1`, which it could not be for a rational `c`. Whether some argument comes within the bound of a
+    /// midpoint is the table maker's dilemma, which an error budget alone cannot settle. Heuristically: the 2^62 or so
+    /// doubles above 1 have a window of 2^-221 relative either side of a midpoint against a midpoint spacing of at least
+    /// 2^-53, so expect under 2^-105 of them, and of such float32s far fewer.
+    let acosh (x : float) : float = unroundedToDouble (acoshUnrounded x)
+
+    /// The inverse hyperbolic cosine at binary32, with the semantics of C17 `acoshf` (F.10.2.1) — which is what
+    /// CoreCLR's `MathF.Acosh` inherits from the platform C library. The special cases and the accuracy argument are
+    /// `acosh`'s: the argument is widened exactly, and the same unrounded value is rounded once, straight to binary32.
+    /// Narrowing the double `acosh` gives instead would be a ulp wrong at two float32s, `0x1.b121a6p+75` and
+    /// `0x1.6351d8p+94`, whose inverse hyperbolic cosine correctly rounded to binary64 is a binary32 midpoint.
     let acoshSingle (x : float32) : float32 =
-        failwith $"DeterministicMath.acoshSingle: not yet implemented, called with %.9g{x}"
+        unroundedToSingle (acoshUnrounded (widenSingle x))
