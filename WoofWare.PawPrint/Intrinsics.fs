@@ -2299,6 +2299,52 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "Math", "Sinh" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
+            // Declared as `Math.Log` above is: `[Intrinsic]` + `MethodImplOptions.InternalCall` with no
+            // IL body (Math.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to the
+            // platform C library's `sinh`, which is not correctly rounded everywhere either; so
+            // `DeterministicMath.sinh` computes it from integer arithmetic alone.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"Math.Sinh: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toDouble f
+                | _ -> failwith $"Math.Sinh: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.sinh argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Sinh" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Sinh(float)` is declared as `Math.Sinh(double)` is (MathF.CoreCLR.cs in the pinned
+            // runtime source), and lowered to the C library's `sinhf`. `DeterministicMath.sinhSingle`
+            // rounds the exact hyperbolic sine once, straight to binary32, rather than narrowing the double
+            // `Math.Sinh` would give. The argument is taken at its own width, as for `MathF.Exp` above.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Sinh: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Sinh: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.sinhSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Sqrt" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared the same way as the three above -- `[Intrinsic]` +
             // `MethodImplOptions.InternalCall`, no IL body -- so it likewise has no IL to run.
