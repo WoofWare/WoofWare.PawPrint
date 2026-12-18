@@ -2391,6 +2391,51 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "Math", "Tan" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
+            // Declared as `Math.Cos` above is, and lowered by the JIT to the platform C library's `tan`,
+            // which is not correctly rounded everywhere either; so `DeterministicMath.tan` computes it from
+            // integer arithmetic alone, sharing `cos` and `sin`'s reduction modulo pi/2.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"Math.Tan: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toDouble f
+                | _ -> failwith $"Math.Tan: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.tan argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Tan" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Tan(float)` is declared as `Math.Tan(double)` is (MathF.CoreCLR.cs in the pinned
+            // runtime source), and lowered to the C library's `tanf`. `DeterministicMath.tanSingle`
+            // rounds the exact tangent once, straight to binary32, rather than narrowing the double
+            // `Math.Tan` would give. The argument is taken at its own width, as for `MathF.Exp` above.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Tan: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Tan: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.tanSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Sqrt" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared the same way as the transcendental functions above -- `[Intrinsic]` +
             // `MethodImplOptions.InternalCall`, no IL body -- so it likewise has no IL to run.

@@ -1075,7 +1075,7 @@ module DeterministicMath =
         acc
 
     /// The number of significant bits a reduced argument must retain for the accuracy
-    /// argument on `sin` and `cos` to hold. A double's significand is 53 of those, so this
+    /// arguments on `sin`, `cos` and `tan` to hold. A double's significand is 53 of those, so this
     /// leaves a factor of two in hand over what correct rounding needs.
     let internal reducedArgumentFloor : int = 128
 
@@ -1134,6 +1134,18 @@ module DeterministicMath =
         // at most one unit in the last place of the result.
         (int (k &&& BigInteger 3)), (reduced >>> (piBits - fractionBits))
 
+    /// Fails unless `r`, the reduced argument `reduceModuloQuarterTurn` gave for `x`, keeps at least
+    /// `reducedArgumentFloor` significant bits, which the accuracy arguments below assume wherever a result is
+    /// proportional to `r`. `x` is passed only so that the failure can name the argument that produced it.
+    let private requireReducedArgumentFloor (x : float) (r : BigInteger) : unit =
+        // `r` is less than 1, so its bit length as a fixed-point value *is* its number
+        // of significant bits.
+        let significantBits = int ((BigInteger.Abs r).GetBitLength ())
+
+        if significantBits < reducedArgumentFloor then
+            failwith
+                $"DeterministicMath: reducing %.17g{x} modulo pi/2 left a remainder with only %i{significantBits} significant bits, below the %i{reducedArgumentFloor} this implementation's accuracy argument assumes; the reduced argument needs to be carried at more than %i{fractionBits} places"
+
     /// `sin r` or `cos r` for a reduced argument `r`, which both entry points below want
     /// depending on which residue their argument fell into. `x` is passed only so that a
     /// failure can name the argument that produced it.
@@ -1144,13 +1156,7 @@ module DeterministicMath =
     /// whatever cancellation the reduction suffered.
     let private evaluateReduced (x : float) (isSine : bool) (r : BigInteger) : float =
         if isSine then
-            // `r` is less than 1, so its bit length as a fixed-point value *is* its number
-            // of significant bits.
-            let significantBits = int ((BigInteger.Abs r).GetBitLength ())
-
-            if significantBits < reducedArgumentFloor then
-                failwith
-                    $"DeterministicMath: reducing %.17g{x} modulo pi/2 left a remainder with only %i{significantBits} significant bits, below the %i{reducedArgumentFloor} this implementation's accuracy argument assumes; the reduced argument needs to be carried at more than %i{fractionBits} places"
+            requireReducedArgumentFloor x r
 
         let rSquared = mulFixed r r
 
@@ -1627,3 +1633,104 @@ module DeterministicMath =
     /// straight to binary32.
     let coshSingle (x : float32) : float32 =
         unroundedToSingle (coshUnrounded (widenSingle x))
+
+    /// Below this magnitude `tan x` is computed from `x` itself rather than from what `reduceModuloQuarterTurn`
+    /// gives. The reduction takes no quarter-turns from anything below pi/4, so for these it would only floor
+    /// `|x|` to `fractionBits` places, losing a tiny argument's low bits or the whole of it; `x` is exact, and its
+    /// square is all the series need.
+    let private tanReductionThreshold : float = 0.5
+
+    /// `tan x`, unrounded; see `tan` for the accuracy argument.
+    let private tanUnrounded (x : float) : Unrounded =
+        // No case of C17 F.10.1.7 overrides a NaN operand, so as for `cos` no separate signalling test is needed:
+        // `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            // A domain error, as for `cos` and `sin`.
+            Unrounded.NaN quietNaN
+        elif x = 0.0 then
+            // F.10.1.7 gives tan(±0) = ±0. A `Dyadic` zero would lose the sign.
+            Unrounded.Zero (Double.IsNegative x)
+        elif abs x < tanReductionThreshold then
+            // tan x = x S / C, with S = sin x / x and C = cos x, both series in x^2, which is floored to fixed point
+            // and is zero below 2^-128, where S and C are exactly 1 and the result is x itself. The sign is the
+            // mantissa's, and S and C read x only through its square, so the result is exactly odd.
+            let mantissa, exponent = decompose x
+            let squared = mantissa * mantissa
+            let shift = 2 * exponent + fractionBits
+
+            let xSquared = if shift >= 0 then squared <<< shift else squared >>> -shift
+
+            let ratio = divFixed (trigSeries scale 1 xSquared) (trigSeries scale 0 xSquared)
+            Unrounded.Dyadic (mantissa * ratio, exponent - fractionBits)
+        else
+
+        let quadrant, r = reduceModuloQuarterTurn x
+        requireReducedArgumentFloor x r
+
+        // sin r = r S and cos r = C, as above.
+        let rSquared = mulFixed r r
+        let s = trigSeries scale 1 rSquared
+        let c = trigSeries scale 0 rSquared
+
+        // tan(k pi/2 + r) is tan r = r S / C for even k, and -cot r = -C / (r S) for odd k: the period is a half-turn.
+        // Each is formed as one quotient of integers, with `r` carrying the sign of tan |x|.
+        let atMagnitude, exponent =
+            if quadrant % 2 = 0 then
+                r * divFixed s c, -2 * fractionBits
+            else
+                -((c <<< (2 * fractionBits)) / (r * s)), -fractionBits
+
+        // The reduction took |x|, so the oddness of tan is applied here.
+        Unrounded.Dyadic ((if Double.IsNegative x then -atMagnitude else atMagnitude), exponent)
+
+    /// The tangent of `x` in radians, with the semantics of IEEE 754-2019 `tan` / C17 F.10.1.7 — which is what
+    /// CoreCLR's `Math.Tan` inherits from the platform C library. `tanSingle` is the same function at binary32.
+    ///
+    /// tan(±0) is ±0, tan(±infinity) is `quietNaN` (a domain error, as for `cos` and `sin`), and a NaN comes back
+    /// quieted with its sign and payload. Nothing else is special-cased at either width. The result never
+    /// overflows: below 1/2 it is under tan(1/2) < 1, and above, the reduced argument `r` is at least 2^-61 in
+    /// magnitude whenever `|x|` takes any quarter-turns (below), so `|tan x|` is at most `|cot r| < 2^61`, far
+    /// below either format's largest finite value. Nor does it underflow except as `x` itself does: below 1/2,
+    /// `|tan x| > |x|`, and above, `|tan x| >= |tan r| >= |r| >= 2^-61`. The result is exactly odd at both widths,
+    /// since its magnitude is computed from `|x|` alone and rounding to nearest is symmetric, as IEEE 754-2019
+    /// clause 9.2 requires under roundTiesToEven.
+    ///
+    /// Accuracy, at either width. Below 1/2, `tan x = x S / C` with `S = sin x / x` and `C = cos x`, `x` exact:
+    /// `x^2` is floored to fixed point, off by under 2^-256, which moves `S` and `C` by under 2^-257; each series
+    /// sums at most thirty terms, each truncated twice, and an error carried into the next term is multiplied by
+    /// the argument's square over `(k + 1)(k + 2)`, under a third; so `S` and `C` are off by under 2^-249, on values of at least 0.9 and 0.7 for any argument up to pi/4; and their quotient,
+    /// at least 1, is truncated, off by under 2^-256. The result is `x` times that quotient, exactly, so it is within
+    /// a relative 2^-246 of `tan x` whatever the magnitude of `x`, subnormals included.
+    ///
+    /// From 1/2, `|x| = k pi/2 + r*` is reduced to `r` with `|r - r*|` under 2^-256 + 2^-475, under 2^-255
+    /// (`reduceModuloQuarterTurn`), and `tan x` is `tan r*` or `-cot r*` as `k` is even or odd. Evaluating either at
+    /// `r` instead of `r*` moves it by a relative `|r - r*| / |sin r cos r|`, which for `|r| <= pi/4` is at most
+    /// `(pi/2) |r - r*| / |r|`. When `k` is zero, `|r| = |x| >= 1/2`. Otherwise `|r*|` is the distance from `|x|` to
+    /// the nearest non-zero multiple of pi/2, which over every double is least, about 2^-60.9, at Kahan's witness
+    /// 6381956970095103 * 2^797 (`TestDeterministicMath` finds it, exactly, binade by binade, rather than taking it
+    /// from the literature); so `|r| > 2^-61` and the relative error is under
+    /// 2^-193. The series and the final quotient add under 2^-246 more, as below 1/2: the quotient `S / C` formed
+    /// for even `k` is at least 0.9, and `C / (r S)` for odd `k` at least 1, so truncating either costs under 2^-255
+    /// relative.
+    /// `requireReducedArgumentFloor` asserts a weaker bound than that one, at least 128 significant bits, rather
+    /// than trusting it: if it ever fires, the fix is to carry the reduced argument at more than `fractionBits`
+    /// places, not to relax the bound.
+    ///
+    /// The result is therefore correctly rounded, at binary64 and at binary32 alike, unless `tan x` lies within
+    /// 2^-192 relative of a midpoint between two values of that format. It never lies exactly on one. Every midpoint
+    /// is a dyadic rational, `tan 0` is computed exactly, and for a non-zero rational `x`, `2ix` is a non-zero
+    /// algebraic number, so `e^(2ix)` is transcendental by Lindemann–Weierstrass; were `tan x` a rational `q`,
+    /// `e^(2ix)` would be `(1 + iq) / (1 - iq)`, which is algebraic. Whether some argument comes within the bound of a
+    /// midpoint is the table maker's dilemma, which an error budget alone cannot settle. Heuristically: below
+    /// 2^-28 at binary64 (2^-14 at binary32) `tan x` is within a sixteenth of an ulp of `x`, a value of the format,
+    /// so nearly half an ulp from any midpoint; the 2^63 or so other doubles have a window of 2^-192 relative
+    /// against a midpoint spacing of at least 2^-53, so expect under 2^-75 of them, and of such float32s far fewer.
+    let tan (x : float) : float = unroundedToDouble (tanUnrounded x)
+
+    /// The tangent at binary32, with the semantics of C17 `tanf` (F.10.1.7) — which is what CoreCLR's `MathF.Tan`
+    /// inherits from the platform C library. The special cases and the accuracy argument are `tan`'s: the argument
+    /// is widened exactly, and the same unrounded value is rounded once, straight to binary32.
+    let tanSingle (x : float32) : float32 =
+        unroundedToSingle (tanUnrounded (widenSingle x))
