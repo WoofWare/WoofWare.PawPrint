@@ -1436,12 +1436,48 @@ module DeterministicMath =
     let log2Single (x : float32) : float32 =
         unroundedToSingle (log2Unrounded (widenSingle x))
 
-    /// At or above this magnitude `sinh x` is answered by an infinity of the sign of `x` rather than by the
-    /// fixed-point exponential. `sinh 1024 > e^1024 / 4 > 2^1475`, far past binary64's largest finite value
-    /// (below 2^1024) and binary32's (below 2^128), so rounding would give the same infinity at either width.
-    /// It is a bound on the work, not a threshold of overflow: both widths overflow well below it, near
-    /// `1025 ln 2 ≈ 710.48` and `129 ln 2 ≈ 89.42`, and there the rounding decides.
-    let private largeSinhThreshold : float = 1024.0
+    /// At or above this magnitude `sinh x` and `cosh x` are answered by an infinity rather than by the
+    /// fixed-point exponential. Both exceed `sinh 1024 > e^1024 / 4 > 2^1475`, far past binary64's largest
+    /// finite value (below 2^1024) and binary32's (below 2^128), so rounding would give the same infinity at
+    /// either width. It is a bound on the work, not a threshold of overflow: both widths overflow well below
+    /// it, near `1025 ln 2 ≈ 710.48` and `129 ln 2 ≈ 89.42`, and there the rounding decides.
+    let private largeHyperbolicThreshold : float = 1024.0
+
+    /// `sum over j >= 0 of x^(2j) / (2j + i)!` in fixed point, for `|x|` below 1 given as `decompose` gives it
+    /// and `i` of 0 or 1: `cosh x` for `i = 0`, and `sinh x / x` for `i = 1`. Every term is non-negative, so
+    /// there is no cancellation, and the first is exactly 1. `x^2` is floored to fixed point, off by under
+    /// 2^-256, and below 2^-128 it is zero and the sum exactly 1; each later term is at most half the one
+    /// before, and each is truncated twice; there are at most thirty. So the sum is off by under 2^-248, on a
+    /// value of at least 1.
+    let private hyperbolicSeries (i : int) (mantissa : BigInteger, exponent : int) : BigInteger =
+        let squared = mantissa * mantissa
+        let shift = 2 * exponent + fractionBits
+
+        let xSquared = if shift >= 0 then squared <<< shift else squared >>> -shift
+
+        let mutable term = scale
+        let mutable series = BigInteger.Zero
+        let mutable k = i
+
+        while not term.IsZero do
+            series <- series + term
+            term <- mulFixed term xSquared / BigInteger ((k + 1) * (k + 2))
+            k <- k + 2
+
+        series
+
+    /// `e^|x|`, for `|x|` in [1, `largeHyperbolicThreshold`) given as `decompose` gives it, as `(expR, k)` with
+    /// `e^|x| ≈ expR * 2^(k - fractionBits)`: `expR` is `e^r` in fixed point for an `r` in [0, ln 2), and `k`
+    /// is in [1, 1477]. `|x|` is exact in fixed point, and the exponent actually taken is within
+    /// `2 * 2^-256 + k 2^-247` of it, `lnTwo` being off from ln 2 by under 2^-247; that is under 2^-236, and
+    /// `expSmall` adds under 2^-249 on a value of at least 1, so the result is within a relative 2^-235 of
+    /// `e^|x|`.
+    let private expOfMagnitude (mantissa : BigInteger, exponent : int) : BigInteger * int =
+        // `exponent` is at least -52, so the shift is left. e^|x| = 2^(|x| / ln 2) = 2^k e^r, with r = f ln 2
+        // for the fractional part f of |x| / ln 2, as in `exp2Unrounded`.
+        let t = divFixed (BigInteger.Abs mantissa <<< (exponent + fractionBits)) lnTwo
+        let integerPart = t >>> fractionBits
+        expSmall (mulFixed (t - (integerPart <<< fractionBits)) lnTwo), int integerPart
 
     /// `sinh x`, unrounded; see `sinh` for the accuracy argument.
     let private sinhUnrounded (x : float) : Unrounded =
@@ -1449,7 +1485,7 @@ module DeterministicMath =
         // needed: `quieted` is the identity on a NaN that is already quiet.
         if Double.IsNaN x then
             Unrounded.NaN (quieted x)
-        elif Double.IsInfinity x || abs x >= largeSinhThreshold then
+        elif Double.IsInfinity x || abs x >= largeHyperbolicThreshold then
             Unrounded.Infinity (Double.IsNegative x)
         elif x = 0.0 then
             // F.10.2.5 gives sinh(±0) = ±0. A `Dyadic` zero would lose the sign.
@@ -1461,33 +1497,13 @@ module DeterministicMath =
         let mantissa, exponent = decompose x
 
         if abs x < 1.0 then
-            // sinh x = x S, with S = sum over j >= 0 of x^(2j) / (2j + 1)!: no cancellation, so the result is
-            // as accurate relative to itself as S is, however small x is. x^2 is floored to fixed point; below
-            // 2^-128 that is zero, S is exactly 1, and the result is x itself.
-            let squared = mantissa * mantissa
-            let shift = 2 * exponent + fractionBits
-
-            let xSquared = if shift >= 0 then squared <<< shift else squared >>> -shift
-
-            let mutable term = scale
-            let mutable series = BigInteger.Zero
-            let mutable k = 1
-
-            while not term.IsZero do
-                series <- series + term
-                term <- mulFixed term xSquared / BigInteger ((k + 1) * (k + 2))
-                k <- k + 2
-
-            Unrounded.Dyadic (mantissa * series, exponent - fractionBits)
+            // sinh x = x S, with S = `hyperbolicSeries 1`: no cancellation, so the result is as accurate
+            // relative to itself as S is, however small x is. Below 2^-128, S is exactly 1, and the result is x
+            // itself.
+            Unrounded.Dyadic (mantissa * hyperbolicSeries 1 (mantissa, exponent), exponent - fractionBits)
         else
 
-        // |x| in [1, 1024): `exponent` is at least -52, so the shift is left and |x| is exact in fixed point.
-        // e^|x| = 2^(|x| / ln 2) = 2^k e^r, with r = f ln 2 for the fractional part f of |x| / ln 2, as in
-        // `exp2Unrounded`; and k is in [1, 1477].
-        let t = divFixed (BigInteger.Abs mantissa <<< (exponent + fractionBits)) lnTwo
-        let integerPart = t >>> fractionBits
-        let expR = expSmall (mulFixed (t - (integerPart <<< fractionBits)) lnTwo)
-        let k = int integerPart
+        let expR, k = expOfMagnitude (mantissa, exponent)
 
         // sinh |x| = (2^k e^r - 2^-k e^-r) / 2 = (e^r 2^(2k) - e^-r) * 2^(-k - 1), each term in fixed point.
         let magnitude = (expR <<< (2 * k)) - divFixed scale expR
@@ -1500,10 +1516,10 @@ module DeterministicMath =
     ///
     /// sinh(±0) is ±0, sinh(±infinity) is ±infinity, and a NaN comes back quieted with its sign and payload.
     /// Nothing else is special-cased at either width: overflow comes out of the one rounding step, apart from
-    /// arguments beyond `largeSinhThreshold`, whose comment argues, for both widths, that rounding would give
-    /// the same infinity; and a tiny argument comes back as itself because that is what its value rounds to.
-    /// The result is exactly odd at both widths, since its magnitude is computed from `|x|` alone and rounding
-    /// to nearest is symmetric, as IEEE 754-2019 clause 9.2 requires under roundTiesToEven.
+    /// arguments beyond `largeHyperbolicThreshold`, whose comment argues, for both widths, that rounding would
+    /// give the same infinity; and a tiny argument comes back as itself because that is what its value rounds
+    /// to. The result is exactly odd at both widths, since its magnitude is computed from `|x|` alone and
+    /// rounding to nearest is symmetric, as IEEE 754-2019 clause 9.2 requires under roundTiesToEven.
     ///
     /// Accuracy, at either width. Below 1, `sinh x = x S` with `S` the series `sum x^(2j) / (2j + 1)!`, which
     /// has no cancellation in it: `x^2` is floored to fixed point, off by under 2^-256, and each of the at most
