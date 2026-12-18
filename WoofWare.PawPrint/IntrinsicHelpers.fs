@@ -1075,8 +1075,24 @@ module internal IntrinsicHelpers =
             // so there is no length above which the answer becomes a fatal fault instead
             // (`docs/probes/null-block-operations/`). That includes a length the interpreter
             // could never copy, which is why the count has not been narrowed yet.
+            //
+            // "Live" is checked, for the first byte: real .NET may touch the other endpoint
+            // before the null one, and dies if that faults. Reading it here refuses an endpoint
+            // PawPrint cannot read, such as a byref moved outside its storage.
+            match sourcePtr, destPtr with
+            | ManagedPointerSource.Byref live, _
+            | _, ManagedPointerSource.Byref live ->
+                IlMachineState.readManagedByref baseClassTypes state live |> ignore<CliType>
+            | _ -> ()
+
             IntrinsicResult.RaiseException (state, baseClassTypes.NullReferenceException, None)
-        | _ when sourcePtr = destPtr ->
+        | _ ->
+
+        // Narrowed before the same-address shortcut below, so that a count the interpreter
+        // cannot represent is refused whatever the endpoints are.
+        let byteCount = checkedByteCount operation byteCountBits
+
+        if sourcePtr = destPtr then
             // CoreCLR's `SpanHelpers.Memmove` short-circuits perfectly
             // overlapping buffers (`Unsafe.AreSame(ref dest, ref src)`)
             // without copying — see SpanHelpers.ByteMemOps.cs:230. We
@@ -1086,7 +1102,7 @@ module internal IntrinsicHelpers =
             // offset is undecidable) don't trip the cell-aware path
             // for a copy that has no observable effect.
             state |> advanceCaller |> IntrinsicResult.Completed
-        | _ ->
+        else
 
         // The shared cell-aware primitive preserves non-byte-addressable
         // cell shapes (object references, runtime pointers, value types
@@ -1097,14 +1113,7 @@ module internal IntrinsicHelpers =
         // precedes dest in the same flat byte storage, matching the
         // intent of CoreCLR's `Memmove` (which P/Invokes into native
         // memmove on overlap; see SpanHelpers.ByteMemOps.cs:37).
-        CellAwareMemOps.copy
-            baseClassTypes
-            operation
-            CellAwareCopyPolicy.Memmove
-            state
-            destPtr
-            sourcePtr
-            (checkedByteCount operation byteCountBits)
+        CellAwareMemOps.copy baseClassTypes operation CellAwareCopyPolicy.Memmove state destPtr sourcePtr byteCount
         |> advanceCaller
         |> IntrinsicResult.Completed
 

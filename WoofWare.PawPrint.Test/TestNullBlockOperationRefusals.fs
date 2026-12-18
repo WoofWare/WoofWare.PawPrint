@@ -82,6 +82,18 @@ public unsafe class Program
             "SpanHelpers.Memmove: refusing a copy between a null endpoint and the unmodelled address 0x100000000"
 
     [<Test>]
+    let ``a copy between null and a byref outside its storage is refused`` () : unit =
+        // Real .NET reads the source first at this length, at an address nothing is mapped at, and dies.
+        let exc =
+            runRefused
+                "CopyFromOutsideStorageToNull.cs"
+                "long[] a = new long[1]; MemoryMarshal.CreateSpan(ref Unsafe.Add(ref a[0], int.MaxValue), 1).CopyTo(new Span<long>(null, 1));"
+
+        // The refusal is that of the read of the live endpoint's first byte.
+        exc.Message |> shouldContainText "array index 2147483647 >= length 1"
+        exc.Message |> shouldContainText "Buffer.Memmove"
+
+    [<Test>]
     let ``a clear of references through null is refused`` () : unit =
         let exc =
             runRefused
