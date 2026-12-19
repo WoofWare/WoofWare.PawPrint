@@ -1,10 +1,10 @@
 using System;
 
 // MathF.Round(float) is [Intrinsic] in CoreCLR, and, like Math.Round(double), has an IL body: a managed emulation of
-// the `roundss`/`frintn` the JIT emits, computing `CopySign((x + 2^23) - 2^23, x)` below 2^23. Unlike Math.Round,
-// PawPrint has no intrinsic for it and runs that body, so its answers rest on PawPrint's binary32 addition rounding to
-// nearest, ties to even, at binary32: carried out at double precision, `(0.49999997f + 2^23) - 2^23` would keep the
-// fraction and the result would be wrong.
+// the `roundss`/`frintn` the JIT emits, computing `CopySign((x + t) - t, x)` below 2^23, where `t` is 2^23 with the
+// sign of `x`, so that `x + t` lands where the ulp is 1. Unlike Math.Round, PawPrint has no intrinsic for it and runs
+// that body, so its answers rest on PawPrint's binary32 addition rounding to nearest, ties to even, at binary32: carried
+// out at double precision, `(0.49999997f + 2^23) - 2^23` would keep the fraction and the result would be wrong.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so it may only assert
 // things *both* must agree on. roundToIntegralTiesToEven is an exact operation (IEEE 754 clause 5.9), so that is
