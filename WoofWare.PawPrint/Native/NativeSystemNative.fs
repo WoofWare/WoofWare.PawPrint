@@ -887,10 +887,9 @@ module NativeSystemNative =
 
         state
 
-    /// Drain `byteCount` bytes from a caller-supplied `byte*`: the mirror of
-    /// `writeBytesThrough` for the bytes a read moved, which are built only
-    /// once `buffer` is known to have room for as many as there are: a read of
-    /// a large file into a small buffer is refused without building them.
+    /// `writeBytesThrough` for the bytes a read moved, which are built only once
+    /// `buffer` is known to have room for as many as there are: a read of a
+    /// large file into a small buffer is refused without building them.
     let internal writeCopiedOutThrough
         (ctx : NativeCallContext)
         (operation : string)
@@ -902,6 +901,7 @@ module NativeSystemNative =
         requireBufferRoom ctx operation BufferTransfer.Into buffer (CopyOutBytes.count bytes) state
         writeBytesThrough ctx operation buffer (CopyOutBytes.bytes bytes) state
 
+    /// Drain `byteCount` bytes from a caller-supplied `byte*`: the mirror of
     /// `writeBytesThrough`, with the same room requirement and the same per-byte
     /// walk.
     let internal readBytesThrough
