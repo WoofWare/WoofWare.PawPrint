@@ -168,6 +168,11 @@ module TestNativeRuntimePlatform =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
 
+        // Outside the Nix devshell `PinnedPackOf` falls back to the host's framework, whose CoreLib
+        // need not be `corelib`'s, so the test is ignored there instead.
+        FrameworkUnderTest.requireFrameworkPackDirectory (SimulatedUnixPlatform.flavour corelib)
+        |> ignore<string>
+
         let dotnetRuntimes =
             FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf corelib) GuestApplication.InMemory
 
