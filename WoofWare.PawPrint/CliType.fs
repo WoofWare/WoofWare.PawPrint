@@ -3604,6 +3604,10 @@ and CliValueType =
     static member FieldLayoutTemplateById (field : FieldId) (cvt : CliValueType) : CliType =
         (CliValueType.FindFieldById field cvt).Contents
 
+    /// The type `field` is declared with, whatever the field holds.
+    static member FieldDeclaredTypeById (field : FieldId) (cvt : CliValueType) : ConcreteTypeHandle =
+        (CliValueType.FindFieldById field cvt).Type
+
     /// Returns the offset and size.
     static member GetFieldLayout (field : string) (cvt : CliValueType) : int * int =
         CliValueType.GetFieldLayoutById (FieldId.named field) cvt
