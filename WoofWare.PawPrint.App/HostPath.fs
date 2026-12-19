@@ -4,14 +4,20 @@ open System
 open System.IO
 open System.Runtime.InteropServices
 
-/// Where the App finds the guest's assembly on the host, and how it names it to PawPrint.
-type internal GuestLaunchPath =
-    {
-        /// The path the App reads the image, its `runtimeconfig.json` and its framework from.
-        HostPath : string
-        /// `GuestConfig.AssemblyPath`.
-        AssemblyPath : string option
-    }
+/// The guest's assembly as the App launches it. Only `HostPath.parse` makes one.
+[<NoEquality ; NoComparison>]
+type internal GuestLaunch =
+    private
+        {
+            image : string
+            assemblyPath : string option
+        }
+
+    /// The path the App reads the image, its `runtimeconfig.json` and its framework from.
+    member this.Image : string = this.image
+
+    /// `GuestConfig.AssemblyPath`.
+    member this.AssemblyPath : string option = this.assemblyPath
 
 /// Naming a file on the host machine the way hostfxr names the app it launches.
 module internal HostPath =
@@ -32,17 +38,15 @@ module internal HostPath =
             Error $"the path's bytes %s{Convert.ToHexString bytes} are not UTF-8: %s{e.Message}"
 
     /// The canonical absolute path of the existing file `path` names, with every symbolic link,
-    /// `.` and `..` along it resolved, as `realpath(3)` gives it. hostfxr names an app by this
-    /// before hostpolicy runs it, so it is what a real launch reports as the app's path.
-    ///
-    /// Throws, naming `path` and the error, if `realpath` fails: for instance, if nothing exists
-    /// there.
-    let realPath (path : string) : string =
+    /// `.` and `..` along it resolved, as `realpath(3)` gives it; or `Error`, naming `path`, if
+    /// `realpath` fails (for instance, if nothing exists there) or its answer is not UTF-8.
+    let realPath (path : string) : Result<string, string> =
         let resolved = systemNativeRealPath path
 
         if resolved = 0n then
             let errno = Marshal.GetLastPInvokeError ()
-            failwith $"realpath(%s{path}) failed with errno %d{errno}: %s{Marshal.GetPInvokeErrorMessage errno}"
+            Error $"realpath(%s{path}) failed with errno %d{errno}: %s{Marshal.GetPInvokeErrorMessage errno}"
+        else
 
         try
             let mutable length = 0
@@ -53,30 +57,54 @@ module internal HostPath =
             let bytes = Array.zeroCreate<byte> length
             Marshal.Copy (resolved, bytes, 0, length)
 
-            match decodePath bytes with
-            | Ok s -> s
-            | Error reason -> failwith $"realpath(%s{path}) cannot be opened again by name: %s{reason}"
+            decodePath bytes
+            |> Result.mapError (fun reason -> $"realpath(%s{path}) cannot be opened again by name: %s{reason}")
         finally
             // `realpath` allocates its result with `malloc`, and on Unix this is `free`.
             Marshal.FreeHGlobal resolved
 
-    /// How the App launches the assembly at `dllPath`, which must exist.
+    /// How the App launches the assembly the user named as `dllPath`, or `Error`, naming the path,
+    /// if a real host might launch it differently.
     ///
-    /// On a Unix host, by `realPath`, for reading and naming alike, as hostfxr resolves an app's
-    /// path once and then reads its runtimeconfig beside the resolved path. On Windows, the
-    /// image is read from its full path, and PawPrint is named no path: the guest is a Unix
-    /// process, and a Windows path is not one it could have been launched from, so it gets no
-    /// `APP_CONTEXT_BASE_DIRECTORY` and its `GetCommandLineArgs()[0]` is the image's own name.
-    let resolveGuest (dllPath : string) : GuestLaunchPath =
-        if OperatingSystem.IsWindows () then
-            {
-                HostPath = Path.GetFullPath dllPath
-                AssemblyPath = None
-            }
+    /// On a Unix host, `parse` accepts exactly the `dllPath` which ends in `.dll` and whose
+    /// `realPath` succeeds and has a last component ending in `.dll` and containing no `\`. The
+    /// App then reads the image and its `runtimeconfig.json` from that resolved path, and names
+    /// the guest by it, which is what `dotnet <dllPath>` does: hostfxr tests the spelling's
+    /// extension, resolves it with `realpath`, and finds the runtimeconfig beside the result.
+    /// The spelling's extension is one hostfxr runs. The resolved name's conditions are those
+    /// under which .NET's path functions and hostfxr's agree on the runtimeconfig's name, and
+    /// the framework locator accepts the path.
+    ///
+    /// On Windows, the image is read from `dllPath`'s full path, and PawPrint is named no path:
+    /// the guest is a Unix process, and a Windows path is not one it could have been launched
+    /// from, so it gets no `APP_CONTEXT_BASE_DIRECTORY` and its `GetCommandLineArgs()[0]` is the
+    /// image's own name.
+    let parse (dllPath : string) : Result<GuestLaunch, string> =
+        if not (dllPath.EndsWith (".dll", StringComparison.Ordinal)) then
+            Error $"The App launches only a path ending in \".dll\", and %s{dllPath} does not."
+        elif OperatingSystem.IsWindows () then
+            Ok
+                {
+                    image = Path.GetFullPath dllPath
+                    assemblyPath = None
+                }
         else
-            let resolved = realPath dllPath
 
-            {
-                HostPath = resolved
-                AssemblyPath = Some resolved
-            }
+        match realPath dllPath with
+        | Error reason -> Error reason
+        | Ok resolved ->
+            // `realpath`'s answer is absolute, so it contains a `/`.
+            let name = resolved.Substring (resolved.LastIndexOf '/' + 1)
+
+            if not (name.EndsWith (".dll", StringComparison.Ordinal)) then
+                Error
+                    $"%s{dllPath} resolves to %s{resolved}, whose name does not end in \".dll\", so the App cannot find its runtimeconfig as a real host does."
+            elif name.Contains '\\' then
+                Error
+                    $"%s{dllPath} resolves to %s{resolved}, whose name contains a backslash, which a real host reads as a directory separator when it finds the runtimeconfig."
+            else
+                Ok
+                    {
+                        image = resolved
+                        assemblyPath = Some resolved
+                    }

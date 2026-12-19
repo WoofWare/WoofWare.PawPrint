@@ -660,19 +660,19 @@ module DebuggerServer =
 
     let private prepareSession
         (loggerFactory : ILoggerFactory)
-        (launch : GuestLaunchPath)
+        (launch : GuestLaunch)
         (dotnetRuntimeDirs : ImmutableArray<string>)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
         (argv : string list)
         : SessionState
         =
-        use fileStream = new FileStream (launch.HostPath, FileMode.Open, FileAccess.Read)
+        use fileStream = new FileStream (launch.Image, FileMode.Open, FileAccess.Read)
 
         match
             Program.prepare
                 loggerFactory
-                (Some launch.HostPath)
+                (Some launch.Image)
                 fileStream
                 {
                     Guest =
@@ -680,7 +680,7 @@ module DebuggerServer =
                             Kernel = kernelConfig
                             Argv = argv
                             AssemblyPath = launch.AssemblyPath
-                            AppContext = HostRuntimeConfig.forAssembly launch.HostPath
+                            AppContext = HostRuntimeConfig.forAssembly launch.Image
                         }
                     PctSeed = pctSeed
                 }
@@ -2574,7 +2574,7 @@ module DebuggerServer =
 
     let internal createApp
         (loggerFactory : ILoggerFactory)
-        (launch : GuestLaunchPath)
+        (launch : GuestLaunch)
         (dotnetRuntimeDirs : ImmutableArray<string>)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
@@ -2982,7 +2982,7 @@ module DebuggerServer =
 
     let internal run
         (loggerFactory : ILoggerFactory)
-        (launch : GuestLaunchPath)
+        (launch : GuestLaunch)
         (dotnetRuntimeDirs : ImmutableArray<string>)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)

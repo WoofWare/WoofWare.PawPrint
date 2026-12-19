@@ -83,12 +83,13 @@ module AppProgram =
         let mode = argv |> Array.toList |> parseMode
 
         // Resolved once, before anything reads the image or names it, as hostfxr does.
-        let launch : GuestLaunchPath option =
-            dllPathFromMode mode |> Option.map HostPath.resolveGuest
+        let launch : Result<GuestLaunch, string> option =
+            dllPathFromMode mode |> Option.map HostPath.parse
 
         let appStaticProperties =
             match launch with
-            | Some launch -> [ "guest_dll", launch.HostPath ]
+            | Some (Ok launch) -> [ "guest_dll", launch.Image ]
+            | Some (Error _)
             | None -> []
 
         let loggingConfig = LoggingConfig.fromEnv "app"
@@ -157,7 +158,7 @@ module AppProgram =
                 Environment = entries
             }
 
-        let runNormal (launch : GuestLaunchPath) (pctSeed : uint64 option) (args : string list) : int =
+        let runNormal (launch : GuestLaunch) (pctSeed : uint64 option) (args : string list) : int =
             // Echo the active seed to stderr (so it doesn't pollute the
             // guest's stdout) before any guest output. Hex is the canonical
             // form for copy/paste reproduction even when the seed was given
@@ -167,9 +168,9 @@ module AppProgram =
             | None -> ()
 
             let dotnetRuntimes =
-                DotnetRuntime.SelectForDll launch.HostPath |> ImmutableArray.CreateRange
+                DotnetRuntime.SelectForDll launch.Image |> ImmutableArray.CreateRange
 
-            use fileStream = new FileStream (launch.HostPath, FileMode.Open, FileAccess.Read)
+            use fileStream = new FileStream (launch.Image, FileMode.Open, FileAccess.Read)
 
             // Host-side sink for guest writes. `SystemNative_Write` appends each guest
             // write to `EmulatedKernel.OutputLog` *and* reports it as a
@@ -333,7 +334,7 @@ module AppProgram =
 
             Program.beginStartup
                 loggerFactory
-                (Some launch.HostPath)
+                (Some launch.Image)
                 fileStream
                 {
                     Guest =
@@ -341,15 +342,15 @@ module AppProgram =
                             Kernel = kernelConfig
                             Argv = args
                             AssemblyPath = launch.AssemblyPath
-                            AppContext = HostRuntimeConfig.forAssembly launch.HostPath
+                            AppContext = HostRuntimeConfig.forAssembly launch.Image
                         }
                     PctSeed = pctSeed
                 }
             |> pumpStartup
 
-        let runDebugger (launch : GuestLaunchPath) (pctSeed : uint64 option) (args : string list) : int =
+        let runDebugger (launch : GuestLaunch) (pctSeed : uint64 option) (args : string list) : int =
             let dotnetRuntimes =
-                DotnetRuntime.SelectForDll launch.HostPath |> ImmutableArray.CreateRange
+                DotnetRuntime.SelectForDll launch.Image |> ImmutableArray.CreateRange
 
             match pctSeed with
             | Some seed -> eprintfn "PCT seed: 0x%016X" seed
@@ -358,8 +359,11 @@ module AppProgram =
             DebuggerServer.run loggerFactory launch dotnetRuntimes kernelConfig pctSeed args
 
         match mode, launch with
-        | AppMode.RunGuest (_, pctSeed, args), Some launch -> runNormal launch pctSeed args
-        | AppMode.DebugServer (_, pctSeed, args), Some launch -> runDebugger launch pctSeed args
+        | AppMode.RunGuest (_, pctSeed, args), Some (Ok launch) -> runNormal launch pctSeed args
+        | AppMode.DebugServer (_, pctSeed, args), Some (Ok launch) -> runDebugger launch pctSeed args
+        | (AppMode.RunGuest _ | AppMode.DebugServer _), Some (Error message) ->
+            logger.LogCritical ("{Message}", message)
+            1
         | (AppMode.RunGuest _ | AppMode.DebugServer _), None ->
             failwith "logic error: a mode that runs a guest yielded no assembly path"
         | AppMode.InvalidArgs message, _ ->
