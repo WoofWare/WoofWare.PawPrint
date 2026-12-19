@@ -13,6 +13,20 @@ type SecureRandomFill =
     /// prefix of the request, into the caller's buffer. The rest of the buffer
     /// keeps what it held.
     | Failed of written : ImmutableArray<byte> * error : UnixError
+    /// Minipal would have written `moved` bytes in all, more than the room the
+    /// caller gave for its buffer, so past that buffer's end. None of them was
+    /// built.
+    | Overran of moved : int
+
+/// One read of minipal's secure fill, whose bytes are built only once the fill
+/// is over.
+[<RequireQualifiedAccess>]
+type internal SecureRead =
+    /// Bytes the kernel copied out, as a read of anything but `/dev/urandom`
+    /// does.
+    | Copied of ImmutableArray<byte>
+    /// A draw from the kernel's entropy pool, as a read of `/dev/urandom` is.
+    | Drawn of EntropyDraw
 
 /// What System.Native's `minipal_get_non_cryptographically_secure_random_bytes`
 /// does to the caller's buffer, which returns nothing.
@@ -59,6 +73,13 @@ module MinipalRandom =
         { kernel with
             ProcessRandom = ProcessRandom.LibSystem generator
         }
+
+    /// Refuse a fill of `length` bytes, which PawPrint builds in one host array
+    /// before writing it, when that is longer than a host array can be.
+    let private requireHostArrayHolds (operation : string) (length : int) : unit =
+        if length > System.Array.MaxLength then
+            failwith
+                $"%s{operation}: asked for %d{length} random bytes, more than the %d{System.Array.MaxLength} one host array holds, so PawPrint cannot hold the draw."
 
     /// `length` bytes for CoreCLR's own copy of minipal, and the kernel after
     /// handing them out. `operation` names the entry point that asked, for
@@ -144,47 +165,94 @@ module MinipalRandom =
     ///
     /// On Darwin: `CCRandomGenerateBytes`, from libSystem's generator, which
     /// never fails.
+    ///
+    /// `room` is how many bytes the caller's buffer holds, when that is fewer
+    /// than `length`, and `None` otherwise. The answer is `Overran` as soon as
+    /// the bytes moved would pass it, before they are built.
+    ///
+    /// Refused, by name, when the bytes it hands back would be more than one
+    /// host array holds.
     let systemNativeSecureRandomBytes
         (operation : string)
         (thread : ThreadId)
         (length : int)
+        (room : int option)
         (kernel : EmulatedKernel)
         : SecureRandomFill * EmulatedKernel
         =
         if length < 0 then
             failwith $"%s{operation}: asked for %d{length} random bytes, a negative count"
 
+        match room with
+        | Some room when room < 0 || room >= length ->
+            failwith
+                $"%s{operation}: a buffer with room for %d{room} bytes was given as too small for %d{length} (this is a bug in PawPrint)."
+        | _ -> ()
+
         match kernel.ProcessRandom with
         | ProcessRandom.LibSystem generator ->
-            let bytes, kernel = libSystemDraw length kernel generator
-            SecureRandomFill.Filled bytes, kernel
+            match room with
+            | Some _ -> SecureRandomFill.Overran length, kernel
+            | None ->
+                requireHostArrayHolds operation length
+                let bytes, kernel = libSystemDraw length kernel generator
+                SecureRandomFill.Filled bytes, kernel
         | ProcessRandom.Minipal _ ->
 
         match urandomDescriptor operation thread kernel with
         | Error error, kernel -> SecureRandomFill.Failed (ImmutableArray.Empty, error), kernel
         | Ok fd, kernel ->
 
-        let builder = ImmutableArray.CreateBuilder<byte> length
+        // The `moved` bytes the reads have moved so far, from `reads`, newest
+        // first, built in one host array. Only now are a draw's bytes made.
+        let build (moved : int) (reads : SecureRead list) : ImmutableArray<byte> =
+            requireHostArrayHolds operation moved
+            let builder = ImmutableArray.CreateBuilder<byte> moved
+
+            for read in List.rev reads do
+                match read with
+                | SecureRead.Copied bytes -> builder.AddRange bytes
+                | SecureRead.Drawn draw -> builder.AddRange (EntropyDraw.bytes draw)
+
+            builder.MoveToImmutable ()
 
         // A `do ... while (offset != bufferLength)`: one read even of nothing,
         // which a descriptor the guest has closed answers EBADF.
-        let rec fill (first : bool) (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
-            let remaining = length - builder.Count
+        let rec fill
+            (first : bool)
+            (moved : int)
+            (reads : SecureRead list)
+            (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+            : SecureRandomFill * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+            =
+            let remaining = length - moved
 
             if remaining = 0 && not first then
-                None, system
+                SecureRandomFill.Filled (build moved reads), system
             else
 
-            let moved (bytes : ImmutableArray<byte>) =
-                if bytes.IsEmpty && remaining > 0 then
+            // What a read that moved `count` bytes, as `read`, leaves the fill
+            // to do next.
+            let took
+                (count : int)
+                (read : SecureRead)
+                (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+                : SecureRandomFill * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+                =
+                if count = 0 && remaining > 0 then
                     failwith
                         $"%s{operation}: read of fd %d{fd}, minipal's /dev/urandom descriptor, answered 0 with %d{remaining} bytes still wanted, and minipal would read again for ever; the descriptor no longer names /dev/urandom."
 
-                if bytes.Length > remaining then
+                if count > remaining then
                     failwith
-                        $"%s{operation}: read of %d{remaining} bytes from fd %d{fd} moved %d{bytes.Length} (this is a bug in the kernel library)."
+                        $"%s{operation}: read of %d{remaining} bytes from fd %d{fd} moved %d{count} (this is a bug in the kernel library)."
 
-                builder.AddRange bytes
+                // At most `length`, because a read moves at most what remains.
+                let moved = moved + count
+
+                match room with
+                | Some room when moved > room -> SecureRandomFill.Overran moved, system
+                | _ -> fill false moved (read :: reads) system
 
             let outcome =
                 try
@@ -199,14 +267,13 @@ module MinipalRandom =
 
             match outcome with
             | ReadOutcome.Answered (ReadAnswer.Completed bytes), system ->
-                moved bytes
-                fill false system
+                took bytes.Length (SecureRead.Copied bytes) system
             | ReadOutcome.Answered (ReadAnswer.Drawn draw), system ->
-                moved (EntropyDraw.bytes draw)
-                fill false system
+                took (EntropyDraw.count draw) (SecureRead.Drawn draw) system
             // minipal reads again after EINTR.
-            | ReadOutcome.Answered (ReadAnswer.Failed UnixError.EINTR), system -> fill first system
-            | ReadOutcome.Answered (ReadAnswer.Failed error), system -> Some error, system
+            | ReadOutcome.Answered (ReadAnswer.Failed UnixError.EINTR), system -> fill first moved reads system
+            | ReadOutcome.Answered (ReadAnswer.Failed error), system ->
+                SecureRandomFill.Failed (build moved reads, error), system
             | ReadOutcome.WouldBlock condition, _ ->
                 failwith
                     $"%s{operation}: read of fd %d{fd}, minipal's /dev/urandom descriptor, would sleep until %A{condition}; the descriptor no longer names /dev/urandom, and a sleep inside minipal is not modelled."
@@ -214,12 +281,8 @@ module MinipalRandom =
                 failwith
                     $"%s{operation}: read of fd %d{fd} was interrupted by a signal, though it never slept (this is a bug in the kernel library)."
 
-        let error, system = fill true kernel.System
-        let kernel = EmulatedKernel.withUnix system kernel
-
-        match error with
-        | None -> SecureRandomFill.Filled (builder.MoveToImmutable ()), kernel
-        | Some error -> SecureRandomFill.Failed (builder.ToImmutable (), error), kernel
+        let answer, system = fill true 0 [] kernel.System
+        answer, EmulatedKernel.withUnix system kernel
 
     /// `minipal_get_non_cryptographically_secure_random_bytes` in System.Native's
     /// copy, called on `thread`, for `length` bytes.
@@ -242,13 +305,20 @@ module MinipalRandom =
         if length < 0 then
             failwith $"%s{operation}: asked for %d{length} random bytes, a negative count"
 
+        // Every byte is built on either flavour, whatever the secure read under
+        // Linux's does: the mask spans the whole buffer.
+        requireHostArrayHolds operation length
+
         match kernel.ProcessRandom with
         | ProcessRandom.LibSystem generator ->
             let bytes, kernel = libSystemDraw length kernel generator
             NonSecureRandomFill.Filled bytes, kernel
         | ProcessRandom.Minipal _ ->
 
-        let secure, kernel = systemNativeSecureRandomBytes operation thread length kernel
+        // The mask touches every byte of the buffer, so the caller has room for
+        // them all.
+        let secure, kernel =
+            systemNativeSecureRandomBytes operation thread length None kernel
 
         let urandom, lrand48 =
             match kernel.ProcessRandom with
@@ -289,3 +359,6 @@ module MinipalRandom =
             NonSecureRandomFill.Filled (ImmutableArray.CreateRange (Seq.map2 (^^^) bytes mask)), kernel
         | SecureRandomFill.Failed (written, error) ->
             NonSecureRandomFill.OverExisting (written, ImmutableArray.CreateRange mask, error), kernel
+        | SecureRandomFill.Overran moved ->
+            failwith
+                $"%s{operation}: the secure read under the non-secure fill overran its buffer after %d{moved} bytes, though it was given no room to overrun (this is a bug in PawPrint)."

@@ -64,6 +64,18 @@ class Program
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetNonCryptographicallySecureRandomBytes")]
     static extern unsafe void RandomBytes(byte* buffer, int bufferLength);
 
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetCryptographicallySecureRandomBytes", SetLastError = true)]
+    static extern unsafe int SecureRandomBytes(byte* buffer, int bufferLength);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Close", SetLastError = true)]
+    static extern int Close(IntPtr fd);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Pipe", SetLastError = true)]
+    static extern unsafe int Pipe(int* pipeFds, int flags);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_FcntlSetIsNonBlocking", SetLastError = true)]
+    static extern int SetIsNonBlocking(IntPtr fd, int isNonBlocking);
+
     static Quad Static;
 
     static unsafe IntPtr OpenPath(string name)
@@ -211,6 +223,73 @@ class Program
 """
 
         run "BufferRangeTransferOnly.cs" body |> exitCodeOf |> shouldEqual 0
+
+    /// A secure random fill moves nothing once the guest has closed minipal's
+    /// descriptor, so a buffer too small for the count is not overrun, and the
+    /// call fails with EBADF as the shim's does.
+    [<Test>]
+    let ``a secure random fill that moves nothing needs no room`` () : unit =
+        let body =
+            """
+        // minipal opens its descriptor at its first secure call, at the lowest
+        // free number.
+        IntPtr lowest = OpenPath("f");
+        if (lowest == new IntPtr(-1)) return 1;
+        if (Close(lowest) != 0) return 2;
+
+        byte* block = stackalloc byte[16];
+        if (SecureRandomBytes(block, 16) != 0) return 3;
+        if (Close(lowest) != 0) return 4;
+
+        byte* small = stackalloc byte[4];
+        if (SecureRandomBytes(small, 8) != -1) return 5;
+        if (Marshal.GetLastPInvokeError() != 9) return 6;
+
+        // Nor does it matter that the count is more than a host array holds.
+        byte* big = (byte*)NativeMemory.Alloc((nuint)int.MaxValue);
+        if (SecureRandomBytes(big, int.MaxValue) != -1) return 7;
+        if (Marshal.GetLastPInvokeError() != 9) return 8;
+        return 0;
+"""
+
+        run "SecureRandomClosedDescriptor.cs" body |> exitCodeOf |> shouldEqual 0
+
+    /// What must fit is what a secure random fill moves, and that is all
+    /// PawPrint has to hold: a read of four bytes followed by a failure is
+    /// served into a buffer of eight, however many bytes were asked for.
+    [<Test>]
+    let ``a secure random fill cut short need hold only what moved`` () : unit =
+        let body =
+            """
+        IntPtr lowest = OpenPath("f");
+        if (lowest == new IntPtr(-1)) return 1;
+        if (Close(lowest) != 0) return 2;
+
+        // minipal opens its descriptor at the lowest free number; hand that
+        // number to the read end of a nonblocking pipe holding four bytes.
+        byte* scratch = stackalloc byte[16];
+        if (SecureRandomBytes(scratch, 16) != 0) return 3;
+        if (Close(lowest) != 0) return 4;
+        int* fds = stackalloc int[2];
+        if (Pipe(fds, 0) != 0) return 5;
+        if ((IntPtr)fds[0] != lowest) return 6;
+
+        byte* payload = stackalloc byte[4];
+        payload[0] = 0x11; payload[1] = 0x22; payload[2] = 0x33; payload[3] = 0x44;
+        if (Write((IntPtr)fds[1], payload, 4) != 4) return 7;
+        if (SetIsNonBlocking((IntPtr)fds[0], 1) != 0) return 8;
+
+        byte* buffer = stackalloc byte[8];
+        for (int i = 0; i < 8; i++) buffer[i] = 0x99;
+        if (SecureRandomBytes(buffer, int.MaxValue) != -1) return 9;
+        // EAGAIN
+        if (Marshal.GetLastPInvokeError() != 11) return 10;
+        for (int i = 0; i < 4; i++) if (buffer[i] != payload[i]) return 11;
+        for (int i = 4; i < 8; i++) if (buffer[i] != 0x99) return 12;
+        return 0;
+"""
+
+        run "SecureRandomCutShort.cs" body |> exitCodeOf |> shouldEqual 0
 
     /// A buffer whose coordinate within its storage cannot be derived is let
     /// past rather than refused: only an overrun that has actually been
@@ -364,6 +443,43 @@ class Program
 """
                     [ "SystemNative_PRead" ; "starting at byte -1" ; "storage of array" ]
                 |]
+
+            // The count is refused before the bytes that would overrun the
+            // buffer are built, however large it is: a draw of int.MaxValue
+            // bytes is more than one host array can hold.
+            yield
+                [|
+                    "BufferRangeOverrunSecureRandom.cs"
+                    """
+        byte* block = stackalloc byte[16];
+        SecureRandomBytes(block, int.MaxValue);
+        return 0;
+"""
+                    // What must fit is what minipal's first read of
+                    // /dev/urandom moves, which Linux caps at MAX_RW_COUNT.
+                    [
+                        "SystemNative_GetCryptographicallySecureRandomBytes"
+                        "would write 2147479552 bytes"
+                        "stack memory block"
+                        "spans 16 bytes"
+                    ]
+                |]
+
+            yield
+                [|
+                    "BufferRangeOverrunNonSecureRandom.cs"
+                    """
+        byte* block = stackalloc byte[16];
+        RandomBytes(block, int.MaxValue);
+        return 0;
+"""
+                    [
+                        "SystemNative_GetNonCryptographicallySecureRandomBytes"
+                        "would write 2147483647 bytes"
+                        "stack memory block"
+                        "spans 16 bytes"
+                    ]
+                |]
         }
 
     [<TestCaseSource(nameof overrunCases)>]
@@ -372,3 +488,25 @@ class Program
 
         for fragment in expected do
             exn.Message |> shouldContainText fragment
+
+    /// A random fill through a buffer whose size is not known cannot be bounded
+    /// by it, so a count longer than one host array can hold is refused by name
+    /// before anything is drawn, rather than dying of the host's
+    /// `OutOfMemoryException`. A freed block is such a buffer: its storage is
+    /// gone, so the range check lets it past to fail at the access.
+    [<TestCase("SecureRandomBytes", "SystemNative_GetCryptographicallySecureRandomBytes")>]
+    [<TestCase("RandomBytes", "SystemNative_GetNonCryptographicallySecureRandomBytes")>]
+    let ``a random fill longer than a host array is refused by name`` (callee : string, entryPoint : string) =
+        let body =
+            $"""
+        byte* freed = (byte*)NativeMemory.Alloc(16);
+        NativeMemory.Free(freed);
+        %s{callee}(freed, int.MaxValue);
+        return 0;
+"""
+
+        let exn =
+            Assert.Catch (fun () -> run $"RandomOverHostArray%s{callee}.cs" body |> ignore<RunOutcome>)
+
+        exn.Message |> shouldContainText entryPoint
+        exn.Message |> shouldContainText (string System.Array.MaxLength)
