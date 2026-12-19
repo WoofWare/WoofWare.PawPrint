@@ -859,10 +859,26 @@ module DeterministicMath =
     /// whose square has 107 bits and is not a double.)
     let sqrt (x : float) : float = unroundedToDouble (sqrtUnrounded x)
 
-    /// The square root at binary32. Not yet implemented.
+    /// The square root at binary32, with the semantics of IEEE 754's `squareRoot` operation — which is what CoreCLR's
+    /// `MathF.Sqrt` inherits from the `sqrtss`/`fsqrt` instruction the JIT emits for it: the same function as `sqrt`,
+    /// correctly rounded, once, straight to binary32. The special cases are `sqrt`'s: each zero is its own square
+    /// root, +infinity is +infinity, every other negative argument (-infinity included) gives the positive quiet NaN,
+    /// and a NaN comes back quieted with its sign and payload.
     let sqrtSingle (x : float32) : float32 =
-        failwith
-            $"DeterministicMath.sqrtSingle: not yet implemented (argument bits %08x{BitConverter.SingleToUInt32Bits x})"
+        // The argument is widened exactly, and the value `sqrt` rounds to binary64 is rounded to binary32 instead. A
+        // widened float32 is a double, so `sqrt`'s argument holds for it unchanged: the value `(2 root + sticky)` is on
+        // the same side of every rounding boundary as the true root, and with the sticky bit set it is odd with at least
+        // 66 bits, so it cannot sit on a binary32 midpoint, which has at most 25; with the sticky bit clear it is the
+        // exact root.
+        //
+        // Nor is the exact root of a float32 ever a binary32 midpoint, so no tie arises to break. A midpoint is `m 2^k`
+        // for an odd `m` of 25 bits, and its square, `m^2 2^(2k)`, has the odd part `m^2`, which has 49 or 50 bits;
+        // a float32's odd part has at most 24.
+        //
+        // `sqrtUnrounded` takes no shortcut, and no threshold arises at this width: the root of the smallest positive
+        // float32, 2^-149, is 2^-74.5, and that of the largest, under 2^128, is under 2^64, so every root is a normal
+        // float32.
+        unroundedToSingle (sqrtUnrounded (widenSingle x))
 
     /// `ceiling x`, unrounded; see `ceiling`.
     let private ceilingUnrounded (x : float) : Unrounded =

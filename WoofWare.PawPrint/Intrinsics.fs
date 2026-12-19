@@ -3016,6 +3016,30 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Sqrt" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Sqrt(float)` is declared as `Math.Sqrt(double)` is, `[Intrinsic]` + `InternalCall` with no IL body
+            // (MathF.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to `sqrtss` or `fsqrt`, which
+            // IEEE 754 requires to be correctly rounded. `DeterministicMath.sqrtSingle` rounds the exact root once,
+            // straight to binary32, for the reason `Math.Sqrt` above gives. The argument is taken at its own width, as
+            // for `MathF.Exp`.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Sqrt: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Sqrt: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.sqrtSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Ceiling" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared like the arms above -- `[Intrinsic]` + `MethodImplOptions.InternalCall`,
             // no IL body -- so it likewise has no IL to run. The JIT
