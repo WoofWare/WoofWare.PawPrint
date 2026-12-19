@@ -329,8 +329,12 @@ module MemoryBlock =
 
     /// Read `count` bytes starting at `offset`, returning `ValueNone` when the
     /// range is out of bounds or any byte in it lies inside a cell whose typed
-    /// view is not byte-addressable. Used by writers that want to short-circuit
-    /// a write when the bytes already match.
+    /// view is not byte-addressable as a whole. Used by writers that want to
+    /// short-circuit a write when the bytes already match.
+    ///
+    /// Stricter than `readBytes`, which answers for a cell holding a pointer or a reference
+    /// wherever the range misses it: a store beside a pointer is refused whatever it would write,
+    /// so it must not learn here that it would change nothing.
     let tryReadBytes (containerDesc : string) (offset : int) (count : int) (block : MemoryBlock) : byte[] voption =
         let rangeEnd = int64 offset + int64 count
 

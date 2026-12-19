@@ -623,6 +623,13 @@ module TestNarrowByrefAccess =
 
         Check.QuickThrowOnFailure property
 
+    /// What a load beside a pointer must sometimes be for the property below to have tested it.
+    [<RequireQualifiedAccess>]
+    type private LoadBesideAPointer =
+        | Served
+        | ServedBeyondItsField
+        | RefusedForThePointer
+
     /// The same rule where one of the fields is a managed pointer. A pointer has no bytes, so the
     /// struct holding it has no byte image as a whole; but a load that reaches none of the
     /// pointer's bytes asks for none of them, and is answered from the bytes it does reach. Only a
@@ -635,14 +642,12 @@ module TestNarrowByrefAccess =
         ()
         : unit
         =
-        let mutable served = 0
-        let mutable servedBeyondItsField = 0
-        let mutable refusedForThePointer = 0
-
         let property
+            (cover : LoadBesideAPointer -> unit)
             (widthSeeds : int list)
             (pointerIndex : int)
             (nested : bool)
+            (justBeforeThePointer : bool)
             (fieldIndex : int)
             (templateIndex : int)
             (seed : int64)
@@ -662,7 +667,14 @@ module TestNarrowByrefAccess =
             let twin =
                 structWith (CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L)))
 
-            let loadedField = fields.[abs (fieldIndex % fields.Length)]
+            // Half the loads start at the field just before the pointer, where one wider than
+            // the field is likeliest to reach it.
+            let loadedField =
+                if justBeforeThePointer && pointerIndex > 0 then
+                    fields.[pointerIndex - 1]
+                else
+                    fields.[abs (fieldIndex % fields.Length)]
+
             let pointerId = FieldId.named "P"
             let template = loadTemplates.[abs (templateIndex % loadTemplates.Length)]
             let storage, projections, offset = fieldWithin nested seed inner loadedField.Id
@@ -684,10 +696,10 @@ module TestNarrowByrefAccess =
 
             match loadThroughField storage projections template with
             | Choice1Of2 loaded ->
-                served <- served + 1
+                cover LoadBesideAPointer.Served
 
                 if count > CliType.sizeOf loadedField.Contents then
-                    servedBeyondItsField <- servedBeyondItsField + 1
+                    cover LoadBesideAPointer.ServedBeyondItsField
 
                 fits
                 && not reachesPointer
@@ -695,16 +707,29 @@ module TestNarrowByrefAccess =
                 && CliType.ToBytes loaded = image.[offset .. offset + count - 1]
             | Choice2Of2 e ->
                 if fits then
-                    refusedForThePointer <- refusedForThePointer + 1
+                    cover LoadBesideAPointer.RefusedForThePointer
 
                 not fits || (reachesPointer && e.Message.Contains "refusing byte view")
 
-        Check.One (Config.QuickThrowOnFailure.WithMaxTest 500, property)
+        let coverage =
+            CoverageSample.checkProperty
+                (Config.QuickThrowOnFailure.WithMaxTest 500)
+                (fun cover -> Prop.ofTestable (property cover))
 
-        // Each outcome must be common enough for the property to have tested it.
-        if served < 50 || servedBeyondItsField < 20 || refusedForThePointer < 20 then
-            failwith
-                $"the cases are lopsided: %d{served} served, %d{servedBeyondItsField} of them wider than the field they start at, and %d{refusedForThePointer} refused for reaching the pointer"
+        let counts =
+            [
+                LoadBesideAPointer.Served
+                LoadBesideAPointer.ServedBeyondItsField
+                LoadBesideAPointer.RefusedForThePointer
+            ]
+            |> List.map (fun outcome -> outcome, coverage.Count outcome)
+
+        // Counted over a fixed sample, so a run cannot fall short by chance. The sample is served
+        // 420 times, 211 of them beyond the field it starts at, and refused for the pointer 67
+        // times; the floor catches only a generator that has lost one of them.
+        for outcome, count in counts do
+            if count < 30 then
+                failwith $"a load beside a pointer was %A{outcome} only %d{count} times in 500: %A{counts}"
 
     /// Two `int`s, so that byte 0 and byte 4 hold distinguishable values.
     let private twoWords () : CliValueType =

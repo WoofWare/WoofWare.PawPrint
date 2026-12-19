@@ -92,13 +92,19 @@ module StackMemoryPool =
         blockId : StackMemoryBlockId -> offset : int -> value : CliType -> pool : StackMemoryPool -> StackMemoryPool
 
     /// The `count` bytes at `offset`, or `ValueNone` if the range is out of bounds or any of
-    /// them lies in a cell with no byte image. A byte never written reads as the block's
-    /// `MemoryBlockInitialization.unwrittenByte`.
+    /// them lies in a cell that has no byte image as a whole. A byte never written reads as the
+    /// block's `MemoryBlockInitialization.unwrittenByte`.
+    ///
+    /// Stricter than `readBytes`, which answers for a cell holding a pointer or a reference
+    /// wherever the range misses it: this is what a store asks to learn that it would change
+    /// nothing, and a store beside a pointer is refused whatever it would write.
     val tryReadBytes :
         blockId : StackMemoryBlockId -> offset : int -> count : int -> pool : StackMemoryPool -> byte[] voption
 
-    /// The `count` bytes at `offset`, failing if the range is out of bounds or any of them lies
-    /// in a cell with no byte image. A byte never written reads as the block's
+    /// The `count` bytes at `offset`, failing if the range is out of bounds or any of them has
+    /// no value: a byte of a pointer, of a non-null reference, or of a native int PawPrint models
+    /// as an identity rather than as an address. A cell holding one of those is read wherever the
+    /// range misses its bytes. A byte never written reads as the block's
     /// `MemoryBlockInitialization.unwrittenByte`.
     val readBytes : blockId : StackMemoryBlockId -> offset : int -> count : int -> pool : StackMemoryPool -> byte[]
 
@@ -197,13 +203,19 @@ module NativeMemoryPool =
         blockId : NativeMemoryBlockId -> offset : int -> value : CliType -> pool : NativeMemoryPool -> NativeMemoryPool
 
     /// The `count` bytes at `offset`, or `ValueNone` if the range is out of bounds or any of
-    /// them lies in a cell with no byte image. A byte never written reads as the block's
-    /// `MemoryBlockInitialization.unwrittenByte`.
+    /// them lies in a cell that has no byte image as a whole. A byte never written reads as the
+    /// block's `MemoryBlockInitialization.unwrittenByte`.
+    ///
+    /// Stricter than `readBytes`, which answers for a cell holding a pointer or a reference
+    /// wherever the range misses it: this is what a store asks to learn that it would change
+    /// nothing, and a store beside a pointer is refused whatever it would write.
     val tryReadBytes :
         blockId : NativeMemoryBlockId -> offset : int -> count : int -> pool : NativeMemoryPool -> byte[] voption
 
-    /// The `count` bytes at `offset`, failing if the range is out of bounds or any of them lies
-    /// in a cell with no byte image. A byte never written reads as the block's
+    /// The `count` bytes at `offset`, failing if the range is out of bounds or any of them has
+    /// no value: a byte of a pointer, of a non-null reference, or of a native int PawPrint models
+    /// as an identity rather than as an address. A cell holding one of those is read wherever the
+    /// range misses its bytes. A byte never written reads as the block's
     /// `MemoryBlockInitialization.unwrittenByte`.
     val readBytes : blockId : NativeMemoryBlockId -> offset : int -> count : int -> pool : NativeMemoryPool -> byte[]
 
