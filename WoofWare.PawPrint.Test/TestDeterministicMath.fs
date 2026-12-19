@@ -17660,172 +17660,189 @@ module TestDeterministicMath =
 
         doubles @ singles |> reportFailures
 
-    /// Whether `f` raises the exception `fusedMultiplyAdd` raises for a NaN operand, naming each of `operandBits`.
-    let private refusesNaNOperand (operandBits : string list) (f : unit -> unit) : bool =
-        try
-            f ()
-            false
-        with e ->
-            e.Message.Contains "refuses a NaN operand"
-            && operandBits |> List.forall (fun bits -> e.Message.Contains bits)
+    /// The float32 with exactly these bits, a signalling NaN included.
+    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+    let private singleOfBitsBehindCall (bits : uint32) : float32 =
+        // Called with a constant, `UInt32BitsToSingle` is folded by the JIT in an optimised build, which quietens a
+        // signalling NaN; behind a call it cannot inline, it is only a register move.
+        BitConverter.UInt32BitsToSingle bits
 
-    /// The triple with `nan` at operand position `position` (0, 1 or 2), and `a` and `b` in the other two, in order.
-    let private placeNaN (position : int) (nan : 'a) (a : 'a, b : 'a) : 'a * 'a * 'a =
-        match position with
-        | 0 -> nan, a, b
-        | 1 -> a, nan, b
-        | _ -> a, b, nan
+    /// The NaN `fusedMultiplyAdd` must return for operands with these bit patterns, at a format whose exponent field is
+    /// `exponentMask` and whose quiet bit is `quietBit`, or `None` if no operand is a NaN: of the NaN operands, the
+    /// signalling ones come first and then the earlier position, and the one that comes first is returned quieted.
+    let private propagatedFmaNaN (exponentMask : uint64) (quietBit : uint64) (operands : uint64 list) : uint64 option =
+        let fractionMask = quietBit ||| (quietBit - 1UL)
+
+        let isNaN (bits : uint64) =
+            bits &&& exponentMask = exponentMask && bits &&& fractionMask <> 0UL
+
+        operands
+        |> List.indexed
+        |> List.filter (fun (_, bits) -> isNaN bits)
+        |> List.sortBy (fun (position, bits) -> bits &&& quietBit <> 0UL, position)
+        |> List.tryHead
+        |> Option.map (fun (_, bits) -> bits ||| quietBit)
+
+    /// A failure message if `fusedMultiplyAdd` at the double operands with these bits does not return
+    /// `propagatedFmaNaN`'s NaN.
+    let private fmaNaNDisagreement (operands : uint64 list) : string option =
+        let expected =
+            match propagatedFmaNaN 0x7FF0_0000_0000_0000UL 0x0008_0000_0000_0000UL operands with
+            | Some expected -> expected
+            | None -> failwith $"fmaNaNDisagreement: no NaN among the operands %A{operands}"
+
+        let actual =
+            match operands |> List.map BitConverter.UInt64BitsToDouble with
+            | [ x ; y ; z ] -> BitConverter.DoubleToUInt64Bits (DeterministicMath.fusedMultiplyAdd x y z)
+            | _ -> failwith $"fmaNaNDisagreement: expected three operands, got %A{operands}"
+
+        if actual = expected then
+            None
+        else
+            let names = operands |> List.map (sprintf "%016x") |> String.concat ", "
+            Some $"fusedMultiplyAdd(bits %s{names}): expected bits %016x{expected}, got %016x{actual}"
+
+    /// `fmaNaNDisagreement` at binary32.
+    let private fmaSingleNaNDisagreement (operands : uint32 list) : string option =
+        let expected =
+            match propagatedFmaNaN 0x7F80_0000UL 0x0040_0000UL (operands |> List.map uint64) with
+            | Some expected -> uint32 expected
+            | None -> failwith $"fmaSingleNaNDisagreement: no NaN among the operands %A{operands}"
+
+        let actual =
+            match operands |> List.map singleOfBitsBehindCall with
+            | [ x ; y ; z ] -> BitConverter.SingleToUInt32Bits (DeterministicMath.fusedMultiplyAddSingle x y z)
+            | _ -> failwith $"fmaSingleNaNDisagreement: expected three operands, got %A{operands}"
+
+        if actual = expected then
+            None
+        else
+            let names = operands |> List.map (sprintf "%08x") |> String.concat ", "
+            Some $"fusedMultiplyAddSingle(bits %s{names}): expected bits %08x{expected}, got %08x{actual}"
+
+    /// An operand of `fusedMultiplyAdd` in the enumeration of NaN placements: a NaN of the given kind, or a number.
+    [<RequireQualifiedAccess>]
+    type private FmaNaNCaseOperand =
+        | NaN of signalling : bool * negative : bool
+        | Number of float
 
     [<Test>]
-    let ``fusedMultiplyAdd refuses a NaN in each operand position, quiet and signalling, of either sign, at both widths``
+    let ``fusedMultiplyAdd propagates the first signalling NaN, else the first NaN, quieted, at both widths``
         ()
         : unit
         =
-        // The other two operands include an infinite times a zero, and infinities of opposite signs, where the result
-        // would otherwise be a generated NaN.
-        let others : (float * float) list =
-            [ 1.0, 1.0 ; 0.0, infinity ; infinity, -0.0 ; infinity, -infinity ; -0.0, -0.0 ]
-
-        [
-            for position in 0..2 do
+        // Every non-empty set of NaN positions, with each NaN quiet or signalling and of either sign, and a payload
+        // that names its position, so that the answer shows which operand came back. The other operands include an
+        // infinite times a zero and infinities of opposite signs, where the result would otherwise be a generated NaN.
+        let operands : FmaNaNCaseOperand list =
+            [
                 for signalling in [ false ; true ] do
                     for negative in [ false ; true ] do
-                        for a, b in others do
-                            let doubleNaN =
-                                (if negative then 0x8000_0000_0000_0000UL else 0UL)
-                                ||| (if signalling then
-                                         0x7FF0_0000_0000_0123UL
-                                     else
-                                         0x7FF8_0000_0000_0123UL)
+                        yield FmaNaNCaseOperand.NaN (signalling, negative)
+                for number in [ 1.0 ; 0.0 ; -0.0 ; infinity ; -infinity ] do
+                    yield FmaNaNCaseOperand.Number number
+            ]
 
-                            let x, y, z = placeNaN position (BitConverter.UInt64BitsToDouble doubleNaN) (a, b)
+        let isNaN (operand : FmaNaNCaseOperand) : bool =
+            match operand with
+            | FmaNaNCaseOperand.NaN _ -> true
+            | FmaNaNCaseOperand.Number _ -> false
 
-                            let names =
-                                [ x ; y ; z ]
-                                |> List.map (fun v -> sprintf "%016x" (BitConverter.DoubleToUInt64Bits v))
+        let triples : FmaNaNCaseOperand list list =
+            [
+                for x in operands do
+                    for y in operands do
+                        for z in operands do
+                            yield [ x ; y ; z ]
+            ]
+            |> List.filter (List.exists isNaN)
 
-                            if
-                                not (
-                                    refusesNaNOperand
-                                        names
-                                        (fun () -> DeterministicMath.fusedMultiplyAdd x y z |> ignore)
-                                )
-                            then
-                                yield $"""fusedMultiplyAdd(bits %s{String.concat ", " names}) did not refuse"""
+        let doubleBits (position : int) (operand : FmaNaNCaseOperand) : uint64 =
+            match operand with
+            | FmaNaNCaseOperand.NaN (signalling, negative) ->
+                (if negative then 0x8000_0000_0000_0000UL else 0UL)
+                ||| (if signalling then
+                         0x7FF0_0000_0000_0000UL
+                     else
+                         0x7FF8_0000_0000_0000UL)
+                ||| (0x100UL <<< position)
+            | FmaNaNCaseOperand.Number number -> BitConverter.DoubleToUInt64Bits number
 
-                            let singleNaN =
-                                (if negative then 0x8000_0000u else 0u)
-                                ||| (if signalling then 0x7F80_0123u else 0x7FC0_0123u)
+        let singleBits (position : int) (operand : FmaNaNCaseOperand) : uint32 =
+            match operand with
+            | FmaNaNCaseOperand.NaN (signalling, negative) ->
+                (if negative then 0x8000_0000u else 0u)
+                ||| (if signalling then 0x7F80_0000u else 0x7FC0_0000u)
+                ||| (0x100u <<< position)
+            | FmaNaNCaseOperand.Number number -> BitConverter.SingleToUInt32Bits (float32 number)
 
-                            let x, y, z =
-                                placeNaN position (BitConverter.UInt32BitsToSingle singleNaN) (float32 a, float32 b)
-
-                            let names =
-                                [ x ; y ; z ]
-                                |> List.map (fun v -> sprintf "%08x" (BitConverter.SingleToUInt32Bits v))
-
-                            if
-                                not (
-                                    refusesNaNOperand
-                                        names
-                                        (fun () -> DeterministicMath.fusedMultiplyAddSingle x y z |> ignore)
-                                )
-                            then
-                                yield $"""fusedMultiplyAddSingle(bits %s{String.concat ", " names}) did not refuse"""
-        ]
+        triples
+        |> List.collect (fun triple ->
+            [
+                fmaNaNDisagreement (triple |> List.mapi doubleBits)
+                fmaSingleNaNDisagreement (triple |> List.mapi singleBits)
+            ]
+        )
+        |> List.choose id
         |> reportFailures
 
     [<Test>]
-    let ``fusedMultiplyAdd refuses any NaN operand, at both widths`` () : unit =
+    let ``fusedMultiplyAdd propagates the first signalling NaN, else the first NaN, quieted, for any NaN operands, at both widths``
+        ()
+        : unit
+        =
         // One, two or three operands are NaNs, each any NaN bit pattern, and the rest any other bit pattern or a zero, a
         // one or an infinity.
-        let notNaNDouble =
-            Gen.two (Gen.choose (Int32.MinValue, Int32.MaxValue))
-            |> Gen.map (fun (high, low) ->
-                BitConverter.UInt64BitsToDouble ((uint64 (uint32 high) <<< 32) ||| uint64 (uint32 low))
-            )
-            |> Gen.filter (fun v -> not (Double.IsNaN v))
+        let failOnDisagreement (disagreement : string option) : bool =
+            match disagreement with
+            | None -> true
+            | Some message -> failwith message
 
-        let doubleGen : Gen<float list> =
+        let notNaNDoubleBits =
+            Gen.two (Gen.choose (Int32.MinValue, Int32.MaxValue))
+            |> Gen.map (fun (high, low) -> (uint64 (uint32 high) <<< 32) ||| uint64 (uint32 low))
+            |> Gen.filter (fun bits -> not (Double.IsNaN (BitConverter.UInt64BitsToDouble bits)))
+
+        let specialDoubleBits =
+            [ 0.0 ; -0.0 ; infinity ; -infinity ; 1.0 ]
+            |> List.map BitConverter.DoubleToUInt64Bits
+            |> Gen.elements
+
+        let doubleGen : Gen<uint64 list> =
             gen {
                 let! isNaN =
                     Gen.listOfLength 3 (Gen.elements [ false ; true ])
                     |> Gen.filter (List.exists id)
 
                 let! nans = Gen.listOfLength 3 genDoubleNaNBits
-
-                let! others =
-                    Gen.listOfLength
-                        3
-                        (Gen.oneof [ notNaNDouble ; Gen.elements [ 0.0 ; -0.0 ; infinity ; -infinity ; 1.0 ] ])
-
-                return
-                    List.init
-                        3
-                        (fun i ->
-                            if isNaN.[i] then
-                                BitConverter.UInt64BitsToDouble nans.[i]
-                            else
-                                others.[i]
-                        )
+                let! others = Gen.listOfLength 3 (Gen.oneof [ notNaNDoubleBits ; specialDoubleBits ])
+                return List.init 3 (fun i -> if isNaN.[i] then nans.[i] else others.[i])
             }
 
-        let doubleProperty (operands : float list) : bool =
-            let names =
-                operands
-                |> List.map (fun v -> sprintf "%016x" (BitConverter.DoubleToUInt64Bits v))
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen doubleGen) (fmaNaNDisagreement >> failOnDisagreement))
 
-            refusesNaNOperand
-                names
-                (fun () ->
-                    DeterministicMath.fusedMultiplyAdd operands.[0] operands.[1] operands.[2]
-                    |> ignore
-                )
-
-        Check.One (propertyConfig, Prop.forAll (Arb.fromGen doubleGen) doubleProperty)
-
-        let notNaNSingle =
+        let notNaNSingleBits =
             Gen.choose (Int32.MinValue, Int32.MaxValue)
-            |> Gen.map (fun bits -> BitConverter.UInt32BitsToSingle (uint32 bits))
-            |> Gen.filter (fun v -> not (Single.IsNaN v))
+            |> Gen.map uint32
+            |> Gen.filter (fun bits -> not (Single.IsNaN (BitConverter.UInt32BitsToSingle bits)))
 
-        let singleGen : Gen<float32 list> =
+        let specialSingleBits =
+            [ 0.0f ; -0.0f ; infinityf ; -infinityf ; 1.0f ]
+            |> List.map BitConverter.SingleToUInt32Bits
+            |> Gen.elements
+
+        let singleGen : Gen<uint32 list> =
             gen {
                 let! isNaN =
                     Gen.listOfLength 3 (Gen.elements [ false ; true ])
                     |> Gen.filter (List.exists id)
 
                 let! nans = Gen.listOfLength 3 genSingleNaNBits
-
-                let! others =
-                    Gen.listOfLength
-                        3
-                        (Gen.oneof [ notNaNSingle ; Gen.elements [ 0.0f ; -0.0f ; infinityf ; -infinityf ; 1.0f ] ])
-
-                return
-                    List.init
-                        3
-                        (fun i ->
-                            if isNaN.[i] then
-                                BitConverter.UInt32BitsToSingle nans.[i]
-                            else
-                                others.[i]
-                        )
+                let! others = Gen.listOfLength 3 (Gen.oneof [ notNaNSingleBits ; specialSingleBits ])
+                return List.init 3 (fun i -> if isNaN.[i] then nans.[i] else others.[i])
             }
 
-        let singleProperty (operands : float32 list) : bool =
-            let names =
-                operands
-                |> List.map (fun v -> sprintf "%08x" (BitConverter.SingleToUInt32Bits v))
-
-            refusesNaNOperand
-                names
-                (fun () ->
-                    DeterministicMath.fusedMultiplyAddSingle operands.[0] operands.[1] operands.[2]
-                    |> ignore
-                )
-
-        Check.One (propertyConfig, Prop.forAll (Arb.fromGen singleGen) singleProperty)
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen singleGen) (fmaSingleNaNDisagreement >> failOnDisagreement))
 
     /// Triples of float32s, as bit patterns, at which narrowing the correctly rounded double `x * y + z` to float32
     /// rounds twice and lands a ulp from the correctly rounded float32, with that float32. In each the exact value lies
