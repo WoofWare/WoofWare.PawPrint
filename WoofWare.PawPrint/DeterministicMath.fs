@@ -1201,9 +1201,31 @@ module DeterministicMath =
         else
             trigSeries scale 0 rSquared
 
-    /// `evaluateReducedFixed`, rounded to binary64.
-    let private evaluateReduced (x : float) (isSine : bool) (r : BigInteger) : float =
-        roundToDouble (evaluateReducedFixed x isSine r) -fractionBits
+    /// `cos x`, unrounded; see `cos` for the accuracy argument.
+    let private cosUnrounded (x : float) : Unrounded =
+        // No case overrides a NaN operand, so unlike `pow` this needs no separate
+        // signalling test: `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            // A domain error: an infinite argument names no point on the circle.
+            Unrounded.NaN quietNaN
+        else
+
+        let quadrant, r = reduceModuloQuarterTurn x
+
+        // cos(k pi/2 + r) is cos(r), -sin(r), -cos(r), sin(r) as k runs through the
+        // residues mod 4.
+        let magnitude = evaluateReducedFixed x (quadrant % 2 = 1) r
+
+        // Quadrants 1 and 2 are the half-turn on which cosine is negative.
+        Unrounded.Dyadic (
+            (if quadrant = 1 || quadrant = 2 then
+                 -magnitude
+             else
+                 magnitude),
+            -fractionBits
+        )
 
     /// The cosine of `x` in radians, with the semantics of IEEE 754 / C99 `cos` — which is
     /// what CoreCLR's `Math.Cos` inherits from the platform C library.
@@ -1223,27 +1245,38 @@ module DeterministicMath =
     /// a bound two-and-a-half times weaker than that rather than trusting the claim: if it
     /// ever fires, the fix is to carry the reduced argument at more than `fractionBits`
     /// places, not to relax the bound.
-    let cos (x : float) : float =
-        // No case overrides a NaN operand, so unlike `pow` this needs no separate
-        // signalling test: `quieted` is the identity on a NaN that is already quiet.
-        if Double.IsNaN x then
-            quieted x
-        elif Double.IsInfinity x then
-            // A domain error: an infinite argument names no point on the circle.
-            quietNaN
-        else
+    let cos (x : float) : float = unroundedToDouble (cosUnrounded x)
 
-        let quadrant, r = reduceModuloQuarterTurn x
-
-        // cos(k pi/2 + r) is cos(r), -sin(r), -cos(r), sin(r) as k runs through the
-        // residues mod 4.
-        let magnitude = evaluateReduced x (quadrant % 2 = 1) r
-
-        // Quadrants 1 and 2 are the half-turn on which cosine is negative.
-        if quadrant = 1 || quadrant = 2 then
-            -magnitude
-        else
-            magnitude
+    /// The cosine at binary32, with the semantics of C17 `cosf` (F.10.1.5) — which is what CoreCLR's
+    /// `MathF.Cos` inherits from the platform C library: the same function as `cos`, correctly
+    /// rounded, once, straight to binary32. The special cases are `cos`'s: cos(±0) is 1,
+    /// cos(±infinity) is the positive quiet NaN, and a NaN comes back quieted with its sign and
+    /// payload.
+    let cosSingle (x : float32) : float32 =
+        // The argument is widened exactly, and the unrounded value `cos` rounds to binary64 is rounded
+        // to binary32 instead. `cos` takes no small-argument shortcut, so no threshold needs
+        // justifying at this width, and its accuracy argument covers binary32 with room to spare.
+        //
+        // A float32 is below 2^128 in magnitude, far inside the 2^1024 `piBits` is chosen for. Below
+        // pi/4 no quarter-turn is taken, `r` is the argument itself, exactly, since every float32 is a
+        // multiple of 2^-149, and the answer is cos(r), at least cos(pi/4). From pi/4 up, a float32 is
+        // more than 2^-30 from every non-zero multiple of pi/2 (16367173 * 2^72 is the nearest, about
+        // 2^-29.21 away, which `TestDeterministicMath` finds exactly, binade by binade), so in the
+        // quadrants answering ±sin(r), `r` keeps at least 225 significant bits and the cosine is above
+        // 2^-31 in magnitude. So the unrounded value is within 2^-248 of the cosine at every float32
+        // (the series' truncation, under 2^-249, and `r`'s, under 2^-255, set that), which is under
+        // 2^-193 of a binary32 ulp of the result, an ulp being more than 2^-24 of the value it belongs
+        // to. So it rounds correctly at every float32 whose cosine lies further than that from a
+        // binary32 midpoint. It never lies on one, the cosine of a non-zero rational being
+        // transcendental (Lindemann–Weierstrass), and cos(0) is 1.
+        //
+        // How near one it can come is the table maker's dilemma, which an error budget cannot settle,
+        // so it was searched: MPFR, at 120 bits, put the cosine of every non-negative finite float32
+        // further than 2^-26 ulp from every binary32 midpoint except at 41 of them, the nearest about
+        // 2^-32 ulp from one. Outside those 41, 2^-26 ulp is far more than the 2^-193 the value can be
+        // off by, so it rounds correctly; `TestDeterministicMath` checks `cosSingle` on each of the 41
+        // at both signs. A negative argument's cosine is its magnitude's, the reduction taking |x|.
+        unroundedToSingle (cosUnrounded (widenSingle x))
 
     /// Below this magnitude `sin x` is answered by `x` itself rather than by the reduction
     /// and the series.
