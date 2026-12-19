@@ -224,13 +224,22 @@ module MinipalRandom =
                 SecureRandomFill.Filled (build moved reads), system
             else
 
-            // What a read that moved `read` leaves the fill to do next. Its
-            // count builds none of its bytes.
-            let took
-                (read : CopyOutBytes)
-                (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-                : SecureRandomFill * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
-                =
+            let outcome =
+                try
+                    UnixReadWrite.read
+                        (kernel.Caller thread)
+                        fd
+                        (UserBuffer.Mapped KernelAddress.ByValue)
+                        (uint64 remaining)
+                        system
+                with :? UnmodelledException as e ->
+                    KernelRefusal.fail $"%s{operation}: read of fd %d{fd} was refused" e
+
+            match outcome with
+            | ReadOutcome.Answered (ReadAnswer.Completed read), system ->
+                // The count builds none of the read's bytes. The recursive call
+                // stays in `fill`'s own tail position, so that the compiler makes
+                // the loop a loop, however many short reads it takes.
                 let count = CopyOutBytes.count read
 
                 if count = 0 && remaining > 0 then
@@ -247,20 +256,6 @@ module MinipalRandom =
                 match room with
                 | Some room when moved > room -> SecureRandomFill.Overran moved, system
                 | _ -> fill false moved (read :: reads) system
-
-            let outcome =
-                try
-                    UnixReadWrite.read
-                        (kernel.Caller thread)
-                        fd
-                        (UserBuffer.Mapped KernelAddress.ByValue)
-                        (uint64 remaining)
-                        system
-                with :? UnmodelledException as e ->
-                    KernelRefusal.fail $"%s{operation}: read of fd %d{fd} was refused" e
-
-            match outcome with
-            | ReadOutcome.Answered (ReadAnswer.Completed bytes), system -> took bytes system
             // minipal reads again after EINTR.
             | ReadOutcome.Answered (ReadAnswer.Failed UnixError.EINTR), system -> fill first moved reads system
             | ReadOutcome.Answered (ReadAnswer.Failed error), system ->
