@@ -492,3 +492,125 @@ module TestNativeIntSource =
 
         NativeIntSource.ofManagedPointer (ManagedPointerSource.Byref pointer)
         |> shouldEqual (NativeIntSource.ManagedPointer pointer)
+
+    let private genPointerIntoStorage : Gen<AddressedByref> =
+        gen {
+            let! root =
+                Gen.oneof
+                    [
+                        Gen.choose (0, 7)
+                        |> Gen.map (fun index -> ByrefRoot.ArrayElement (ManagedHeapAddress 7, index))
+                        Gen.choose (0, 15)
+                        |> Gen.map (fun offset ->
+                            ByrefRoot.StackMemoryByte (ThreadId 0, FrameId 0, StackMemoryBlockId 0, offset)
+                        )
+                    ]
+
+            let! projections =
+                Gen.oneof
+                    [
+                        Gen.constant []
+                        Gen.choose (0, 3)
+                        |> Gen.map (fun n -> [ ByrefProjection.ReinterpretAs (ConcreteTypeHandle.Concrete n) ])
+                        Gen.zip (Gen.choose (0, 3)) (Gen.choose (1, 7))
+                        |> Gen.map (fun (n, offset) ->
+                            [
+                                ByrefProjection.ReinterpretAs (ConcreteTypeHandle.Concrete n)
+                                ByrefProjection.ByteOffset offset
+                            ]
+                        )
+                    ]
+
+            return
+                {
+                    Root = root
+                    Projections = projections
+                }
+        }
+
+    type private PointerKind =
+        | Null
+        | BitPattern
+        | IntoStorage
+
+    let private genManagedPointer : Gen<ManagedPointerSource> =
+        Gen.frequency
+            [
+                1, Gen.constant ManagedPointerSource.Null
+                2, genBits |> Gen.map ManagedPointerSource.ofBitPattern
+                2, genPointerIntoStorage |> Gen.map ManagedPointerSource.Byref
+            ]
+
+    let private requireEveryPointerKind (coverage : Coverage<PointerKind>) : unit =
+        for kind in [ PointerKind.Null ; PointerKind.BitPattern ; PointerKind.IntoStorage ] do
+            if coverage.Count kind < 20 then
+                failwith $"only %d{coverage.Count kind} cases were %O{kind} pointers; the generator has drifted"
+
+    [<Test>]
+    let ``tryAsManagedPointer inverts ofManagedPointer`` () : unit =
+        let property (cover : PointerKind -> unit) (ptr : ManagedPointerSource) : unit =
+            match ptr with
+            | ManagedPointerSource.Null -> cover PointerKind.Null
+            | ManagedPointerSource.NativeIntPlaceholder _ -> cover PointerKind.BitPattern
+            | ManagedPointerSource.Byref _ -> cover PointerKind.IntoStorage
+
+            NativeIntSource.tryAsManagedPointer (NativeIntSource.ofManagedPointer ptr)
+            |> shouldEqual (ValueSome ptr)
+
+        CoverageSample.check propertyConfig (Arb.fromGen genManagedPointer) property
+        |> requireEveryPointerKind
+
+    [<Test>]
+    let ``ofManagedPointer inverts tryAsManagedPointer wherever it answers`` () : unit =
+        let genAddress : Gen<NativeIntSource> =
+            Gen.oneof
+                [
+                    genBits |> Gen.map NativeIntSource.Verbatim
+                    genPointerIntoStorage |> Gen.map NativeIntSource.ManagedPointer
+                ]
+
+        let property (n : NativeIntSource) : unit =
+            match NativeIntSource.tryAsManagedPointer n with
+            | ValueSome ptr -> NativeIntSource.ofManagedPointer ptr |> shouldEqual n
+            | ValueNone -> failwith $"expected %O{n} to be an address"
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genAddress) property)
+
+    [<Test>]
+    let ``tryAsManagedPointer gives no pointer for a native int that is not an address`` () : unit =
+        let closed (n : int) : RuntimeTypeHandleTarget =
+            RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete n)
+
+        let genNotAnAddress : Gen<NativeIntSource> =
+            Gen.oneof
+                [
+                    Gen.elements
+                        [
+                            NativeIntSource.TypeHandlePtr (closed 1)
+                            NativeIntSource.TypeDescPtr (
+                                RuntimeTypeHandleTarget.Closed (
+                                    ConcreteTypeHandle.Pointer (ConcreteTypeHandle.Concrete 1)
+                                )
+                            )
+                            NativeIntSource.MethodTablePtr (closed 1)
+                            NativeIntSource.MethodTableAuxiliaryDataPtr (closed 1)
+                            NativeIntSource.PerInstInfoPtr (ConcreteTypeHandle.Concrete 1)
+                            NativeIntSource.PerInstDictPtr (ConcreteTypeHandle.Concrete 1)
+                            NativeIntSource.MethodHandlePtr 99L
+                            NativeIntSource.FieldHandlePtr 1234L
+                            NativeIntSource.AssemblyHandle "System.Private.CoreLib"
+                            NativeIntSource.ModuleHandle "System.Private.CoreLib"
+                            NativeIntSource.MetadataImportHandle "System.Private.CoreLib"
+                            NativeIntSource.EventPipeProviderPtr 1L
+                            NativeIntSource.EventPipeEventPtr 1L
+                        ]
+                    // Zero included: hash bits that happen to be zero are still not the null pointer.
+                    genBits |> Gen.map NativeIntSource.OpaqueHashBits
+                    genSyntheticCrossArrayOffset
+                    |> Gen.map NativeIntSource.SyntheticCrossArrayOffset
+                ]
+
+        let property (n : NativeIntSource) : unit =
+            NativeIntSource.tryAsManagedPointer n |> shouldEqual ValueNone
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNotAnAddress) property)

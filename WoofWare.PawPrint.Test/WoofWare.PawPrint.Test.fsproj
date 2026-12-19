@@ -472,6 +472,7 @@
     <Compile Include="TestFabricatedCpblk.fs" />
     <Compile Include="TestNullBlockOperationRefusals.fs" />
     <Compile Include="TestSinCosOverlapRefusals.fs" />
+    <Compile Include="TestUnsafeAsPointerOperandRefusal.fs" />
     <Compile Include="TestFabricatedRankOneArrayCast.fs" />
     <Compile Include="TestFabricatedUnsignedDivision.fs" />
     <Compile Include="TestFabricatedUnsignedOverflowPointer.fs" />
