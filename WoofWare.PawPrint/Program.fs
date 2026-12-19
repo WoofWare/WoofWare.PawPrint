@@ -292,6 +292,22 @@ module Program =
             failwith
                 $"Program.stepStartup: process %O{pid} ended and the driver ran on, but a driver of one program finishes when its program ends (this is a bug in PawPrint)."
 
+    /// Runs startup that `beginStartup` began to completion: the second half of `prepare`, for
+    /// a driver that inspects the state `beginStartup` made before any guest code runs.
+    let finishStartup (loggerFactory : ILoggerFactory) (startup : Startup) : ProgramStartResult =
+        let logger = loggerFactory.CreateLogger "Program"
+
+        let rec go (startup : Startup) : ProgramStartResult =
+            match stepStartup loggerFactory logger startup with
+            | StartupStepOutcome.Completed result -> result
+            | StartupStepOutcome.Stepped (startup, _, _, _)
+            | StartupStepOutcome.WorkerTerminated (startup, _)
+            | StartupStepOutcome.PhaseAdvanced startup -> go startup
+            | StartupStepOutcome.Deadlocked (_, stuck) ->
+                failwith $"Deadlock during startup: no runnable threads and startup has not finished. Stuck: {stuck}"
+
+        go startup
+
     /// Reads the guest assembly and performs the one-time setup needed before Main is ready to
     /// schedule, running startup to completion.
     ///
@@ -308,18 +324,8 @@ module Program =
         (hostConfig : HostConfig)
         : ProgramStartResult
         =
-        let logger = loggerFactory.CreateLogger "Program"
-
-        let rec go (startup : Startup) : ProgramStartResult =
-            match stepStartup loggerFactory logger startup with
-            | StartupStepOutcome.Completed result -> result
-            | StartupStepOutcome.Stepped (startup, _, _, _)
-            | StartupStepOutcome.WorkerTerminated (startup, _)
-            | StartupStepOutcome.PhaseAdvanced startup -> go startup
-            | StartupStepOutcome.Deadlocked (_, stuck) ->
-                failwith $"Deadlock during startup: no runnable threads and startup has not finished. Stuck: {stuck}"
-
-        go (beginStartup loggerFactory originalPath fileStream hostConfig)
+        beginStartup loggerFactory originalPath fileStream hostConfig
+        |> finishStartup loggerFactory
 
     /// Returns the outcome of the program run: normal exit or unhandled guest exception.
     ///

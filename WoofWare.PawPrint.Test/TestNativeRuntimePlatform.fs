@@ -46,16 +46,50 @@ module TestNativeRuntimePlatform =
             | Error message, None -> message |> shouldContainText $"0x%04X{uint16 native.NativeImage}"
             | found, wanted -> failwith $"%O{native} ran on %A{found}; expected %A{wanted}"
 
-    /// Every platform the kernel provides is one some native runtime runs on, so the table above
-    /// leaves none out.
-    [<Test>]
-    let ``every platform the kernel provides has a native runtime`` () : unit =
-        let reached =
-            everyNativeRuntime
-            |> List.choose (fun native -> NativeRuntimePlatform.platform native |> Result.toOption)
+    /// The OS and architecture of every platform the emulated kernel can build: those
+    /// `SimulatedUnixPlatform.create` admits, over every architecture and page size, for each kernel
+    /// it has a platform of.
+    let private buildable : Set<SimulatedUnixFlavour * SimulatedUnixArchitecture> =
+        let kernels =
+            [
+                SimulatedUnixPlatform.linuxX64
+                SimulatedUnixPlatform.linuxArm64
+                SimulatedUnixPlatform.macOsArm64
+            ]
+            |> List.map SimulatedUnixPlatform.kernel
             |> List.distinct
 
-        reached.Length |> shouldEqual expected.Count
+        [
+            for kernel in kernels do
+                for architecture in [ SimulatedUnixArchitecture.X64 ; SimulatedUnixArchitecture.Arm64 ] do
+                    for pageSize in
+                        [
+                            SimulatedPageSize.FourKiB
+                            SimulatedPageSize.SixteenKiB
+                            SimulatedPageSize.SixtyFourKiB
+                        ] do
+                        match SimulatedUnixPlatform.create kernel architecture pageSize "1.0.0" with
+                        | Ok platform ->
+                            yield SimulatedUnixPlatform.flavour platform, SimulatedUnixPlatform.architecture platform
+                        | Error _ -> ()
+        ]
+        |> Set.ofList
+
+    /// Every OS and architecture the kernel can build a platform of is one some native runtime runs
+    /// on, and no other, so the mapping leaves none out.
+    [<Test>]
+    let ``native runtimes run on exactly the platforms the kernel can build`` () : unit =
+        buildable
+        |> Set.map fst
+        |> shouldEqual (Set.ofList [ SimulatedUnixFlavour.Linux ; SimulatedUnixFlavour.Darwin ])
+
+        everyNativeRuntime
+        |> List.choose (fun native -> NativeRuntimePlatform.platform native |> Result.toOption)
+        |> List.map (fun platform ->
+            SimulatedUnixPlatform.flavour platform, SimulatedUnixPlatform.architecture platform
+        )
+        |> Set.ofList
+        |> shouldEqual buildable
 
     /// The platform's own flavour and architecture are the runtime's OS and architecture.
     [<Test>]
@@ -111,3 +145,53 @@ module TestNativeRuntimePlatform =
                 Environment = KernelConfig.Default.Environment
             }
             |> shouldEqual KernelConfig.Default
+
+    let private pairings : TestCaseData list =
+        [
+            for corelib in [ SimulatedUnixPlatform.linuxX64 ; SimulatedUnixPlatform.macOsArm64 ] do
+                for kernel in [ SimulatedUnixPlatform.linuxX64 ; SimulatedUnixPlatform.macOsArm64 ] do
+                    TestCaseData(corelib, kernel)
+                        .SetArgDisplayNames (
+                            $"%A{SimulatedUnixPlatform.flavour corelib} CoreLib",
+                            $"%A{SimulatedUnixPlatform.flavour kernel} kernel"
+                        )
+        ]
+
+    /// A run whose kernel is not on the platform of the CoreLib startup admitted is refused, naming
+    /// both, before any guest code runs; one whose kernel is, is not.
+    [<TestCaseSource(nameof pairings)>]
+    let ``the App refuses a run whose kernel is not its admitted runtime's platform``
+        (corelib : SimulatedUnixPlatform)
+        (kernel : SimulatedUnixPlatform)
+        : unit
+        =
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        let dotnetRuntimes =
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf corelib) GuestApplication.InMemory
+
+        use image =
+            new IO.MemoryStream (Roslyn.compile [ "class Program { static int Main() => 0; }" ])
+
+        let startup =
+            Program.beginStartup
+                loggerFactory
+                None
+                image
+                {
+                    Guest =
+                        { GuestConfig.Default dotnetRuntimes with
+                            Kernel =
+                                { KernelConfig.Default with
+                                    UnixPlatform = kernel
+                                }
+                        }
+                    PctSeed = None
+                }
+
+        match GuestKernel.agreesWithRuntime startup.State with
+        | Ok () -> kernel |> shouldEqual corelib
+        | Error message ->
+            kernel |> shouldNotEqual corelib
+            message |> shouldContainText $"%O{kernel}"

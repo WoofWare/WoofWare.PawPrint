@@ -329,21 +329,27 @@ module AppProgram =
                     pump prepared
                 | Program.StartupStepOutcome.Deadlocked (startup, stuck) -> reportDeadlock "startup" startup.State stuck
 
-            Program.beginStartup
-                loggerFactory
-                (Some launch.Image)
-                fileStream
-                {
-                    Guest =
-                        { GuestConfig.Default dotnetRuntimes with
-                            Kernel = kernelConfig
-                            Argv = args
-                            AssemblyPath = launch.AssemblyPath
-                            AppContext = HostRuntimeConfig.forAssembly launch.Image
-                        }
-                    PctSeed = pctSeed
-                }
-            |> pumpStartup
+            let startup =
+                Program.beginStartup
+                    loggerFactory
+                    (Some launch.Image)
+                    fileStream
+                    {
+                        Guest =
+                            { GuestConfig.Default dotnetRuntimes with
+                                Kernel = kernelConfig
+                                Argv = args
+                                AssemblyPath = launch.AssemblyPath
+                                AppContext = HostRuntimeConfig.forAssembly launch.Image
+                            }
+                        PctSeed = pctSeed
+                    }
+
+            match GuestKernel.agreesWithRuntime startup.State with
+            | Error message ->
+                logger.LogCritical ("{Message}", message)
+                1
+            | Ok () -> pumpStartup startup
 
         let runDebugger (launch : GuestLaunch) (pctSeed : uint64 option) (args : string list) : int =
             let dotnetRuntimes =
@@ -353,11 +359,13 @@ module AppProgram =
             | Some seed -> eprintfn "PCT seed: 0x%016X" seed
             | None -> ()
 
+            // Each debugger session chooses its kernel afresh; this refuses an unsupported runtime
+            // before the server starts, rather than as a failure of its first session.
             match GuestKernel.forRuntimeDirs loggerFactory hostEnvironment dotnetRuntimes with
             | Error message ->
                 logger.LogCritical ("{Message}", message)
                 1
-            | Ok kernelConfig -> DebuggerServer.run loggerFactory launch dotnetRuntimes kernelConfig pctSeed args
+            | Ok _ -> DebuggerServer.run loggerFactory launch dotnetRuntimes hostEnvironment pctSeed args
 
         match mode, launch with
         | AppMode.RunGuest (_, pctSeed, args), Some (Ok launch) -> runNormal launch pctSeed args

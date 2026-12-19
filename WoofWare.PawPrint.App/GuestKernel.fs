@@ -44,3 +44,23 @@ module internal GuestKernel =
                 UnixPlatform = platform
             }
         )
+
+    /// <summary>
+    /// Whether a run's kernel is on the platform its admitted native runtime runs on
+    /// (<c>NativeRuntimePlatform.platform</c>): <paramref name="state"/> is a run's state after
+    /// <c>Program.beginStartup</c>, before any guest code runs. The App reads the CoreLib to choose
+    /// the kernel, and startup reads it again to admit it, so a CoreLib replaced in between would
+    /// otherwise run on the kernel chosen for the one it replaced.
+    /// </summary>
+    let agreesWithRuntime (state : IlMachineState) : Result<unit, string> =
+        let native = state.TypeSystem._LoadedAssemblies.NativeRuntime
+        let kernel = state.Kernel.UnixPlatform
+
+        match NativeRuntimePlatform.platform native with
+        | Ok platform when platform = kernel -> Ok ()
+        | Ok platform ->
+            Error
+                $"The run admitted a CoreLib compiled for the native runtime %O{native}, which runs on %O{platform}, but its kernel is %O{kernel}: the guest's CoreLib changed after the App chose the kernel from it"
+        | Error message ->
+            Error
+                $"%s{message}. The run's kernel is %O{kernel}: the guest's CoreLib changed after the App chose the kernel from it"
