@@ -778,7 +778,12 @@ module TestCliTypeBytes =
                 // named image exists and is the declared width, and the `byte[]` helpers still
                 // refuse it.
                 let size = CliType.SizeOf(value).Size
-                CliType.SymbolicBytesAt 0 size value |> Array.length |> shouldEqual size
+
+                match CliType.TryNamedBytesAt 0 size value with
+                | Ok named -> named.Length |> shouldEqual size
+                | Error rejection ->
+                    failwith
+                        $"a value whose bytes are only nameable should be named whole, but was refused: %s{rejection.Description}"
 
                 (fun () -> CliType.BytesAt 0 size value |> ignore) |> shouldFail<exn>
             | CliByteAddressability.Rejected _ -> cover ByteAddressabilityKind.Rejected
@@ -922,10 +927,7 @@ module TestCliTypeBytes =
         | Refused
 
     [<Test>]
-    let ``TryNamedBytesAt judges each byte alone, and agrees with TryBytesAt and SymbolicBytesAt wherever they answer``
-        ()
-        : unit
-        =
+    let ``TryNamedBytesAt judges each byte alone, and agrees with TryBytesAt wherever it answers`` () : unit =
         let genValueAndSlice : Gen<CliType * int * int> =
             gen {
                 let! value =
@@ -969,16 +971,10 @@ module TestCliTypeBytes =
             | Error _, Ok bytes -> bytes |> Array.exists isNamed |> shouldEqual true
             | Error _, Error _ -> ()
 
-            // `SymbolicBytesAt` answers every slice of a value it does not refuse as a whole.
-            let whole = CliType.ByteAddressability value
-
-            match whole with
-            | CliByteAddressability.ByteAddressable
-            | CliByteAddressability.SymbolicallyAddressable _ ->
-                actual |> shouldEqual (Ok (CliType.SymbolicBytesAt offset count value))
-            | CliByteAddressability.Rejected _ -> ()
-
-            match actual, whole with
+            // Neither law above says which name a named byte carries, only that every way of
+            // asking agrees on it; `TryNamedBytesAt spells each byte of every slice as written
+            // out by hand` holds the names themselves.
+            match actual, CliType.ByteAddressability value with
             | Error _, _ -> cover NamedSlice.Refused
             | Ok _, CliByteAddressability.Rejected _ -> cover NamedSlice.BesideAByteWithNoImage
             | Ok bytes, _ when bytes |> Array.exists isNamed -> cover NamedSlice.Named
@@ -1029,11 +1025,13 @@ module TestCliTypeBytes =
                 field |> shouldEqual (FieldId.named "B")
             | other -> failwith $"slice [%d{offset}, %d{offset + count}) should be refused for the reference: %O{other}"
 
-        // The two readers it stands between: a named byte is no number, and a live reference
-        // denies the value as a whole a byte image.
+        // What it answers that nothing else does: a named byte is no number, and a live
+        // reference denies the value as a whole a byte image.
         CliType.TryBytesAt 6 2 value |> expectRefusal |> ignore
 
-        (fun () -> CliType.SymbolicBytesAt 16 4 value |> ignore) |> shouldFail<exn>
+        match CliType.ByteAddressability value with
+        | CliByteAddressability.Rejected (CliByteAddressabilityRejection.ValueTypeContainsObjectReferences _) -> ()
+        | other -> failwith $"expected the live reference to deny the whole value a byte image, got %O{other}"
 
         // A null reference is eight zero bytes.
         CliType.TryNamedBytesAt 3 2 (CliType.ObjectRef None)
@@ -2395,6 +2393,20 @@ module TestCliTypeBytes =
                 cliField "Tail" (CliType.Numeric (CliNumericType.Int32 0x11223344)) (Some 8) int32Handle
             ]
 
+    /// Four ordinary bytes at offset 0, then eight bytes of handle at offset 8, so that the byte
+    /// at struct offset 9 is byte 1 of the handle and not byte 9 of it.
+    let private intThenHandleValueType () : CliValueType =
+        SynthesisedLayoutKind.ofFields
+            bct
+            allCt
+            declaredHandle
+            (Layout.Custom (size = 16, packingSize = 0))
+            CharSet.Ansi
+            [
+                cliField "Head" (CliType.Numeric (CliNumericType.Int32 0x11223344)) (Some 0) int32Handle
+                cliField "_value" (CliType.Numeric (CliNumericType.NativeInt typeHandleSource)) (Some 8) intPtrHandle
+            ]
+
     [<Test>]
     let ``A native int carrying an identity is symbolically addressable, not rejected`` () : unit =
         CliType.ByteAddressability (CliType.Numeric (CliNumericType.NativeInt typeHandleSource))
@@ -2455,68 +2467,53 @@ module TestCliTypeBytes =
         | other -> failwith $"expected the object reference to dominate, got %O{other}"
 
     [<Test>]
-    let ``SymbolicBytesAt names every byte of a type handle, in ascending order`` () : unit =
+    let ``TryNamedBytesAt names every byte of a type handle, in ascending order`` () : unit =
         // The primary anchor. Both the source and the *index* are asserted, because an
         // implementation that named all eight bytes identically would round-trip through a
         // decoder that only checked the source, and would then be unable to tell a handle from
         // its own bytes reversed.
-        let bytes = CliType.SymbolicBytesAt 0 8 (typeHandleIntPtr () |> CliType.ValueType)
-
-        bytes
-        |> shouldEqual (Array.init 8 (fun i -> UInt8Source.NativeIntByte (typeHandleSource, i)))
+        CliType.TryNamedBytesAt 0 8 (typeHandleIntPtr () |> CliType.ValueType)
+        |> shouldEqual (Ok (Array.init 8 (fun i -> UInt8Source.NativeIntByte (typeHandleSource, i))))
 
     [<Test>]
-    let ``SymbolicBytesAt reports the index within the native int, not within the slice`` () : unit =
+    let ``TryNamedBytesAt reports the index within the native int, not within the slice`` () : unit =
         // A slice starting part-way into the handle must still say which byte of the *handle* each
         // one is: the decoder reassembles by index, so an index rebased on the slice would name
         // byte 0 of a handle whose byte 0 is elsewhere.
-        CliType.SymbolicBytesAt 3 4 (typeHandleIntPtr () |> CliType.ValueType)
-        |> shouldEqual (Array.init 4 (fun i -> UInt8Source.NativeIntByte (typeHandleSource, i + 3)))
+        CliType.TryNamedBytesAt 3 4 (typeHandleIntPtr () |> CliType.ValueType)
+        |> shouldEqual (Ok (Array.init 4 (fun i -> UInt8Source.NativeIntByte (typeHandleSource, i + 3))))
 
     [<Test>]
-    let ``SymbolicBytesAt over a bare native int indexes from the start of the handle`` () : unit =
+    let ``TryNamedBytesAt over a bare native int indexes from the start of the handle`` () : unit =
         // The value here *is* the native int, with no struct around it, which is the shape a byref
         // to a bare `nint` local names. The offset is the caller's, so the index has to be rebased
         // onto the handle: an index counted from the start of the slice would call this byte 0.
         let bare = CliType.Numeric (CliNumericType.NativeInt typeHandleSource)
 
-        CliType.SymbolicBytesAt 5 3 bare
-        |> shouldEqual (Array.init 3 (fun i -> UInt8Source.NativeIntByte (typeHandleSource, i + 5)))
+        CliType.TryNamedBytesAt 5 3 bare
+        |> shouldEqual (Ok (Array.init 3 (fun i -> UInt8Source.NativeIntByte (typeHandleSource, i + 5))))
 
-        CliType.SymbolicBytesAt 0 8 bare
-        |> shouldEqual (Array.init 8 (fun i -> UInt8Source.NativeIntByte (typeHandleSource, i)))
+        CliType.TryNamedBytesAt 0 8 bare
+        |> shouldEqual (Ok (Array.init 8 (fun i -> UInt8Source.NativeIntByte (typeHandleSource, i))))
 
     [<Test>]
-    let ``SymbolicBytesAt indexes a handle from the field's own start, not the struct's`` () : unit =
+    let ``TryNamedBytesAt indexes a handle from the field's own start, not the struct's`` () : unit =
         // A handle at a non-zero field offset: the byte at struct offset 9 is byte *1* of the
         // handle, not byte 9 of it. With the handle at offset 0 the two are indistinguishable,
         // which is why this struct puts an int in front of it.
-        let intThenHandle =
-            SynthesisedLayoutKind.ofFields
-                bct
-                allCt
-                declaredHandle
-                (Layout.Custom (size = 16, packingSize = 0))
-                CharSet.Ansi
-                [
-                    cliField "Head" (CliType.Numeric (CliNumericType.Int32 0x11223344)) (Some 0) int32Handle
-                    cliField
-                        "_value"
-                        (CliType.Numeric (CliNumericType.NativeInt typeHandleSource))
-                        (Some 8)
-                        intPtrHandle
-                ]
-            |> CliType.ValueType
+        let intThenHandle = intThenHandleValueType () |> CliType.ValueType
 
-        CliType.SymbolicBytesAt 8 8 intThenHandle
-        |> shouldEqual (Array.init 8 (fun i -> UInt8Source.NativeIntByte (typeHandleSource, i)))
+        CliType.TryNamedBytesAt 8 8 intThenHandle
+        |> shouldEqual (Ok (Array.init 8 (fun i -> UInt8Source.NativeIntByte (typeHandleSource, i))))
 
-        CliType.SymbolicBytesAt 9 2 intThenHandle
-        |> shouldEqual
-            [|
-                UInt8Source.NativeIntByte (typeHandleSource, 1)
-                UInt8Source.NativeIntByte (typeHandleSource, 2)
-            |]
+        CliType.TryNamedBytesAt 9 2 intThenHandle
+        |> shouldEqual (
+            Ok
+                [|
+                    UInt8Source.NativeIntByte (typeHandleSource, 1)
+                    UInt8Source.NativeIntByte (typeHandleSource, 2)
+                |]
+        )
 
     [<Test>]
     let ``Out-of-range byte accesses to a non-struct CLI value fail with the value in the message`` () : unit =
@@ -2571,15 +2568,14 @@ module TestCliTypeBytes =
                 8,
                 (fun o c -> CliType.ByteImageAt o c symbolicNativeInt |> ignore)
 
-                "CliType.SymbolicBytesAt",
-                symbolicByte,
-                1,
-                (fun o c -> CliType.SymbolicBytesAt o c symbolicByte |> ignore)
+                // `TryNamedBytesAt` range-checks through `ByteImageAt`, so its failures are
+                // that method's.
+                "CliType.ByteImageAt", symbolicByte, 1, (fun o c -> CliType.TryNamedBytesAt o c symbolicByte |> ignore)
 
-                "CliType.SymbolicBytesAt",
+                "CliType.ByteImageAt",
                 symbolicNativeInt,
                 8,
-                (fun o c -> CliType.SymbolicBytesAt o c symbolicNativeInt |> ignore)
+                (fun o c -> CliType.TryNamedBytesAt o c symbolicNativeInt |> ignore)
             ]
 
         let mutable failuresSeen = 0
@@ -2601,36 +2597,188 @@ module TestCliTypeBytes =
         failuresSeen |> shouldBeGreaterThan 100
 
     [<Test>]
-    let ``SymbolicBytesAt is verbatim where the slice misses the handle`` () : unit =
+    let ``TryNamedBytesAt is verbatim where the slice misses the handle`` () : unit =
         let value = handleThenIntValueType () |> CliType.ValueType
 
-        CliType.SymbolicBytesAt 8 4 value
-        |> shouldEqual (GuestBytes.GetBytes 0x11223344 |> Array.map UInt8Source.Verbatim)
+        CliType.TryNamedBytesAt 8 4 value
+        |> shouldEqual (Ok (GuestBytes.GetBytes 0x11223344 |> Array.map UInt8Source.Verbatim))
 
     [<Test>]
-    let ``SymbolicBytesAt spans the boundary between named and verbatim bytes`` () : unit =
+    let ``TryNamedBytesAt spans the boundary between named and verbatim bytes`` () : unit =
         let value = handleThenIntValueType () |> CliType.ValueType
         let tail = GuestBytes.GetBytes 0x11223344
 
-        CliType.SymbolicBytesAt 6 4 value
-        |> shouldEqual
-            [|
-                UInt8Source.NativeIntByte (typeHandleSource, 6)
-                UInt8Source.NativeIntByte (typeHandleSource, 7)
-                UInt8Source.Verbatim tail.[0]
-                UInt8Source.Verbatim tail.[1]
-            |]
+        CliType.TryNamedBytesAt 6 4 value
+        |> shouldEqual (
+            Ok
+                [|
+                    UInt8Source.NativeIntByte (typeHandleSource, 6)
+                    UInt8Source.NativeIntByte (typeHandleSource, 7)
+                    UInt8Source.Verbatim tail.[0]
+                    UInt8Source.Verbatim tail.[1]
+                |]
+        )
 
     [<Test>]
-    let ``SymbolicBytesAt refuses a value with no byte image at all`` () : unit =
-        (fun () -> CliType.SymbolicBytesAt 0 8 (CliType.ObjectRef None) |> ignore)
-        |> shouldFail<exn>
+    let ``TryNamedBytesAt refuses a byte with neither a value nor a name`` () : unit =
+        // A null reference has the all-zero image (see `TryNamedBytesAt names a handle, reads a
+        // number and refuses a live reference, all in one value`); these have none.
+        let live = CliType.ObjectRef (Some (ManagedHeapAddress 11))
 
-        (fun () ->
-            CliType.SymbolicBytesAt 0 8 (objectReferenceValueType () |> CliType.ValueType)
-            |> ignore
-        )
-        |> shouldFail<exn>
+        CliType.TryNamedBytesAt 0 8 live
+        |> shouldEqual (Error CliByteAddressabilityRejection.ObjectReference)
+
+        CliType.TryNamedBytesAt 3 1 live
+        |> shouldEqual (Error CliByteAddressabilityRejection.ObjectReference)
+
+        let pointer =
+            CliType.RuntimePointer (CliRuntimePointer.MethodTablePtr (RuntimeTypeHandleTarget.Closed int32Handle))
+
+        CliType.TryNamedBytesAt 0 8 pointer
+        |> shouldEqual (Error CliByteAddressabilityRejection.RuntimePointer)
+
+        for source in refusedNativeIntSources () do
+            CliType.TryNamedBytesAt 2 4 (CliType.Numeric (CliNumericType.NativeInt source))
+            |> shouldEqual (Error (CliByteAddressabilityRejection.NativeIntSourceNotByteAddressable source))
+
+        let liveInStruct =
+            objectReferenceValueType ()
+            |> CliValueType.WithFieldSet "Obj" live
+            |> CliType.ValueType
+
+        match CliType.TryNamedBytesAt 4 4 liveInStruct with
+        | Error (CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (_,
+                                                                                          field,
+                                                                                          CliByteAddressabilityRejection.ObjectReference)) ->
+            field |> shouldEqual (FieldId.named "Obj")
+        | other -> failwith $"expected the live reference in the struct to be refused, got %O{other}"
+
+    [<Test>]
+    let ``TryNamedBytesAt spells each byte of every slice as written out by hand`` () : unit =
+        // Each fixture's bytes are stated absolutely, name by name, and every slice of each is
+        // checked against them. The properties over generated values hold only that the
+        // readers agree with one another and with each byte asked for alone, which a reader
+        // naming the wrong native int, or the wrong byte of the right one, would satisfy.
+        let named (source : NativeIntSource) (first : int) (count : int) : UInt8Source option list =
+            List.init count (fun i -> Some (UInt8Source.NativeIntByte (source, first + i)))
+
+        let numbers (bytes : byte[]) : UInt8Source option list =
+            bytes |> Array.toList |> List.map (UInt8Source.Verbatim >> Some)
+
+        let zeros (count : int) : UInt8Source option list = numbers (Array.zeroCreate count)
+        let absent (count : int) : UInt8Source option list = List.replicate count None
+
+        let fieldHandle = NativeIntSource.FieldHandlePtr 1234L
+        let int32Bytes = GuestBytes.GetBytes 0x11223344
+
+        // `struct { int Head; IntThenHandle Inner; }`: the handle is at offset 8 of a struct at
+        // offset 8, so its byte 0 is at offset 16 of the whole.
+        let intThenNestedHandle () : CliValueType =
+            let inner = intThenHandleValueType ()
+
+            SynthesisedLayoutKind.ofFields
+                bct
+                allCt
+                declaredHandle
+                (Layout.Custom (size = 24, packingSize = 0))
+                CharSet.Ansi
+                [
+                    cliField "Head" (CliType.Numeric (CliNumericType.Int32 0x11223344)) (Some 0) int32Handle
+                    cliField "Inner" (inner |> CliType.ValueType) (Some 8) inner.Declared
+                ]
+
+        // An explicit-layout union: a handle at [0, 8), and an int at [4, 8) over its upper half.
+        let union () : CliValueType =
+            SynthesisedLayoutKind.ofFields
+                bct
+                allCt
+                declaredHandle
+                (Layout.Custom (size = 8, packingSize = 0))
+                CharSet.Ansi
+                [
+                    cliField
+                        "Handle"
+                        (CliType.Numeric (CliNumericType.NativeInt typeHandleSource))
+                        (Some 0)
+                        intPtrHandle
+                    cliField "Alias" (CliType.Numeric (CliNumericType.Int32 0)) (Some 4) int32Handle
+                ]
+
+        let aliasNewer =
+            union ()
+            |> CliValueType.WithFieldSet "Alias" (CliType.Numeric (CliNumericType.Int32 0x11223344))
+
+        let handleNewer =
+            aliasNewer
+            |> CliValueType.WithFieldSet "Handle" (CliType.Numeric (CliNumericType.NativeInt typeHandleSource))
+
+        let fixtures : (string * CliType * UInt8Source option list) list =
+            [
+                for source in namedByteNativeIntSources () do
+                    $"a bare %O{source}", CliType.Numeric (CliNumericType.NativeInt source), named source 0 8
+
+                "a byte naming byte 2 of a type handle",
+                CliType.Numeric (CliNumericType.UInt8 (UInt8Source.NativeIntByte (typeHandleSource, 2))),
+                named typeHandleSource 2 1
+
+                "an IntPtr holding a type handle", typeHandleIntPtr () |> CliType.ValueType, named typeHandleSource 0 8
+
+                "a struct nesting a handle at offset 0",
+                nestedTaggedNativeIntValueType () |> CliType.ValueType,
+                named fieldHandle 0 8
+
+                "an int, then a handle at offset 8",
+                intThenHandleValueType () |> CliType.ValueType,
+                numbers int32Bytes @ zeros 4 @ named typeHandleSource 0 8
+
+                "an int, then at offset 8 a struct holding an int and then a handle",
+                intThenNestedHandle () |> CliType.ValueType,
+                numbers int32Bytes
+                @ zeros 4
+                @ numbers int32Bytes
+                @ zeros 4
+                @ named typeHandleSource 0 8
+
+                "a handle, a live reference and an int",
+                handleThenReferenceThenIntValueType () |> CliType.ValueType,
+                named fieldHandle 0 8 @ absent 8 @ numbers int32Bytes @ zeros 4
+
+                "a union whose int was written after its handle",
+                aliasNewer |> CliType.ValueType,
+                named typeHandleSource 0 4 @ numbers int32Bytes
+
+                "a union whose handle was written after its int",
+                handleNewer |> CliType.ValueType,
+                named typeHandleSource 0 8
+            ]
+
+        let mutable slices = 0
+
+        for description, value, expected in fixtures do
+            let expected = Array.ofList expected
+
+            if CliType.SizeOf(value).Size <> expected.Length then
+                failwith
+                    $"%s{description}: the fixture states %d{expected.Length} bytes of a %d{CliType.SizeOf(value).Size}-byte value"
+
+            for offset in 0 .. expected.Length do
+                for count in 0 .. expected.Length - offset do
+                    let wanted = Array.sub expected offset count
+                    let actual = CliType.TryNamedBytesAt offset count value
+
+                    let agrees =
+                        match actual with
+                        | Ok bytes -> Array.forall Option.isSome wanted && bytes = Array.choose id wanted
+                        | Error _ -> Array.exists Option.isNone wanted
+
+                    if not agrees then
+                        failwith
+                            $"%s{description}, slice [%d{offset}, %d{offset + count}): expected %A{wanted}, got %O{actual}"
+
+                    slices <- slices + 1
+
+        // Guard against a fixture list that never reaches a slice.
+        slices |> shouldBeGreaterThan 1000
 
     [<Test>]
     let ``BytesAt still refuses a value whose bytes are only nameable`` () : unit =
@@ -2646,7 +2794,7 @@ module TestCliTypeBytes =
         |> shouldFail<exn>
 
     [<Test>]
-    let ``SymbolicBytesAt agrees with BytesAt wherever BytesAt succeeds`` () : unit =
+    let ``TryNamedBytesAt agrees with BytesAt wherever BytesAt succeeds`` () : unit =
         // The oracle: for anything that does have a byte image, naming must not change what the
         // bytes are, only how they are spelled.
         let property (value : CliType) (offset : int) (count : int) : bool =
@@ -2660,7 +2808,7 @@ module TestCliTypeBytes =
                     abs count % (size - offset) + 1
 
             let expected = CliType.BytesAt offset count value |> Array.map UInt8Source.Verbatim
-            CliType.SymbolicBytesAt offset count value = expected
+            CliType.TryNamedBytesAt offset count value = Ok expected
 
         let config : Config = Config.QuickThrowOnFailure.WithMaxTest 2000
 
