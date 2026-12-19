@@ -1456,9 +1456,36 @@ module DeterministicMath =
     /// `(e^(2x) - 1) / (e^(2x) + 1)` — is transcendental by Lindemann–Weierstrass.
     let tanh (x : float) : float = unroundedToDouble (tanhUnrounded x)
 
-    /// The hyperbolic tangent at binary32.
+    /// The hyperbolic tangent at binary32, with the semantics of C17 `tanhf` (F.10.2.6) — which is what CoreCLR's
+    /// `MathF.Tanh` inherits from the platform C library: the same function as `tanh`, correctly rounded, once, straight
+    /// to binary32. The special cases are `tanh`'s: tanh(±0) is ±0, tanh(±infinity) is ±1, and a NaN comes back
+    /// quieted with its sign and payload.
     let tanhSingle (x : float32) : float32 =
-        failwith "TODO: DeterministicMath.tanhSingle is not implemented yet"
+        // The argument is widened exactly, and the unrounded value `tanh` rounds to binary64 is rounded to binary32
+        // instead. `tanhUnrounded`'s two shortcuts were chosen for binary64, so each is argued again at this width.
+        //
+        // Below 2^-30 it answers `x` itself. For a float32 `x` there, `0 < |x| - tanh |x| < |x|^3 / 3`. If `x` is
+        // normal, half the gap to the float32 next below `|x|` is at least `|x| 2^-25` (exactly that at a power of
+        // two), and `|x|^3 / 3` is under `|x| 2^-61`; if it is subnormal, half the gap is 2^-150 and `|x|^3 / 3` is
+        // under 2^-378. Either way `x` is the correctly rounded answer. (MPFR puts the first float32 whose answer is not
+        // its argument at 0x1.713746p-12, about 2^-11.5, so the shortcut sits more than eighteen octaves inside.)
+        //
+        // From 20 it answers ±1. There `1 - tanh |x| = 2 / (e^(2|x|) + 1)` is under `2 e^-40`, under 2^-56, far below
+        // 2^-25, half the gap to the float32 next below 1, so ±1 is the correctly rounded answer. (MPFR puts the first
+        // float32 whose answer is 1 at 0x1.205968p+3, about 9.0109.)
+        //
+        // Between, the value is the fixed-point quotient, within a relative 2^-219 of `tanh x` (the accuracy argument
+        // on `tanh`), which is under 2^-195 of a binary32 ulp of the result, an ulp being more than 2^-24 of the value it
+        // belongs to. So it rounds correctly at every float32 whose tanh lies further than that from a binary32
+        // midpoint. It never lies on one, `tanh` of a non-zero rational being transcendental (Lindemann–Weierstrass).
+        // How near one it can come is the table maker's dilemma, which an error budget cannot settle, so it was
+        // searched: MPFR, at 120 bits, put the tanh of every non-negative finite float32 further than 2^-24 ulp from
+        // every binary32 midpoint except at 15 of them, the nearest, 0x1.86fbc4p-10, about 2^-26.7 ulp from one.
+        // `TestDeterministicMath` checks `tanhSingle` on each of the 15 at both signs. A negative argument's tanh is
+        // the negation of its magnitude's.
+        //
+        // `tanhSingle` was also compared with MPFR on every finite float32, both signs, and agreed on every one.
+        unroundedToSingle (tanhUnrounded (widenSingle x))
 
     /// `exp x`, unrounded; see `exp` for the accuracy argument.
     let private expUnrounded (x : float) : Unrounded =
