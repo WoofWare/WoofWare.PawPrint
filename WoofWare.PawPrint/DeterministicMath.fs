@@ -495,6 +495,29 @@ module DeterministicMath =
     /// that the intermediate `BigInteger` stays under about 54 000 bits.
     let private maxExactPower = 1024
 
+    /// The integer square root of a non-negative `n`: the greatest `r` with `r * r <= n`.
+    let internal integerSqrt (n : BigInteger) : BigInteger =
+        if n.Sign < 0 then
+            failwith $"DeterministicMath: integerSqrt of the negative value %O{n}"
+        elif n.IsZero then
+            // The iteration below would divide by its own zero starting point.
+            BigInteger.Zero
+        else
+
+        // Newton's iteration, run entirely in integers so that it is exact rather than
+        // approximate. Starting at or above the answer, `x -> (x + n/x) / 2` decreases strictly
+        // until it reaches `floor(sqrt n)` and never goes below it, so the first non-decrease is
+        // the termination condition and the value before it is the answer. `2^ceil(b/2)` is such
+        // a starting point: `n < 2^b` gives `sqrt n < 2^(b/2)`.
+        let mutable current = BigInteger.One <<< ((int (n.GetBitLength ()) + 1) / 2)
+        let mutable next = (current + (n / current)) >>> 1
+
+        while next < current do
+            current <- next
+            next <- (current + (n / current)) >>> 1
+
+        current
+
     /// `x^y` exactly, as `(mantissa, exponent)` with value `mantissa * 2^exponent`, when `x` and `y` are positive and finite,
     /// `y = p / 2^k` with `p` odd, `p <= 33` and `1 <= k <= 5`, and `x` is the `2^k`-th power of a dyadic rational, which is
     /// when `x = r^(2^k) * 2^(2^k e)` for an odd integer `r` and an integer `e`; the value is then `r^p * 2^(p e)`. `None`
@@ -760,29 +783,6 @@ module DeterministicMath =
         // midpoint, and on those whose correctly rounded double logarithm is a binary32 midpoint, where narrowing that
         // double would round twice.
         unroundedToSingle (log10Unrounded (widenSingle x))
-
-    /// The integer square root of a non-negative `n`: the greatest `r` with `r * r <= n`.
-    let internal integerSqrt (n : BigInteger) : BigInteger =
-        if n.Sign < 0 then
-            failwith $"DeterministicMath: integerSqrt of the negative value %O{n}"
-        elif n.IsZero then
-            // The iteration below would divide by its own zero starting point.
-            BigInteger.Zero
-        else
-
-        // Newton's iteration, run entirely in integers so that it is exact rather than
-        // approximate. Starting at or above the answer, `x -> (x + n/x) / 2` decreases strictly
-        // until it reaches `floor(sqrt n)` and never goes below it, so the first non-decrease is
-        // the termination condition and the value before it is the answer. `2^ceil(b/2)` is such
-        // a starting point: `n < 2^b` gives `sqrt n < 2^(b/2)`.
-        let mutable current = BigInteger.One <<< ((int (n.GetBitLength ()) + 1) / 2)
-        let mutable next = (current + (n / current)) >>> 1
-
-        while next < current do
-            current <- next
-            next <- (current + (n / current)) >>> 1
-
-        current
 
     /// The integer cube root of a non-negative `n`: the greatest `r` with `r * r * r <= n`.
     let internal integerCbrt (n : BigInteger) : BigInteger =
