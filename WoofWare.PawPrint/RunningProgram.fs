@@ -80,10 +80,11 @@ type internal EntryFrameKind =
     /// `CheckForEEShutdown` sets at the first moment, once `Main` is running, at which no
     /// foreground thread is alive, and which nothing resets. It is set *before* `Main`
     /// returns if `Main` makes itself background while it is the only foreground thread —
-    /// and then `WaitForOtherThreads` returns at once whatever `Main` started afterwards
-    /// (measured on real .NET 10: `Main` goes background, starts a foreground worker that
-    /// sleeps for ever, returns 3; the process exits 3). So it is carried as state rather
-    /// than recomputed from the thread table when `Main` returns.
+    /// and then `WaitForOtherThreads` returns at once whatever `Main` started afterwards. So
+    /// it is carried as state rather than recomputed from the thread table when `Main`
+    /// returns. The threads counted are the guest's alone: CoreCLR counts its own too, and
+    /// PawPrint answers as CoreCLR does once those have started (`docs/divergences.md`, "The
+    /// runtime's own threads have all started before `Main` runs").
     ///
     /// CoreCLR arms this (`g_fWeControlLifetime`) in `RunMainPre`, before it calls `Main`, and
     /// so before `Main`'s prologue runs the entry type's class initialiser.

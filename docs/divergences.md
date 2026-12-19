@@ -1171,6 +1171,61 @@ sees are `systemTimeAsTicks`, `monotonicTimestampNanos` and `lowResolutionTimest
 shim reads on the simulated flavour. `TestSchedulerSleepFairness` pins that a sleeping thread
 is observably asleep.
 
+## The runtime's own threads have all started before `Main` runs
+
+**CoreCLR**: once `Main` returns, `ThreadStore::WaitForOtherThreads` waits for
+`ThreadStore::m_TerminationEvent`. `ThreadStore::CheckForEEShutdown` sets that event at the
+first moment `OtherThreadsComplete` finds no foreground thread alive, and nothing resets it, so
+it can be set while `Main` is still running: if `Main` makes itself background at such a moment,
+a foreground thread it starts afterwards is not waited for. `OtherThreadsComplete` counts the
+runtime's own threads as well as the program's, and two of them start asynchronously:
+
+* the finalizer thread is foreground from its creation until it calls `SetBackground(TRUE)` in
+  `FinalizerThread::FinalizerThreadStart`, and on Unix startup does not wait for it to get
+  there (`EEStartupHelper` calls `WaitForFinalizerThreadStart` only on Windows);
+* the tiered compilation worker, created background, still counts through
+  `m_PendingThreadCount` from `Thread::CreateNewThread` until it reaches
+  `ThreadStore::TransferStartedThread`.
+
+If either is still in that state when `Main` goes background, the event is not set then. When
+that thread leaves it, it runs the check again (`Thread::SetBackground` and
+`ThreadStore::TransferStartedThread` both call `CheckForEEShutdown`), and the event is set
+unless the program's worker has been started in the meantime. If it has, the event is never set,
+and the process waits for the worker for ever. Which happens depends on how the OS schedules the
+runtime's threads against `Main`.
+
+**PawPrint**: has no threads of its own, so the guest's threads are the only ones the check
+counts, and it answers as CoreCLR does when its own threads have started before `Main` runs:
+the worker is abandoned and the process exits with `Main`'s exit code.
+
+**Spec status**: outside ECMA-335. Both outcomes are CoreCLR's own; neither is a bug in it.
+
+**Why we chose this**: it is what real .NET does unless its threads are starved. Measured on
+real .NET 10, macOS arm64, with the observable example below: every one of 200 runs exited 3,
+16 at a time beside 14 busy loops, while 4 of another 200 such runs hung; delaying the start of
+the finalizer thread, or of the tiered compilation worker, by a second (an interposed
+`pthread_create`) made each of 20 runs hang. The other lawful answer, in which a runtime thread has
+not started when `Main` goes background, needs PawPrint to model threads it does not have and a
+moment at which they start, and any such moment would be arbitrary.
+
+**Observable example**:
+
+```csharp
+// CoreCLR:  almost always exits 3; sometimes, under CPU contention, never exits.
+// PawPrint: exits 3, every run.
+static int Main()
+{
+    Thread.CurrentThread.IsBackground = true;
+    new Thread(() => Thread.Sleep(Timeout.Infinite)).Start();
+    return 3;
+}
+```
+
+**Where this lives in code**: `RunningProgram.afterStep` latches `shutdownSignalled`, PawPrint's
+`m_TerminationEvent`, from the guest's thread table alone. `TestForegroundThreadsAtExit` pins
+this answer; it is not a differential case in `sourcesPure`, because real .NET does not decide
+it.
+
 ## A rendered stack trace names no source file or line
 
 **CoreCLR**: `Exception.StackTrace` renders through `new StackTrace(this, fNeedFileInfo: true)`.
