@@ -2,6 +2,11 @@ namespace WoofWare.PawPrint
 
 open System.Reflection
 
+/// What `NativeDispatch` runs for a method whose `NativeIdentity` is this handler's key. It runs
+/// every method that identity names, and refuses with a `failwith` one it cannot run: dispatch
+/// tries no other handler for a method whose identity has a handler.
+type KeyedNativeHandler = NativeCallContext -> NativeHandlerResult
+
 [<RequireQualifiedAccess>]
 module NativeDispatch =
     // The native/extern boundary is the only runtime-specific surface PawPrint supplies (the managed
@@ -49,7 +54,37 @@ module NativeDispatch =
             NativeDelegate.tryExecute
         ]
 
-    /// The native handlers implementing `runtime`'s host contract, tried in order.
+    /// `entries` as a table keyed by identity. Throws, naming the identity, if two entries share one.
+    let keyedTable<'handler> (entries : (NativeIdentity * 'handler) list) : Map<NativeIdentity, 'handler> =
+        entries
+        |> List.fold
+            (fun table (identity, handler) ->
+                if Map.containsKey identity table then
+                    failwith $"NativeDispatch: %A{identity} is the key of more than one keyed handler"
+                else
+                    Map.add identity handler table
+            )
+            Map.empty
+
+    // The keyed handlers both runtimes share. As for the handlers tried in order, a key that only
+    // one runtime's CoreLib declares is never looked up on the other.
+    let private sharedKeyedHandlers : (NativeIdentity * KeyedNativeHandler) list = []
+
+    let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
+        lazy (keyedTable sharedKeyedHandlers)
+
+    let private net11KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
+        lazy (keyedTable sharedKeyedHandlers)
+
+    /// The handlers `runtime` runs a native method with, keyed by the method's `NativeIdentity`.
+    /// Throws if two of them share a key.
+    let keyedHandlers (runtime : EmulatedRuntime) : Map<NativeIdentity, KeyedNativeHandler> =
+        match runtime with
+        | EmulatedRuntime.Net10 -> net10KeyedHandlers.Force ()
+        | EmulatedRuntime.Net11 -> net11KeyedHandlers.Force ()
+
+    /// The native handlers implementing `runtime`'s host contract that are not yet keyed by
+    /// identity, tried in order.
     let private handlersFor (runtime : EmulatedRuntime) : (NativeCallContext -> NativeHandlerResult option) list =
         match runtime with
         // .NET 10's `Monitor` enters and leaves through InternalCall fast paths, which .NET 11
@@ -58,16 +93,45 @@ module NativeDispatch =
         | EmulatedRuntime.Net10 -> NativeMonitor.tryExecute :: sharedNativeHandlers
         | EmulatedRuntime.Net11 -> NativeObjectHeader.tryExecute :: sharedNativeHandlers
 
+    /// Run the native method `ctx` is executing with the handler `keyed` binds its `NativeIdentity`
+    /// to, or, if `keyed` has none, with the first handler of `fallback` that implements it. `None`
+    /// if neither has one.
+    let internal tryExecuteWith
+        (keyed : Map<NativeIdentity, KeyedNativeHandler>)
+        (fallback : (NativeCallContext -> NativeHandlerResult option) list)
+        (ctx : NativeCallContext)
+        : NativeHandlerResult option
+        =
+        let identity =
+            match ctx.Instruction.ExecutingMethod.TryMetadata with
+            | Some facts -> NativeIdentity.ofMethod ctx.TargetAssembly facts.Handle
+            | None ->
+                failwith
+                    $"BUG: NativeDispatch was given the synthesised method %s{ctx.Instruction.ExecutingMethod.Name}, which is no InternalCall or P/Invoke"
+
+        let keyedHandler =
+            match identity with
+            | Ok identity -> Map.tryFind identity keyed
+            // The fallback handlers match by name, so a method the identity cannot name is left
+            // to them until they are gone.
+            | Error _ -> None
+
+        match keyedHandler with
+        | Some handler -> Some (handler ctx)
+        | None -> fallback |> List.tryPick (fun handler -> handler ctx)
+
     /// Run the native method `ctx` is executing, using the handlers of the runtime whose CoreLib
-    /// the run loaded (`ctx.BaseClassTypes.Corelib`). `None` if no handler implements it.
+    /// the run loaded (`ctx.BaseClassTypes.Corelib`): the one keyed by the method's
+    /// `NativeIdentity` if there is one, and otherwise the first that implements it of those not yet
+    /// keyed. `None` if no handler implements it.
     ///
     /// A call a handler makes into `WoofWare.PosixKernel` that the library's model does not
     /// cover throws `UnmodelledException`; a handler that has more to say about it catches it
     /// itself (`KernelRefusal`), and this names the entry point for every other.
     let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
         try
-            handlersFor (EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib)
-            |> List.tryPick (fun handler -> handler ctx)
+            let runtime = EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
+            tryExecuteWith (keyedHandlers runtime) (handlersFor runtime) ctx
         with :? WoofWare.PosixKernel.UnmodelledException as e ->
             let entryPoint =
                 match ctx.Instruction.ExecutingMethod.TryNativeImport with
