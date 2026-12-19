@@ -2054,6 +2054,32 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Pow" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Pow(float, float)` is declared as `Math.Pow` above is (MathF.CoreCLR.cs in the pinned runtime
+            // source), and lowered to the C library's `powf`. `DeterministicMath.powSingle` rounds the exact power once,
+            // straight to binary32, rather than narrowing the double `Math.Pow` would give. The arguments are taken at
+            // their own width, as for `MathF.Log` below.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ; ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Pow: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            // The exponent was pushed last, so it pops first.
+            let exponent, state = IlMachineState.popEvalStack currentThread state
+            let baseValue, state = IlMachineState.popEvalStack currentThread state
+
+            let asSingle (name : string) (value : EvalStackValue) : float32 =
+                match value with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Pow: unexpected eval stack value for %s{name}: %O{value}"
+
+            let result =
+                DeterministicMath.powSingle (asSingle "base" baseValue) (asSingle "exponent" exponent)
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Cos" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // As with `Math.Pow` above: `[Intrinsic]` + `MethodImplOptions.InternalCall` with
             // no IL body, lowered by the JIT to the platform C library's `cos`.
