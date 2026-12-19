@@ -3244,6 +3244,34 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Truncate" when
+            intrinsicKey.DeclaringTypeFullName = "System.MathF"
+            && intrinsicKey.ParameterShapes = [ "System.Single" ]
+            ->
+            // `MathF.Truncate(float)` is `Math.Truncate` above at binary32: `[Intrinsic]` but not `InternalCall`, with
+            // the IL body `ModF(x, &x); return x;`, where the private `MathF.ModF` is an `InternalCall` forwarding to
+            // the C library's `modff`. The JIT lowers the call to `roundss`/`frintz` and runs that body only where
+            // SSE4.2 is absent; both compute the exact `roundToIntegralTowardZero`, which
+            // `DeterministicMath.truncateSingle` names in-tree, so `ModF` is never reached. The guard on
+            // `ParameterShapes` is `Math.Truncate`'s.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Truncate: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Truncate: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.truncateSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "String", "Equals" ->
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteString state.TypeSystem.ConcreteTypes ; ConcreteString state.TypeSystem.ConcreteTypes ],

@@ -1106,10 +1106,16 @@ module DeterministicMath =
     /// sweep of the bit space.
     let truncate (x : float) : float = unroundedToDouble (truncateUnrounded x)
 
-    /// `truncate` at binary32. Not yet implemented.
+    /// `x` with its fractional part discarded, at binary32, with the semantics of IEEE 754's
+    /// `roundToIntegralTowardZero` — which is what CoreCLR's `MathF.Truncate` inherits from the `roundss`/`frintz`
+    /// instruction the JIT emits for it: the same operation as `truncate`, at binary32, and exact. Its signs are
+    /// `truncate`'s: an argument in (-1, 1) truncates to the zero of its own sign, each zero and each infinity is its own
+    /// truncation, and a NaN comes back quieted with its sign and payload.
     let truncateSingle (x : float32) : float32 =
-        failwith
-            $"DeterministicMath.truncateSingle: not yet implemented (argument bits %08x{BitConverter.SingleToUInt32Bits x})"
+        // The argument is widened exactly, and the exact value `truncate` rounds to binary64 is rounded to binary32
+        // instead, which is exact too: from 2^23 up a float32 is already integral, and so is its own truncation, and
+        // below that its truncation is an integer of smaller magnitude, which is a float32.
+        unroundedToSingle (truncateUnrounded (widenSingle x))
 
     /// The integral double nearest to `x`, ties going to the even one, with the semantics of
     /// IEEE 754's `roundToIntegralTiesToEven` (clause 5.9) — which is what CoreCLR's
