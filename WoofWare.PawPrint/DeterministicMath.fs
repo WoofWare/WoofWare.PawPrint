@@ -859,6 +859,53 @@ module DeterministicMath =
     /// whose square has 107 bits and is not a double.)
     let sqrt (x : float) : float = unroundedToDouble (sqrtUnrounded x)
 
+    /// `ceiling x`, unrounded; see `ceiling`.
+    let private ceilingUnrounded (x : float) : Unrounded =
+        if Double.IsNaN x then
+            // Both hardware instructions propagate a NaN operand with its sign and payload,
+            // quietening a signalling one -- the same rule as `sqrt`, and likewise not a
+            // place where platforms differ.
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            // Already integral, and its sign is part of the answer.
+            Unrounded.Infinity (Double.IsNegative x)
+        elif x = 0.0 then
+            // Already integral, and its sign is part of the answer. `x = 0.0` catches -0 as
+            // well as +0, which is exactly what is wanted: both are returned unchanged.
+            Unrounded.Zero (Double.IsNegative x)
+        else
+
+        // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa.
+        let mantissa, exponent = decompose x
+
+        if exponent >= 0 then
+            // An integer times a non-negative power of two is already integral, so the answer
+            // is `x` itself.
+            Unrounded.Dyadic (mantissa, exponent)
+        else
+
+        // `>>>` on a `BigInteger` is an arithmetic shift, so `truncated` is the floor of
+        // `mantissa / 2^-exponent` for a negative mantissa as well as a positive one. The
+        // ceiling is one more than the floor exactly when something was discarded.
+        let shift = -exponent
+        let truncated = mantissa >>> shift
+
+        let ceiled =
+            if (truncated <<< shift) = mantissa then
+                truncated
+            else
+                truncated + BigInteger.One
+
+        if ceiled.IsZero then
+            // Only reachable from -1 < x < 0, whose ceiling clause 5.9 gives as -0. This case
+            // has to be handled here because a `Dyadic` takes its sign from its mantissa and so
+            // cannot tell a zero that came from below from one that came from above.
+            Unrounded.Zero true
+        else
+            // The exact answer, and a double: `ceiled` is an integer of at most 53 bits, since
+            // `exponent < 0` bounds `|x|` below 2^52.
+            Unrounded.Dyadic (ceiled, 0)
+
     /// The smallest integral double at or above `x`, with the semantics of IEEE 754's
     /// `roundToIntegralTowardPositive` (clause 5.9) — which is what CoreCLR's `Math.Ceiling`
     /// inherits from the `roundsd`/`frintp` instruction the JIT emits for it.
@@ -877,47 +924,7 @@ module DeterministicMath =
     /// positive, and the ceiling of a negative zero is that same negative zero. C says the
     /// same of `ceil` (C17 F.10.6.1), and the hardware obeys, so these are asserted against
     /// the host in `TestDeterministicMath` rather than merely chosen here.
-    let ceiling (x : float) : float =
-        if Double.IsNaN x then
-            // Both hardware instructions propagate a NaN operand with its sign and payload,
-            // quietening a signalling one -- the same rule as `sqrt`, and likewise not a
-            // place where platforms differ.
-            quieted x
-        elif Double.IsInfinity x || x = 0.0 then
-            // Already integral, and their signs are part of the answer. `x = 0.0` catches
-            // -0 as well as +0, which is exactly what is wanted: both are returned unchanged.
-            x
-        else
-
-        // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa.
-        let mantissa, exponent = decompose x
-
-        if exponent >= 0 then
-            // An integer times a non-negative power of two is already integral.
-            x
-        else
-
-        // `>>>` on a `BigInteger` is an arithmetic shift, so `truncated` is the floor of
-        // `mantissa / 2^-exponent` for a negative mantissa as well as a positive one. The
-        // ceiling is one more than the floor exactly when something was discarded.
-        let shift = -exponent
-        let truncated = mantissa >>> shift
-
-        let ceiled =
-            if (truncated <<< shift) = mantissa then
-                truncated
-            else
-                truncated + BigInteger.One
-
-        if ceiled.IsZero then
-            // Only reachable from -1 < x < 0, whose ceiling clause 5.9 gives as -0. This case
-            // has to be handled here because `roundToDouble` takes the sign from its mantissa
-            // and so cannot tell a zero that came from below from one that came from above.
-            -0.0
-        else
-            // Exact: `ceiled` is an integer of at most 53 bits, since `exponent < 0` bounds
-            // `|x|` below 2^52.
-            roundToDouble ceiled 0
+    let ceiling (x : float) : float = unroundedToDouble (ceilingUnrounded x)
 
     /// The largest integral double at or below `x`, with the semantics of IEEE 754's
     /// `roundToIntegralTowardNegative` (clause 5.9) — which is what CoreCLR's `Math.Floor`
