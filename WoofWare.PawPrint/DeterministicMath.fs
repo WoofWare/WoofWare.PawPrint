@@ -380,10 +380,8 @@ module DeterministicMath =
     /// 2 raised to the fixed-point power `t`, rounded to a double.
     let internal exp2 (t : BigInteger) : float = unroundedToDouble (exp2Unrounded t)
 
-    /// `x^y` for strictly positive finite `x` and finite `y`, via logarithms. Exposed
-    /// separately from `pow` so that the accuracy of this path — the one every
-    /// non-integer exponent takes — can be measured against an exact reference.
-    let internal powOfPositiveViaLogarithm (x : float) (y : float) : float =
+    /// `x^y` for strictly positive finite `x` and finite `y`, via logarithms, unrounded.
+    let private powOfPositiveViaLogarithmUnrounded (x : float) (y : float) : Unrounded =
         let logarithm = log2Fixed x
 
         // Multiply by `y` exactly: `y` is a dyadic rational, so this is an integer
@@ -397,7 +395,13 @@ module DeterministicMath =
             else
                 product >>> -exponent
 
-        exp2 scaled
+        exp2Unrounded scaled
+
+    /// `x^y` for strictly positive finite `x` and finite `y`, via logarithms, rounded to a double. Exposed
+    /// separately from `pow` so that the accuracy of this path — the one every non-integer exponent takes —
+    /// can be measured against an exact reference.
+    let internal powOfPositiveViaLogarithm (x : float) (y : float) : float =
+        unroundedToDouble (powOfPositiveViaLogarithmUnrounded x y)
 
     [<RequireQualifiedAccess>]
     type private IntegerKind =
@@ -491,6 +495,89 @@ module DeterministicMath =
     /// that the intermediate `BigInteger` stays under about 54 000 bits.
     let private maxExactPower = 1024
 
+    /// `x^y`, unrounded; see `pow` for the semantics and the accuracy argument.
+    let private powUnrounded (x : float) (y : float) : Unrounded =
+        // Ordered to match IEEE 754's own case analysis. Clause 9.2.1 gives two cases that
+        // override a NaN operand -- pow(x, ±0) is 1 "for any x, even a zero, quiet NaN, or
+        // infinity", and pow(+1, y) is 1 "for any y, even a quiet NaN" -- but both say
+        // *quiet* NaN, where the rest of the table just says NaN. A signalling NaN therefore
+        // falls back to the general rule of clause 7.2 (raise invalid-operation, deliver a
+        // quiet NaN) and beats the overrides instead.
+        //
+        // Platforms differ on this. glibc implements the reading above
+        // (`return issignaling_inline (x) ? x + y : 1.0;` in
+        // sysdeps/ieee754/dbl-64/e_pow.c, where the addition is what quietens the operand),
+        // and Apple's libm returns 1 unconditionally. We follow the standard, which is also
+        // the behaviour of the linux-x64 host this is differentially tested against in CI.
+        if isSignallingNaN x then
+            Unrounded.NaN (quieted x)
+        elif isSignallingNaN y then
+            Unrounded.NaN (quieted y)
+        elif y = 0.0 then
+            // Including x = quiet NaN.
+            Unrounded.Dyadic (BigInteger.One, 0)
+        elif x = 1.0 then
+            // Including y = quiet NaN.
+            Unrounded.Dyadic (BigInteger.One, 0)
+        elif Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsNaN y then
+            Unrounded.NaN (quieted y)
+        else
+
+        let yKind = classifyInteger y
+        let signIsNegative = Double.IsNegative x && yKind = IntegerKind.OddInteger
+
+        if Double.IsInfinity y then
+            // x is not NaN and not 1 here, so only |x| = 1 is left to special-case.
+            let magnitude = abs x
+
+            if magnitude = 1.0 then
+                Unrounded.Dyadic (BigInteger.One, 0)
+            elif (magnitude > 1.0) = (y > 0.0) then
+                Unrounded.Infinity false
+            else
+                Unrounded.Zero false
+        elif x = 0.0 then
+            // y is finite and non-zero.
+            if y < 0.0 then
+                Unrounded.Infinity signIsNegative
+            else
+                Unrounded.Zero signIsNegative
+        elif Double.IsInfinity x then
+            if y < 0.0 then
+                Unrounded.Zero signIsNegative
+            else
+                Unrounded.Infinity signIsNegative
+        elif Double.IsNegative x && yKind = IntegerKind.NotAnInteger then
+            // A negative base has no real non-integer power.
+            Unrounded.NaN quietNaN
+        else
+
+        let magnitude = abs x
+
+        let result =
+            if yKind <> IntegerKind.NotAnInteger && y > 0.0 && y <= float maxExactPower then
+                // `x` is a dyadic rational, so `x^n` is one too and fits exactly in a
+                // `BigInteger`. Computing it that way makes even exact ties — a result
+                // that is an odd 54-bit integer, such as 3^34 — round to even correctly,
+                // which an approximation of any finite precision cannot guarantee.
+                let mantissa, exponent = decompose magnitude
+                let power = int y
+                Unrounded.Dyadic (BigInteger.Pow (mantissa, power), exponent * power)
+            else
+                powOfPositiveViaLogarithmUnrounded magnitude y
+
+        if not signIsNegative then
+            result
+        else
+            // Rounding commutes with negation at either width, ties to even being symmetric.
+            match result with
+            | Unrounded.Dyadic (mantissa, exponent) -> Unrounded.Dyadic (-mantissa, exponent)
+            | Unrounded.Infinity isNegative -> Unrounded.Infinity (not isNegative)
+            | Unrounded.Zero isNegative -> Unrounded.Zero (not isNegative)
+            | Unrounded.NaN _ -> failwith "unreachable: a positive base's power is never NaN"
+
     /// `x` raised to the power `y`, with the semantics of IEEE 754 / C99 `pow` — which is
     /// what CoreCLR's `Math.Pow` inherits from the platform C library.
     ///
@@ -518,76 +605,7 @@ module DeterministicMath =
     /// of them, and the host between 0.5008 and 0.5102. In other words the residual
     /// disagreement is the host's rounding error, not ours; there was no input on which
     /// this implementation was the further of the two.
-    let pow (x : float) (y : float) : float =
-        // Ordered to match IEEE 754's own case analysis. Clause 9.2.1 gives two cases that
-        // override a NaN operand -- pow(x, ±0) is 1 "for any x, even a zero, quiet NaN, or
-        // infinity", and pow(+1, y) is 1 "for any y, even a quiet NaN" -- but both say
-        // *quiet* NaN, where the rest of the table just says NaN. A signalling NaN therefore
-        // falls back to the general rule of clause 7.2 (raise invalid-operation, deliver a
-        // quiet NaN) and beats the overrides instead.
-        //
-        // Platforms differ on this. glibc implements the reading above
-        // (`return issignaling_inline (x) ? x + y : 1.0;` in
-        // sysdeps/ieee754/dbl-64/e_pow.c, where the addition is what quietens the operand),
-        // and Apple's libm returns 1 unconditionally. We follow the standard, which is also
-        // the behaviour of the linux-x64 host this is differentially tested against in CI.
-        if isSignallingNaN x then
-            quieted x
-        elif isSignallingNaN y then
-            quieted y
-        elif y = 0.0 then
-            // Including x = quiet NaN.
-            1.0
-        elif x = 1.0 then
-            // Including y = quiet NaN.
-            1.0
-        elif Double.IsNaN x then
-            quieted x
-        elif Double.IsNaN y then
-            quieted y
-        else
-
-        let yKind = classifyInteger y
-        let signIsNegative = Double.IsNegative x && yKind = IntegerKind.OddInteger
-
-        if Double.IsInfinity y then
-            // x is not NaN and not 1 here, so only |x| = 1 is left to special-case.
-            let magnitude = abs x
-
-            if magnitude = 1.0 then 1.0
-            elif (magnitude > 1.0) = (y > 0.0) then infinity
-            else 0.0
-        elif x = 0.0 then
-            // y is finite and non-zero.
-            if y < 0.0 then
-                (if signIsNegative then -infinity else infinity)
-            else
-                (if signIsNegative then -0.0 else 0.0)
-        elif Double.IsInfinity x then
-            if y < 0.0 then
-                (if signIsNegative then -0.0 else 0.0)
-            else
-                (if signIsNegative then -infinity else infinity)
-        elif Double.IsNegative x && yKind = IntegerKind.NotAnInteger then
-            // A negative base has no real non-integer power.
-            quietNaN
-        else
-
-        let magnitude = abs x
-
-        let result =
-            if yKind <> IntegerKind.NotAnInteger && y > 0.0 && y <= float maxExactPower then
-                // `x` is a dyadic rational, so `x^n` is one too and fits exactly in a
-                // `BigInteger`. Computing it that way makes even exact ties — a result
-                // that is an odd 54-bit integer, such as 3^34 — round to even correctly,
-                // which an approximation of any finite precision cannot guarantee.
-                let mantissa, exponent = decompose magnitude
-                let power = int y
-                roundToDouble (BigInteger.Pow (mantissa, power)) (exponent * power)
-            else
-                powOfPositiveViaLogarithm magnitude y
-
-        if signIsNegative then -result else result
+    let pow (x : float) (y : float) : float = unroundedToDouble (powUnrounded x y)
 
     /// `ln x`, unrounded; see `log` for the accuracy argument.
     let private logUnrounded (x : float) : Unrounded =
