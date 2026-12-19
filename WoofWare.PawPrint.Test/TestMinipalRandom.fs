@@ -352,6 +352,32 @@ module TestMinipalRandom =
     // ------------------------------------------------------------------ Linux, non-secure
 
     [<Test>]
+    let ``a non-secure fill overruns a buffer with too little room, on either flavour`` () : unit =
+        for platform in SimulatedUnixPlatform.macOsArm64 :: linuxPlatforms do
+            let kernel = bootedWithPool (EmulatedKernel.image platform StandardStreamsConfig.piped) 7UL
+
+            for room in [ 0 ; 4 ; 15 ] do
+                MinipalRandom.systemNativeNonSecureRandomBytes "test" thread 16 (Some room) kernel
+                |> fst
+                |> shouldEqual (NonSecureRandomFill.Overran 16)
+
+    [<Test>]
+    let ``a non-secure fill whose secure read fails still overruns with its mask`` () : unit =
+        let _, kernel = secure 16 (linuxAt SimulatedUnixPlatform.linuxX64 7UL)
+        let fd = (descriptorOf kernel).Value
+
+        let system =
+            match UnixDescriptor.close (kernel.Caller kernel.Leader) fd kernel.System with
+            | SyscallAnswer.Completed _, system -> system
+            | other -> failwith $"close: %A{other}"
+
+        // The secure read fails with EBADF having moved nothing, and the mask is
+        // then XORed over all eight bytes.
+        MinipalRandom.systemNativeNonSecureRandomBytes "test" thread 8 (Some 4) (EmulatedKernel.withUnix system kernel)
+        |> fst
+        |> shouldEqual (NonSecureRandomFill.Overran 8)
+
+    [<Test>]
     let ``Linux's non-secure bytes are the secure ones XORed with lrand48, seeded once from the coarse clock``
         ()
         : unit
@@ -367,7 +393,7 @@ module TestMinipalRandom =
                 lengths
                 |> List.mapFold
                     (fun kernel length ->
-                        match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread length kernel with
+                        match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread length None kernel with
                         | NonSecureRandomFill.Filled bytes, kernel -> Seq.toArray bytes, kernel
                         | other, _ -> failwith $"%A{other}"
                     )
@@ -425,7 +451,7 @@ module TestMinipalRandom =
             | SyscallAnswer.Completed _, system -> EmulatedKernel.withUnix system kernel
             | other -> failwith $"close: %A{other}"
 
-        match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread 6 kernel with
+        match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread 6 None kernel with
         | NonSecureRandomFill.OverExisting (written, mask, error), _ ->
             written.IsEmpty |> shouldEqual true
             error |> shouldEqual UnixError.EBADF
@@ -507,7 +533,7 @@ module TestMinipalRandom =
                             | SecureRandomFill.Filled bytes, kernel -> Seq.toArray bytes, kernel
                             | other, _ -> failwith $"%A{other}"
                         | 1 ->
-                            match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread length kernel with
+                            match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread length None kernel with
                             | NonSecureRandomFill.Filled bytes, kernel -> Seq.toArray bytes, kernel
                             | other, _ -> failwith $"%A{other}"
                         | _ ->

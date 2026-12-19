@@ -28,6 +28,11 @@ type NonSecureRandomFill =
     /// prefix; the rest of the buffer keeps what it held, and then `mask` is
     /// XORed over the whole buffer. errno is left as `error`.
     | OverExisting of written : ImmutableArray<byte> * mask : ImmutableArray<byte> * error : UnixError
+    /// Minipal would have written `moved` bytes in all, more than the room the
+    /// caller gave for its buffer, so past that buffer's end: the secure read's,
+    /// or the mask's over the whole buffer once that read returned. None of them
+    /// was built.
+    | Overran of moved : int
 
 /// Where CoreCLR's two copies of minipal get random bytes, each asked of the
 /// simulated kernel through its syscalls.
@@ -281,30 +286,44 @@ module MinipalRandom =
     ///
     /// On Darwin it is `arc4random_buf`, from the generator the secure call
     /// draws on too.
+    ///
+    /// `room` is how many bytes the caller's buffer holds, when that is fewer
+    /// than `length`, and `None` otherwise. The answer is `Overran` once the
+    /// bytes written would pass it, before they are built: on Linux, those of
+    /// the secure read, or else the mask's, which spans the whole buffer, once
+    /// that read has returned. A secure read that minipal would never finish is
+    /// refused as the secure call's is, whatever the room.
+    ///
+    /// Refused, by name, when the buffer's bytes would be more than one host
+    /// array holds.
     let systemNativeNonSecureRandomBytes
         (operation : string)
         (thread : ThreadId)
         (length : int)
+        (room : int option)
         (kernel : EmulatedKernel)
         : NonSecureRandomFill * EmulatedKernel
         =
         if length < 0 then
             failwith $"%s{operation}: asked for %d{length} random bytes, a negative count"
 
-        // Every byte is built on either flavour, whatever the secure read under
-        // Linux's does: the mask spans the whole buffer.
-        requireHostArrayHolds operation length
-
         match kernel.ProcessRandom with
         | ProcessRandom.LibSystem generator ->
-            let bytes, kernel = libSystemDraw length kernel generator
-            NonSecureRandomFill.Filled bytes, kernel
+            match room with
+            | Some _ -> NonSecureRandomFill.Overran length, kernel
+            | None ->
+                requireHostArrayHolds operation length
+                let bytes, kernel = libSystemDraw length kernel generator
+                NonSecureRandomFill.Filled bytes, kernel
         | ProcessRandom.Minipal _ ->
 
-        // The mask touches every byte of the buffer, so the caller has room for
-        // them all.
-        let secure, kernel =
-            systemNativeSecureRandomBytes operation thread length None kernel
+        match systemNativeSecureRandomBytes operation thread length room kernel with
+        | SecureRandomFill.Overran moved, kernel -> NonSecureRandomFill.Overran moved, kernel
+        | _, kernel when room.IsSome -> NonSecureRandomFill.Overran length, kernel
+        | secure, kernel ->
+
+        // The mask spans the whole buffer, whatever the secure read did.
+        requireHostArrayHolds operation length
 
         let urandom, lrand48 =
             match kernel.ProcessRandom with
@@ -347,4 +366,4 @@ module MinipalRandom =
             NonSecureRandomFill.OverExisting (written, ImmutableArray.CreateRange mask, error), kernel
         | SecureRandomFill.Overran moved ->
             failwith
-                $"%s{operation}: the secure read under the non-secure fill overran its buffer after %d{moved} bytes, though it was given no room to overrun (this is a bug in PawPrint)."
+                $"%s{operation}: the secure read under the non-secure fill overran its buffer after %d{moved} bytes, which was answered before the mask was built (this is a bug in PawPrint)."

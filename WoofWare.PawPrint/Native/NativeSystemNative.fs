@@ -9448,19 +9448,22 @@ module NativeSystemNative =
             let state =
                 let buffer, length = randomBytesDestination ctx operation
 
-                // Every byte asked for is touched on either flavour: the mask is
-                // XORed over the whole buffer whatever the secure read under it
-                // did. So a length the buffer has no room for is refused before
-                // anything is drawn.
-                if length > 0 then
-                    requireBufferRoom ctx operation BufferTransfer.Into buffer length state
+                // Every byte asked for is touched on either flavour, since the
+                // mask is XORed over the whole buffer, but only once the secure
+                // read under it has returned, which it may never do.
+                let room = establishedRandomBytesRoom ctx state buffer length
 
                 let fill, kernel =
-                    MinipalRandom.systemNativeNonSecureRandomBytes operation ctx.Thread length state.Kernel
+                    MinipalRandom.systemNativeNonSecureRandomBytes operation ctx.Thread length room state.Kernel
 
                 let state = state.MapKernel (fun _ -> kernel)
 
                 match fill with
+                | NonSecureRandomFill.Overran moved ->
+                    requireBufferRoom ctx operation BufferTransfer.Into buffer moved state
+
+                    failwith
+                        $"%s{operation}: minipal would write %d{moved} bytes, more than the room PawPrint established for its buffer, yet that room admits them (this is a bug in PawPrint)."
                 | NonSecureRandomFill.Filled bytes -> writeRandomBytes ctx operation buffer bytes state
                 | NonSecureRandomFill.OverExisting (written, mask, error) ->
                     // As the shim does it: the secure read has written its prefix

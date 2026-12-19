@@ -224,11 +224,18 @@ class Program
 
         run "BufferRangeTransferOnly.cs" body |> exitCodeOf |> shouldEqual 0
 
+    /// Why a guest that reuses minipal's `/dev/urandom` descriptor is parked on
+    /// .NET 11, whose minipal opens none while `getrandom` succeeds.
+    let private minipalDescriptorIsNet10s : string =
+        "PawPrint models .NET 10's minipal, which reads /dev/urandom through a descriptor it opens on first use; .NET 11's tries getrandom first and opens no descriptor while that succeeds, so this guest's descriptor reuse does not apply. Un-park once ProcessRandom models .NET 11's minipal (issue #2471)."
+
     /// A secure random fill moves nothing once the guest has closed minipal's
     /// descriptor, so a buffer too small for the count is not overrun, and the
     /// call fails with EBADF as the shim's does.
     [<Test>]
     let ``a secure random fill that moves nothing needs no room`` () : unit =
+        ParkedOn.check [ EmulatedRuntime.Net11 ] minipalDescriptorIsNet10s
+
         let body =
             """
         // minipal opens its descriptor at its first secure call, at the lowest
@@ -259,6 +266,8 @@ class Program
     /// served into a buffer of eight, however many bytes were asked for.
     [<Test>]
     let ``a secure random fill cut short need hold only what moved`` () : unit =
+        ParkedOn.check [ EmulatedRuntime.Net11 ] minipalDescriptorIsNet10s
+
         let body =
             """
         IntPtr lowest = OpenPath("f");
@@ -290,6 +299,37 @@ class Program
 """
 
         run "SecureRandomCutShort.cs" body |> exitCodeOf |> shouldEqual 0
+
+    /// The non-secure fill XORs its mask over the buffer only once the secure
+    /// read under it returns, and with `/dev/null` on minipal's descriptor that
+    /// read answers 0 for ever. So the endless read is what is refused, though
+    /// the buffer has no room for the mask either.
+    [<Test>]
+    let ``a non-secure fill whose secure read never returns is refused for that, not for its mask`` () : unit =
+        ParkedOn.check [ EmulatedRuntime.Net11 ] minipalDescriptorIsNet10s
+
+        let body =
+            """
+        IntPtr lowest = OpenPath("f");
+        if (lowest == new IntPtr(-1)) return 1;
+        if (Close(lowest) != 0) return 2;
+
+        // minipal opens its descriptor at the lowest free number; put
+        // /dev/null at that number.
+        byte* scratch = stackalloc byte[16];
+        if (SecureRandomBytes(scratch, 16) != 0) return 3;
+        if (Close(lowest) != 0) return 4;
+        if (OpenPath("/dev/null") != lowest) return 5;
+
+        byte* small = stackalloc byte[4];
+        RandomBytes(small, 8);
+        return 0;
+"""
+
+        let exn =
+            Assert.Catch (fun () -> run "NonSecureRandomEndlessRead.cs" body |> ignore<RunOutcome>)
+
+        exn.Message |> shouldContainText "answered 0"
 
     /// A buffer whose coordinate within its storage cannot be derived is let
     /// past rather than refused: only an overrun that has actually been
@@ -473,9 +513,12 @@ class Program
         RandomBytes(block, int.MaxValue);
         return 0;
 """
+                    // The secure read under the mask overruns first, at its
+                    // first read's MAX_RW_COUNT bytes, before the mask is XORed
+                    // over the whole buffer.
                     [
                         "SystemNative_GetNonCryptographicallySecureRandomBytes"
-                        "would write 2147483647 bytes"
+                        "would write 2147479552 bytes"
                         "stack memory block"
                         "spans 16 bytes"
                     ]
@@ -491,7 +534,7 @@ class Program
 
     /// A random fill through a buffer whose size is not known cannot be bounded
     /// by it, so a count longer than one host array can hold is refused by name
-    /// before anything is drawn, rather than dying of the host's
+    /// before any byte is built, rather than dying of the host's
     /// `OutOfMemoryException`. A freed block is such a buffer: its storage is
     /// gone, so the range check lets it past to fail at the access.
     [<TestCase("SecureRandomBytes", "SystemNative_GetCryptographicallySecureRandomBytes")>]
