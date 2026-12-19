@@ -668,6 +668,41 @@ module NativeIntSource =
         | ManagedPointerSource.Null -> NativeIntSource.Verbatim 0L
         | ManagedPointerSource.NativeIntPlaceholder bits -> NativeIntSource.Verbatim bits
 
+    /// The managed pointer whose address a native int is: the inverse of `ofManagedPointer`, so
+    /// `tryAsManagedPointer (ofManagedPointer ptr) = ValueSome ptr` for every `ptr`. An integer
+    /// of known bits is the pointer with those bits, which names no storage and must not be read
+    /// or written through.
+    ///
+    /// `ValueNone` for every native int `ofManagedPointer` cannot produce: one PawPrint holds as an
+    /// identity (a handle, a function pointer, a runtime data structure) or as a number it declines
+    /// to state, none of which has an address a `ManagedPointerSource` could carry.
+    let tryAsManagedPointer (n : NativeIntSource) : ManagedPointerSource voption =
+        match n with
+        | NativeIntSource.Verbatim bits -> ValueSome (ManagedPointerSource.ofBitPattern bits)
+        | NativeIntSource.ManagedPointer addressed -> ValueSome (ManagedPointerSource.Byref addressed)
+        | NativeIntSource.FunctionPointer _
+        | NativeIntSource.TypeHandlePtr _
+        | NativeIntSource.TypeDescPtr _
+        | NativeIntSource.MethodTablePtr _
+        | NativeIntSource.MethodTableAuxiliaryDataPtr _
+        | NativeIntSource.PerInstInfoPtr _
+        | NativeIntSource.PerInstDictPtr _
+        | NativeIntSource.MethodHandlePtr _
+        | NativeIntSource.FieldHandlePtr _
+        | NativeIntSource.AssemblyHandle _
+        | NativeIntSource.ModuleHandle _
+        | NativeIntSource.MetadataImportHandle _
+        | NativeIntSource.GcHandlePtr _
+        | NativeIntSource.EventPipeProviderPtr _
+        | NativeIntSource.EventPipeEventPtr _
+        | NativeIntSource.LowLevelMonitorPtr _
+        | NativeIntSource.WaitHandlePtr _
+        | NativeIntSource.EvpMdPtr _
+        | NativeIntSource.EvpMdCtxPtr _
+        | NativeIntSource.AssemblyBinderPtr _
+        | NativeIntSource.SyntheticCrossArrayOffset _
+        | NativeIntSource.OpaqueHashBits _ -> ValueNone
+
     /// A freshly-minted GC handle, as the runtime hands it to managed code:
     /// untagged. Managed code is what adds tag bits, via `and`/`or`/`xor`.
     let gcHandlePtr (handle : GcHandleAddress) : NativeIntSource =

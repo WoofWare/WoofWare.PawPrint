@@ -3741,7 +3741,33 @@ module Intrinsics =
                     | EvalStackValue.Int32 _
                     | EvalStackValue.Int64 _
                     | EvalStackValue.Float _ -> failwith "expected pointer type"
-                    | EvalStackValue.NativeInt nativeIntSource -> failwith "todo"
+                    | EvalStackValue.NativeInt nativeIntSource ->
+                        // A pointer where the byref goes. C# compiles `ref *p` to `p` itself, so
+                        // `Unsafe.As<byte, T>(ref *(byte*)address)` arrives here with a native
+                        // int, and so does CoreLib's `Buffer.MemoryCopy`, which hands its `void*`s
+                        // to `Memmove<T>(ref T, ref T, nuint)`.
+                        //
+                        // Nothing here reads through the pointer, so an integer with no provenance
+                        // is carried as the address it is, as `Unsafe.AsRef(void*)` carries it:
+                        // whichever operation later reads or writes through the result is the one
+                        // that knows what an unmodelled address means to it.
+                        match NativeIntSource.tryAsManagedPointer nativeIntSource with
+                        | ValueSome src ->
+                            // Reinterpreted even when `TFrom` is `TTo`. A pointer's type is only
+                            // what the last cast called it, so `TFrom` says nothing about how this
+                            // one views the storage it was taken from: `(int*)address`, where
+                            // `address` is that of a byte field, is still a view of one byte until
+                            // it is given the view the caller asked for.
+                            ManagedPointerSource.reinterpretAs to_ src |> EvalStackValue.ManagedPointer
+                        | ValueNone ->
+                            let describe (handle : ConcreteTypeHandle) : string =
+                                AllConcreteTypes.describe
+                                    state.TypeSystem._LoadedAssemblies
+                                    state.TypeSystem.ConcreteTypes
+                                    handle
+
+                            failwith
+                                $"Unsafe.As<%s{describe from}, %s{describe to_}>: refusing to reinterpret the native int %O{nativeIntSource} as a managed pointer; PawPrint holds it neither as an address in storage nor as known bits, so the byref real .NET would return has no representation"
                     | EvalStackValue.NullObjectRef ->
                         // A null byref spelled as an object reference, which is what hand-written
                         // IL produces; `reinterpretAs` below handles the
