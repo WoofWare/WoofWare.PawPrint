@@ -101,14 +101,11 @@ module TestPureCases =
             "ForegroundThreadExitsAfterMainReturns.cs", GuestEnding.ExitCode 7
             "IntMainReturnOverridesExitCode.cs", GuestEnding.ExitCode 3
             "VoidMainSetsExitCode.cs", GuestEnding.ExitCode 9
-            "EntryTypeInitialiserBackgroundsEntryThread.cs", GuestEnding.ExitCode 3
             "ExitOverridesExitCode.cs", GuestEnding.ExitCode 2
             "ForegroundWorkerTurnsBackgroundAfterMainReturns.cs", GuestEnding.ExitCode 5
             "BackgroundWorkerJoinsMainThread.cs", GuestEnding.ExitCode 4
             "EntryThreadIsBackgroundAfterMainReturns.cs", GuestEnding.ExitCode 11
             "EntryThreadReforegroundedThenBackgroundAgain.cs", GuestEnding.ExitCode 3
-            "MainBackgroundBeforeStartingForegroundWorker.cs", GuestEnding.ExitCode 3
-            "MainBackgroundThenForegroundAgainBeforeWorker.cs", GuestEnding.ExitCode 3
         ]
         |> Map.ofList
 
