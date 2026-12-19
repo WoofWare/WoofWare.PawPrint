@@ -589,6 +589,27 @@ module DeterministicMath =
 
         if signIsNegative then -result else result
 
+    /// `ln x`, unrounded; see `log` for the accuracy argument.
+    let private logUnrounded (x : float) : Unrounded =
+        // No case overrides a NaN operand, so as for `cos` no separate signalling test is
+        // needed: `quieted` is the identity on a NaN that is already quiet.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif x = 0.0 then
+            // A pole rather than a domain error, and the same for both zeros: F.10.3.7 gives
+            // log(±0) = -infinity. This must precede the negative case, which -0 would
+            // otherwise fall into.
+            Unrounded.Infinity true
+        elif Double.IsNegative x then
+            // Every other negative, including -infinity, is a domain error.
+            Unrounded.NaN quietNaN
+        elif Double.IsPositiveInfinity x then
+            Unrounded.Infinity false
+        else
+            // x = 1 takes e = 0 and m = 1 exactly, so this is exactly zero there, and rounds to
+            // the +0 that F.10.3.7 asks for.
+            Unrounded.Dyadic (lnOfDyadic (decompose x), -fractionBits)
+
     /// The natural logarithm of `x`, with the semantics of C99 `log` (C17 F.10.3.7) — which is
     /// what CoreCLR's `Math.Log` inherits from the platform C library.
     ///
@@ -604,26 +625,7 @@ module DeterministicMath =
     /// than 1 is not. Whether some double comes that close is the table maker's dilemma, which
     /// an error budget alone cannot settle; heuristically, the expected number of such doubles
     /// is about 2^-78.
-    let log (x : float) : float =
-        // No case overrides a NaN operand, so as for `cos` no separate signalling test is
-        // needed: `quieted` is the identity on a NaN that is already quiet.
-        if Double.IsNaN x then
-            quieted x
-        elif x = 0.0 then
-            // A pole rather than a domain error, and the same for both zeros: F.10.3.7 gives
-            // log(±0) = -infinity. This must precede the negative case, which -0 would
-            // otherwise fall into.
-            -infinity
-        elif Double.IsNegative x then
-            // Every other negative, including -infinity, is a domain error.
-            quietNaN
-        elif Double.IsPositiveInfinity x then
-            infinity
-        else
-
-        // x = 1 takes e = 0 and m = 1 exactly, so this is exactly zero there, and
-        // `roundToDouble` gives the +0 that F.10.3.7 asks for.
-        roundToDouble (lnOfDyadic (decompose x)) -fractionBits
+    let log (x : float) : float = unroundedToDouble (logUnrounded x)
 
     /// ln 10 in fixed point, as `3 ln 2 + ln(5/4)` with `ln(5/4) = 2 atanh(1/9)`. `lnTwo` is off
     /// by under 2^-247 and the `atanhOfFixed` series by under 2^-248, so this is off by under 2^-244.
