@@ -663,6 +663,23 @@ module DeterministicMath =
     let internal lnTen : BigInteger =
         BigInteger 3 * lnTwo + BigInteger 2 * atanhOfFixed (scale / BigInteger 9)
 
+    /// `log10 x`, unrounded; see `log10` for the accuracy argument.
+    let private log10Unrounded (x : float) : Unrounded =
+        // The special cases are `log`'s, which F.10.3.8 repeats for this function.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif x = 0.0 then
+            // A pole, the same for both zeros; it must precede the negative case, which -0 would
+            // otherwise fall into.
+            Unrounded.Infinity true
+        elif Double.IsNegative x then
+            // Every other negative, including -infinity, is a domain error.
+            Unrounded.NaN quietNaN
+        elif Double.IsPositiveInfinity x then
+            Unrounded.Infinity false
+        else
+            Unrounded.Dyadic (divFixed (lnOfDyadic (decompose x)) lnTen, -fractionBits)
+
     /// The decimal logarithm of `x`, with the semantics of C99 `log10` (C17 F.10.3.8) — which is
     /// what CoreCLR's `Math.Log10` inherits from the platform C library.
     ///
@@ -685,22 +702,7 @@ module DeterministicMath =
     /// so never exactly a midpoint; whether some double's comes within the bound of one is the
     /// table maker's dilemma, as for `log`, and heuristically the expected number of such doubles
     /// is under 2^-80.
-    let log10 (x : float) : float =
-        // The special cases are `log`'s, which F.10.3.8 repeats for this function.
-        if Double.IsNaN x then
-            quieted x
-        elif x = 0.0 then
-            // A pole, the same for both zeros; it must precede the negative case, which -0 would
-            // otherwise fall into.
-            -infinity
-        elif Double.IsNegative x then
-            // Every other negative, including -infinity, is a domain error.
-            quietNaN
-        elif Double.IsPositiveInfinity x then
-            infinity
-        else
-
-        roundToDouble (divFixed (lnOfDyadic (decompose x)) lnTen) -fractionBits
+    let log10 (x : float) : float = unroundedToDouble (log10Unrounded x)
 
     /// The integer square root of a non-negative `n`: the greatest `r` with `r * r <= n`.
     let internal integerSqrt (n : BigInteger) : BigInteger =
