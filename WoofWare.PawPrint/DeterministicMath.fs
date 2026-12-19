@@ -1370,6 +1370,15 @@ module DeterministicMath =
         // argument's lies within 2^-200 ulp of the argument itself, so far from any midpoint.
         unroundedToSingle (sinUnrounded (widenSingle x))
 
+    /// The sine and the cosine of `x` together, as CoreCLR's private `Math.SinCos(double, double*,
+    /// double*)` FCall computes them through the platform C library's `sincos`: exactly
+    /// `(sin x, cos x)`, bit for bit, NaNs included.
+    let sinCos (x : float) : float * float = sin x, cos x
+
+    /// `sinCos` at binary32, as CoreCLR's private `MathF.SinCos(float, float*, float*)` FCall computes
+    /// it through `sincosf`: exactly `(sinSingle x, cosSingle x)`, bit for bit, NaNs included.
+    let sinCosSingle (x : float32) : float32 * float32 = sinSingle x, cosSingle x
+
     /// Below this magnitude `tanh x` is answered by `x` itself rather than by the fixed-point
     /// exponential.
     ///

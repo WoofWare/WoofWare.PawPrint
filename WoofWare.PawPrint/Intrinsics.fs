@@ -2116,7 +2116,7 @@ module Intrinsics =
             //
             // `Math.SinCos` is *not* this method: it has an IL body of its own and
             // bottoms out in a separate `SinCos(double, double*, double*)` InternalCall, which
-            // is still unimplemented. The hill-climbing controller below does not use it.
+            // `NativeMath` implements. The hill-climbing controller below does not use it.
             //
             // Reached from ordinary guest code, and from `GetWaveComponent`
             // (PortableThreadPool.HillClimbing.cs:457), nine lines after the `Math.Cos` call
