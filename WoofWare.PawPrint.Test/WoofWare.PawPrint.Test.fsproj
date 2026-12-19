@@ -167,6 +167,7 @@
     <Compile Include="TestEmptyArrayByrefWalks.fs" />
     <Compile Include="TestBinaryArithmetic.fs" />
     <Compile Include="TestNarrowByrefAccess.fs" />
+    <Compile Include="TestStoreWidthThroughFieldByref.fs" />
     <Compile Include="TestByteViewChainAccess.fs" />
     <Compile Include="TestSameWidthStoreIntoNamedCell.fs" />
     <Compile Include="TestSameWidthReadFromNamedCell.fs" />
