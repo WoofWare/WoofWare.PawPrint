@@ -926,6 +926,45 @@ module DeterministicMath =
     /// the host in `TestDeterministicMath` rather than merely chosen here.
     let ceiling (x : float) : float = unroundedToDouble (ceilingUnrounded x)
 
+    /// `floor x`, unrounded; see `floor`.
+    let private floorUnrounded (x : float) : Unrounded =
+        if Double.IsNaN x then
+            // Both hardware instructions propagate a NaN operand with its sign and payload,
+            // quietening a signalling one -- the same rule as `ceiling`.
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            // Already integral, and its sign is part of the answer.
+            Unrounded.Infinity (Double.IsNegative x)
+        elif x = 0.0 then
+            // Already integral, and its sign is part of the answer. `x = 0.0` catches -0 as
+            // well as +0, which is exactly what is wanted: both are returned unchanged.
+            Unrounded.Zero (Double.IsNegative x)
+        else
+
+        // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa.
+        let mantissa, exponent = decompose x
+
+        if exponent >= 0 then
+            // An integer times a non-negative power of two is already integral, so the answer
+            // is `x` itself.
+            Unrounded.Dyadic (mantissa, exponent)
+        else
+
+        // `>>>` on a `BigInteger` is an arithmetic shift, so this is the floor of
+        // `mantissa / 2^-exponent` for a negative mantissa as well as a positive one, which is
+        // the whole of the answer.
+        let floored = mantissa >>> -exponent
+
+        if floored.IsZero then
+            // Only reachable from 0 < x < 1, whose floor clause 5.9 gives as +0. Stated rather
+            // than left to a `Dyadic`, which takes its sign from its mantissa and so would give
+            // +0 here only because a `BigInteger` zero carries no sign.
+            Unrounded.Zero false
+        else
+            // The exact answer, and a double: `floored` is an integer of at most 53 bits, since
+            // `exponent < 0` bounds `|x|` below 2^52.
+            Unrounded.Dyadic (floored, 0)
+
     /// The largest integral double at or below `x`, with the semantics of IEEE 754's
     /// `roundToIntegralTowardNegative` (clause 5.9) — which is what CoreCLR's `Math.Floor`
     /// inherits from the `roundsd`/`frintm` instruction the JIT emits for it.
@@ -942,39 +981,7 @@ module DeterministicMath =
     /// to -1, not to a zero. C says the same of `floor` (C17 F.10.6.3), and the hardware obeys,
     /// so these are asserted against the host in `TestDeterministicMath` rather than merely
     /// chosen here.
-    let floor (x : float) : float =
-        if Double.IsNaN x then
-            // Both hardware instructions propagate a NaN operand with its sign and payload,
-            // quietening a signalling one -- the same rule as `ceiling`.
-            quieted x
-        elif Double.IsInfinity x || x = 0.0 then
-            // Already integral, and their signs are part of the answer. `x = 0.0` catches -0 as
-            // well as +0, which is exactly what is wanted: both are returned unchanged.
-            x
-        else
-
-        // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa.
-        let mantissa, exponent = decompose x
-
-        if exponent >= 0 then
-            // An integer times a non-negative power of two is already integral.
-            x
-        else
-
-        // `>>>` on a `BigInteger` is an arithmetic shift, so this is the floor of
-        // `mantissa / 2^-exponent` for a negative mantissa as well as a positive one, which is
-        // the whole of the answer.
-        let floored = mantissa >>> -exponent
-
-        if floored.IsZero then
-            // Only reachable from 0 < x < 1, whose floor clause 5.9 gives as +0. Stated rather
-            // than left to `roundToDouble`, which takes the sign from its mantissa and so would
-            // give +0 here only because a `BigInteger` zero carries no sign.
-            0.0
-        else
-            // Exact: `floored` is an integer of at most 53 bits, since `exponent < 0` bounds
-            // `|x|` below 2^52.
-            roundToDouble floored 0
+    let floor (x : float) : float = unroundedToDouble (floorUnrounded x)
 
     /// `x` with its fractional part discarded, with the semantics of IEEE 754's
     /// `roundToIntegralTowardZero` (clause 5.9) — which is what CoreCLR's `Math.Truncate`
