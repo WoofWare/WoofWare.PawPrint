@@ -199,10 +199,7 @@ module MinipalRandom =
 
             match outcome with
             | ReadOutcome.Answered (ReadAnswer.Completed bytes), system ->
-                moved bytes
-                fill false system
-            | ReadOutcome.Answered (ReadAnswer.Drawn draw), system ->
-                moved (EntropyDraw.bytes draw)
+                moved (CopyOutBytes.bytes bytes)
                 fill false system
             // minipal reads again after EINTR.
             | ReadOutcome.Answered (ReadAnswer.Failed UnixError.EINTR), system -> fill first system
