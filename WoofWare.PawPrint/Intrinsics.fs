@@ -3016,6 +3016,30 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Sqrt" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Sqrt(float)` is declared as `Math.Sqrt(double)` is, `[Intrinsic]` + `InternalCall` with no IL body
+            // (MathF.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to `sqrtss` or `fsqrt`, which
+            // IEEE 754 requires to be correctly rounded. `DeterministicMath.sqrtSingle` rounds the exact root once,
+            // straight to binary32, for the reason `Math.Sqrt` above gives. The argument is taken at its own width, as
+            // for `MathF.Exp`.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Sqrt: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Sqrt: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.sqrtSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Ceiling" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared like the arms above -- `[Intrinsic]` + `MethodImplOptions.InternalCall`,
             // no IL body -- so it likewise has no IL to run. The JIT
@@ -3052,6 +3076,30 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Ceiling" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Ceiling(float)` is declared as `Math.Ceiling(double)` is, `[Intrinsic]` + `InternalCall` with no
+            // IL body (MathF.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to `roundss`/`frintp`, or
+            // to the C library's `ceilf` where SSE4.2 is absent. Every route computes the exact
+            // `roundToIntegralTowardPositive`, so `DeterministicMath.ceilingSingle` names it in-tree for the reason
+            // `Math.Ceiling` above gives. The argument is taken at its own width, as for `MathF.Exp`.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Ceiling: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Ceiling: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.ceilingSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Floor" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // `Math.Ceiling` above, rounding the other way: `[Intrinsic]` +
             // `MethodImplOptions.InternalCall` with no IL body, lowered by the JIT to
@@ -3083,6 +3131,28 @@ module Intrinsics =
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Floor" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Floor(float)` is `MathF.Ceiling` above rounding the other way: `[Intrinsic]` + `InternalCall` with
+            // no IL body, lowered by the JIT to `roundss`/`frintm`, or to the C library's `floorf` where SSE4.2 is
+            // absent, all computing the exact `roundToIntegralTowardNegative`.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Floor: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Floor: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.floorSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Round" when
@@ -3172,6 +3242,42 @@ module Intrinsics =
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Truncate" when
+            intrinsicKey.DeclaringTypeFullName = "System.MathF"
+            && intrinsicKey.ParameterShapes = [ "System.Single" ]
+            ->
+            // `MathF.Truncate(float)` is `Math.Truncate` above at binary32: `[Intrinsic]` but not `InternalCall`, with
+            // the IL body `ModF(x, &x); return x;`, where the private `MathF.ModF` is an `InternalCall` forwarding to
+            // the C library's `modff`. The JIT lowers the call to `roundss`/`frintz`, and runs that body instead at
+            // tier 0, under MinOpts, and on x64 without SSE4.2. Both compute the exact `roundToIntegralTowardZero`,
+            // which `DeterministicMath.truncateSingle` names in-tree, so `ModF` is never reached, except at a
+            // signalling NaN: the instruction quietens it, and macOS's `modff` returns it unchanged. Which of the two
+            // a guest sees depends on how its call site was compiled, so that argument is refused. The guard on
+            // `ParameterShapes` is `Math.Truncate`'s.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Truncate: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Truncate: unexpected eval stack value: %O{argument}"
+
+            let bits = BitConverter.SingleToUInt32Bits argument
+
+            if Single.IsNaN argument && bits &&& 0x0040_0000u = 0u then
+                failwith
+                    $"MathF.Truncate: refusing the signalling NaN with bits %08x{bits}, whose truncation depends on how CoreCLR compiled the call: the JIT's `frintz`/`roundss` quietens it, and the managed body's `modff` returns it unchanged on macOS"
+
+            let result = DeterministicMath.truncateSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
         | CorelibAssembly, "String", "Equals" ->

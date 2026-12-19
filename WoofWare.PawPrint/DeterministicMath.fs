@@ -796,40 +796,19 @@ module DeterministicMath =
     /// 91 — comfortably clear at both ends.
     let private sqrtGuardBits : int = 128
 
-    /// The square root of `x`, with the semantics of IEEE 754's `squareRoot` operation —
-    /// which is what CoreCLR's `Math.Sqrt` inherits from the hardware instruction the JIT
-    /// emits for it.
-    ///
-    /// This function is the odd one out in this module. `pow`, `sin` and
-    /// `cos` are clause 9.2 *recommended* operations that no mainstream libm rounds correctly,
-    /// so computing them here changes the answer in the last bit; `squareRoot` is a clause
-    /// 5.4.1 *required* operation, every platform implements it as a correctly rounded
-    /// hardware instruction, and so this implementation agrees with the host bit-for-bit on
-    /// every argument on which IEEE 754 fixes an answer at all. Computing it in-tree is
-    /// therefore not about changing the result but about not having to trust that the host
-    /// conforms — and about giving the tests an exact oracle, which the other three lack.
-    ///
-    /// Correct rounding here is a proof rather than an error budget. `integerSqrt` returns
-    /// `floor(sqrt scaled)` exactly, so the true root lies in `[root, root + 1)` and equals
-    /// `root` precisely when the remainder vanishes; `2 * root` with a sticky bit therefore
-    /// names a value on the same side of every 53-bit rounding boundary as the truth. It can
-    /// never sit *on* one: with the sticky bit set the value is odd and has at least 66 bits,
-    /// while a midpoint has at most 54, and without it the root is `2^(sqrtGuardBits / 2)`
-    /// times an integer of at most 27 bits and so is representable exactly. (Nor can the true
-    /// square root of a double ever be a midpoint: that would need a 54-bit odd square root,
-    /// whose square has 107 bits and is not a double.)
-    let sqrt (x : float) : float =
+    /// `sqrt x`, unrounded; see `sqrt` for why rounding it is correct.
+    let private sqrtUnrounded (x : float) : Unrounded =
         if Double.IsNaN x then
-            quieted x
+            Unrounded.NaN (quieted x)
         elif x = 0.0 then
             // Both zeros are their own square root; clause 5.4.1 gives squareRoot(-0) = -0,
             // so this must come before the negative case below rather than after it.
-            x
+            Unrounded.Zero (Double.IsNegative x)
         elif Double.IsNegative x then
             // Every other negative, including -infinity, is a domain error.
-            quietNaN
+            Unrounded.NaN quietNaN
         elif Double.IsPositiveInfinity x then
-            infinity
+            Unrounded.Infinity false
         else
 
         // x = mantissa * 2^exponent exactly, with mantissa > 0. Halving the exponent needs it
@@ -854,7 +833,99 @@ module DeterministicMath =
         // sqrt(x) = sqrt(scaled) * 2^((exponent - sqrtGuardBits) / 2), and the bracketing
         // value is (2 * root + sticky) / 2 -- hence the extra -1 on the exponent. Both terms
         // of the subtraction are even, so the halving is exact.
-        roundToDouble ((root <<< 1) + sticky) (((exponent - sqrtGuardBits) / 2) - 1)
+        Unrounded.Dyadic ((root <<< 1) + sticky, ((exponent - sqrtGuardBits) / 2) - 1)
+
+    /// The square root of `x`, with the semantics of IEEE 754's `squareRoot` operation —
+    /// which is what CoreCLR's `Math.Sqrt` inherits from the hardware instruction the JIT
+    /// emits for it.
+    ///
+    /// This function is the odd one out in this module. `pow`, `sin` and
+    /// `cos` are clause 9.2 *recommended* operations that no mainstream libm rounds correctly,
+    /// so computing them here changes the answer in the last bit; `squareRoot` is a clause
+    /// 5.4.1 *required* operation, every platform implements it as a correctly rounded
+    /// hardware instruction, and so this implementation agrees with the host bit-for-bit on
+    /// every argument on which IEEE 754 fixes an answer at all. Computing it in-tree is
+    /// therefore not about changing the result but about not having to trust that the host
+    /// conforms — and about giving the tests an exact oracle, which the other three lack.
+    ///
+    /// Correct rounding here is a proof rather than an error budget. `integerSqrt` returns
+    /// `floor(sqrt scaled)` exactly, so the true root lies in `[root, root + 1)` and equals
+    /// `root` precisely when the remainder vanishes; `2 * root` with a sticky bit therefore
+    /// names a value on the same side of every 53-bit rounding boundary as the truth. It can
+    /// never sit *on* one: with the sticky bit set the value is odd and has at least 66 bits,
+    /// while a midpoint has at most 54, and without it the root is `2^(sqrtGuardBits / 2)`
+    /// times an integer of at most 27 bits and so is representable exactly. (Nor can the true
+    /// square root of a double ever be a midpoint: that would need a 54-bit odd square root,
+    /// whose square has 107 bits and is not a double.)
+    let sqrt (x : float) : float = unroundedToDouble (sqrtUnrounded x)
+
+    /// The square root at binary32, with the semantics of IEEE 754's `squareRoot` operation — which is what CoreCLR's
+    /// `MathF.Sqrt` inherits from the `sqrtss`/`fsqrt` instruction the JIT emits for it: the same function as `sqrt`,
+    /// correctly rounded, once, straight to binary32. The special cases are `sqrt`'s: each zero is its own square
+    /// root, +infinity is +infinity, every other negative argument (-infinity included) gives the positive quiet NaN,
+    /// and a NaN comes back quieted with its sign and payload.
+    let sqrtSingle (x : float32) : float32 =
+        // The argument is widened exactly, and the value `sqrt` rounds to binary64 is rounded to binary32 instead. A
+        // widened float32 is a double, so `sqrt`'s argument holds for it unchanged: the value `(2 root + sticky)` is on
+        // the same side of every rounding boundary as the true root, and with the sticky bit set it is odd with at least
+        // 66 bits, so it cannot sit on a binary32 midpoint, which has at most 25; with the sticky bit clear it is the
+        // exact root.
+        //
+        // Nor is the exact root of a float32 ever a binary32 midpoint, so no tie arises to break. A midpoint is `m 2^k`
+        // for an odd `m` of 25 bits, and its square, `m^2 2^(2k)`, has the odd part `m^2`, which has 49 or 50 bits;
+        // a float32's odd part has at most 24.
+        //
+        // `sqrtUnrounded` takes no shortcut, and no threshold arises at this width: the root of the smallest positive
+        // float32, 2^-149, is 2^-74.5, and that of the largest, under 2^128, is under 2^64, so every root is a normal
+        // float32.
+        unroundedToSingle (sqrtUnrounded (widenSingle x))
+
+    /// `ceiling x`, unrounded; see `ceiling`.
+    let private ceilingUnrounded (x : float) : Unrounded =
+        if Double.IsNaN x then
+            // Both hardware instructions propagate a NaN operand with its sign and payload,
+            // quietening a signalling one -- the same rule as `sqrt`, and likewise not a
+            // place where platforms differ.
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            // Already integral, and its sign is part of the answer.
+            Unrounded.Infinity (Double.IsNegative x)
+        elif x = 0.0 then
+            // Already integral, and its sign is part of the answer. `x = 0.0` catches -0 as
+            // well as +0, which is exactly what is wanted: both are returned unchanged.
+            Unrounded.Zero (Double.IsNegative x)
+        else
+
+        // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa.
+        let mantissa, exponent = decompose x
+
+        if exponent >= 0 then
+            // An integer times a non-negative power of two is already integral, so the answer
+            // is `x` itself.
+            Unrounded.Dyadic (mantissa, exponent)
+        else
+
+        // `>>>` on a `BigInteger` is an arithmetic shift, so `truncated` is the floor of
+        // `mantissa / 2^-exponent` for a negative mantissa as well as a positive one. The
+        // ceiling is one more than the floor exactly when something was discarded.
+        let shift = -exponent
+        let truncated = mantissa >>> shift
+
+        let ceiled =
+            if (truncated <<< shift) = mantissa then
+                truncated
+            else
+                truncated + BigInteger.One
+
+        if ceiled.IsZero then
+            // Only reachable from -1 < x < 0, whose ceiling clause 5.9 gives as -0. This case
+            // has to be handled here because a `Dyadic` takes its sign from its mantissa and so
+            // cannot tell a zero that came from below from one that came from above.
+            Unrounded.Zero true
+        else
+            // The exact answer, and a double: `ceiled` is an integer of at most 53 bits, since
+            // `exponent < 0` bounds `|x|` below 2^52.
+            Unrounded.Dyadic (ceiled, 0)
 
     /// The smallest integral double at or above `x`, with the semantics of IEEE 754's
     /// `roundToIntegralTowardPositive` (clause 5.9) — which is what CoreCLR's `Math.Ceiling`
@@ -874,47 +945,57 @@ module DeterministicMath =
     /// positive, and the ceiling of a negative zero is that same negative zero. C says the
     /// same of `ceil` (C17 F.10.6.1), and the hardware obeys, so these are asserted against
     /// the host in `TestDeterministicMath` rather than merely chosen here.
-    let ceiling (x : float) : float =
+    let ceiling (x : float) : float = unroundedToDouble (ceilingUnrounded x)
+
+    /// The smallest integral float32 at or above `x`, with the semantics of IEEE 754's `roundToIntegralTowardPositive`
+    /// — which is what CoreCLR's `MathF.Ceiling` inherits from the `roundss`/`frintp` instruction the JIT emits for it:
+    /// the same operation as `ceiling`, at binary32, and exact. Its signs are `ceiling`'s: the ceiling of an argument
+    /// in (-1, 0) is -0, each zero and each infinity is its own ceiling, and a NaN comes back quieted with its sign and
+    /// payload.
+    let ceilingSingle (x : float32) : float32 =
+        // The argument is widened exactly, and the exact value `ceiling` rounds to binary64 is rounded to binary32
+        // instead, which is exact too: from 2^23 up a float32 is already integral, and so is its own ceiling, and below
+        // that its ceiling is an integer of magnitude at most 2^23, which is a float32.
+        unroundedToSingle (ceilingUnrounded (widenSingle x))
+
+    /// `floor x`, unrounded; see `floor`.
+    let private floorUnrounded (x : float) : Unrounded =
         if Double.IsNaN x then
             // Both hardware instructions propagate a NaN operand with its sign and payload,
-            // quietening a signalling one -- the same rule as `sqrt`, and likewise not a
-            // place where platforms differ.
-            quieted x
-        elif Double.IsInfinity x || x = 0.0 then
-            // Already integral, and their signs are part of the answer. `x = 0.0` catches
-            // -0 as well as +0, which is exactly what is wanted: both are returned unchanged.
-            x
+            // quietening a signalling one -- the same rule as `ceiling`.
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            // Already integral, and its sign is part of the answer.
+            Unrounded.Infinity (Double.IsNegative x)
+        elif x = 0.0 then
+            // Already integral, and its sign is part of the answer. `x = 0.0` catches -0 as
+            // well as +0, which is exactly what is wanted: both are returned unchanged.
+            Unrounded.Zero (Double.IsNegative x)
         else
 
         // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa.
         let mantissa, exponent = decompose x
 
         if exponent >= 0 then
-            // An integer times a non-negative power of two is already integral.
-            x
+            // An integer times a non-negative power of two is already integral, so the answer
+            // is `x` itself.
+            Unrounded.Dyadic (mantissa, exponent)
         else
 
-        // `>>>` on a `BigInteger` is an arithmetic shift, so `truncated` is the floor of
-        // `mantissa / 2^-exponent` for a negative mantissa as well as a positive one. The
-        // ceiling is one more than the floor exactly when something was discarded.
-        let shift = -exponent
-        let truncated = mantissa >>> shift
+        // `>>>` on a `BigInteger` is an arithmetic shift, so this is the floor of
+        // `mantissa / 2^-exponent` for a negative mantissa as well as a positive one, which is
+        // the whole of the answer.
+        let floored = mantissa >>> -exponent
 
-        let ceiled =
-            if (truncated <<< shift) = mantissa then
-                truncated
-            else
-                truncated + BigInteger.One
-
-        if ceiled.IsZero then
-            // Only reachable from -1 < x < 0, whose ceiling clause 5.9 gives as -0. This case
-            // has to be handled here because `roundToDouble` takes the sign from its mantissa
-            // and so cannot tell a zero that came from below from one that came from above.
-            -0.0
+        if floored.IsZero then
+            // Only reachable from 0 < x < 1, whose floor clause 5.9 gives as +0. Stated rather
+            // than left to a `Dyadic`, which takes its sign from its mantissa and so would give
+            // +0 here only because a `BigInteger` zero carries no sign.
+            Unrounded.Zero false
         else
-            // Exact: `ceiled` is an integer of at most 53 bits, since `exponent < 0` bounds
-            // `|x|` below 2^52.
-            roundToDouble ceiled 0
+            // The exact answer, and a double: `floored` is an integer of at most 53 bits, since
+            // `exponent < 0` bounds `|x|` below 2^52.
+            Unrounded.Dyadic (floored, 0)
 
     /// The largest integral double at or below `x`, with the semantics of IEEE 754's
     /// `roundToIntegralTowardNegative` (clause 5.9) — which is what CoreCLR's `Math.Floor`
@@ -932,39 +1013,65 @@ module DeterministicMath =
     /// to -1, not to a zero. C says the same of `floor` (C17 F.10.6.3), and the hardware obeys,
     /// so these are asserted against the host in `TestDeterministicMath` rather than merely
     /// chosen here.
-    let floor (x : float) : float =
+    let floor (x : float) : float = unroundedToDouble (floorUnrounded x)
+
+    /// The largest integral float32 at or below `x`, with the semantics of IEEE 754's `roundToIntegralTowardNegative`
+    /// — which is what CoreCLR's `MathF.Floor` inherits from the `roundss`/`frintm` instruction the JIT emits for it:
+    /// the same operation as `floor`, at binary32, and exact. Its signs are `floor`'s: the floor of an argument in
+    /// (0, 1) is +0, each zero and each infinity is its own floor, and a NaN comes back quieted with its sign and
+    /// payload.
+    let floorSingle (x : float32) : float32 =
+        // The argument is widened exactly, and the exact value `floor` rounds to binary64 is rounded to binary32
+        // instead, which is exact too: from 2^23 up a float32 is already integral, and so is its own floor, and below
+        // that its floor is an integer of magnitude at most 2^23, which is a float32.
+        unroundedToSingle (floorUnrounded (widenSingle x))
+
+    /// `truncate x`, unrounded; see `truncate`.
+    let private truncateUnrounded (x : float) : Unrounded =
         if Double.IsNaN x then
             // Both hardware instructions propagate a NaN operand with its sign and payload,
             // quietening a signalling one -- the same rule as `ceiling`.
-            quieted x
-        elif Double.IsInfinity x || x = 0.0 then
-            // Already integral, and their signs are part of the answer. `x = 0.0` catches -0 as
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            // Already integral, and its sign is part of the answer.
+            Unrounded.Infinity (Double.IsNegative x)
+        elif x = 0.0 then
+            // Already integral, and its sign is part of the answer. `x = 0.0` catches -0 as
             // well as +0, which is exactly what is wanted: both are returned unchanged.
-            x
+            Unrounded.Zero (Double.IsNegative x)
         else
 
         // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa.
         let mantissa, exponent = decompose x
 
         if exponent >= 0 then
-            // An integer times a non-negative power of two is already integral.
-            x
+            // An integer times a non-negative power of two is already integral, so the answer
+            // is `x` itself.
+            Unrounded.Dyadic (mantissa, exponent)
         else
 
-        // `>>>` on a `BigInteger` is an arithmetic shift, so this is the floor of
-        // `mantissa / 2^-exponent` for a negative mantissa as well as a positive one, which is
-        // the whole of the answer.
-        let floored = mantissa >>> -exponent
+        // `>>>` on a `BigInteger` is an arithmetic shift, so `floored` is the floor of
+        // `mantissa / 2^-exponent` for a negative mantissa as well as a positive one. Rounding
+        // towards zero is that floor above zero, and one more than it below zero whenever
+        // something was discarded -- the asymmetry `ceiling` has the other way round.
+        let shift = -exponent
+        let floored = mantissa >>> shift
 
-        if floored.IsZero then
-            // Only reachable from 0 < x < 1, whose floor clause 5.9 gives as +0. Stated rather
-            // than left to `roundToDouble`, which takes the sign from its mantissa and so would
-            // give +0 here only because a `BigInteger` zero carries no sign.
-            0.0
+        let truncated =
+            if mantissa.Sign < 0 && (floored <<< shift) <> mantissa then
+                floored + BigInteger.One
+            else
+                floored
+
+        if truncated.IsZero then
+            // Reachable from either side: -1 < x < 0 gives -0 and 0 < x < 1 gives +0. This case
+            // has to be handled here because a `Dyadic` takes its sign from its mantissa and so
+            // cannot tell a zero that came from below from one that came from above.
+            Unrounded.Zero (Double.IsNegative x)
         else
-            // Exact: `floored` is an integer of at most 53 bits, since `exponent < 0` bounds
-            // `|x|` below 2^52.
-            roundToDouble floored 0
+            // The exact answer, and a double: `truncated` is an integer of at most 53 bits, since
+            // `exponent < 0` bounds `|x|` below 2^52.
+            Unrounded.Dyadic (truncated, 0)
 
     /// `x` with its fractional part discarded, with the semantics of IEEE 754's
     /// `roundToIntegralTowardZero` (clause 5.9) — which is what CoreCLR's `Math.Truncate`
@@ -997,47 +1104,18 @@ module DeterministicMath =
     /// do on every route. Measured, that is the whole of the difference between the two: they
     /// agree on every other NaN shape, on every named special value, and on a two-million-point
     /// sweep of the bit space.
-    let truncate (x : float) : float =
-        if Double.IsNaN x then
-            // Both hardware instructions propagate a NaN operand with its sign and payload,
-            // quietening a signalling one -- the same rule as `ceiling`.
-            quieted x
-        elif Double.IsInfinity x || x = 0.0 then
-            // Already integral, and their signs are part of the answer. `x = 0.0` catches -0 as
-            // well as +0, which is exactly what is wanted: both are returned unchanged.
-            x
-        else
+    let truncate (x : float) : float = unroundedToDouble (truncateUnrounded x)
 
-        // x = mantissa * 2^exponent exactly, with the sign carried by the mantissa.
-        let mantissa, exponent = decompose x
-
-        if exponent >= 0 then
-            // An integer times a non-negative power of two is already integral.
-            x
-        else
-
-        // `>>>` on a `BigInteger` is an arithmetic shift, so `floored` is the floor of
-        // `mantissa / 2^-exponent` for a negative mantissa as well as a positive one. Rounding
-        // towards zero is that floor above zero, and one more than it below zero whenever
-        // something was discarded -- the asymmetry `ceiling` has the other way round.
-        let shift = -exponent
-        let floored = mantissa >>> shift
-
-        let truncated =
-            if mantissa.Sign < 0 && (floored <<< shift) <> mantissa then
-                floored + BigInteger.One
-            else
-                floored
-
-        if truncated.IsZero then
-            // Reachable from either side: -1 < x < 0 gives -0 and 0 < x < 1 gives +0. This case
-            // has to be handled here because `roundToDouble` takes the sign from its mantissa
-            // and so cannot tell a zero that came from below from one that came from above.
-            if Double.IsNegative x then -0.0 else 0.0
-        else
-            // Exact: `truncated` is an integer of at most 53 bits, since `exponent < 0` bounds
-            // `|x|` below 2^52.
-            roundToDouble truncated 0
+    /// `x` with its fractional part discarded, at binary32, with the semantics of IEEE 754's
+    /// `roundToIntegralTowardZero` — which is what CoreCLR's `MathF.Truncate` inherits from the `roundss`/`frintz`
+    /// instruction the JIT emits for it: the same operation as `truncate`, at binary32, and exact. Its signs are
+    /// `truncate`'s: an argument in (-1, 1) truncates to the zero of its own sign, each zero and each infinity is its own
+    /// truncation, and a NaN comes back quieted with its sign and payload.
+    let truncateSingle (x : float32) : float32 =
+        // The argument is widened exactly, and the exact value `truncate` rounds to binary64 is rounded to binary32
+        // instead, which is exact too: from 2^23 up a float32 is already integral, and so is its own truncation, and
+        // below that its truncation is an integer of smaller magnitude, which is a float32.
+        unroundedToSingle (truncateUnrounded (widenSingle x))
 
     /// The integral double nearest to `x`, ties going to the even one, with the semantics of
     /// IEEE 754's `roundToIntegralTiesToEven` (clause 5.9) — which is what CoreCLR's
