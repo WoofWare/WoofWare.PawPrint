@@ -793,8 +793,8 @@ module TestDeterministicMath =
 
     [<Test>]
     let ``the logarithm path matches the exact rational value for integer exponents`` () : unit =
-        // The logarithm path is what every non-integer exponent uses, and it has no
-        // independent oracle there. For integer exponents the exact answer *is* computable
+        // The logarithm path is what every non-integer exponent uses, unless `exactPowerOfRoot`
+        // finds its exact value, and it has no independent oracle there. For integer exponents the exact answer *is* computable
         // (in BigInteger), so checking the logarithm path against it measures the accuracy
         // of exactly the machinery the non-integer cases depend on.
         //
