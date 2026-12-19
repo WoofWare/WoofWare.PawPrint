@@ -1993,6 +1993,33 @@ module NativeSystemNative =
                 $"%s{operation}: refused to fill %d{length} bytes through null buffer pointer (CoreLib should not invoke this entry point with a null destination for a non-zero length)"
         | _ -> buffer, length
 
+    /// How many bytes `buffer` has room for, when that is established to be
+    /// fewer than `length`; `None` when it holds `length` bytes, or its size is
+    /// not known.
+    let private establishedRandomBytesRoom
+        (ctx : NativeCallContext)
+        (state : IlMachineState)
+        (buffer : ManagedPointerSource)
+        (length : int)
+        : int option
+        =
+        // An empty fill touches nothing, and CoreLib may pass a null buffer for
+        // one.
+        if length = 0 then
+            None
+        else
+
+        match StorageLocation.byteRangeFit ctx.BaseClassTypes state buffer length with
+        | StorageLocation.ByteRangeFit.Fits
+        | StorageLocation.ByteRangeFit.Undecided -> None
+        | StorageLocation.ByteRangeFit.Escapes (_, offset, extent) ->
+            // A buffer starting outside its storage has room for nothing. Inside
+            // it, the room is fewer than `length` bytes, so it fits an `int`.
+            if offset < 0L || offset > extent then
+                Some 0
+            else
+                Some (int (extent - offset))
+
     /// `bytes` written through `buffer`, unless there are none, when the buffer
     /// is not touched at all.
     let private writeRandomBytes
@@ -9421,12 +9448,22 @@ module NativeSystemNative =
             let state =
                 let buffer, length = randomBytesDestination ctx operation
 
+                // Every byte asked for is touched on either flavour, since the
+                // mask is XORed over the whole buffer, but only once the secure
+                // read under it has returned, which it may never do.
+                let room = establishedRandomBytesRoom ctx state buffer length
+
                 let fill, kernel =
-                    MinipalRandom.systemNativeNonSecureRandomBytes operation ctx.Thread length state.Kernel
+                    MinipalRandom.systemNativeNonSecureRandomBytes operation ctx.Thread length room state.Kernel
 
                 let state = state.MapKernel (fun _ -> kernel)
 
                 match fill with
+                | NonSecureRandomFill.Overran moved ->
+                    requireBufferRoom ctx operation BufferTransfer.Into buffer moved state
+
+                    failwith
+                        $"%s{operation}: minipal would write %d{moved} bytes, more than the room PawPrint established for its buffer, yet that room admits them (this is a bug in PawPrint)."
                 | NonSecureRandomFill.Filled bytes -> writeRandomBytes ctx operation buffer bytes state
                 | NonSecureRandomFill.OverExisting (written, mask, error) ->
                     // As the shim does it: the secure read has written its prefix
@@ -9465,16 +9502,23 @@ module NativeSystemNative =
             // closed or replaced its descriptor, and this then reports -1 with
             // the read's errno, as the shim does. Malformed arguments abort loudly inside
             // `randomBytesDestination` rather than being reported as entropy
-            // failure, because a negative length or a null destination is a
-            // guest/interpreter bug, not the condition `CryptographicException`
-            // is meant to describe.
+            // failure, because a negative length, a null destination, or one too
+            // small for the bytes that move, is a guest/interpreter bug, not the
+            // condition `CryptographicException` is meant to describe.
             let operation = "SystemNative_GetCryptographicallySecureRandomBytes"
 
             let state, result =
                 let buffer, length = randomBytesDestination ctx operation
 
+                // What must fit is what minipal's reads move, which is nothing
+                // when the first one fails, as it does once the guest has closed
+                // minipal's descriptor. So a buffer with too little room is
+                // passed down, and refused only once a read would overrun it,
+                // before its bytes are built.
+                let room = establishedRandomBytesRoom ctx state buffer length
+
                 let fill, kernel =
-                    MinipalRandom.systemNativeSecureRandomBytes operation ctx.Thread length state.Kernel
+                    MinipalRandom.systemNativeSecureRandomBytes operation ctx.Thread length room state.Kernel
 
                 let state = state.MapKernel (fun _ -> kernel)
 
@@ -9482,6 +9526,11 @@ module NativeSystemNative =
                 | SecureRandomFill.Filled bytes -> writeRandomBytes ctx operation buffer bytes state, 0
                 | SecureRandomFill.Failed (written, error) ->
                     writeRandomBytes ctx operation buffer written state |> withErrnoOnly ctx error, -1
+                | SecureRandomFill.Overran moved ->
+                    requireBufferRoom ctx operation BufferTransfer.Into buffer moved state
+
+                    failwith
+                        $"%s{operation}: minipal's reads moved %d{moved} bytes, more than the room the buffer was found to have, yet the range check let them through (this is a bug in PawPrint)."
 
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim result)) ctx.Thread

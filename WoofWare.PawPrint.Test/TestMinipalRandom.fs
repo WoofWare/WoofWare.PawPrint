@@ -43,12 +43,13 @@ module TestMinipalRandom =
         Gen.oneof [ Gen.choose (0, 24) ; Gen.choose (250, 270) ; Gen.choose (0, 1100) ]
 
     let private secure (length : int) (kernel : EmulatedKernel) : SecureRandomFill * EmulatedKernel =
-        MinipalRandom.systemNativeSecureRandomBytes "test" thread length kernel
+        MinipalRandom.systemNativeSecureRandomBytes "test" thread length None kernel
 
     let private filled (fill : SecureRandomFill) : byte[] =
         match fill with
         | SecureRandomFill.Filled bytes -> Seq.toArray bytes
         | SecureRandomFill.Failed (written, error) -> failwith $"failed with %O{error} after %d{written.Length} bytes"
+        | SecureRandomFill.Overran moved -> failwith $"overran its buffer after %d{moved} bytes"
 
     let private descriptorOf (kernel : EmulatedKernel) : int option =
         match kernel.ProcessRandom with
@@ -167,6 +168,94 @@ module TestMinipalRandom =
         (UnixSystem.entropyPool after.System)
         |> shouldEqual (UnixSystem.entropyPool kernel.System)
 
+    /// What must fit in the caller's buffer is what the reads move, so a
+    /// buffer with too little room is reported as overrun once they would pass
+    /// it, and only then.
+    [<Test>]
+    let ``a buffer with too little room is overrun by the first read that passes it`` () : unit =
+        let property (platform : SimulatedUnixPlatform) (seed : uint64) (length : int) (roomSeed : int) : unit =
+            let room = roomSeed % length
+
+            match
+                MinipalRandom.systemNativeSecureRandomBytes "test" thread length (Some room) (linuxAt platform seed)
+            with
+            | SecureRandomFill.Overran moved, _ ->
+                moved |> shouldBeGreaterThan room
+                moved |> shouldBeSmallerThan (length + 1)
+            | other, _ -> failwith $"expected an overrun of %d{room} bytes of room, got %A{other}"
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen (
+                    gen {
+                        let! platform = Gen.elements linuxPlatforms
+                        let! seed = ArbMap.defaults |> ArbMap.generate<uint64>
+                        let! length = Gen.choose (1, 1100)
+                        let! roomSeed = Gen.choose (0, 1100)
+                        return platform, seed, length, roomSeed
+                    }
+                ))
+                (fun (platform, seed, length, roomSeed) -> property platform seed length roomSeed)
+        )
+
+    [<Test>]
+    let ``a closed descriptor fails with EBADF however little room the buffer has`` () : unit =
+        let _, kernel = secure 16 (linuxAt SimulatedUnixPlatform.linuxX64 7UL)
+        let fd = (descriptorOf kernel).Value
+
+        let kernel =
+            match UnixDescriptor.close (kernel.Caller kernel.Leader) fd kernel.System with
+            | SyscallAnswer.Completed _, system -> EmulatedKernel.withUnix system kernel
+            | other -> failwith $"close: %A{other}"
+
+        for room in [ 0 ; 4 ; 15 ] do
+            MinipalRandom.systemNativeSecureRandomBytes "test" thread 16 (Some room) kernel
+            |> fst
+            |> shouldEqual (SecureRandomFill.Failed (ImmutableArray.Empty, UnixError.EBADF))
+
+        // Nor does a request longer than a host array can be, as no byte of it
+        // is built.
+        for room in [ None ; Some 0 ; Some (System.Int32.MaxValue - 1) ] do
+            MinipalRandom.systemNativeSecureRandomBytes "test" thread System.Int32.MaxValue room kernel
+            |> fst
+            |> shouldEqual (SecureRandomFill.Failed (ImmutableArray.Empty, UnixError.EBADF))
+
+    /// A request longer than a host array holds is built only if every byte of
+    /// it moves: a buffer too small for it is overrun first, and one with room
+    /// for it is refused by name, rather than either dying of the host's
+    /// `OutOfMemoryException`.
+    [<Test>]
+    let ``a request longer than a host array is never built`` () : unit =
+        let kernel = linuxAt SimulatedUnixPlatform.linuxX64 7UL
+
+        MinipalRandom.systemNativeSecureRandomBytes
+            "probe"
+            thread
+            System.Int32.MaxValue
+            (Some (System.Int32.MaxValue - 1))
+            kernel
+        |> fst
+        |> shouldEqual (SecureRandomFill.Overran System.Int32.MaxValue)
+
+        let exn =
+            Assert.Catch (fun () ->
+                MinipalRandom.systemNativeSecureRandomBytes "probe" thread System.Int32.MaxValue None kernel
+                |> ignore<SecureRandomFill * EmulatedKernel>
+            )
+
+        exn.Message |> shouldContainText "probe"
+        exn.Message |> shouldContainText (string System.Array.MaxLength)
+
+    [<Test>]
+    let ``Darwin's generator overruns a buffer with too little room, as it never fails`` () : unit =
+        let kernel =
+            EmulatedKernel.create SimulatedUnixPlatform.macOsArm64 StandardStreamsConfig.piped
+
+        MinipalRandom.systemNativeSecureRandomBytes "test" thread 16 (Some 4) kernel
+        |> fst
+        |> shouldEqual (SecureRandomFill.Overran 16)
+
     [<Test>]
     let ``a request for no bytes still opens the descriptor and reads it once`` () : unit =
         // minipal's loop is a do-while: one read even of nothing.
@@ -213,7 +302,81 @@ module TestMinipalRandom =
 
         thrown.Message |> shouldContainText "answered 0"
 
+    [<Test>]
+    let ``a large regular file on minipal's descriptor overruns a small buffer without building its bytes`` () : unit =
+        let _, kernel = secure 16 (linuxAt SimulatedUnixPlatform.linuxX64 7UL)
+        let fd = (descriptorOf kernel).Value
+
+        // Close it, and let the next open take its number: a new regular file,
+        // made as long as a file can be. Lengthening leaves a hole, so the
+        // file holds no bytes until a read builds them.
+        let system =
+            match UnixDescriptor.close (kernel.Caller kernel.Leader) fd kernel.System with
+            | SyscallAnswer.Completed _, system -> system
+            | other -> failwith $"close: %A{other}"
+
+        let createReadWrite = 0x40 ||| 0x2
+
+        let system =
+            match
+                UnixNamespace.openPath
+                    (LoneProcess.leader system)
+                    (PathArgumentBytes.Bytes (Result.toOption (UnixByteString.ofString "/sparse")).Value)
+                    createReadWrite
+                    0o600
+                    system
+            with
+            | OpenOutcome.Answered (DescriptorAnswer.Returned reopened), system ->
+                reopened |> shouldEqual fd
+                system
+            | other -> failwith $"open: %A{other}"
+
+        let system =
+            match UnixDescriptor.ftruncate (LoneProcess.leader system) fd (int64 System.Array.MaxLength) system with
+            | SyscallAnswer.Completed _, system -> system
+            | other -> failwith $"ftruncate: %A{other}"
+
+        let kernel = EmulatedKernel.withUnix system kernel
+        let before = System.GC.GetAllocatedBytesForCurrentThread ()
+
+        let fill, _ =
+            MinipalRandom.systemNativeSecureRandomBytes "test" thread System.Int32.MaxValue (Some 16) kernel
+
+        let allocated = System.GC.GetAllocatedBytesForCurrentThread () - before
+
+        // One read moves at most Linux's MAX_RW_COUNT, 0x7ffff000.
+        fill |> shouldEqual (SecureRandomFill.Overran 2147479552)
+        // Building the read's bytes would allocate about 2 GiB.
+        allocated |> shouldBeSmallerThan (64L * 1024L * 1024L)
+
     // ------------------------------------------------------------------ Linux, non-secure
+
+    [<Test>]
+    let ``a non-secure fill overruns a buffer with too little room, on either flavour`` () : unit =
+        for platform in SimulatedUnixPlatform.macOsArm64 :: linuxPlatforms do
+            let kernel =
+                bootedWithPool (EmulatedKernel.image platform StandardStreamsConfig.piped) 7UL
+
+            for room in [ 0 ; 4 ; 15 ] do
+                MinipalRandom.systemNativeNonSecureRandomBytes "test" thread 16 (Some room) kernel
+                |> fst
+                |> shouldEqual (NonSecureRandomFill.Overran 16)
+
+    [<Test>]
+    let ``a non-secure fill whose secure read fails still overruns with its mask`` () : unit =
+        let _, kernel = secure 16 (linuxAt SimulatedUnixPlatform.linuxX64 7UL)
+        let fd = (descriptorOf kernel).Value
+
+        let system =
+            match UnixDescriptor.close (kernel.Caller kernel.Leader) fd kernel.System with
+            | SyscallAnswer.Completed _, system -> system
+            | other -> failwith $"close: %A{other}"
+
+        // The secure read fails with EBADF having moved nothing, and the mask is
+        // then XORed over all eight bytes.
+        MinipalRandom.systemNativeNonSecureRandomBytes "test" thread 8 (Some 4) (EmulatedKernel.withUnix system kernel)
+        |> fst
+        |> shouldEqual (NonSecureRandomFill.Overran 8)
 
     [<Test>]
     let ``Linux's non-secure bytes are the secure ones XORed with lrand48, seeded once from the coarse clock``
@@ -231,7 +394,7 @@ module TestMinipalRandom =
                 lengths
                 |> List.mapFold
                     (fun kernel length ->
-                        match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread length kernel with
+                        match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread length None kernel with
                         | NonSecureRandomFill.Filled bytes, kernel -> Seq.toArray bytes, kernel
                         | other, _ -> failwith $"%A{other}"
                     )
@@ -289,7 +452,7 @@ module TestMinipalRandom =
             | SyscallAnswer.Completed _, system -> EmulatedKernel.withUnix system kernel
             | other -> failwith $"close: %A{other}"
 
-        match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread 6 kernel with
+        match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread 6 None kernel with
         | NonSecureRandomFill.OverExisting (written, mask, error), _ ->
             written.IsEmpty |> shouldEqual true
             error |> shouldEqual UnixError.EBADF
@@ -367,11 +530,11 @@ module TestMinipalRandom =
                     (fun kernel (entry, length) ->
                         match entry % 3 with
                         | 0 ->
-                            match MinipalRandom.systemNativeSecureRandomBytes "test" thread length kernel with
+                            match MinipalRandom.systemNativeSecureRandomBytes "test" thread length None kernel with
                             | SecureRandomFill.Filled bytes, kernel -> Seq.toArray bytes, kernel
                             | other, _ -> failwith $"%A{other}"
                         | 1 ->
-                            match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread length kernel with
+                            match MinipalRandom.systemNativeNonSecureRandomBytes "test" thread length None kernel with
                             | NonSecureRandomFill.Filled bytes, kernel -> Seq.toArray bytes, kernel
                             | other, _ -> failwith $"%A{other}"
                         | _ ->
@@ -434,7 +597,7 @@ module TestMinipalRandom =
         |> shouldFail<exn>
 
         (fun () ->
-            MinipalRandom.systemNativeSecureRandomBytes "test" thread -1 EmulatedKernel.initial
+            MinipalRandom.systemNativeSecureRandomBytes "test" thread -1 None EmulatedKernel.initial
             |> ignore
         )
         |> shouldFail<exn>
