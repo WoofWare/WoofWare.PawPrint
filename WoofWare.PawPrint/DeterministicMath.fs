@@ -495,6 +495,13 @@ module DeterministicMath =
     /// that the intermediate `BigInteger` stays under about 54 000 bits.
     let private maxExactPower = 1024
 
+    /// `x^y` exactly, as `(mantissa, exponent)` with value `mantissa * 2^exponent`, when `x` and `y` are positive and finite,
+    /// `y = p / 2^k` with `p` odd, `p <= 33` and `1 <= k <= 5`, and `x` is the `2^k`-th power of a dyadic rational, which is
+    /// when `x = r^(2^k) * 2^(2^k e)` for an odd integer `r` and an integer `e`; the value is then `r^p * 2^(p e)`. `None`
+    /// for every other `x` and `y`.
+    let internal exactPowerOfRoot (x : float) (y : float) : (BigInteger * int) option =
+        failwith $"TODO: exactPowerOfRoot is not yet implemented (called on x = %O{x}, y = %O{y})"
+
     /// `x^y`, unrounded; see `pow` for the semantics and the accuracy argument.
     let private powUnrounded (x : float) (y : float) : Unrounded =
         // Ordered to match IEEE 754's own case analysis. Clause 9.2.1 gives two cases that

@@ -1042,6 +1042,389 @@ module TestDeterministicMath =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.zip genFiniteDouble genFiniteDouble)) property)
 
+    /// `x = r^(2^k) * 2^(2^k e)` with `r` odd and positive, and `y = p / 2^k` with `p` odd and positive, so that `x^y` is
+    /// exactly the dyadic rational `r^p * 2^(p e)`: a double, exactly a midpoint between two, or neither.
+    type private ExactPowerCase =
+        {
+            K : int
+            Root : BigInteger
+            P : int
+            E : int
+        }
+
+    /// Whether `r^(2^k) * 2^(2^k e)` is a double: its odd part fits a significand, its lowest bit is no finer than the
+    /// smallest subnormal, and it is below 2^1024.
+    let private isDoubleBase (k : int) (root : BigInteger) (e : int) : bool =
+        let bits = int (BigInteger.Pow(root, 1 <<< k).GetBitLength ())
+        bits <= 53 && (1 <<< k) * e >= -1074 && bits + (1 <<< k) * e <= 1024
+
+    /// The `e` at which `r^(2^k) * 2^(2^k e)` is a double, as an inclusive range.
+    let private doubleBaseExponents (k : int) (root : BigInteger) : int * int =
+        let bits = int (BigInteger.Pow(root, 1 <<< k).GetBitLength ())
+        // Ceiling and floor divisions by the positive 2^k, both of which F#'s `/` truncates towards zero.
+        let low = -(1074 / (1 <<< k))
+        let high = int (floor (float (1024 - bits) / float (1 <<< k)))
+        low, high
+
+    let private exactPowerBase (case : ExactPowerCase) : float =
+        // At most 53 bits, scaled by a power of two that keeps every bit inside the range: exact.
+        Math.ScaleB (float (BigInteger.Pow (case.Root, 1 <<< case.K)), (1 <<< case.K) * case.E)
+
+    let private exactPowerExponent (case : ExactPowerCase) : float = float case.P / float (1 <<< case.K)
+
+    let private exactPowerValue (case : ExactPowerCase) : BigInteger * int =
+        BigInteger.Pow (case.Root, case.P), case.P * case.E
+
+    /// The greatest `r` with `r^d <= n`, for a non-negative `n` and positive `d`: a floating-point estimate, corrected in
+    /// integers. Independent of `DeterministicMath.integerSqrt`.
+    let private integerRootFloor (n : BigInteger) (d : int) : BigInteger =
+        let mutable r = BigInteger (Math.Floor (Math.Pow (float n, 1.0 / float d)))
+
+        while BigInteger.Pow (r, d) > n do
+            r <- r - BigInteger.One
+
+        while BigInteger.Pow (r + BigInteger.One, d) <= n do
+            r <- r + BigInteger.One
+
+        r
+
+    /// Every `(k, r, p, e)` with `r` odd and at least 3, `r^(2^k)` under 2^53, `p` odd and at most 33, and `x` a double,
+    /// whose `x^y` is exactly a binary64 midpoint: at `e = 0` when `r^p` is an odd 54-bit integer, which is a midpoint
+    /// at the scale of the normals; and otherwise at the one `e` with `p e = -1075`, a midpoint at the scale of the
+    /// subnormals. Whatever `p` is, `r^p` has at least 55 bits once `p` is past 33 (`3^35 > 2^55`), and is then neither.
+    let private binary64ExactMidpoints : Lazy<ExactPowerCase list> =
+        lazy
+            [
+                for k in 1..7 do
+                    for p in 1..2..33 do
+                        let oddFrom (r : BigInteger) : BigInteger =
+                            let r = BigInteger.Max (r, BigInteger 3)
+                            if r.IsEven then r + BigInteger.One else r
+
+                        // r^p an odd 54-bit integer, the midpoint between two doubles in [2^53, 2^54).
+                        let low =
+                            integerRootFloor ((BigInteger.One <<< 53) - BigInteger.One) p + BigInteger.One
+
+                        let high = integerRootFloor ((BigInteger.One <<< 54) - BigInteger.One) p
+                        let mutable r = oddFrom low
+
+                        while r <= high && isDoubleBase k r 0 do
+                            yield
+                                {
+                                    K = k
+                                    Root = r
+                                    P = p
+                                    E = 0
+                                }
+
+                            r <- r + BigInteger 2
+
+                        // r^p 2^-1075 with r^p odd and under 2^53: half an odd number of the smallest subnormal.
+                        if 1075 % p = 0 then
+                            let e = -1075 / p
+                            let mutable r = BigInteger 3
+
+                            while BigInteger.Pow(r, p).GetBitLength () <= 53L && isDoubleBase k r e do
+                                yield
+                                    {
+                                        K = k
+                                        Root = r
+                                        P = p
+                                        E = e
+                                    }
+
+                                r <- r + BigInteger 2
+            ]
+
+    /// A description of `pow`'s answer on `case` if it is not the exact value rounded to nearest, ties to even, as
+    /// `isCorrectlyRoundedIn` decides it.
+    let private powMisroundingOn (case : ExactPowerCase) : string option =
+        let x = exactPowerBase case
+        let y = exactPowerExponent case
+        let result = DeterministicMath.pow x y
+
+        if isCorrectlyRoundedIn binary64Layout (exactPowerValue case) (doubleSignAndMagnitude result) then
+            None
+        else
+            let bits = BitConverter.DoubleToUInt64Bits result
+
+            Some
+                $"pow(%.17g{x}, %.17g{y}) = %.17g{result} (bits %016x{bits}), but the exact value is %O{case.Root}^%d{case.P} * 2^%d{case.P * case.E}"
+
+    /// Fails with a count and the first few, where `reportFailures` would list thousands.
+    let private reportSomeFailures (outOf : int) (failures : string list) : unit =
+        match failures with
+        | [] -> ()
+        | failures ->
+            let shown = List.truncate 20 failures |> String.concat "\n"
+            failwith $"%d{failures.Length} of %d{outOf} failed; the first %d{min 20 failures.Length}:\n%s{shown}"
+
+    [<Test>]
+    let ``pow rounds every exact midpoint at a non-integer exponent to even`` () : unit =
+        let cases = binary64ExactMidpoints.Force ()
+
+        // An independent C enumeration of the same set found 28 868 pairs, 27 040 of them `x = u^2` and `y = 1.5`
+        // (`u` odd, from 208 065 to 262 143), and none with `k = 5`: the only odd `r >= 3` whose 32nd power is under 2^53
+        // is 3, and no odd power of 3 has exactly 54 bits. Pinning the counts keeps the enumeration from shrinking unseen.
+        cases.Length |> shouldEqual 28868
+
+        cases
+        |> List.filter (fun case -> case.K = 1 && case.P = 3)
+        |> List.length
+        |> shouldEqual 27040
+
+        cases
+        |> List.countBy (fun case -> case.K)
+        |> List.sort
+        |> shouldEqual [ 1, 27948 ; 2, 908 ; 3, 8 ; 4, 4 ]
+
+        cases |> List.choose powMisroundingOn |> reportSomeFailures cases.Length
+
+    /// An odd `r` of a uniformly drawn bit length whose `2^k`-th power is under 2^53: `r = 1` alone from `k = 6` on,
+    /// since `3^64 > 2^53`.
+    let private genRoot (k : int) : Gen<BigInteger> =
+        let isRoot (r : BigInteger) : bool =
+            BigInteger.Pow(r, 1 <<< k).GetBitLength () <= 53L
+
+        let maxBits = 53 / (1 <<< k) + 1
+
+        gen {
+            let! bits = Gen.choose (1, maxBits)
+            let! low = genBelowPowerOfTwo (max 0 (bits - 1))
+            // The leading bit fixes the length, and the trailing one makes it odd.
+            return (BigInteger.One <<< (bits - 1)) ||| low ||| BigInteger.One
+        }
+        |> Gen.filter isRoot
+
+    /// `case` with `e` drawn so that `x^y` lands near a uniformly drawn binary exponent from well below the subnormals
+    /// to well above the overflow threshold, clamped to the `e` at which `x` is a double.
+    let private genScaledExactPower (k : int) (root : BigInteger) (p : int) : Gen<ExactPowerCase> =
+        gen {
+            let low, high = doubleBaseExponents k root
+            let bits = int (BigInteger.Pow(root, p).GetBitLength ())
+            let! target = Gen.choose (-1400, 1350)
+            let! jitter = Gen.choose (-1, 1)
+            let e = int (floor (float (target - bits) / float p)) + jitter
+
+            return
+                {
+                    K = k
+                    Root = root
+                    P = p
+                    E = max low (min high e)
+                }
+        }
+
+    /// Exact powers of roots across `k` from 1 to 7 and odd `p` up to 41, so past both of `exactPowerOfRoot`'s bounds,
+    /// with a third drawn from `binary64ExactMidpoints` at a uniformly drawn scale at which each is still a midpoint.
+    let private genExactPowerCase : Gen<ExactPowerCase> =
+        let general =
+            gen {
+                let! k = Gen.choose (1, 7)
+                let! root = genRoot k
+                let! p = Gen.choose (0, 20) |> Gen.map (fun i -> 2 * i + 1)
+                return! genScaledExactPower k root p
+            }
+
+        let midpoint =
+            gen {
+                let! case = Gen.elements (binary64ExactMidpoints.Force ())
+
+                if case.E <> 0 then
+                    // A subnormal midpoint, at the one scale that makes it one.
+                    return case
+                else
+
+                let low, high = doubleBaseExponents case.K case.Root
+                // `r^p` has 54 bits; keep `r^p 2^(p e)` between 2^-1022 and 2^1024, where it is a normal midpoint.
+                let low = max low (int (ceil (float (-1022 - 53) / float case.P)))
+                let high = min high (int (floor (float (1024 - 54) / float case.P)))
+                let! e = Gen.frequency [ 3, Gen.choose (low, high) ; 1, Gen.elements [ low ; high ] ]
+
+                return
+                    { case with
+                        E = e
+                    }
+            }
+
+        Gen.frequency [ 2, general ; 1, midpoint ]
+
+    [<RequireQualifiedAccess>]
+    type private ExactPowerRegion =
+        | Representable
+        | Midpoint
+        | Inexact
+        | Overflow
+        | Underflow
+        | PastBound
+        | RootLevel of int
+
+    let private classifyExactPower (case : ExactPowerCase) : ExactPowerRegion list =
+        let c, ce = exactPowerValue case
+        let bits = int (c.GetBitLength ())
+        let top = bits - 1 + ce
+
+        let region =
+            if top >= 1024 then
+                ExactPowerRegion.Overflow
+            elif top < -1075 then
+                ExactPowerRegion.Underflow
+            elif bits = 54 && top >= -1022 then
+                ExactPowerRegion.Midpoint
+            elif ce = -1075 && bits <= 53 then
+                ExactPowerRegion.Midpoint
+            elif bits <= 53 && ce >= -1074 then
+                ExactPowerRegion.Representable
+            else
+                ExactPowerRegion.Inexact
+
+        [
+            region
+            ExactPowerRegion.RootLevel case.K
+            if case.K > 5 || case.P > 33 then
+                ExactPowerRegion.PastBound
+        ]
+
+    [<Test>]
+    let ``pow is correctly rounded on exact powers of roots`` () : unit =
+        let property (cover : ExactPowerRegion -> unit) (case : ExactPowerCase) : bool =
+            classifyExactPower case |> List.iter cover
+            (powMisroundingOn case).IsNone
+
+        let coverage =
+            CoverageSample.check roundingConfig (Arb.fromGen genExactPowerCase) property
+
+        requireCoverage
+            coverage
+            [
+                ExactPowerRegion.Representable, 100
+                ExactPowerRegion.Midpoint, 200
+                ExactPowerRegion.Inexact, 100
+                ExactPowerRegion.Overflow, 40
+                ExactPowerRegion.Underflow, 40
+                ExactPowerRegion.PastBound, 100
+                ExactPowerRegion.RootLevel 1, 100
+                ExactPowerRegion.RootLevel 2, 100
+                ExactPowerRegion.RootLevel 3, 100
+                ExactPowerRegion.RootLevel 4, 100
+                ExactPowerRegion.RootLevel 5, 100
+                ExactPowerRegion.RootLevel 6, 40
+                ExactPowerRegion.RootLevel 7, 40
+            ]
+
+    [<Test>]
+    let ``pow of a negative base at a non-integer exponent is NaN, even where the magnitude is exact`` () : unit =
+        // C17 F.10.4.4: pow(x, y) for finite x < 0 and finite non-integer y is a domain error.
+        let property (case : ExactPowerCase) : bool =
+            let result =
+                DeterministicMath.pow (-(exactPowerBase case)) (exactPowerExponent case)
+
+            BitConverter.DoubleToUInt64Bits result = 0x7FF8000000000000UL
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genExactPowerCase) property)
+
+    /// A positive finite `v` as `(n, e)` with `v = n * 2^e` and `n` odd.
+    let private oddPart (v : float) : BigInteger * int =
+        let mantissa, exponent = DeterministicMath.decompose v
+        let zeros = int (BigInteger.TrailingZeroCount mantissa)
+        mantissa >>> zeros, exponent + zeros
+
+    /// What `exactPowerOfRoot` must answer, decided without `DeterministicMath.integerSqrt`: the exact `x^y` when `x` and
+    /// `y` are positive and finite, `y = p / 2^k` with `p` odd, at most 33, and `1 <= k <= 5`, and `x`'s odd part is a
+    /// perfect `2^k`-th power and its binary exponent a multiple of `2^k`.
+    let private expectedExactPowerOfRoot (x : float) (y : float) : (BigInteger * int) option =
+        if not (Double.IsFinite x && Double.IsFinite y && x > 0.0 && y > 0.0) then
+            None
+        else
+
+        let p, yExponent = oddPart y
+        let k = -yExponent
+
+        if k < 1 || k > 5 || p > BigInteger 33 then
+            None
+        else
+
+        let m, a = oddPart x
+        let twoK = 1 <<< k
+        let root = integerRootFloor m twoK
+
+        if BigInteger.Pow (root, twoK) <> m || ((a % twoK) + twoK) % twoK <> 0 then
+            None
+        else
+            Some (BigInteger.Pow (root, int p), int p * (a / twoK))
+
+    /// Inputs to `exactPowerOfRoot`: exact powers of roots, each kept or perturbed so that it is not one, by a ulp of
+    /// `x` or of `y`, by a factor of 2 in `x`, or by a different `k`; and random positive doubles.
+    let private genExactPowerOfRootInput : Gen<float * float> =
+        let fromCase =
+            gen {
+                let! case = genExactPowerCase
+                let x = exactPowerBase case
+                let y = exactPowerExponent case
+
+                return!
+                    Gen.frequency
+                        [
+                            4, Gen.constant (x, y)
+                            1, Gen.constant (Math.BitIncrement x, y)
+                            1, Gen.constant (Math.BitDecrement x, y)
+                            1, Gen.constant (x * 2.0, y)
+                            1, Gen.constant (x, Math.BitIncrement y)
+                            1, Gen.constant (x, y / 2.0)
+                            1, Gen.constant (x, y * 2.0)
+                        ]
+            }
+
+        Gen.frequency [ 6, fromCase ; 1, Gen.zip genPositiveFiniteDouble genPositiveFiniteDouble ]
+
+    [<RequireQualifiedAccess>]
+    type private ExactPowerOfRootAnswer =
+        | Found of k : int
+        | NotFound
+
+    [<Test>]
+    let ``exactPowerOfRoot finds exactly the exact powers of roots within its bounds`` () : unit =
+        let property (cover : ExactPowerOfRootAnswer -> unit) (x : float, y : float) : bool =
+            let expected = expectedExactPowerOfRoot x y
+
+            match expected with
+            | Some _ -> cover (ExactPowerOfRootAnswer.Found (-(snd (oddPart y))))
+            | None -> cover ExactPowerOfRootAnswer.NotFound
+
+            match expected, DeterministicMath.exactPowerOfRoot x y with
+            | None, None -> true
+            | Some expected, Some actual -> compareDyadic expected actual = 0
+            | _ -> false
+
+        let coverage =
+            CoverageSample.check roundingConfig (Arb.fromGen genExactPowerOfRootInput) property
+
+        requireCoverage
+            coverage
+            [
+                ExactPowerOfRootAnswer.Found 1, 100
+                ExactPowerOfRootAnswer.Found 2, 40
+                ExactPowerOfRootAnswer.Found 3, 25
+                ExactPowerOfRootAnswer.Found 4, 25
+                ExactPowerOfRootAnswer.Found 5, 25
+                ExactPowerOfRootAnswer.NotFound, 400
+            ]
+
+    [<Test>]
+    let ``exactPowerOfRoot finds every exact midpoint`` () : unit =
+        let cases = binary64ExactMidpoints.Force ()
+
+        cases
+        |> List.choose (fun case ->
+            let x = exactPowerBase case
+            let y = exactPowerExponent case
+
+            match DeterministicMath.exactPowerOfRoot x y with
+            | Some actual when compareDyadic (exactPowerValue case) actual = 0 -> None
+            | answer -> Some $"exactPowerOfRoot(%.17g{x}, %.17g{y}) = %A{answer}"
+        )
+        |> reportSomeFailures cases.Length
+
     [<Test>]
     let ``pi agrees with its published decimal expansion`` () : unit =
         // `DeterministicMath` computes pi from Machin's formula rather than transcribing it,
