@@ -3250,9 +3250,11 @@ module Intrinsics =
             ->
             // `MathF.Truncate(float)` is `Math.Truncate` above at binary32: `[Intrinsic]` but not `InternalCall`, with
             // the IL body `ModF(x, &x); return x;`, where the private `MathF.ModF` is an `InternalCall` forwarding to
-            // the C library's `modff`. The JIT lowers the call to `roundss`/`frintz` and runs that body only where
-            // SSE4.2 is absent; both compute the exact `roundToIntegralTowardZero`, which
-            // `DeterministicMath.truncateSingle` names in-tree, so `ModF` is never reached. The guard on
+            // the C library's `modff`. The JIT lowers the call to `roundss`/`frintz`, and runs that body instead at
+            // tier 0, under MinOpts, and on x64 without SSE4.2. Both compute the exact `roundToIntegralTowardZero`,
+            // which `DeterministicMath.truncateSingle` names in-tree, so `ModF` is never reached, except at a
+            // signalling NaN: the instruction quietens it, and macOS's `modff` returns it unchanged. Which of the two
+            // a guest sees depends on how its call site was compiled, so that argument is refused. The guard on
             // `ParameterShapes` is `Math.Truncate`'s.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
@@ -3265,6 +3267,12 @@ module Intrinsics =
                 match argument with
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Truncate: unexpected eval stack value: %O{argument}"
+
+            let bits = BitConverter.SingleToUInt32Bits argument
+
+            if Single.IsNaN argument && bits &&& 0x0040_0000u = 0u then
+                failwith
+                    $"MathF.Truncate: refusing the signalling NaN with bits %08x{bits}, whose truncation depends on how CoreCLR compiled the call: the JIT's `frintz`/`roundss` quietens it, and the managed body's `modff` returns it unchanged on macOS"
 
             let result = DeterministicMath.truncateSingle argument
 
