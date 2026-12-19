@@ -302,6 +302,55 @@ module TestMinipalRandom =
 
         thrown.Message |> shouldContainText "answered 0"
 
+    [<Test>]
+    let ``a large regular file on minipal's descriptor overruns a small buffer without building its bytes`` () : unit =
+        let _, kernel = secure 16 (linuxAt SimulatedUnixPlatform.linuxX64 7UL)
+        let fd = (descriptorOf kernel).Value
+
+        // Close it, and let the next open take its number: a new regular file,
+        // made as long as a file can be. Lengthening leaves a hole, so the
+        // file holds no bytes until a read builds them.
+        let system =
+            match UnixDescriptor.close (kernel.Caller kernel.Leader) fd kernel.System with
+            | SyscallAnswer.Completed _, system -> system
+            | other -> failwith $"close: %A{other}"
+
+        let createReadWrite = 0x40 ||| 0x2
+
+        let system =
+            match
+                UnixNamespace.openPath
+                    (LoneProcess.leader system)
+                    (PathArgumentBytes.Bytes (Result.toOption (UnixByteString.ofString "/sparse")).Value)
+                    createReadWrite
+                    0o600
+                    system
+            with
+            | OpenOutcome.Answered (DescriptorAnswer.Returned reopened), system ->
+                reopened |> shouldEqual fd
+                system
+            | other -> failwith $"open: %A{other}"
+
+        let system =
+            match
+                UnixDescriptor.ftruncate (LoneProcess.leader system) fd (int64 System.Array.MaxLength) system
+            with
+            | SyscallAnswer.Completed _, system -> system
+            | other -> failwith $"ftruncate: %A{other}"
+
+        let kernel = EmulatedKernel.withUnix system kernel
+        let before = System.GC.GetAllocatedBytesForCurrentThread ()
+
+        let fill, _ =
+            MinipalRandom.systemNativeSecureRandomBytes "test" thread System.Int32.MaxValue (Some 16) kernel
+
+        let allocated = System.GC.GetAllocatedBytesForCurrentThread () - before
+
+        // One read moves at most Linux's MAX_RW_COUNT, 0x7ffff000.
+        fill |> shouldEqual (SecureRandomFill.Overran 2147479552)
+        // Building the read's bytes would allocate about 2 GiB.
+        allocated |> shouldBeSmallerThan (64L * 1024L * 1024L)
+
     // ------------------------------------------------------------------ Linux, non-secure
 
     [<Test>]
