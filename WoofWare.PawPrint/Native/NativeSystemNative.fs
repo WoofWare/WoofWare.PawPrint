@@ -212,9 +212,7 @@ module NativeSystemNative =
     /// the kernel describes them, or the errno it failed with.
     let private (|Moved|ReadFailed|) (answer : ReadAnswer) : Choice<ImmutableArray<byte>, UnixError> =
         match answer with
-        | ReadAnswer.Completed bytes -> Moved bytes
-        // Produced whole, which a guest reads in buffers of its own size.
-        | ReadAnswer.Drawn draw -> Moved (EntropyDraw.bytes draw)
+        | ReadAnswer.Completed bytes -> Moved (CopyOutBytes.bytes bytes)
         | ReadAnswer.Failed error -> ReadFailed error
 
     /// What a guest did to reach one of the kernel's refusals of a Darwin row

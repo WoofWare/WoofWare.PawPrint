@@ -332,7 +332,7 @@ module TestSignalDispatch =
                 4096UL
                 state.Kernel.System
         with
-        | ReadOutcome.Answered (ReadAnswer.Completed bytes), _ -> List.ofSeq bytes
+        | ReadOutcome.Answered (ReadAnswer.Completed bytes), _ -> List.ofSeq (CopyOutBytes.bytes bytes)
         | ReadOutcome.WouldBlock _, _ -> []
         | other -> failwith $"reading the signal pipe answered %O{other}"
 
@@ -1135,7 +1135,7 @@ module TestSignalDispatch =
                         16UL
                         system
                 with
-                | ReadOutcome.Answered (ReadAnswer.Completed bytes), _ -> List.ofSeq bytes
+                | ReadOutcome.Answered (ReadAnswer.Completed bytes), _ -> List.ofSeq (CopyOutBytes.bytes bytes)
                 | other -> failwith $"reading the sink answered %O{other}"
             | other -> failwith $"reopening the sink answered %O{other}"
 

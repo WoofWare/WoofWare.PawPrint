@@ -799,8 +799,6 @@ module SignalDispatch =
         | Some (ReadOutcome.Interrupted, _) ->
             refuse "is interrupted by a signal, which PawPrint never directs at the dispatcher"
         | Some (ReadOutcome.Answered (ReadAnswer.Failed error), _) -> refuse $"fails with %O{error}"
-        | Some (ReadOutcome.Answered (ReadAnswer.Drawn _), _) ->
-            refuse "draws from the entropy pool, which a read of a pipe never does"
         | Some (ReadOutcome.Answered (ReadAnswer.Completed bytes), system) ->
 
         if bytes.Length <> 1 then
@@ -809,7 +807,7 @@ module SignalDispatch =
         let state = state.MapKernel (EmulatedKernel.withUnix system)
 
         let numbering = SimulatedUnixPlatform.signalNumbering state.Kernel.UnixPlatform
-        let signo = int bytes.[0]
+        let signo = int (CopyOutBytes.bytes bytes).[0]
 
         // The loop indexes its tables by `signalCode - 1` without checking it,
         // so a byte that is no signal number reached the pipe some other way
