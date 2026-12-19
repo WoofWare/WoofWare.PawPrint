@@ -198,9 +198,9 @@ type CliByteAddressability =
     /// payload says which — it is the same obstruction `Rejected` would have reported.
     ///
     /// The distinction is what a caller can do about it. A byte image is still exact here: it is
-    /// a `UInt8Source[]` rather than a `byte[]`, and `CliType.SymbolicBytesAt` produces one.
-    /// Callers whose currency is `byte[]` — which is all of them but the byref byte-view reader —
-    /// must refuse this as they refuse `Rejected`, since there is no number to hand back.
+    /// a `UInt8Source[]` rather than a `byte[]`, and `CliType.TryNamedBytesAt` reads one. A
+    /// caller whose currency is `byte[]` must refuse this as it refuses `Rejected`, since there
+    /// is no number to hand back.
     | SymbolicallyAddressable of CliByteAddressabilityRejection
     | Rejected of CliByteAddressabilityRejection
 
@@ -574,7 +574,7 @@ type CliType =
                 $"TODO: CliType.ToBytes cannot render the non-null object reference %O{addr} as bytes; PawPrint models a reference as an opaque handle rather than an address, so any value containing one has no byte image (see CliType.ByteAddressability)"
         | CliType.RuntimePointer pointer ->
             failwith
-                $"TODO: CliType.ToBytes cannot render the runtime pointer %O{pointer} as bytes; PawPrint models a managed pointer as a provenance-carrying identity rather than an address, so it has no byte image (see CliType.ByteAddressability, and CliType.SymbolicBytesAt for the byref byte-view reader that can name one instead)"
+                $"TODO: CliType.ToBytes cannot render the runtime pointer %O{pointer} as bytes; PawPrint models a managed pointer as a provenance-carrying identity rather than an address, so it has no byte image (see CliType.ByteAddressability)"
         | CliType.ValueType cvt -> CliValueType.ToBytes cvt
 
     static member OfBytesAsType (targetType : ConcreteTypeHandle) (bytes : byte[]) : CliType = failwith "TODO"
@@ -810,7 +810,7 @@ type CliType =
     /// `ByteAddressability`: a range that misses every byte without a value is answered, and
     /// the two agree byte for byte wherever `BytesAt` succeeds. A null reference has the
     /// all-zero image `ToBytes` gives it, so a range over one is answered too. A byte that is
-    /// only nameable (see <see cref="SymbolicBytesAt" />) has no value, and nor does one
+    /// only nameable (see <see cref="TryNamedBytesAt" />) has no value, and nor does one
     /// inside a non-null reference or a runtime pointer, so a range reaching any of those is
     /// refused with the obstruction on the first such byte. Each byte is judged by the field
     /// that last wrote it, however deeply nested, so in an explicit-layout union a byte-valued
@@ -888,37 +888,6 @@ type CliType =
         // Every field of such a value has a byte image, so no range of it is refused. Should one
         // be, the obstruction is still a true account of it.
         | CliByteAddressability.ByteAddressable -> obstruction.Description
-
-    /// The bytes of `[offset, offset + count)`, where a byte covered by a native int PawPrint
-    /// models as an identity rather than as an address is *named* rather than materialised.
-    ///
-    /// Agrees with <see cref="BytesAt" /> wherever that succeeds — same bytes, spelled
-    /// `UInt8Source.Verbatim`. It differs in accepting a value `BytesAt` refuses, and in being
-    /// slice-precise: a range that misses every such native int comes back entirely verbatim.
-    /// A value with no byte image at all (an object reference, a runtime pointer, an int64
-    /// carrying provenance) is still refused.
-    static member SymbolicBytesAt (offset : int) (count : int) (value : CliType) : UInt8Source[] =
-        match CliType.ByteAddressability value with
-        | CliByteAddressability.Rejected rejection ->
-            failwith
-                $"CliType.SymbolicBytesAt: refusing byte slice over %s{rejection.Description}. Value layout:\n%s{CliType.DescribeByteLayout None value}"
-        | CliByteAddressability.ByteAddressable -> CliType.BytesAt offset count value |> Array.map UInt8Source.Verbatim
-        | CliByteAddressability.SymbolicallyAddressable _ ->
-
-        match value with
-        | CliType.ValueType vt -> CliValueType.SymbolicBytesAt offset count vt
-        | CliType.Numeric (CliNumericType.UInt8 source) ->
-            CliType.CheckByteRange "CliType.SymbolicBytesAt" offset count 1 value
-            Array.create count source
-        | CliType.Numeric (CliNumericType.NativeInt source) ->
-            CliType.CheckByteRange "CliType.SymbolicBytesAt" offset count NATIVE_INT_SIZE value
-            Array.init count (fun i -> UInt8Source.NativeIntByte (source, offset + i))
-        | _ ->
-            // `ByteAddressability` says this value is nameable, so every arm it can reach must be
-            // handled above; a value that is neither a struct nor a native int has no route to
-            // that answer.
-            failwith
-                $"CliType.SymbolicBytesAt: %O{value} reports nameable bytes but is neither a value type nor a native int (this is an interpreter bug)"
 
     /// Did zeroing actually change anything? Zeroing a cell holding `-0.0` really does change
     /// memory, and reporting "unchanged" would leave the sign bit set, so `-0.0` versus `0.0`
@@ -2979,50 +2948,6 @@ and CliValueType =
         : Result<byte[], CliByteAddressabilityRejection>
         =
         CliType.TryBytesAt offset count (CliType.ValueType cvt)
-
-    /// The counterpart of <see cref="BytesAt" /> for a value whose bytes are only nameable: a
-    /// byte covered by a native int PawPrint models as an identity comes back naming that native
-    /// int and the byte's position within it, and every other byte comes back verbatim.
-    ///
-    /// Agrees with `BytesAt` byte for byte wherever `BytesAt` succeeds.
-    static member SymbolicBytesAt (offset : int) (count : int) (cvt : CliValueType) : UInt8Source[] =
-        match cvt._Storage with
-        | CliValueTypeStorage.RawBytes _ -> CliValueType.BytesAt offset count cvt |> Array.map UInt8Source.Verbatim
-        | CliValueTypeStorage.Fields storage ->
-            let expectedSize = CliValueType.SizeOf(cvt).Size
-
-            if storage.PreservedBytes.Length <> expectedSize then
-                failwith
-                    $"CliValueType.SymbolicBytesAt: preserved byte image length %i{storage.PreservedBytes.Length} does not match value type size %i{expectedSize} for %O{cvt._Declared}"
-
-            CliValueType.CheckByteRange "CliValueType.SymbolicBytesAt" offset count expectedSize cvt._Declared
-
-            let endExclusive = offset + count
-
-            // Start from the preserved image, exactly as `BytesAt` does: bytes no field covers
-            // are ordinary padding and have numbers.
-            let result : UInt8Source[] =
-                Array.init count (fun i -> UInt8Source.Verbatim storage.PreservedBytes.[offset + i])
-
-            // Same filter and same `EditedAtTime` replay order as `BytesAt`, so the two agree
-            // wherever both answer. The only difference is per-field: a field with no byte image
-            // of its own contributes named bytes instead of failing the whole slice.
-            storage.Fields
-            |> List.filter (fun f -> f.Offset < endExclusive && offset < f.Offset + f.Size)
-            |> List.sortBy _.EditedAtTime
-            |> List.iter (fun candidateField ->
-                let fieldBytes : UInt8Source[] =
-                    CliType.SymbolicBytesAt 0 candidateField.Size candidateField.Contents
-
-                // A field may straddle either end of the slice; copy only the part inside it.
-                for i = max candidateField.Offset offset to (min
-                                                                (candidateField.Offset + candidateField.Size)
-                                                                endExclusive)
-                                                            - 1 do
-                    result.[i - offset] <- fieldBytes.[i - candidateField.Offset]
-            )
-
-            result
 
     /// Field-wise counterpart of `CliType.ZeroingChangedAnything`, for aggregates that have no
     /// byte rendering of their own. Any structural difference other than in the field values
