@@ -380,10 +380,8 @@ module DeterministicMath =
     /// 2 raised to the fixed-point power `t`, rounded to a double.
     let internal exp2 (t : BigInteger) : float = unroundedToDouble (exp2Unrounded t)
 
-    /// `x^y` for strictly positive finite `x` and finite `y`, via logarithms. Exposed
-    /// separately from `pow` so that the accuracy of this path — the one every
-    /// non-integer exponent takes — can be measured against an exact reference.
-    let internal powOfPositiveViaLogarithm (x : float) (y : float) : float =
+    /// `x^y` for strictly positive finite `x` and finite `y`, via logarithms, unrounded.
+    let private powOfPositiveViaLogarithmUnrounded (x : float) (y : float) : Unrounded =
         let logarithm = log2Fixed x
 
         // Multiply by `y` exactly: `y` is a dyadic rational, so this is an integer
@@ -397,7 +395,13 @@ module DeterministicMath =
             else
                 product >>> -exponent
 
-        exp2 scaled
+        exp2Unrounded scaled
+
+    /// `x^y` for strictly positive finite `x` and finite `y`, via logarithms, rounded to a double. Exposed
+    /// separately from `pow` so that the accuracy of this path — the one every non-integer exponent takes unless
+    /// `exactPowerOfRoot` finds its exact value — can be measured against an exact reference.
+    let internal powOfPositiveViaLogarithm (x : float) (y : float) : float =
+        unroundedToDouble (powOfPositiveViaLogarithmUnrounded x y)
 
     [<RequireQualifiedAccess>]
     type private IntegerKind =
@@ -491,34 +495,84 @@ module DeterministicMath =
     /// that the intermediate `BigInteger` stays under about 54 000 bits.
     let private maxExactPower = 1024
 
-    /// `x` raised to the power `y`, with the semantics of IEEE 754 / C99 `pow` — which is
-    /// what CoreCLR's `Math.Pow` inherits from the platform C library.
-    ///
-    /// Accuracy: a non-negative integer exponent up to `maxExactPower` is computed
-    /// exactly and rounded once, so it is correctly rounded without qualification. Every
-    /// other case goes through `powOfPositiveViaLogarithm`, whose fixed-point error is
-    /// under 2^-128 relative (about 75 bits below a double's own precision), so it too is
-    /// correctly rounded unless the true result lies within that of a tie. That can only
-    /// happen when the true result is an exact midpoint between two doubles, and:
-    ///
-    ///  - for a negative integer exponent, `x^-n` is a midpoint only if `x` is a power of
-    ///    two, and those the logarithm path already gets exactly right (log2 of a power of
-    ///    two is an exact integer, so no rounding happens at all);
-    ///  - for a non-integer exponent, no case is known; it would need `x^(p/2^k)` to be an
-    ///    odd 54-bit integer for a double `x`, which the obvious constructions rule out.
-    ///
-    /// Where a tie does arise the break is arbitrary rather than to-even. That is a
-    /// divergence from a correctly rounded implementation, but not one from the real
-    /// runtime, whose libm is not correctly rounded there either.
-    ///
-    /// Measured against macOS/Arm's libm over 200 000 random (base, exponent) pairs
-    /// spanning the whole exponent range: 199 975 bit-identical, and all 25 disagreements
-    /// were one ulp apart on inputs whose true value sits just under a midpoint — this
-    /// implementation was between 0.4898 and 0.4993 ulp from the true value on every one
-    /// of them, and the host between 0.5008 and 0.5102. In other words the residual
-    /// disagreement is the host's rounding error, not ours; there was no input on which
-    /// this implementation was the further of the two.
-    let pow (x : float) (y : float) : float =
+    /// The integer square root of a non-negative `n`: the greatest `r` with `r * r <= n`.
+    let internal integerSqrt (n : BigInteger) : BigInteger =
+        if n.Sign < 0 then
+            failwith $"DeterministicMath: integerSqrt of the negative value %O{n}"
+        elif n.IsZero then
+            // The iteration below would divide by its own zero starting point.
+            BigInteger.Zero
+        else
+
+        // Newton's iteration, run entirely in integers so that it is exact rather than
+        // approximate. Starting at or above the answer, `x -> (x + n/x) / 2` decreases strictly
+        // until it reaches `floor(sqrt n)` and never goes below it, so the first non-decrease is
+        // the termination condition and the value before it is the answer. `2^ceil(b/2)` is such
+        // a starting point: `n < 2^b` gives `sqrt n < 2^(b/2)`.
+        let mutable current = BigInteger.One <<< ((int (n.GetBitLength ()) + 1) / 2)
+        let mutable next = (current + (n / current)) >>> 1
+
+        while next < current do
+            current <- next
+            next <- (current + (n / current)) >>> 1
+
+        current
+
+    /// `x^y` exactly, as `(mantissa, exponent)` with value `mantissa * 2^exponent`, when `x` and `y` are positive and finite,
+    /// `y = p / 2^k` with `p` odd, `p <= 33` and `1 <= k <= 5`, and `x` is the `2^k`-th power of a dyadic rational, which is
+    /// when `x = r^(2^k) * 2^(2^k e)` for an odd integer `r` and an integer `e`; the value is then `r^p * 2^(p e)`. `None`
+    /// for every other `x` and `y`.
+    let internal exactPowerOfRoot (x : float) (y : float) : (BigInteger * int) option =
+        if not (Double.IsFinite x && Double.IsFinite y && x > 0.0 && y > 0.0) then
+            None
+        else
+
+        // y = p / 2^k with p odd.
+        let yMantissa, yExponent = decompose y
+        let yZeros = int (BigInteger.TrailingZeroCount yMantissa)
+        let p = yMantissa >>> yZeros
+        let k = -(yExponent + yZeros)
+
+        // These bounds lose no exact midpoint of either width. Write x = r^(2^k) * 2^(2^k e) with r odd; x^y is then
+        // r^p * 2^(p e), whose odd part is r^p. A binary64 value has an odd part of at most 53 bits and a binary64
+        // midpoint, an odd multiple of half an ulp, one of at most 54; binary32's are 24 and 25.
+        //  - k <= 5: x's odd part r^(2^k) is that of a double, so under 2^53. For r >= 3 that needs 3^(2^k) < 2^53, which
+        //    fails from 3^64 on. For r = 1, x is a power of two, and the logarithm path is exact on it: `log2Fixed` is
+        //    exactly the integer 2^k e there, `y` times it is exactly the integer p e, and `exp2Unrounded` of an integer
+        //    is exactly that power of two, or the infinity or zero it rounds to.
+        //  - p <= 33: for r >= 3 and odd p >= 35, r^p >= 3^35 > 2^55, too wide to be a value or a midpoint of either width.
+        //    The result's range is no bound here: x = (1 + 2^-26)^2 is a double, and x^(p / 2) = (1 + 2^-26)^p is finite
+        //    for every odd p up to about 2^35, which y = p / 2 can reach.
+        if k < 1 || k > 5 || p > BigInteger 33 then
+            None
+        else
+
+        let xMantissa, xExponent = decompose x
+        let xZeros = int (BigInteger.TrailingZeroCount xMantissa)
+        let xOdd = xMantissa >>> xZeros
+        let xBinaryExponent = xExponent + xZeros
+        let twoK = 1 <<< k
+
+        // A multiple of 2^k has its low k bits clear, at either sign, in two's complement.
+        if xBinaryExponent &&& (twoK - 1) <> 0 then
+            None
+        else
+
+        // The 2^k-th root is k square roots, each exact if the one before it was.
+        let rec root (value : BigInteger) (remaining : int) : BigInteger option =
+            if remaining = 0 then
+                Some value
+            else
+                let r = integerSqrt value
+                if r * r = value then root r (remaining - 1) else None
+
+        match root xOdd k with
+        | None -> None
+        // r < 2^27 and p <= 33, so r^p has under 900 bits; |p e| is under 33 * 1075.
+        | Some r -> Some (BigInteger.Pow (r, int p), int p * (xBinaryExponent / twoK))
+
+    /// `x^y`, unrounded; see `pow` for the semantics and the accuracy argument.
+    let private powUnrounded (x : float) (y : float) : Unrounded =
         // Ordered to match IEEE 754's own case analysis. Clause 9.2.1 gives two cases that
         // override a NaN operand -- pow(x, ±0) is 1 "for any x, even a zero, quiet NaN, or
         // infinity", and pow(+1, y) is 1 "for any y, even a quiet NaN" -- but both say
@@ -532,19 +586,19 @@ module DeterministicMath =
         // and Apple's libm returns 1 unconditionally. We follow the standard, which is also
         // the behaviour of the linux-x64 host this is differentially tested against in CI.
         if isSignallingNaN x then
-            quieted x
+            Unrounded.NaN (quieted x)
         elif isSignallingNaN y then
-            quieted y
+            Unrounded.NaN (quieted y)
         elif y = 0.0 then
             // Including x = quiet NaN.
-            1.0
+            Unrounded.Dyadic (BigInteger.One, 0)
         elif x = 1.0 then
             // Including y = quiet NaN.
-            1.0
+            Unrounded.Dyadic (BigInteger.One, 0)
         elif Double.IsNaN x then
-            quieted x
+            Unrounded.NaN (quieted x)
         elif Double.IsNaN y then
-            quieted y
+            Unrounded.NaN (quieted y)
         else
 
         let yKind = classifyInteger y
@@ -554,23 +608,26 @@ module DeterministicMath =
             // x is not NaN and not 1 here, so only |x| = 1 is left to special-case.
             let magnitude = abs x
 
-            if magnitude = 1.0 then 1.0
-            elif (magnitude > 1.0) = (y > 0.0) then infinity
-            else 0.0
+            if magnitude = 1.0 then
+                Unrounded.Dyadic (BigInteger.One, 0)
+            elif (magnitude > 1.0) = (y > 0.0) then
+                Unrounded.Infinity false
+            else
+                Unrounded.Zero false
         elif x = 0.0 then
             // y is finite and non-zero.
             if y < 0.0 then
-                (if signIsNegative then -infinity else infinity)
+                Unrounded.Infinity signIsNegative
             else
-                (if signIsNegative then -0.0 else 0.0)
+                Unrounded.Zero signIsNegative
         elif Double.IsInfinity x then
             if y < 0.0 then
-                (if signIsNegative then -0.0 else 0.0)
+                Unrounded.Zero signIsNegative
             else
-                (if signIsNegative then -infinity else infinity)
+                Unrounded.Infinity signIsNegative
         elif Double.IsNegative x && yKind = IntegerKind.NotAnInteger then
             // A negative base has no real non-integer power.
-            quietNaN
+            Unrounded.NaN quietNaN
         else
 
         let magnitude = abs x
@@ -583,11 +640,52 @@ module DeterministicMath =
                 // which an approximation of any finite precision cannot guarantee.
                 let mantissa, exponent = decompose magnitude
                 let power = int y
-                roundToDouble (BigInteger.Pow (mantissa, power)) (exponent * power)
+                Unrounded.Dyadic (BigInteger.Pow (mantissa, power), exponent * power)
             else
-                powOfPositiveViaLogarithm magnitude y
+                match exactPowerOfRoot magnitude y with
+                | Some (mantissa, exponent) -> Unrounded.Dyadic (mantissa, exponent)
+                | None ->
+                    // Measured against macOS/Arm's libm over 200 000 random (base, exponent) pairs spanning the whole
+                    // exponent range: 199 975 bit-identical, and all 25 disagreements were one ulp apart on inputs whose
+                    // true value sits just under a midpoint. This path was between 0.4898 and 0.4993 ulp from the true
+                    // value on every one of them, and the host between 0.5008 and 0.5102: the residual disagreement is
+                    // the host's rounding error, not ours.
+                    powOfPositiveViaLogarithmUnrounded magnitude y
 
-        if signIsNegative then -result else result
+        if not signIsNegative then
+            result
+        else
+            // Rounding commutes with negation at either width, ties to even being symmetric.
+            match result with
+            | Unrounded.Dyadic (mantissa, exponent) -> Unrounded.Dyadic (-mantissa, exponent)
+            | Unrounded.Infinity isNegative -> Unrounded.Infinity (not isNegative)
+            | Unrounded.Zero isNegative -> Unrounded.Zero (not isNegative)
+            | Unrounded.NaN _ -> failwith "unreachable: a positive base's power is never NaN"
+
+    /// `x` raised to the power `y`, with the semantics of IEEE 754 / C99 `pow` — which is
+    /// what CoreCLR's `Math.Pow` inherits from the platform C library.
+    ///
+    /// Accuracy: wherever `x^y` is a dyadic rational that could be a double or exactly a midpoint between two, it is
+    /// computed exactly and rounded once, so it is correctly rounded without qualification, ties to even included. That is
+    /// a positive integer exponent up to `maxExactPower`, and a positive non-integer exponent `p / 2^k` (`p` odd) at which
+    /// `x` is the `2^k`-th power of a dyadic rational, as `exactPowerOfRoot` finds it.
+    ///
+    /// Every other case goes through `powOfPositiveViaLogarithm`, whose fixed-point error is under 2^-128 relative (about
+    /// 75 bits below a double's own precision). Where `x` is a power of two, that path is exact whenever `x^y` is
+    /// rational: log2 of `x` is an exact integer, `y` times it is then an exact integer too, and 2 to an integer power
+    /// comes out exactly, so the exact value is what gets rounded, a midpoint such as `pow(0.25, 537.5) = 2^-1075`
+    /// included. For every other `x`, none of those results is exactly a midpoint:
+    ///
+    ///  - for a negative integer exponent, `x^-n` is not a dyadic rational;
+    ///  - for an integer exponent above `maxExactPower`, the odd part of `x^n` has far more than 54 bits;
+    ///  - for a non-integer exponent `p / 2^k`, `x^y` is rational only when `x` is the `2^k`-th power of a dyadic
+    ///    rational, since `p` and `2^k` are coprime; it is then `r^p 2^(p e)` with `r` odd and at least 3, which is not
+    ///    dyadic for negative `p`, and for positive `p` is either one of the cases `exactPowerOfRoot` covers or too wide
+    ///    to be a value or a midpoint.
+    ///
+    /// So the logarithm path is correctly rounded unless the true value lies within 2^-128 relative of a midpoint without
+    /// being on one, which is the table maker's dilemma, and which no error budget can rule out.
+    let pow (x : float) (y : float) : float = unroundedToDouble (powUnrounded x y)
 
     /// `ln x`, unrounded; see `log` for the accuracy argument.
     let private logUnrounded (x : float) : Unrounded =
@@ -735,29 +833,6 @@ module DeterministicMath =
         // midpoint, and on those whose correctly rounded double logarithm is a binary32 midpoint, where narrowing that
         // double would round twice.
         unroundedToSingle (log10Unrounded (widenSingle x))
-
-    /// The integer square root of a non-negative `n`: the greatest `r` with `r * r <= n`.
-    let internal integerSqrt (n : BigInteger) : BigInteger =
-        if n.Sign < 0 then
-            failwith $"DeterministicMath: integerSqrt of the negative value %O{n}"
-        elif n.IsZero then
-            // The iteration below would divide by its own zero starting point.
-            BigInteger.Zero
-        else
-
-        // Newton's iteration, run entirely in integers so that it is exact rather than
-        // approximate. Starting at or above the answer, `x -> (x + n/x) / 2` decreases strictly
-        // until it reaches `floor(sqrt n)` and never goes below it, so the first non-decrease is
-        // the termination condition and the value before it is the answer. `2^ceil(b/2)` is such
-        // a starting point: `n < 2^b` gives `sqrt n < 2^(b/2)`.
-        let mutable current = BigInteger.One <<< ((int (n.GetBitLength ()) + 1) / 2)
-        let mutable next = (current + (n / current)) >>> 1
-
-        while next < current do
-            current <- next
-            next <- (current + (n / current)) >>> 1
-
-        current
 
     /// The integer cube root of a non-negative `n`: the greatest `r` with `r * r * r <= n`.
     let internal integerCbrt (n : BigInteger) : BigInteger =
