@@ -687,6 +687,75 @@ module DeterministicMath =
     /// being on one, which is the table maker's dilemma, and which no error budget can rule out.
     let pow (x : float) (y : float) : float = unroundedToDouble (powUnrounded x y)
 
+    /// `x` raised to the power `y` at binary32, with the semantics of C17 `powf` (F.10.4.4) — which is what CoreCLR's
+    /// `MathF.Pow` inherits from the platform C library: the same function as `pow`, correctly rounded, once, straight
+    /// to binary32, ties to even included. The special cases are `pow`'s, and so are the NaN rules: a signalling NaN
+    /// operand comes back quieted, `x` before `y`; otherwise x^±0 and 1^y are 1, even for a quiet NaN; otherwise a NaN
+    /// operand comes back quieted with its sign and payload, `x` before `y`; and a negative base with a finite
+    /// non-integer exponent gives the positive quiet NaN.
+    let powSingle (x : float32) (y : float32) : float32 =
+        let isSignalling (v : float32) : bool =
+            Single.IsNaN v && BitConverter.SingleToUInt32Bits v &&& 0x0040_0000u = 0u
+
+        let quietedSingle (v : float32) : float32 =
+            BitConverter.UInt32BitsToSingle (BitConverter.SingleToUInt32Bits v ||| 0x0040_0000u)
+
+        // `widenSingle` turns a signalling float32 NaN into a quiet double one, as CoreCLR's `conv.r8` does, but the C
+        // library's `powf` sees the float32 itself; so the two rules that tell a signalling NaN from a quiet one are
+        // applied here, before widening, and `powUnrounded` sees only quiet NaNs.
+        if isSignalling x then
+            quietedSingle x
+        elif isSignalling y then
+            quietedSingle y
+        else
+
+        // The arguments are widened exactly, and the unrounded value `pow` rounds to binary64 is rounded to binary32
+        // instead. Two things need arguing again at this width.
+        //
+        // Exact results. Every binary32 midpoint is an odd multiple of half a binary32 ulp, whose odd part has at most
+        // 25 bits, between 2^-150 and 2^128, so `x^y` can be one only where it is a dyadic rational whose odd part has
+        // at most 25 bits. With `x` positive (a negative base's power is negated exactly, or is a domain error) and
+        // `x = X 2^a` with `X` odd, that happens only where `powUnrounded` computes `x^y` exactly:
+        //  - a positive integer `y` up to `maxExactPower` takes the exact integer path;
+        //  - a larger integer `y` would need `X^y` under 2^25, so `X = 1`;
+        //  - a negative integer `y` makes `x^y = 1 / x^|y|`, a dyadic rational only for `X = 1`;
+        //  - a non-integer `y = p / 2^k` (`p` odd) makes `x^y` rational only for `X = r^(2^k)`, and then it is
+        //    `r^p 2^(p a / 2^k)`, a dyadic rational only for `p > 0` or `r = 1`; for `r >= 3`, `r^(2^k)` is a float32's
+        //    odd part, under 2^24, so `k <= 3`, and `r^p` under 2^25 needs `p <= 15`, both inside `exactPowerOfRoot`'s
+        //    bounds (`k <= 5`, `p <= 33`);
+        //  - `X = 1`, a power of two, takes the logarithm path, which is exact where `x^y` is rational (see `pow`).
+        // So an exact midpoint is computed exactly and rounded to even.
+        //
+        // Everything else takes the logarithm path. `log2Fixed x` is off by under 2^-245 (see `log2`), and `y` is a
+        // float32, under 2^128 in magnitude, so `y log2 x` is off by under 2^-117 + 2^-256, and the value 2^t that
+        // `exp2Unrounded` gives within a relative 2^-246 is within a relative 2^-117 of `x^y`. That alone settles
+        // overflow and underflow: a true value from 2^129 up stays above the largest float32's rounding threshold,
+        // and one under 2^-151 stays under 2^-150, half the smallest subnormal. In between, `|y log2 x|` is under 151,
+        // and `|log2 x|` is over 2^-24 for every float32 `x` other than 1 (the nearest are `1 - 2^-24` and
+        // `1 + 2^-23`), so `|y|` is under 2^32, `t` is off by under 2^-213, and `x^y` by a relative 2^-213. A binary32
+        // ulp is more than 2^-24 of the value at every magnitude, subnormals included, so the value rounded is within
+        // 2^-189 ulp of `x^y`, which is therefore correctly rounded unless it lies that near a binary32 midpoint
+        // without being on one.
+        //
+        // How near one it can come is the table maker's dilemma, which an error budget cannot settle, and the 2^64
+        // pairs are too many to search, so families of them were searched, with MPFR at 300 bits:
+        //  - every positive finite float32 `x` with each integer `y` from -16 to 16 other than 0 and 1, and with 1025,
+        //    1027, 4097, 65537, 16777215 and the negatives of all but 1027 (85.6 billion pairs);
+        //  - every positive finite float32 `x` with each `y = ±p / 2^j` for `p` in {1, 3, 5, 7} and `j` from 1 to 3
+        //    (51.3 billion);
+        //  - `x = 2^-o` for each odd `o` from 1 to 149, with every finite `y` for which `|y| o <= 153` (161.6 billion),
+        //    which covers every power of two: `2^n` is `(2^-o)^(-n / o)` for `o` the odd part of `n`, where `-n / o` is
+        //    plus or minus a power of two, and scaling `y` by one is exact;
+        //  - the 4096 float32s nearest 1 on each side, each with 262 144 random `y` that put `x^y` at a random binary
+        //    exponent of binary32's range (2.1 billion);
+        //  - 40 billion random positive `x`, each with one such `y`, and 20 billion pairs of random bit patterns.
+        // The nearest any `x^y` off a midpoint came to one was 2^-37.35 ulp, at `(0x1.d15b48p+90, -0x1.18c932p+0)`,
+        // far outside the 2^-189 above. 25 287 came within 2^-24 ulp, and on every one, as on 340 372 pairs sampled
+        // throughout, this function agrees with MPFR. `TestDeterministicMath` checks it on the 41 found within 2^-32
+        // ulp, and on the 92 found at which narrowing `pow`'s correctly rounded double would round the wrong way: that
+        // double is exactly a binary32 midpoint, and `x^y`, not on it, is on the side of its odd neighbour.
+        unroundedToSingle (powUnrounded (widenSingle x) (widenSingle y))
+
     /// `ln x`, unrounded; see `log` for the accuracy argument.
     let private logUnrounded (x : float) : Unrounded =
         // No case overrides a NaN operand, so as for `cos` no separate signalling test is

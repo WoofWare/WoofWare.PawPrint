@@ -18872,3 +18872,1264 @@ module TestDeterministicMath =
     [<Test>]
     let ``truncateSingle matches its special cases, as does the host`` () : unit =
         checkIntegralSingleSpecialCases IntegralRounding.Truncate
+
+    /// The sign of `|x|^y - m`, for a finite non-zero float32 `x`, a finite non-zero float32 `y`, and a strictly
+    /// positive dyadic `m = n * 2^e`, decided without `DeterministicMath`'s logarithm, exponential or root.
+    ///
+    /// Wherever `|x|^y` is a dyadic rational that could equal a binary32 midpoint, the comparison is exact, in
+    /// integers. Where `|x| = 2^a` and `a y` is an integer, `|x|^y` is `2^(a y)`. Where `y = p / 2^k` with `0 <= k <= 4`
+    /// and `|p| <= 512`, `|x|^y` and `m` compare as `|x|^p` and `m^(2^k)` do, both raised to the positive `2^k`. That
+    /// covers every exact midpoint: with `|x| = X 2^a` and `X` odd, `|x|^(p / 2^k)` is dyadic only when `X` is a
+    /// `2^k`-th power `r^(2^k)` and, for `r >= 3`, `p > 0`; a midpoint's odd part has at most 25 bits, so then
+    /// `r^(2^k) < 2^24` forces `k <= 3` and `r^p < 2^25` forces `p <= 15`; and for `r = 1`, `|x|` is a power of two.
+    ///
+    /// Otherwise by logarithms: `y ln|x|` against `ln m`, both from `referenceLnOfDyadic`, which is off by under
+    /// 2^-1370 for these arguments; `|y|` is under 2^128, so the product is off by under 2^-1242. Fails rather than
+    /// guessing when the two are within 2^-1100 of each other, which by the above would take an `|x|^y` that is not a
+    /// midpoint coming that near one.
+    let private comparePowSingleWith (x : float32) (y : float32) (n : BigInteger, e : int) : int =
+        if
+            not (Single.IsFinite x)
+            || x = 0.0f
+            || not (Single.IsFinite y)
+            || y = 0.0f
+            || n.Sign <= 0
+        then
+            failwith
+                $"comparePowSingleWith: x bits %08x{BitConverter.SingleToUInt32Bits x}, y bits %08x{BitConverter.SingleToUInt32Bits y}, m = %O{n} * 2^%d{e} is out of its domain"
+
+        let xMantissa, xExponent = DeterministicMath.decompose (float (abs x))
+        let xZeros = int (BigInteger.TrailingZeroCount xMantissa)
+        let xOdd, xBinaryExponent = xMantissa >>> xZeros, xExponent + xZeros
+
+        // y = p / 2^k, p odd, k possibly negative for an even integer.
+        let yMantissa, yExponent = DeterministicMath.decompose (float y)
+        let yZeros = int (BigInteger.TrailingZeroCount (BigInteger.Abs yMantissa))
+        let p, k = yMantissa >>> yZeros, -(yExponent + yZeros)
+
+        let powerOfTwoProduct =
+            // a y = a p / 2^k, an integer when 2^k divides a (k <= 0 always does).
+            if xOdd.IsOne && (k <= 0 || xBinaryExponent % (1 <<< min k 30) = 0) then
+                let product = BigInteger xBinaryExponent * p
+
+                Some (
+                    if k <= 0 then
+                        product <<< -k
+                    else
+                        product / (BigInteger.One <<< k)
+                )
+            else
+                None
+
+        match powerOfTwoProduct with
+        | Some exponent when BigInteger.Abs exponent < BigInteger 100_000 ->
+            compareDyadic (BigInteger.One, int exponent) (n, e)
+        | Some exponent -> if exponent.Sign > 0 then 1 else -1
+        | None ->
+
+        // An even integer y has k < 0; as p / 2^k it is the integer p 2^-k with k = 0.
+        let p, k = if k < 0 then p <<< -k, 0 else p, k
+
+        if k <= 4 && BigInteger.Abs p <= BigInteger 512 then
+            let twoK = 1 <<< k
+            let mToTheTwoK = BigInteger.Pow (n, twoK), e * twoK
+
+            let xToTheAbsP =
+                BigInteger.Pow (xOdd, int (BigInteger.Abs p)), xBinaryExponent * int (BigInteger.Abs p)
+
+            if p.Sign > 0 then
+                compareDyadic xToTheAbsP mToTheTwoK
+            else
+                // x^p < m^(2^k) exactly when 1 < x^|p| m^(2^k).
+                let product = fst xToTheAbsP * fst mToTheTwoK, snd xToTheAbsP + snd mToTheTwoK
+                compareDyadic (BigInteger.One, 0) product
+        else
+
+        let lnOf (n : BigInteger, e : int) : BigInteger =
+            referenceLnCache.GetOrAdd (struct (n, e), (fun (struct (n, e)) -> referenceLnOfDyadic (n, e)))
+
+        let lnX = lnOf (xOdd, xBinaryExponent)
+        let lnM = lnOf (n, e)
+        // y ln|x| - ln m, scaled by 2^(referenceBits + max 0 (-yExponent)) so that it is an integer.
+        let difference, threshold =
+            if yExponent >= 0 then
+                ((yMantissa * lnX) <<< yExponent) - lnM, BigInteger.One <<< (referenceBits - 1100)
+            else
+                yMantissa * lnX - (lnM <<< -yExponent), BigInteger.One <<< (referenceBits - 1100 - yExponent)
+
+        if BigInteger.Abs difference <= threshold then
+            failwith
+                $"comparePowSingleWith: x bits %08x{BitConverter.SingleToUInt32Bits x}, y bits %08x{BitConverter.SingleToUInt32Bits y}: x^y is within 2^-1100 of ln(%O{n} * 2^%d{e}); the reference cannot decide"
+
+        difference.Sign
+
+    /// Whether `y` is an integer, and whether an odd one, for a finite float32 `y`.
+    let private singleIntegerParity (y : float32) : bool * bool =
+        let mantissa, exponent = DeterministicMath.decompose (float y)
+
+        if exponent >= 1 then
+            true, false
+        else
+            let shift = -exponent
+            let isInteger = (mantissa &&& ((BigInteger.One <<< shift) - BigInteger.One)).IsZero
+            isInteger, isInteger && not (mantissa >>> shift).IsEven
+
+    /// Whether the float32 with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `x^y` rounded to nearest,
+    /// ties to even, for finite non-zero float32s `x` and `y` with `y` an integer if `x` is negative. The sign must be
+    /// negative exactly when `x` is and `y` is odd, which is IEEE 754's rule for zeros as well. The magnitude is the
+    /// nearest exactly when `|x|^y` lies between the midpoints the pattern makes with its neighbours, and on one of
+    /// them only if the pattern is even, which `comparePowSingleWith` decides.
+    let private isCorrectlyRoundedPowSingle
+        (x : float32)
+        (y : float32)
+        (isNegative : bool, magnitudeBits : BigInteger)
+        : bool
+        =
+        let isInteger, isOdd = singleIntegerParity y
+
+        if x < 0.0f && not isInteger then
+            failwith
+                $"isCorrectlyRoundedPowSingle: x bits %08x{BitConverter.SingleToUInt32Bits x}, y bits %08x{BitConverter.SingleToUInt32Bits y} is a domain error"
+
+        let top = infinityBits binary32Layout
+
+        if
+            isNegative <> (x < 0.0f && isOdd)
+            || magnitudeBits.Sign < 0
+            || magnitudeBits > top
+        then
+            false
+        else
+
+        let here = gridValue binary32Layout magnitudeBits
+
+        let aboveLowerMidpoint =
+            magnitudeBits.IsZero
+            || (let c =
+                    comparePowSingleWith
+                        x
+                        y
+                        (midpointDyadic (gridValue binary32Layout (magnitudeBits - BigInteger.One)) here)
+
+                c > 0 || (c = 0 && magnitudeBits.IsEven))
+
+        let belowUpperMidpoint =
+            magnitudeBits = top
+            || (let c =
+                    comparePowSingleWith
+                        x
+                        y
+                        (midpointDyadic here (gridValue binary32Layout (magnitudeBits + BigInteger.One)))
+
+                c < 0 || (c = 0 && magnitudeBits.IsEven))
+
+        aboveLowerMidpoint && belowUpperMidpoint
+
+    /// PawPrint's `powSingle x y`, as a sign and a magnitude bit pattern.
+    let private pawPrintPowSingle (x : float32) (y : float32) : bool * BigInteger =
+        singleSignAndMagnitude (DeterministicMath.powSingle x y)
+
+    let private singleOfBits (bits : int64) : float32 =
+        BitConverter.UInt32BitsToSingle (uint32 bits)
+
+    /// A uniform draw from the integers of exactly `bits` bits, for `bits` at least 1.
+    let private genOfBitLength (bits : int) : Gen<int64> =
+        Gen.choose64 (1L <<< (bits - 1), (1L <<< bits) - 1L)
+
+    /// Strictly positive finite float32 bases: uniform over the bit patterns; powers of two, where the logarithm is an
+    /// integer; within 2^-7 of 1, by a bit length drawn uniformly, where a huge exponent stays in range; subnormals, by
+    /// bit length; and short odd significands, which have exact powers.
+    let private genPowSingleBase : Gen<float32> =
+        Gen.frequency
+            [
+                3, Gen.choose64 (1L, 0x7F7F_FFFFL) |> Gen.map singleOfBits
+                2, Gen.choose (-149, 127) |> Gen.map (fun a -> asSingle (Math.ScaleB (1.0, a)))
+                2,
+                gen {
+                    let! bits = Gen.choose (1, 16)
+                    let! k = genOfBitLength bits
+                    let! up = Gen.elements [ true ; false ]
+                    return singleOfBits (0x3F80_0000L + (if up then k else -k))
+                }
+                1, Gen.choose (1, 23) |> Gen.bind genOfBitLength |> Gen.map singleOfBits
+                2,
+                gen {
+                    let! bits = Gen.choose (1, 24)
+                    let! m = genOfBitLength bits
+                    let! e = Gen.choose (-149, 128 - bits)
+                    return asSingle (Math.ScaleB (float (m ||| 1L), e))
+                }
+            ]
+
+    /// Finite non-zero float32 exponents for the base `x`: mostly one that puts `x^y` near a binary exponent drawn
+    /// uniformly from far below binary32's subnormals to far above its overflow, with its low bits scrambled; small
+    /// integers, which `pow` computes exactly; integers past 1024, which it does not; `p / 2^k` for small `p` and `k`,
+    /// where `exactPowerOfRoot` looks; and uniform bit patterns.
+    let private genPowSingleExponent (x : float32) : Gen<float32> =
+        let inRange =
+            gen {
+                let! t = Gen.choose (-20000, 17000) |> Gen.map (fun i -> float i / 100.0)
+                let! scramble = Gen.choose (0, 255)
+                let log2X = Math.Log2 (float x)
+                let y = if log2X = 0.0 then float32 t else float32 (t / log2X)
+                return BitConverter.UInt32BitsToSingle (BitConverter.SingleToUInt32Bits y ^^^ uint32 scramble)
+            }
+
+        Gen.frequency
+            [
+                4, inRange
+                2, Gen.choose (-20, 20) |> Gen.map float32
+                1,
+                gen {
+                    let! magnitude = Gen.choose (1025, 1 <<< 24)
+                    let! negative = Gen.elements [ true ; false ]
+                    return float32 (if negative then -magnitude else magnitude)
+                }
+                2,
+                gen {
+                    let! k = Gen.choose (1, 6)
+                    let! p = Gen.choose (-32, 31) |> Gen.map (fun i -> 2 * i + 1)
+                    return float32 p / float32 (1 <<< k)
+                }
+                1, Gen.choose64 (0L, 0xFFFF_FFFFL) |> Gen.map singleOfBits
+            ]
+        |> Gen.filter (fun y -> Single.IsFinite y && y <> 0.0f)
+
+    /// `(x, y)` with `x` finite and non-zero and `y` finite and non-zero, and `x` negative only for an integer `y`.
+    let private genPowSingleArgument : Gen<float32 * float32> =
+        gen {
+            let! x = genPowSingleBase
+            let! y = genPowSingleExponent x
+            let! negate = Gen.frequency [ 3, Gen.constant false ; 1, Gen.constant true ]
+            let isInteger, _ = singleIntegerParity y
+            return (if negate && isInteger then -x else x), y
+        }
+
+    [<RequireQualifiedAccess>]
+    type private PowSingleRegion =
+        | SmallIntegerExponent
+        | NegativeIntegerExponent
+        | LargeIntegerExponent
+        | RootExponent
+        | OtherExponent
+        | PowerOfTwoBase
+        | NearOneBase
+        | SubnormalBase
+        | NegativeBase
+        | NormalResult
+        | SubnormalResult
+        | Overflow
+        | Underflow
+
+    /// The regions of an argument of `genPowSingleArgument`. The result's region is from the host's double `pow`: it
+    /// only classifies, and never judges an answer.
+    let private classifyPowSingleArgument (x : float32, y : float32) : PowSingleRegion list =
+        let isInteger, _ = singleIntegerParity y
+        let magnitude = abs x
+        let result = abs (Math.Pow (float magnitude, float y))
+
+        [
+            if isInteger && y > 0.0f && y <= 1024.0f then
+                PowSingleRegion.SmallIntegerExponent
+            elif isInteger && y < 0.0f then
+                PowSingleRegion.NegativeIntegerExponent
+            elif isInteger then
+                PowSingleRegion.LargeIntegerExponent
+            elif float32 (round (float y * 64.0)) = y * 64.0f && abs y <= 64.0f then
+                PowSingleRegion.RootExponent
+            else
+                PowSingleRegion.OtherExponent
+
+            if
+                BitConverter.SingleToUInt32Bits magnitude &&& 0x007F_FFFFu = 0u
+                && BitConverter.SingleToUInt32Bits magnitude >= 0x0080_0000u
+            then
+                PowSingleRegion.PowerOfTwoBase
+            if abs (float magnitude - 1.0) <= 1.0 / 128.0 then
+                PowSingleRegion.NearOneBase
+            if BitConverter.SingleToUInt32Bits magnitude < 0x0080_0000u then
+                PowSingleRegion.SubnormalBase
+            if x < 0.0f then
+                PowSingleRegion.NegativeBase
+
+            if result >= Math.ScaleB (1.0, 128) then
+                PowSingleRegion.Overflow
+            elif result < Math.ScaleB (1.0, -150) then
+                PowSingleRegion.Underflow
+            elif result < Math.ScaleB (1.0, -126) then
+                PowSingleRegion.SubnormalResult
+            else
+                PowSingleRegion.NormalResult
+        ]
+
+    [<Test>]
+    let ``powSingle is correctly rounded`` () : unit =
+        let property (cover : PowSingleRegion -> unit) (x : float32, y : float32) : bool =
+            classifyPowSingleArgument (x, y) |> List.iter cover
+            isCorrectlyRoundedPowSingle x y (pawPrintPowSingle x y)
+
+        let coverage =
+            CoverageSample.check roundingConfig (Arb.fromGen genPowSingleArgument) property
+
+        requireCoverage
+            coverage
+            [
+                PowSingleRegion.SmallIntegerExponent, 100
+                PowSingleRegion.NegativeIntegerExponent, 100
+                PowSingleRegion.LargeIntegerExponent, 50
+                PowSingleRegion.RootExponent, 100
+                PowSingleRegion.OtherExponent, 300
+                PowSingleRegion.PowerOfTwoBase, 100
+                PowSingleRegion.NearOneBase, 100
+                PowSingleRegion.SubnormalBase, 50
+                PowSingleRegion.NegativeBase, 100
+                PowSingleRegion.NormalResult, 300
+                PowSingleRegion.SubnormalResult, 40
+                PowSingleRegion.Overflow, 100
+                PowSingleRegion.Underflow, 100
+            ]
+
+    [<Test>]
+    let ``the powSingle oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedPowSingle` is what every other powSingle test leans on, so check it is not vacuous: of a
+        // correctly rounded answer, the patterns either side of it in the order of the reals, and its negation, it
+        // accepts exactly the answer.
+        let property (x : float32, y : float32) : bool =
+            let answer = pawPrintPowSingle x y
+            let below, above = signedNeighbours binary32Layout answer
+
+            let wrong =
+                [
+                    yield! Option.toList below
+                    yield! Option.toList above
+                    yield not (fst answer), snd answer
+                ]
+
+            isCorrectlyRoundedPowSingle x y answer
+            && wrong |> List.forall (fun wrong -> not (isCorrectlyRoundedPowSingle x y wrong))
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genPowSingleArgument) property)
+
+    [<Test>]
+    let ``powSingle differs from pow narrowed only where pow's double is a binary32 midpoint`` () : unit =
+        // `pow` is correctly rounded to binary64, so narrowing its answer rounds twice, and that differs from rounding
+        // once only where the double is exactly a binary32 midpoint, and there by one ulp.
+        let property (x : float32, y : float32) : bool =
+            let single = pawPrintPowSingle x y
+            let double = DeterministicMath.pow (float x) (float y)
+            let narrowed = singleSignAndMagnitude (DeterministicMath.narrowDouble double)
+
+            if single = narrowed then
+                true
+            else
+                let magnitude = abs double
+                let mantissa, exponent = DeterministicMath.decompose magnitude
+                // A binary32 midpoint is a 25-bit odd significand at a normal scale, or an odd multiple of 2^-150.
+                let zeros = int (BigInteger.TrailingZeroCount mantissa)
+                let odd, oddExponent = mantissa >>> zeros, exponent + zeros
+                let bits = int (odd.GetBitLength ())
+
+                let isMidpoint =
+                    (bits = 25 && oddExponent + 24 >= -126) || (oddExponent = -150 && bits <= 24)
+
+                isMidpoint
+                && BigInteger.Abs (orderedPattern single - orderedPattern narrowed) = BigInteger.One
+
+        Check.One (roundingConfig, Prop.forAll (Arb.fromGen genPowSingleArgument) property)
+
+    /// Pairs, as (x bits, y bits, the bits of `x^y` correctly rounded to binary32), at which narrowing `pow`'s correctly
+    /// rounded double rounds the wrong way: that double is exactly a binary32 midpoint, which narrowing rounds to its
+    /// even neighbour, and `x^y`, not on it, is on the side of the odd one.
+    let private powSingleDoubleRoundingWitnesses : (uint32 * uint32 * uint32) list =
+        // Every such pair found by the searches recorded in `DeterministicMath.powSingle`, with MPFR's answer.
+        [
+            0x0000_0010u, 0x330F_E95Cu, 0x3F7F_FFC7u
+            0x0000_0010u, 0xB817_2FB8u, 0x3F80_76EDu
+            0x0000_0040u, 0x3CDC_DC51u, 0x3D8D_7FABu
+            0x0000_0400u, 0xB79E_B11Eu, 0x3F80_3BC7u
+            0x0000_4000u, 0xB61C_BBFFu, 0x3F80_0729u
+            0x0001_0000u, 0xB842_43B2u, 0x3F80_8C37u
+            0x0004_0000u, 0x3CF1_1795u, 0x3D8D_7FABu
+            0x0040_0000u, 0xB7AD_AFB6u, 0x3F80_3BC7u
+            0x0300_0000u, 0x3C89_6B2Fu, 0x3E7A_C6B1u
+            0x036B_7BA5u, 0x3F2A_7E97u, 0x1780_0A03u
+            0x0394_AB5Cu, 0x3F04_E928u, 0x2060_714Fu
+            0x0400_0000u, 0xB114_F931u, 0x3F80_0001u
+            0x04A8_3545u, 0x3DE9_59F3u, 0x38C1_FE05u
+            0x0652_11D0u, 0x3ED6_A3DBu, 0x2788_3021u
+            0x0700_0000u, 0xBC25_F6A2u, 0x400D_7FABu
+            0x0C00_0000u, 0xB21D_C59Fu, 0x3F80_0005u
+            0x0E00_0000u, 0x31FD_AE65u, 0x3F7F_FFF7u
+            0x0E00_0000u, 0xB5C4_A9B8u, 0x3F80_034Bu
+            0x0F00_0000u, 0xB198_4D0Du, 0x3F80_0003u
+            0x0F2E_3C25u, 0x3DA2_E5FAu, 0x3B9F_C8E9u
+            0x0FD2_4D74u, 0xBE9C_4240u, 0x4E07_4A1Fu
+            0x1000_0000u, 0xB7E8_30F6u, 0x3F80_3BC7u
+            0x1100_0000u, 0x2FFE_299Cu, 0x3F7F_FFFFu
+            0x1100_0000u, 0x3CA3_6E4Bu, 0x3E8D_7FABu
+            0x1300_0000u, 0xB278_FC82u, 0x3F80_0007u
+            0x1300_0000u, 0xB66D_7BDCu, 0x3F80_0727u
+            0x1400_0000u, 0x336F_DA44u, 0x3F7F_FFC7u
+            0x1500_0000u, 0xBADF_0BD0u, 0x3F8D_7FABu
+            0x1600_0000u, 0xB399_842Fu, 0x3F80_0023u
+            0x16C1_D7DDu, 0x3CC8_4463u, 0x3E80_E427u
+            0x1700_0000u, 0x3CBB_A48Fu, 0x3E8D_7FABu
+            0x1700_0000u, 0xB5F0_5DA8u, 0x3F80_034Bu
+            0x1786_5F4Fu, 0x3F84_E66Eu, 0x1600_E88Fu
+            0x186B_7B44u, 0xBFA9_DC0Cu, 0x734B_6433u
+            0x1900_0000u, 0x3CD7_F193u, 0x3E7A_C6B1u
+            0x1E24_85E3u, 0xBF9E_41B9u, 0x68A7_B3BDu
+            0x1E4D_0F5Au, 0xBFC4_2656u, 0x7246_1F05u
+            0x1F00_0000u, 0xB92A_4EF0u, 0x3F80_F0ABu
+            0x2000_0000u, 0x37E6_F0FCu, 0x3F7F_B143u
+            0x2100_0000u, 0xBB1B_66A8u, 0x3F8D_7FABu
+            0x253F_5BEEu, 0x3F35_3B15u, 0x2CED_3FEBu
+            0x2657_4058u, 0x3DF4_8943u, 0x3C80_004Du
+            0x28B0_350Au, 0xC026_912Du, 0x7AB7_8A81u
+            0x2900_0000u, 0x33E7_DB86u, 0x3F7F_FFC7u
+            0x2B00_0000u, 0x3B0F_45D1u, 0x3F70_943Bu
+            0x2BC0_7440u, 0xBFD0_15DAu, 0x5F86_6167u
+            0x2C00_0000u, 0x3097_851Du, 0x3F7F_FFFFu
+            0x2D00_0000u, 0xB11F_B5D2u, 0x3F80_0001u
+            0x2D5B_397Au, 0xBFCA_AFF1u, 0x5C24_498Fu
+            0x2F00_0000u, 0xB693_7F4Au, 0x3F80_034Bu
+            0x2F2C_DA28u, 0xBF56_99D1u, 0x4D1D_986Fu
+            0x3000_0000u, 0x30BE_9F35u, 0x3F7F_FFFFu
+            0x30C6_D1D0u, 0x3FC2_FAD5u, 0x291A_46ADu
+            0x3100_0000u, 0x3433_E3B3u, 0x3F7F_FFC7u
+            0x3100_0000u, 0xB93C_FBA6u, 0x3F80_76EDu
+            0x3200_0000u, 0xB6B4_463Eu, 0x3F80_034Bu
+            0x3500_0000u, 0x38AD_34BDu, 0x3F7F_B143u
+            0x3700_0000u, 0xBC0B_6762u, 0x3F8D_7FABu
+            0x385C_9CE8u, 0x40B5_9A9Au, 0x1720_ED23u
+            0x3900_0000u, 0xBA54_E2ACu, 0x3F80_F0ABu
+            0x3A00_0000u, 0xB75D_3EEFu, 0x3F80_034Bu
+            0x3C00_0000u, 0xB9DE_6A88u, 0x3F80_4385u
+            0x3D00_0000u, 0xBB0A_6023u, 0x3F80_F0ABu
+            0x3D00_0000u, 0xBCEC_FC8Du, 0x3F8D_7FABu
+            0x3EB8_888Du, 0xC297_FB77u, 0x776B_61B9u
+            0x3F00_0000u, 0x3CF3_A937u, 0x3F7A_C6B1u
+            0x3F00_0000u, 0xBB42_9D37u, 0x3F80_4385u
+            0x3F7F_F951u, 0xC90F_1375u, 0x6A96_05E1u
+            0x3F7F_FEAAu, 0x4A43_AA27u, 0x1052_E7B1u
+            0x3F80_022Du, 0xC895_0BCDu, 0x30D8_C7E9u
+            0x3F80_039Cu, 0xC85C_DFC2u, 0x2D85_70EFu
+            0x3F80_0453u, 0xC8C8_E85Eu, 0x184B_9B61u
+            0x4016_BAE9u, 0xC26A_4558u, 0x1B44_CDBFu
+            0x423F_21D3u, 0xC196_6423u, 0x0B0C_3D43u
+            0x4513_D409u, 0x408D_8F99u, 0x583F_7029u
+            0x45E2_6327u, 0xBF2F_4ACCu, 0x3B15_12E1u
+            0x4833_8F53u, 0x40D1_4A11u, 0x78A6_6C63u
+            0x4B54_1D80u, 0xC04F_16A2u, 0x1915_0DDDu
+            0x4BDA_7EA0u, 0xBEEE_5057u, 0x39B1_4A09u
+            0x4D99_316Cu, 0x4081_908Cu, 0x78AB_1571u
+            0x4E9C_1568u, 0xBE3D_ADF0u, 0x3CA7_BA3Fu
+            0x583F_11AAu, 0x3EDA_8521u, 0x4A0E_FC19u
+            0x602B_BE59u, 0x3EB0_A1E2u, 0x4ABE_1065u
+            0x61ED_3ED2u, 0x3F84_8D99u, 0x6322_19C3u
+            0x6595_1427u, 0xBF9D_2B8Du, 0x10AA_181Fu
+            0x66C7_2ABCu, 0x3E7D_67BEu, 0x4930_17D7u
+            0x6CE8_ADA4u, 0xBF8C_6499u, 0x0DA2_138Du
+            0x6FA2_38E6u, 0x3ECF_E616u, 0x530B_15AFu
+            0x7094_1255u, 0x3DD7_697Bu, 0x44A0_E325u
+            0x7283_3E50u, 0x3F97_992Eu, 0x7BE6_5A33u
+            0x73D0_2DAAu, 0xBF43_C6BCu, 0x1773_C067u
+            0x77DB_3E86u, 0xBE01_9274u, 0x3854_4735u
+        ]
+
+    [<Test>]
+    let ``powSingle is correctly rounded where narrowing pow's double is not`` () : unit =
+        powSingleDoubleRoundingWitnesses
+        |> List.iter (fun (xBits, yBits, expected) ->
+            let x = BitConverter.UInt32BitsToSingle xBits
+            let y = BitConverter.UInt32BitsToSingle yBits
+            let context = $"x bits %08x{xBits}, y bits %08x{yBits}"
+
+            let narrowed =
+                BitConverter.SingleToUInt32Bits (
+                    DeterministicMath.narrowDouble (DeterministicMath.pow (float x) (float y))
+                )
+
+            if narrowed = expected then
+                failwith $"%s{context}: narrowing pow's double gives the right answer, so the row pins nothing"
+
+            if
+                not (
+                    isCorrectlyRoundedPowSingle x y (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                )
+            then
+                failwith $"%s{context}: the oracle rejects the tabulated %08x{expected}"
+
+            BitConverter.SingleToUInt32Bits (DeterministicMath.powSingle x y)
+            |> shouldEqual expected
+        )
+
+    /// The pairs, as (x bits, y bits, the bits of `x^y` correctly rounded to binary32), at which the searches recorded in
+    /// `DeterministicMath.powSingle` found `x^y` nearest a binary32 midpoint without being on one.
+    let private powSingleNearestMisses : (uint32 * uint32 * uint32) list =
+        // MPFR's answers; each `x^y` is within 2^-32 binary32 ulp of a midpoint, the first within 2^-37.35.
+        [
+            0x6CE8_ADA4u, 0xBF8C_6499u, 0x0DA2_138Du
+            0x0E82_4760u, 0xBF8C_B442u, 0x754F_BCB8u
+            0x2086_A88Cu, 0x3F03_3589u, 0x2F99_4ED2u
+            0x3F00_0000u, 0x352D_1F9Au, 0x3F7F_FFF8u
+            0x3A00_0000u, 0x337B_D0E0u, 0x3F7F_FFF8u
+            0x2200_0000u, 0x323B_CB80u, 0x3F7F_FFF8u
+            0x0F2E_3C25u, 0x3DA2_E5FAu, 0x3B9F_C8E9u
+            0x2BC0_7440u, 0xBFD0_15DAu, 0x5F86_6167u
+            0x77DB_3E86u, 0xBE01_9274u, 0x3854_4735u
+            0x186B_7B44u, 0xBFA9_DC0Cu, 0x734B_6433u
+            0x1000_0000u, 0xB7E8_30F6u, 0x3F80_3BC7u
+            0x0040_0000u, 0xB7AD_AFB6u, 0x3F80_3BC7u
+            0x0000_0400u, 0xB79E_B11Eu, 0x3F80_3BC7u
+            0x3000_0000u, 0x30BE_9F35u, 0x3F7F_FFFFu
+            0x2C00_0000u, 0x3097_851Du, 0x3F7F_FFFFu
+            0x1100_0000u, 0x2FFE_299Cu, 0x3F7F_FFFFu
+            0x665E_6B09u, 0xBF96_B1FFu, 0x11A9_F0FCu
+            0x2F2C_DA28u, 0xBF56_99D1u, 0x4D1D_986Fu
+            0x7283_3E50u, 0x3F97_992Eu, 0x7BE6_5A33u
+            0x2D5B_397Au, 0xBFCA_AFF1u, 0x5C24_498Fu
+            0x7BA8_BC43u, 0xBF18_07AEu, 0x1BB4_EBA0u
+            0x3F80_0ED7u, 0xC855_7CF3u, 0x0000_0049u
+            0x3F80_0453u, 0xC8C8_E85Eu, 0x184B_9B61u
+            0x3F00_0000u, 0x3CF3_A937u, 0x3F7A_C6B1u
+            0x1900_0000u, 0x3CD7_F193u, 0x3E7A_C6B1u
+            0x0300_0000u, 0x3C89_6B2Fu, 0x3E7A_C6B1u
+            0x0300_0000u, 0xB7DB_2FB9u, 0x3F80_47E4u
+            0x3100_0000u, 0xB93C_FBA6u, 0x3F80_76EDu
+            0x0000_0010u, 0xB817_2FB8u, 0x3F80_76EDu
+            0x4E9C_1568u, 0xBE3D_ADF0u, 0x3CA7_BA3Fu
+            0x0001_0000u, 0xB842_43B2u, 0x3F80_8C37u
+            0x1600_0000u, 0x3131_FD87u, 0x3F7F_FFFEu
+            0x6DF8_D9FDu, 0xBFC0_0000u, 0x0000_02F4u
+            0x7692_3B48u, 0xBE0E_A555u, 0x37C8_D8F0u
+            0x1296_BC86u, 0x3EB6_3CEEu, 0x2F84_8206u
+            0x0FD2_4D74u, 0xBE9C_4240u, 0x4E07_4A1Fu
+            0x2B00_0000u, 0xB68E_EC79u, 0x3F80_03F8u
+            0x3A24_2CA5u, 0x40D6_2594u, 0x1BDD_551Cu
+            0x0000_0040u, 0x39A4_71CFu, 0x3F78_29E0u
+            0x4E22_42ECu, 0x406A_A65Bu, 0x753F_5FFEu
+            0x7AC2_DD27u, 0xBF50_D30Eu, 0x0F18_42B2u
+        ]
+
+    [<Test>]
+    let ``powSingle is correctly rounded at the nearest misses of a binary32 midpoint found`` () : unit =
+        powSingleNearestMisses
+        |> List.iter (fun (xBits, yBits, expected) ->
+            let x = BitConverter.UInt32BitsToSingle xBits
+            let y = BitConverter.UInt32BitsToSingle yBits
+
+            if
+                not (
+                    isCorrectlyRoundedPowSingle x y (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                )
+            then
+                failwith $"x bits %08x{xBits}, y bits %08x{yBits}: the oracle rejects the tabulated %08x{expected}"
+
+            BitConverter.SingleToUInt32Bits (DeterministicMath.powSingle x y)
+            |> shouldEqual expected
+        )
+
+    [<Test>]
+    let ``powSingle is monotone in each argument`` () : unit =
+        // Correct rounding of a monotone function is monotone: for a positive base above 1 `x^y` increases in `y`, and
+        // below 1 decreases; for a positive exponent it increases in a positive base, and for a negative one decreases.
+        let property (x : float32, y : float32) : bool =
+            let x = abs x
+            let at (x : float32) (y : float32) = orderedPattern (pawPrintPowSingle x y)
+            let nextY = MathF.BitIncrement y
+            let nextX = MathF.BitIncrement x
+
+            let inY =
+                not (Single.IsFinite nextY)
+                || nextY = 0.0f
+                || (if x > 1.0f then at x y <= at x nextY
+                    elif x < 1.0f then at x y >= at x nextY
+                    else at x y = at x nextY)
+
+            let inX =
+                not (Single.IsFinite nextX)
+                || (if y > 0.0f then
+                        at x y <= at nextX y
+                    else
+                        at x y >= at nextX y)
+
+            inY && inX
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genPowSingleArgument) property)
+
+    [<RequireQualifiedAccess>]
+    type private SingleMidpointClass =
+        /// `y = p / 2^k` not an integer, `x = r^(2^k) 2^(2^k e)` with `r` odd and at least 3, and `r^p 2^(p e)` an odd
+        /// 25-bit significand at a normal scale.
+        | NonIntegerNormal
+        /// As `NonIntegerNormal`, but `r^p 2^(p e)` an odd multiple of 2^-150.
+        | NonIntegerSubnormal
+        /// `y = n >= 2` an integer, `x = X 2^e` with `X` odd and at least 3, and `X^n 2^(n e)` an odd 25-bit significand
+        /// at a normal scale.
+        | IntegerNormal
+        /// As `IntegerNormal`, but `X^n 2^(n e)` an odd multiple of 2^-150.
+        | IntegerSubnormal
+        /// `x = 2^a` and `a y = -150`, so that `x^y` is 2^-150, half the smallest subnormal.
+        | PowerOfTwo
+        /// A negative base with an odd integer exponent, from `IntegerNormal`, `IntegerSubnormal` or `PowerOfTwo`.
+        | NegativeOddInteger
+        /// A negative base with an even integer exponent, from `IntegerNormal`, `IntegerSubnormal` or `PowerOfTwo`.
+        | NegativeEvenInteger
+
+    /// A float32 pair whose exact power `x^y` is the signed dyadic `Value`.
+    type private ExactSinglePower =
+        {
+            X : float32
+            Y : float32
+            Value : BigInteger * int
+            Class : SingleMidpointClass
+        }
+
+    /// Whether `m * 2^e`, for a positive odd `m`, is a float32.
+    let private isSingleValue (m : BigInteger) (e : int) : bool =
+        let bits = int (m.GetBitLength ())
+        bits <= 24 && e >= -149 && bits + e <= 128
+
+    /// Whether `c * 2^ce`, for a positive odd `c`, is exactly a binary32 midpoint: an odd 25-bit significand at a
+    /// normal scale, or an odd multiple of 2^-150, half the subnormals' ulp. Which of the two, if either.
+    let private singleMidpointKind (c : BigInteger) (ce : int) : bool option =
+        let bits = int (c.GetBitLength ())
+
+        if bits = 25 && ce + 24 >= -126 && ce + 24 <= 127 then
+            Some true
+        elif ce = -150 && bits <= 24 then
+            Some false
+        else
+            None
+
+    /// Every float32 pair whose exact `x^y` is a binary32 midpoint, at every scale. With `x = X 2^a` and `X` odd, `x^y`
+    /// for `y = p / 2^k` in lowest terms is a dyadic rational only when `X = r^(2^k)` and, for `r >= 3`, `p > 0`; its
+    /// odd part is then `r^p`, which a midpoint keeps to 25 bits. So for `r >= 3` the enumeration needs only `k` with
+    /// `3^(2^k) < 2^24`, which is `k <= 3`, and `p` with `r^p < 2^25`, which is `p <= 15`; and for `r = 1`, `x` is a
+    /// power of two and `x^y` one too, a midpoint only at 2^-150. The loops below run past those bounds and find
+    /// nothing there. A negative base has a real power only at an integer exponent, and its power is then a midpoint
+    /// exactly where its magnitude's is.
+    let private binary32ExactMidpoints : Lazy<ExactSinglePower list> =
+        lazy
+            [
+                // Non-integer y.
+                for k in 1..6 do
+                    let twoK = 1 <<< k
+                    let mutable r = BigInteger 3
+
+                    while BigInteger.Pow(r, twoK).GetBitLength () <= 24L do
+                        let rToTheTwoK = BigInteger.Pow (r, twoK)
+                        let mutable p = 1
+
+                        while BigInteger.Pow(r, p).GetBitLength () <= 25L do
+                            let c = BigInteger.Pow (r, p)
+
+                            for e in -200 .. 200 do
+                                if isSingleValue rToTheTwoK (twoK * e) then
+                                    match singleMidpointKind c (p * e) with
+                                    | None -> ()
+                                    | Some isNormal ->
+                                        yield
+                                            {
+                                                X = asSingle (Math.ScaleB (float rToTheTwoK, twoK * e))
+                                                Y = float32 p / float32 twoK
+                                                Value = c, p * e
+                                                Class =
+                                                    if isNormal then
+                                                        SingleMidpointClass.NonIntegerNormal
+                                                    else
+                                                        SingleMidpointClass.NonIntegerSubnormal
+                                            }
+
+                            p <- p + 2
+
+                        r <- r + BigInteger 2
+
+                // Integer y.
+                for n in 2..200 do
+                    let mutable x = BigInteger 3
+
+                    while BigInteger.Pow(x, n).GetBitLength () <= 25L do
+                        let c = BigInteger.Pow (x, n)
+
+                        for e in -200 .. 200 do
+                            if isSingleValue x e then
+                                match singleMidpointKind c (n * e) with
+                                | None -> ()
+                                | Some isNormal ->
+                                    let value = asSingle (Math.ScaleB (float x, e))
+
+                                    yield
+                                        {
+                                            X = value
+                                            Y = float32 n
+                                            Value = c, n * e
+                                            Class =
+                                                if isNormal then
+                                                    SingleMidpointClass.IntegerNormal
+                                                else
+                                                    SingleMidpointClass.IntegerSubnormal
+                                        }
+
+                                    if n % 2 = 1 then
+                                        yield
+                                            {
+                                                X = -value
+                                                Y = float32 n
+                                                Value = -c, n * e
+                                                Class = SingleMidpointClass.NegativeOddInteger
+                                            }
+                                    else
+                                        yield
+                                            {
+                                                X = -value
+                                                Y = float32 n
+                                                Value = c, n * e
+                                                Class = SingleMidpointClass.NegativeEvenInteger
+                                            }
+
+                        x <- x + BigInteger 2
+
+                // Powers of two: y = -150 / a is a dyadic rational exactly when the odd part of a divides 150.
+                for a in -149 .. 127 do
+                    let mutable oddPart = abs a
+
+                    while oddPart > 0 && oddPart % 2 = 0 do
+                        oddPart <- oddPart / 2
+
+                    if a <> 0 && 150 % oddPart = 0 then
+                        let y = asSingle (-150.0 / float a)
+                        let x = asSingle (Math.ScaleB (1.0, a))
+
+                        yield
+                            {
+                                X = x
+                                Y = y
+                                Value = BigInteger.One, -150
+                                Class = SingleMidpointClass.PowerOfTwo
+                            }
+
+                        match singleIntegerParity y with
+                        | _, true ->
+                            yield
+                                {
+                                    X = -x
+                                    Y = y
+                                    Value = BigInteger.MinusOne, -150
+                                    Class = SingleMidpointClass.NegativeOddInteger
+                                }
+                        | true, false ->
+                            yield
+                                {
+                                    X = -x
+                                    Y = y
+                                    Value = BigInteger.One, -150
+                                    Class = SingleMidpointClass.NegativeEvenInteger
+                                }
+                        | false, _ -> ()
+            ]
+
+    [<Test>]
+    let ``powSingle rounds every exact binary32 midpoint to even`` () : unit =
+        let cases = binary32ExactMidpoints.Force ()
+
+        // An independent C enumeration of the same set found these counts, and MPFR confirmed every pair a midpoint.
+        // Pinning them keeps the enumeration from shrinking unseen.
+        cases
+        |> List.countBy (fun case -> case.Class)
+        |> List.sortBy (fun (c, _) -> sprintf "%A" c)
+        |> shouldEqual (
+            [
+                SingleMidpointClass.IntegerNormal, 111060
+                SingleMidpointClass.IntegerSubnormal, 2197
+                SingleMidpointClass.NegativeOddInteger, 3094
+                SingleMidpointClass.NegativeEvenInteger, 110185
+                SingleMidpointClass.NonIntegerNormal, 3081
+                SingleMidpointClass.NonIntegerSubnormal, 156
+                SingleMidpointClass.PowerOfTwo, 53
+            ]
+            |> List.sortBy (fun (c, _) -> sprintf "%A" c)
+        )
+
+        cases
+        |> List.choose (fun case ->
+            let result = DeterministicMath.powSingle case.X case.Y
+
+            if isCorrectlyRoundedIn binary32Layout case.Value (singleSignAndMagnitude result) then
+                None
+            else
+                Some
+                    $"powSingle(%.9g{case.X}, %.9g{case.Y}) (bits %08x{BitConverter.SingleToUInt32Bits case.X}, %08x{BitConverter.SingleToUInt32Bits case.Y}) = bits %08x{BitConverter.SingleToUInt32Bits result}, but the exact value is %O{fst case.Value} * 2^%d{snd case.Value}"
+        )
+        |> reportSomeFailures cases.Length
+
+    [<Test>]
+    let ``the powSingle oracle agrees with the exact value at every exact binary32 midpoint`` () : unit =
+        // The oracle decides ties exactly, in integers, at every pair where one can arise; check that it does so on a
+        // sample of the pairs where one does, both answering the even neighbour and rejecting the odd one.
+        let cases = binary32ExactMidpoints.Force () |> Array.ofList
+
+        let property (index : int) : bool =
+            let case = cases.[index]
+            let isNegative = (fst case.Value).Sign < 0
+            let n, e = BigInteger.Abs (fst case.Value), snd case.Value
+            // The neighbours of the midpoint `n 2^e`, as binary32 patterns: the even one is the answer.
+            let lower = DeterministicMath.roundToSingle (n - BigInteger.One) e
+            let upper = DeterministicMath.roundToSingle (n + BigInteger.One) e
+            let lowerBits = BigInteger (BitConverter.SingleToUInt32Bits lower)
+            let upperBits = BigInteger (BitConverter.SingleToUInt32Bits upper)
+
+            let even, odd =
+                if lowerBits.IsEven then
+                    lowerBits, upperBits
+                else
+                    upperBits, lowerBits
+
+            upperBits - lowerBits = BigInteger.One
+            && isCorrectlyRoundedPowSingle case.X case.Y (isNegative, even)
+            && not (isCorrectlyRoundedPowSingle case.X case.Y (isNegative, odd))
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.choose (0, cases.Length - 1))) property)
+
+    /// Whether `r^(2^k) * 2^(2^k e)` is a float32.
+    let private isSingleBase (k : int) (root : BigInteger) (e : int) : bool =
+        isSingleValue (BigInteger.Pow (root, 1 <<< k)) ((1 <<< k) * e)
+
+    /// An odd `r` of a uniformly drawn bit length whose `2^k`-th power is under 2^24: `r = 1` alone from `k = 4` on,
+    /// since `3^16 > 2^24`.
+    let private genSingleRoot (k : int) : Gen<BigInteger> =
+        let maxBits = 24 / (1 <<< k) + 1
+
+        gen {
+            let! bits = Gen.choose (1, maxBits)
+            let! low = genBelowPowerOfTwo (max 0 (bits - 1))
+            return (BigInteger.One <<< (bits - 1)) ||| low ||| BigInteger.One
+        }
+        |> Gen.filter (fun r -> BigInteger.Pow(r, 1 <<< k).GetBitLength () <= 24L)
+
+    /// Exact powers of roots whose base is a float32, across `k` from 1 to 6 and odd `p` up to 41, with `e` drawn so that
+    /// `x^y` lands near a uniformly drawn binary exponent from below binary32's subnormals to above its overflow, or, a
+    /// quarter of the time, so that `x^y` is `r^p 2^-150`, a binary32 midpoint wherever `r^p` is small enough.
+    let private genExactPowerCaseSingle : Gen<ExactPowerCase> =
+        gen {
+            let! k = Gen.choose (1, 6)
+            let! root = genSingleRoot k
+            let! aimAtTie = Gen.frequency [ 3, Gen.constant false ; 1, Gen.constant true ]
+
+            // The odd p dividing 150, with e = -150 / p, put the lowest bit of r^p 2^(p e) at 2^-150.
+            let! p =
+                if aimAtTie then
+                    Gen.elements [ 3 ; 5 ; 15 ; 25 ]
+                else
+                    Gen.choose (0, 20) |> Gen.map (fun i -> 2 * i + 1)
+
+            let bits = int (BigInteger.Pow(root, p).GetBitLength ())
+            let! target = Gen.choose (-170, 170)
+            let! jitter = Gen.choose (-1, 1)
+
+            let e =
+                if aimAtTie then
+                    -150 / p
+                else
+                    int (floor (float (target - bits) / float p)) + jitter
+            // The e at which x is a float32, clamped to.
+            let twoK = 1 <<< k
+            let rootBits = int (BigInteger.Pow(root, twoK).GetBitLength ())
+            let low = -(149 / twoK)
+            let high = int (floor (float (128 - rootBits) / float twoK))
+
+            return
+                {
+                    K = k
+                    Root = root
+                    P = p
+                    E = max low (min high e)
+                }
+        }
+
+    let private classifyExactPowerSingle (case : ExactPowerCase) : ExactPowerRegion list =
+        let c, ce = exactPowerValue case
+        let bits = int (c.GetBitLength ())
+        let top = bits - 1 + ce
+
+        let region =
+            if top >= 128 then
+                ExactPowerRegion.Overflow
+            elif top < -150 then
+                ExactPowerRegion.Underflow
+            elif (singleMidpointKind c ce).IsSome then
+                ExactPowerRegion.Midpoint
+            elif bits <= 24 && ce >= -149 then
+                ExactPowerRegion.Representable
+            else
+                ExactPowerRegion.Inexact
+
+        [ region ; ExactPowerRegion.RootLevel case.K ]
+
+    [<Test>]
+    let ``powSingle is correctly rounded on exact powers of roots`` () : unit =
+        let property (cover : ExactPowerRegion -> unit) (case : ExactPowerCase) : bool =
+            classifyExactPowerSingle case |> List.iter cover
+            let x = asSingle (exactPowerBase case)
+            let y = asSingle (exactPowerExponent case)
+
+            isCorrectlyRoundedIn binary32Layout (exactPowerValue case) (pawPrintPowSingle x y)
+
+        let coverage =
+            CoverageSample.check roundingConfig (Arb.fromGen genExactPowerCaseSingle) property
+
+        requireCoverage
+            coverage
+            [
+                ExactPowerRegion.Representable, 100
+                ExactPowerRegion.Midpoint, 25
+                ExactPowerRegion.Inexact, 100
+                ExactPowerRegion.Overflow, 40
+                ExactPowerRegion.Underflow, 40
+                ExactPowerRegion.RootLevel 1, 100
+                ExactPowerRegion.RootLevel 2, 100
+                ExactPowerRegion.RootLevel 3, 100
+                ExactPowerRegion.RootLevel 4, 100
+                ExactPowerRegion.RootLevel 5, 100
+                ExactPowerRegion.RootLevel 6, 100
+            ]
+
+    [<Test>]
+    let ``powSingle of a negative base at a non-integer exponent is the positive quiet NaN`` () : unit =
+        // C17 F.10.4.4: pow(x, y) for finite x < 0 and finite non-integer y is a domain error, however exact |x|^y is.
+        let genNonInteger =
+            Gen.oneof
+                [
+                    genExactPowerCaseSingle
+                    |> Gen.map (fun case -> asSingle (exactPowerBase case), asSingle (exactPowerExponent case))
+                    genPowSingleArgument
+                ]
+            |> Gen.filter (fun (_, y) -> not (fst (singleIntegerParity y)))
+
+        let property (x : float32, y : float32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.powSingle (-(abs x)) y) = 0x7FC0_0000u
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNonInteger) property)
+
+    /// The float32 with exactly these bits, a signalling NaN included.
+    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+    let private singleOfBitsUnfolded (bits : uint32) : float32 =
+        // Called with a constant, `UInt32BitsToSingle` is folded by the JIT in an optimised build, which quietens a
+        // signalling NaN; behind a call it cannot inline, it is only a register move.
+        BitConverter.UInt32BitsToSingle bits
+
+    /// The IEEE 754-2019 / C17 F.10.4.4 `pow` special cases at binary32, and the ends of binary32's range, as (x, y,
+    /// expected bits). Every row without a NaN in it is one every libm measured returns.
+    let private powSingleSpecialCases : (float32 * float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = singleOfBitsUnfolded bits
+        let positiveNaN = 0x7FC0_0000u
+        let one = 0x3F80_0000u
+        let positiveZero = 0x0000_0000u
+        let negativeZero = 0x8000_0000u
+        let positiveInfinity = 0x7F80_0000u
+        let negativeInfinity = 0xFF80_0000u
+        // The largest odd integer float32, 2^24 - 1, and the smallest even one past it; every float32 from 2^24 up is
+        // an even integer.
+        let largestOdd = 16777215.0f
+        let smallestEvenPast = 16777216.0f
+
+        [
+            // Anything to the zeroth power is 1, a quiet NaN included.
+            nanf, 0.0f, one
+            nanf, -0.0f, one
+            ofBits 0x7FC0_0123u, 0.0f, one
+            0.0f, 0.0f, one
+            -0.0f, -0.0f, one
+            infinityf, 0.0f, one
+            -infinityf, -0.0f, one
+            -3.5f, 0.0f, one
+            // 1 to any power is 1, a quiet NaN included.
+            1.0f, nanf, one
+            1.0f, ofBits 0x7FC0_0123u, one
+            1.0f, infinityf, one
+            1.0f, -infinityf, one
+            1.0f, Single.MaxValue, one
+            // Otherwise a NaN propagates with its sign and payload, quieted. `Single.NaN` is the negative quiet NaN.
+            nanf, 2.0f, 0xFFC0_0000u
+            2.0f, nanf, 0xFFC0_0000u
+            -1.0f, nanf, 0xFFC0_0000u
+            ofBits 0x7FC0_0123u, 2.0f, 0x7FC0_0123u
+            2.0f, ofBits 0x7FC0_0123u, 0x7FC0_0123u
+            ofBits 0xFFC0_0123u, 2.0f, 0xFFC0_0123u
+            ofBits 0x7F80_0123u, 2.0f, 0x7FC0_0123u
+            2.0f, ofBits 0x7F80_0123u, 0x7FC0_0123u
+            ofBits 0xFF80_0123u, 2.0f, 0xFFC0_0123u
+            ofBits 0x7F80_0001u, 2.0f, 0x7FC0_0001u
+            ofBits 0x7FBF_FFFFu, -0.5f, 0x7FFF_FFFFu
+            // A negative NaN keeps its sign at an odd integer exponent too.
+            ofBits 0xFFC0_0123u, 3.0f, 0xFFC0_0123u
+            ofBits 0xFFC0_0123u, -1.0f, 0xFFC0_0123u
+            // A *signalling* NaN beats the two overrides, which IEEE 754 clause 9.2.1 grants only against a quiet NaN.
+            ofBits 0x7F80_0123u, 0.0f, 0x7FC0_0123u
+            ofBits 0xFF80_0123u, -0.0f, 0xFFC0_0123u
+            1.0f, ofBits 0x7F80_0123u, 0x7FC0_0123u
+            // x^1 is no override: a signalling NaN comes back quieted there too, as a C library's `powf` returns it,
+            // though .NET 11 on Arm returns `x` itself whenever `y` is 1, without calling `powf`.
+            ofBits 0x7F80_0123u, 1.0f, 0x7FC0_0123u
+            ofBits 0xFF80_0123u, 1.0f, 0xFFC0_0123u
+            // Two NaNs: a signalling one first, then `x`.
+            ofBits 0x7FC0_0123u, ofBits 0x7FC0_0456u, 0x7FC0_0123u
+            ofBits 0x7F80_0123u, ofBits 0x7FC0_0456u, 0x7FC0_0123u
+            ofBits 0x7F80_0123u, ofBits 0x7F80_0456u, 0x7FC0_0123u
+            ofBits 0x7FC0_0123u, ofBits 0x7F80_0456u, 0x7FC0_0456u
+            // A negative base with a non-integer exponent is a domain error, however exact its magnitude's power.
+            -2.0f, 0.5f, positiveNaN
+            -2.0f, 1.5f, positiveNaN
+            -0.5f, -0.5f, positiveNaN
+            -4.0f, 0.5f, positiveNaN
+            -9.0f, 1.5f, positiveNaN
+            -Single.Epsilon, 0.5f, positiveNaN
+            Single.MinValue, 1.5f, positiveNaN
+            -1.0f, 8388607.5f, positiveNaN
+            // |x| = 1 with an infinite exponent is 1.
+            -1.0f, infinityf, one
+            -1.0f, -infinityf, one
+            // Infinite exponents.
+            0.5f, infinityf, positiveZero
+            0.5f, -infinityf, positiveInfinity
+            2.0f, infinityf, positiveInfinity
+            2.0f, -infinityf, positiveZero
+            -0.5f, infinityf, positiveZero
+            -0.5f, -infinityf, positiveInfinity
+            -2.0f, infinityf, positiveInfinity
+            -2.0f, -infinityf, positiveZero
+            ofBits 0x3F7F_FFFFu, infinityf, positiveZero
+            ofBits 0x3F80_0001u, infinityf, positiveInfinity
+            ofBits 0x3F7F_FFFFu, -infinityf, positiveInfinity
+            ofBits 0x3F80_0001u, -infinityf, positiveZero
+            0.0f, infinityf, positiveZero
+            0.0f, -infinityf, positiveInfinity
+            -0.0f, infinityf, positiveZero
+            -0.0f, -infinityf, positiveInfinity
+            // Zero bases: the sign survives only for an odd integer exponent.
+            0.0f, 1.0f, positiveZero
+            -0.0f, 1.0f, negativeZero
+            -0.0f, 2.0f, positiveZero
+            -0.0f, 3.0f, negativeZero
+            -0.0f, 0.5f, positiveZero
+            -0.0f, largestOdd, negativeZero
+            -0.0f, smallestEvenPast, positiveZero
+            -0.0f, Single.MaxValue, positiveZero
+            0.0f, -1.0f, positiveInfinity
+            -0.0f, -1.0f, negativeInfinity
+            -0.0f, -2.0f, positiveInfinity
+            -0.0f, -3.0f, negativeInfinity
+            -0.0f, -0.5f, positiveInfinity
+            -0.0f, -largestOdd, negativeInfinity
+            -0.0f, -smallestEvenPast, positiveInfinity
+            // Infinite bases, by the same rule.
+            infinityf, 1.0f, positiveInfinity
+            infinityf, -1.0f, positiveZero
+            infinityf, 0.5f, positiveInfinity
+            infinityf, -0.5f, positiveZero
+            -infinityf, 1.0f, negativeInfinity
+            -infinityf, 2.0f, positiveInfinity
+            -infinityf, 3.0f, negativeInfinity
+            -infinityf, 0.5f, positiveInfinity
+            -infinityf, largestOdd, negativeInfinity
+            -infinityf, -1.0f, negativeZero
+            -infinityf, -2.0f, positiveZero
+            -infinityf, -0.5f, positiveZero
+            -infinityf, -largestOdd, negativeZero
+            // Negative bases with integer exponents.
+            -2.0f, 3.0f, 0xC100_0000u
+            -2.0f, 2.0f, 0x4080_0000u
+            -1.0f, largestOdd, 0xBF80_0000u
+            -1.0f, smallestEvenPast, one
+            -1.0f, -largestOdd, 0xBF80_0000u
+            -1.0f, Single.MaxValue, one
+            -2.0f, 127.0f, 0xFF00_0000u
+            -2.0f, 128.0f, positiveInfinity
+            -2.0f, 129.0f, negativeInfinity
+            // The ends of binary32's range: 2^-150 is half the smallest subnormal, and ties to the even zero.
+            2.0f, 127.0f, 0x7F00_0000u
+            2.0f, 128.0f, positiveInfinity
+            2.0f, -149.0f, 0x0000_0001u
+            2.0f, -150.0f, positiveZero
+            0.5f, 150.0f, positiveZero
+            -2.0f, -149.0f, 0x8000_0001u
+            -2.0f, -150.0f, positiveZero
+            -0.5f, 149.0f, 0x8000_0001u
+            -0.5f, 151.0f, negativeZero
+            Single.MaxValue, 1.0f, 0x7F7F_FFFFu
+            Single.MaxValue, 2.0f, positiveInfinity
+            Single.Epsilon, 1.0f, 0x0000_0001u
+            Single.Epsilon, 2.0f, positiveZero
+            Single.Epsilon, -1.0f, positiveInfinity
+            // Exact midpoints at 2^-150 from powers of two, at a non-integer exponent and with a negative base.
+            ofBits 0x0D80_0000u, 1.5f, positiveZero
+            ofBits 0x7180_0000u, -1.5f, positiveZero
+            ofBits 0x1A00_0000u, 2.0f, positiveZero
+            ofBits 0xA680_0000u, 3.0f, negativeZero
+            // Exact powers of roots.
+            4.0f, 0.5f, 0x4000_0000u
+            9.0f, 1.5f, 0x41D8_0000u
+            81.0f, 0.75f, 0x41D8_0000u
+            0.25f, 1.5f, 0x3E00_0000u
+            16777216.0f, 1.5f, 0x5180_0000u
+            6561.0f, 0.125f, 0x4040_0000u
+        ]
+
+    [<Test>]
+    let ``the powSingle special-case table holds its signalling NaNs as signalling`` () : unit =
+        // A signalling NaN that arrives quieted turns a row about clause 9.2.1's overrides into one about a quiet NaN,
+        // which other rows already cover, and the tests above would pass without testing it.
+        let isSignalling (f : float32) : bool =
+            let bits = BitConverter.SingleToUInt32Bits f
+
+            bits &&& 0x7F80_0000u = 0x7F80_0000u
+            && bits &&& 0x0040_0000u = 0u
+            && bits &&& 0x007F_FFFFu <> 0u
+
+        powSingleSpecialCases
+        |> List.filter (fun (x, y, _) -> isSignalling x || isSignalling y)
+        |> List.length
+        |> shouldEqual 13
+
+    [<Test>]
+    let ``powSingle matches the special cases`` () : unit =
+        powSingleSpecialCases
+        |> List.choose (fun (x, y, expected) ->
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.powSingle x y)
+
+            if actual = expected then
+                None
+            else
+                Some
+                    $"powSingle(bits %08x{BitConverter.SingleToUInt32Bits x}, bits %08x{BitConverter.SingleToUInt32Bits y}): expected bits %08x{expected}, got %08x{actual}"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the powSingle special-case table agrees with the oracle wherever both arguments are finite and non-zero``
+        ()
+        : unit
+        =
+        powSingleSpecialCases
+        |> List.filter (fun (x, y, _) ->
+            Single.IsFinite x
+            && Single.IsFinite y
+            && x <> 0.0f
+            && y <> 0.0f
+            && (x > 0.0f || fst (singleIntegerParity y))
+        )
+        |> List.choose (fun (x, y, expected) ->
+            if isCorrectlyRoundedPowSingle x y (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected)) then
+                None
+            else
+                Some
+                    $"the oracle rejects powSingle(bits %08x{BitConverter.SingleToUInt32Bits x}, bits %08x{BitConverter.SingleToUInt32Bits y}) = bits %08x{expected}"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``powSingle follows pow's NaN rules, keeping each NaN's sign and payload`` () : unit =
+        // Stated as `pow` states them: a signalling NaN operand comes back quieted, `x`'s first; otherwise x^0 and 1^y
+        // are 1, a quiet NaN included; otherwise a NaN operand comes back quieted, `x`'s first. The float32's own sign
+        // and payload survive, and the quiet bit is the float32's.
+        let isSignalling (bits : uint32) : bool =
+            Single.IsNaN (BitConverter.UInt32BitsToSingle bits)
+            && bits &&& 0x0040_0000u = 0u
+
+        let isNaN (bits : uint32) : bool =
+            Single.IsNaN (BitConverter.UInt32BitsToSingle bits)
+
+        let expected (x : uint32) (y : uint32) : uint32 =
+            if isSignalling x then x ||| 0x0040_0000u
+            elif isSignalling y then y ||| 0x0040_0000u
+            elif y &&& 0x7FFF_FFFFu = 0u then 0x3F80_0000u
+            elif x = 0x3F80_0000u then 0x3F80_0000u
+            elif isNaN x then x ||| 0x0040_0000u
+            else y ||| 0x0040_0000u
+
+        let genOperand =
+            Gen.frequency
+                [
+                    4, genSingleNaNBits
+                    1,
+                    Gen.elements [ 0.0f ; -0.0f ; 1.0f ; -1.0f ; 2.0f ; 0.5f ; -3.0f ; infinityf ; -infinityf ]
+                    |> Gen.map BitConverter.SingleToUInt32Bits
+                    1, Gen.choose64 (0L, 0xFFFF_FFFFL) |> Gen.map uint32
+                ]
+
+        let property (x : uint32, y : uint32) : bool =
+            not (isNaN x || isNaN y)
+            || BitConverter.SingleToUInt32Bits (
+                DeterministicMath.powSingle (BitConverter.UInt32BitsToSingle x) (BitConverter.UInt32BitsToSingle y)
+            ) = expected x y
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.zip genOperand genOperand)) property)
+
+    [<Test>]
+    let ``powSingle is a pure function of its arguments`` () : unit =
+        let property (x : uint32, y : uint32) : bool =
+            let x = BitConverter.UInt32BitsToSingle x
+            let y = BitConverter.UInt32BitsToSingle y
+
+            BitConverter.SingleToUInt32Bits (DeterministicMath.powSingle x y) = BitConverter.SingleToUInt32Bits (
+                DeterministicMath.powSingle x y
+            )
+
+        let anyBits = Gen.choose64 (0L, 0xFFFF_FFFFL) |> Gen.map uint32
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.zip anyBits anyBits)) property)
+
+    /// The rows of `powSingleSpecialCases` on which a host libm may answer other than PawPrint does, with the one other
+    /// answer it may give, keyed on the bits of both arguments: every one a NaN's sign or payload, or a signalling NaN
+    /// against an override. All measured, on glibc 2.40 and 2.44 on x86-64 and on macOS/Arm.
+    let private powSingleHostAlternatives : Map<uint32 * uint32, uint32> =
+        [
+            // The payload of a *freshly generated* NaN is the hardware's: glibc on x86-64 gives the negative quiet NaN,
+            // and macOS/Arm the positive one, which is PawPrint's.
+            yield!
+                powSingleSpecialCases
+                |> List.filter (fun (x, y, expected) ->
+                    expected = 0x7FC0_0000u && not (Single.IsNaN x) && not (Single.IsNaN y)
+                )
+                |> List.map (fun (x, y, _) ->
+                    (BitConverter.SingleToUInt32Bits x, BitConverter.SingleToUInt32Bits y), 0xFFC0_0000u
+                )
+            // macOS/Arm's libm applies x^±0 = 1 and 1^y = 1 to a signalling NaN too, as its `pow` does.
+            (0x7F80_0123u, 0x0000_0000u), 0x3F80_0000u
+            (0xFF80_0123u, 0x8000_0000u), 0x3F80_0000u
+            (0x3F80_0000u, 0x7F80_0123u), 0x3F80_0000u
+            // glibc gives a negative NaN `x` at an odd integer `y` with its sign cleared.
+            (0xFFC0_0123u, 0x4040_0000u), 0x7FC0_0123u
+            (0xFFC0_0123u, 0xBF80_0000u), 0x7FC0_0123u
+            (0xFF80_0123u, 0x3F80_0000u), 0x7FC0_0123u
+            // Of two NaNs, glibc always gives `x`, quieted, and macOS/Arm's libm always `y`.
+            (0x7FC0_0123u, 0x7FC0_0456u), 0x7FC0_0456u
+            (0x7F80_0123u, 0x7FC0_0456u), 0x7FC0_0456u
+            (0x7F80_0123u, 0x7F80_0456u), 0x7FC0_0456u
+            (0x7FC0_0123u, 0x7F80_0456u), 0x7FC0_0123u
+        ]
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the powSingle special cases`` () : unit =
+        powSingleSpecialCases
+        |> List.map (fun (x, y, expected) ->
+            (BitConverter.SingleToUInt32Bits x, BitConverter.SingleToUInt32Bits y),
+            expected,
+            BitConverter.SingleToUInt32Bits (MathF.Pow (x, y))
+        )
+        |> hostSpecialCaseFailuresOfPairs "MathF.Pow" powSingleHostAlternatives (sprintf "%08x")
+        |> reportFailures
+
+    [<Test>]
+    let ``powSingle agrees with the host libm to within one ulp`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
+        // `powSingle is correctly rounded` asserts.
+        let property (x : float32, y : float32) : bool =
+            BigInteger.Abs (
+                orderedPattern (pawPrintPowSingle x y)
+                - orderedPattern (singleSignAndMagnitude (MathF.Pow (x, y)))
+            )
+            <= BigInteger.One
+
+        Check.One (roundingConfig, Prop.forAll (Arb.fromGen genPowSingleArgument) property)
