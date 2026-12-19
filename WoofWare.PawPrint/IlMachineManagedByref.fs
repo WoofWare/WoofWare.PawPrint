@@ -596,9 +596,10 @@ module IlMachineManagedByref =
         | ByrefRoot.HeapObjectField _
         | ByrefRoot.ArrayElement _ -> Some (readRootValue state root)
         | ByrefRoot.StaticField (ty, field, owner) -> getStatic owner ty field state
-        // The raw-byte pools carry a cell only once one has been installed, and both already refuse
-        // a typed write that would change an existing cell's size (see `writeRootValue` below), so
-        // the width question is answered there and answering it twice could only disagree.
+        // The raw-byte pools carry a cell only once one has been installed, and their width
+        // question is `rawMemoryHoldsACellOfAnotherSizeAt`'s, asked by `writeManagedByrefCore`: a
+        // store of bytes over a cell of another size never reaches `writeRootValue`, which goes on
+        // refusing a typed write that would change an existing cell's size.
         | ByrefRoot.StackMemoryByte _
         | ByrefRoot.NativeMemoryByte _
         | ByrefRoot.PeByteRange _
@@ -3557,159 +3558,143 @@ module IlMachineManagedByref =
             // recent `ReinterpretAs` target), and chained `ReinterpretAs`
             // projections are all bytewise. Peeling them exposes the
             // residual structural prefix to the existing dispatchers.
-            let byteViewShape : (ByrefProjection list * int) voption =
-                peelTrailingByteView baseClassTypes state outerProjs
+            //
+            // A chain with no `ReinterpretAs` is `Field` navigation alone, and addresses the
+            // first byte of the cell it navigates to: it is all structural prefix, at byte
+            // offset 0. Nothing about the cell bounds the write. `*(int*)&s.B = v`, with `B` a
+            // one-byte field, reaches here as `[Field B]` with a four-byte value, and writes
+            // `B` and the three bytes after it, exactly as it would through a reinterpreting
+            // byref to the same address.
+            let prefixProjs, byteOffset =
+                match peelTrailingByteView baseClassTypes state outerProjs with
+                | ValueSome shape -> shape
+                | ValueNone -> outerProjs, 0
 
-            match byteViewShape with
-            | ValueSome (prefixProjs, byteOffset) ->
-                // Storage with no byte image cannot be written bytewise at all: not by the
-                // specialised root writers below, and not by lifting outward in `resolveCell`,
-                // which has no byte-addressable cell to lift to. Descend instead and name the cell
-                // the range picks out, mirroring `readManagedByrefBytesAs`. This is the route for
-                // `buffer[k].Tag = v` over an `[InlineArray]` whose element holds a reference: the
-                // value written is byte-renderable, so the write arrives here rather than at the
-                // structural writer, but the *storage* is not.
-                //
-                // Probed only for roots whose typed read is total. `readRootValue` throws for
-                // `PeByteRange`, and for the raw byte pools when no typed cell starts at the
-                // offset. A raw pool can nonetheless hold a cell with no byte image — `*p = new
-                // Outer { ... }` through a stackalloc'd `Outer*` installs one when `Outer` holds a
-                // pointer — and `ref p->I` reaches into it; anchored to `Outer`'s layout, that
-                // byref has no structural prefix, and the raw-root writer below names the cell at
-                // its address. `tryNameCellForByteAccess` yields `None` for byte-addressable
-                // storage, so nothing that reaches the writers below today is diverted.
-                //
-                // This reads the root value for `ArrayElement` and `HeapValue`. Both reads are
-                // total: those roots are only ever built by `ldelema` and by boxing, which
-                // validate the element and the payload respectively.
-                let namedWrite : IlMachineState voption =
-                    match outerRoot with
-                    | ByrefRoot.PeByteRange _
-                    | ByrefRoot.StackMemoryByte _
-                    | ByrefRoot.NativeMemoryByte _
-                    | ByrefRoot.StringCharAt _ -> ValueNone
-                    | _ ->
+            // Storage with no byte image cannot be written bytewise at all: not by the
+            // specialised root writers below, and not by lifting outward in `resolveCell`,
+            // which has no byte-addressable cell to lift to. Descend instead and name the cell
+            // the range picks out, mirroring `readManagedByrefBytesAs`. This is the route for
+            // `buffer[k].Tag = v` over an `[InlineArray]` whose element holds a reference: the
+            // value written is byte-renderable, so the write arrives here rather than at the
+            // structural writer, but the *storage* is not.
+            //
+            // Probed only for roots whose typed read is total. `readRootValue` throws for
+            // `PeByteRange`, and for the raw byte pools when no typed cell starts at the
+            // offset. A raw pool can nonetheless hold a cell with no byte image — `*p = new
+            // Outer { ... }` through a stackalloc'd `Outer*` installs one when `Outer` holds a
+            // pointer — and `ref p->I` reaches into it; anchored to `Outer`'s layout, that
+            // byref has no structural prefix, and the raw-root writer below names the cell at
+            // its address. `tryNameCellForByteAccess` yields `None` for byte-addressable
+            // storage, so nothing that reaches the writers below today is diverted.
+            //
+            // This reads the root value for `ArrayElement` and `HeapValue`. Both reads are
+            // total: those roots are only ever built by `ldelema` and by boxing, which
+            // validate the element and the payload respectively.
+            let namedWrite : IlMachineState voption =
+                match outerRoot with
+                | ByrefRoot.PeByteRange _
+                | ByrefRoot.StackMemoryByte _
+                | ByrefRoot.NativeMemoryByte _
+                | ByrefRoot.StringCharAt _ -> ValueNone
+                | _ ->
 
-                    let rootValue = readRootValue state outerRoot
-                    let cellHere = readProjectedValue state rootValue prefixProjs
+                let rootValue = readRootValue state outerRoot
+                let cellHere = readProjectedValue state rootValue prefixProjs
 
-                    match tryNameCellForByteAccess byteOffset cellHere newValue with
-                    | None -> ValueNone
-                    | Some path ->
-                        match writeIntoCellNamedForByteAccess path cellHere newValue with
-                        | None -> ValueSome state
-                        | Some updatedCell ->
+                match tryNameCellForByteAccess byteOffset cellHere newValue with
+                | None -> ValueNone
+                | Some path ->
+                    match writeIntoCellNamedForByteAccess path cellHere newValue with
+                    | None -> ValueSome state
+                    | Some updatedCell ->
 
-                        match applyProjectionsForWriteIfChanged state rootValue prefixProjs updatedCell with
-                        | None -> ValueSome state
-                        | Some updatedRoot -> ValueSome (writeRootValue state outerRoot updatedRoot)
+                    match applyProjectionsForWriteIfChanged state rootValue prefixProjs updatedCell with
+                    | None -> ValueSome state
+                    | Some updatedRoot -> ValueSome (writeRootValue state outerRoot updatedRoot)
 
-                match namedWrite with
-                | ValueSome state -> state
-                | ValueNone ->
-
-                match outerRoot, prefixProjs with
-                | ByrefRoot.StackMemoryByte (thread, frame, block, rootByteOffset), [] ->
-                    // Byte-addressable byte-view writes through a localloc buffer
-                    // intentionally fall through here (the typed-cell fast path
-                    // above declines them so that the `Bytes` overlay
-                    // representation is preserved for `stind.i1`-style partial
-                    // updates).
-                    writeStackMemoryAt
-                        state
-                        thread
-                        frame
-                        block
-                        (rootRelativeByteOffset outerProjs rootByteOffset byteOffset)
-                        newValue
-                | ByrefRoot.NativeMemoryByte (block, rootByteOffset), [] ->
-                    // Same reasoning as the StackMemoryByte case above, but
-                    // routed through the global NativeMemoryPool.
-                    writeNativeMemoryAt
-                        state
-                        block
-                        (rootRelativeByteOffset outerProjs rootByteOffset byteOffset)
-                        newValue
-                | ByrefRoot.ArrayElement (arr, index), [] -> writeArrayBytes state arr index byteOffset bytes
-                | ByrefRoot.StringCharAt (str, charIndex), [] -> writeStringBytes state str charIndex byteOffset bytes
-                | ByrefRoot.HeapValue addr, [] -> writeHeapValueBytes state addr byteOffset bytes
-                | _, prefixProjs ->
-                    let rootValue = readRootValueFor state outerRoot prefixProjs
-
-                    // Symmetric to the read path: when the byte write overflows
-                    // the immediate cell, lift back through trailing `Field`
-                    // projections so a write through e.g. `Unsafe.Add(ref s.A, 1)`
-                    // updates the parent struct's sibling field. `Error` on
-                    // exhaustion at the root, exactly as on the read side, so the
-                    // caller can step out into the root's container. A cell the lift
-                    // only passes through is measured and never asked for its bytes.
-                    //
-                    // Storage with no byte image cannot be written bytewise where the write
-                    // fits, so the fitting level first names the cell the range picks out,
-                    // mirroring `readManagedByrefBytesAs`. This is the route for
-                    // `buffer[k].Tag = v` over an `[InlineArray]` whose element holds a reference:
-                    // the value written is byte-renderable, so the write arrives here rather than
-                    // at the structural writer, but the *storage* is not.
-                    let rec resolveCell
-                        (projs : ByrefProjection list)
-                        (offset : int)
-                        : Result<ByrefProjection list * CliType option, int * int>
-                        =
-                        let cell = readProjectedValue state rootValue projs
-                        let cellSize = CliType.sizeOf cell
-
-                        if offset >= 0 && bytes.Length <= cellSize - offset then
-                            let updatedCell =
-                                match tryNameCellForByteAccess offset cell newValue with
-                                | Some path -> writeIntoCellNamedForByteAccess path cell newValue
-                                | None ->
-                                    withByteAddressableCellBytesAtIfChanged
-                                        $"single-cell byref %O{src}"
-                                        offset
-                                        bytes
-                                        cell
-
-                            Ok (projs, updatedCell)
-                        else
-                            match List.tryLast projs with
-                            | Some (ByrefProjection.Field field) ->
-                                let parentProjs = projs |> List.take (List.length projs - 1)
-                                let parentValue = readProjectedValue state rootValue parentProjs
-                                let fieldOffset, _ = CliType.getFieldLayoutById field parentValue
-                                resolveCell parentProjs (offset + fieldOffset)
-                            | Some _ ->
-                                failwith
-                                    $"TODO: byte-view write at offset %d{offset} for %d{bytes.Length} bytes does not fit in single primitive cell of size %d{cellSize}, and the remaining projections %O{projs} are not a `Field` to lift through: %O{src}"
-                            | None -> Error (offset, cellSize)
-
-                    match resolveCell prefixProjs byteOffset with
-                    | Ok (_, None) -> state
-                    | Ok (liftedProjs, Some updatedCell) ->
-                        match applyProjectionsForWriteIfChanged state rootValue liftedProjs updatedCell with
-                        | None -> state
-                        | Some updatedRoot -> writeRootValue state outerRoot updatedRoot
-                    | Error (rootRelativeOffset, rootCellSize) ->
-
-                    match tryWriteThroughContainer state outerProjs outerRoot rootRelativeOffset newValue with
-                    | Some state -> state
-                    | None ->
-                        failwith
-                            $"TODO: byte-view write at offset %d{rootRelativeOffset} for %d{bytes.Length} bytes does not fit in single primitive cell of size %d{rootCellSize}, and the root is its own storage container so there is nothing larger to write it to: %O{src}"
+            match namedWrite with
+            | ValueSome state -> state
             | ValueNone ->
-                let rootValue = readRootValueFor state outerRoot outerProjs
-                let cell = readProjectedValue state rootValue outerProjs
-                let cellSize = byteAddressableCellSize $"plain byref %O{src}" cell
 
-                if bytes.Length > cellSize then
-                    failwith
-                        $"TODO: byte-view write of %d{bytes.Length} bytes does not fit in plain primitive cell of size %d{cellSize}: %O{src}"
+            match outerRoot, prefixProjs with
+            | ByrefRoot.StackMemoryByte (thread, frame, block, rootByteOffset), [] ->
+                // Byte-addressable byte-view writes through a localloc buffer
+                // intentionally fall through here (the typed-cell fast path
+                // above declines them so that the `Bytes` overlay
+                // representation is preserved for `stind.i1`-style partial
+                // updates).
+                writeStackMemoryAt
+                    state
+                    thread
+                    frame
+                    block
+                    (rootRelativeByteOffset outerProjs rootByteOffset byteOffset)
+                    newValue
+            | ByrefRoot.NativeMemoryByte (block, rootByteOffset), [] ->
+                // Same reasoning as the StackMemoryByte case above, but
+                // routed through the global NativeMemoryPool.
+                writeNativeMemoryAt state block (rootRelativeByteOffset outerProjs rootByteOffset byteOffset) newValue
+            | ByrefRoot.ArrayElement (arr, index), [] -> writeArrayBytes state arr index byteOffset bytes
+            | ByrefRoot.StringCharAt (str, charIndex), [] -> writeStringBytes state str charIndex byteOffset bytes
+            | ByrefRoot.HeapValue addr, [] -> writeHeapValueBytes state addr byteOffset bytes
+            | _, prefixProjs ->
+                let rootValue = readRootValueFor state outerRoot prefixProjs
 
-                match withByteAddressableCellBytesAtIfChanged $"plain byref %O{src}" 0 bytes cell with
-                | None -> state
-                | Some updatedCell ->
-                    match applyProjectionsForWriteIfChanged state rootValue outerProjs updatedCell with
+                // Symmetric to the read path: when the byte write overflows
+                // the immediate cell, lift back through trailing `Field`
+                // projections so a write through e.g. `Unsafe.Add(ref s.A, 1)`
+                // updates the parent struct's sibling field. `Error` on
+                // exhaustion at the root, exactly as on the read side, so the
+                // caller can step out into the root's container. A cell the lift
+                // only passes through is measured and never asked for its bytes.
+                //
+                // Storage with no byte image cannot be written bytewise where the write
+                // fits, so the fitting level first names the cell the range picks out,
+                // mirroring `readManagedByrefBytesAs`. This is the route for
+                // `buffer[k].Tag = v` over an `[InlineArray]` whose element holds a reference:
+                // the value written is byte-renderable, so the write arrives here rather than
+                // at the structural writer, but the *storage* is not.
+                let rec resolveCell
+                    (projs : ByrefProjection list)
+                    (offset : int)
+                    : Result<ByrefProjection list * CliType option, int * int>
+                    =
+                    let cell = readProjectedValue state rootValue projs
+                    let cellSize = CliType.sizeOf cell
+
+                    if offset >= 0 && bytes.Length <= cellSize - offset then
+                        let updatedCell =
+                            match tryNameCellForByteAccess offset cell newValue with
+                            | Some path -> writeIntoCellNamedForByteAccess path cell newValue
+                            | None ->
+                                withByteAddressableCellBytesAtIfChanged $"single-cell byref %O{src}" offset bytes cell
+
+                        Ok (projs, updatedCell)
+                    else
+                        match List.tryLast projs with
+                        | Some (ByrefProjection.Field field) ->
+                            let parentProjs = projs |> List.take (List.length projs - 1)
+                            let parentValue = readProjectedValue state rootValue parentProjs
+                            let fieldOffset, _ = CliType.getFieldLayoutById field parentValue
+                            resolveCell parentProjs (offset + fieldOffset)
+                        | Some _ ->
+                            failwith
+                                $"TODO: byte-view write at offset %d{offset} for %d{bytes.Length} bytes does not fit in single primitive cell of size %d{cellSize}, and the remaining projections %O{projs} are not a `Field` to lift through: %O{src}"
+                        | None -> Error (offset, cellSize)
+
+                match resolveCell prefixProjs byteOffset with
+                | Ok (_, None) -> state
+                | Ok (liftedProjs, Some updatedCell) ->
+                    match applyProjectionsForWriteIfChanged state rootValue liftedProjs updatedCell with
                     | None -> state
                     | Some updatedRoot -> writeRootValue state outerRoot updatedRoot
+                | Error (rootRelativeOffset, rootCellSize) ->
+
+                match tryWriteThroughContainer state outerProjs outerRoot rootRelativeOffset newValue with
+                | Some state -> state
+                | None ->
+                    failwith
+                        $"TODO: byte-view write at offset %d{rootRelativeOffset} for %d{bytes.Length} bytes does not fit in single primitive cell of size %d{rootCellSize}, and the root is its own storage container so there is nothing larger to write it to: %O{src}"
 
     /// Public BCT-aware entry point.
     let writeManagedByrefBytesOrTypedCell
@@ -4328,6 +4313,38 @@ module IlMachineManagedByref =
             ValueSome (CliType.WithBytesAtIfChanged byteOffset (CliType.ToBytes newValue) storage)
         | _ -> ValueNone
 
+    /// Whether a typed cell of another size than `newValue` starts at the address `root` names in
+    /// stack-allocated or native memory. `false` for every other root, and for memory in which no
+    /// cell starts there.
+    let private rawMemoryHoldsACellOfAnotherSizeAt
+        (state : IlMachineState)
+        (root : ByrefRoot)
+        (newValue : CliType)
+        : bool
+        =
+        let isOfAnotherSize (cell : CliType option) : bool =
+            match cell with
+            | None -> false
+            | Some cell -> CliType.sizeOf cell <> CliType.sizeOf newValue
+
+        match root with
+        | ByrefRoot.StackMemoryByte (thread, frame, block, byteOffset) ->
+            IlMachineThreadState.getStackMemoryPool thread frame state
+            |> StackMemoryPool.tryReadCell block byteOffset
+            |> isOfAnotherSize
+        | ByrefRoot.NativeMemoryByte (block, byteOffset) ->
+            NativeMemoryPool.tryReadCell block byteOffset state.Kernel.NativeMemoryPool
+            |> isOfAnotherSize
+        | ByrefRoot.LocalVariable _
+        | ByrefRoot.Argument _
+        | ByrefRoot.HeapValue _
+        | ByrefRoot.HeapObjectField _
+        | ByrefRoot.ArrayElement _
+        | ByrefRoot.PeByteRange _
+        | ByrefRoot.StaticField _
+        | ByrefRoot.StringCharAt _
+        | ByrefRoot.ExposedClassObject _ -> false
+
     let private writeManagedByrefCore
         (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
         (state : IlMachineState)
@@ -4363,14 +4380,38 @@ module IlMachineManagedByref =
                     failwith
                         $"TODO: storing %d{CliType.sizeOf newValue} bytes at the start of a %d{CliType.sizeOf existing}-byte slot names no cell of it and neither side has a byte image: %O{src}"
             | Some existing when CliType.sizeOf newValue > CliType.sizeOf existing ->
-                // Not a narrow store with the comparison the other way round: this would run past
-                // the end of the slot, and there is no honest thing to do with the excess bytes.
-                failwith
-                    $"storing %d{CliType.sizeOf newValue} bytes through a byref to a %d{CliType.sizeOf existing}-byte slot would overrun it: %O{src}"
+                // Not a narrow store with the comparison the other way round: this runs past the
+                // end of the slot, into whatever holds it. A field of an object is followed by the
+                // object's other fields, and an array element by the next element, so the store is
+                // a byte store into that container. A local, an argument and a static are their
+                // own containers, and the byte writer refuses a store that leaves one. A value
+                // with no byte image has nothing to put past the end of the slot.
+                match CliType.ByteAddressability newValue with
+                | CliByteAddressability.ByteAddressable ->
+                    writeManagedByrefBytesOrTypedCellCore baseClassTypes state src newValue
+                | CliByteAddressability.SymbolicallyAddressable rejection
+                | CliByteAddressability.Rejected rejection ->
+                    failwith
+                        $"storing %d{CliType.sizeOf newValue} bytes through a byref to a %d{CliType.sizeOf existing}-byte slot would overrun it, and the value stored (%s{rejection.Description}) has no byte image to write past the end of the slot: %O{src}"
             | Some existing ->
                 refuseTypeChangeOfNamedByte existing newValue
                 writeRootValue state root newValue
-            | None -> writeRootValue state root newValue
+            | None ->
+                // Stack-allocated and native memory hold bytes, and a typed cell only where a store
+                // has installed one. A store at the address of a cell of another size is not a
+                // store to that cell: it is of the value's bytes there, at the value's width. A
+                // value with no byte image can only be installed as a cell, which `writeRootValue`
+                // refuses to do over a cell of another size.
+                let storesBytes : bool =
+                    match CliType.ByteAddressability newValue with
+                    | CliByteAddressability.ByteAddressable -> rawMemoryHoldsACellOfAnotherSizeAt state root newValue
+                    | CliByteAddressability.SymbolicallyAddressable _
+                    | CliByteAddressability.Rejected _ -> false
+
+                if storesBytes then
+                    writeManagedByrefBytesOrTypedCellCore baseClassTypes state src newValue
+                else
+                    writeRootValue state root newValue
         | {
               Root = root
               Projections = projs
@@ -4502,11 +4543,110 @@ module IlMachineManagedByref =
                 | ByrefRoot.ArrayElement _
                 | ByrefRoot.StringCharAt _ -> writeManagedByrefBytesOrTypedCellCore baseClassTypes state src newValue
                 | _ -> useStructuralWriter ()
-            | _ -> useStructuralWriter ()
+            | ValueSome (_ :: _, _), false -> useStructuralWriter ()
+            | ValueNone, _ ->
+                // A chain with no `ReinterpretAs` is `Field` navigation alone. It names a cell, and
+                // addresses that cell's first byte, as a bare byref does its root's. How much is
+                // stored there is the value's width and not the cell's: C# changes a pointer's
+                // type without emitting an instruction, so `Unsafe.Write<int>(&s.B, v)`, with `B`
+                // a one-byte field, arrives as `[Field B]` with a four-byte value.
+                //
+                // A store of the cell's own size replaces the cell: by the value, when that is of
+                // the type the field declares or has no byte image and so can be stored no other
+                // way, and otherwise by the declared type rebuilt from the value's bytes, so that
+                // the field keeps its type. A store of any other size is the value's bytes written
+                // at the cell's address, which leaves each cell they land in with its own type.
+                let parentProjs, field =
+                    match List.rev projs with
+                    | ByrefProjection.Field field :: revParent -> List.rev revParent, field
+                    | ByrefProjection.ReinterpretAs _ :: _
+                    | ByrefProjection.ByteOffset _ :: _
+                    | [] ->
+                        failwith
+                            $"interpreter bug: the chain of %O{src} was classified as `Field` navigation alone, and does not end in a `Field`"
+
+                let rootValue = readRootValueFor state root projs
+
+                // The field's extent and declared type, from the layout alone: its current value
+                // is not read, so a field that explicit layout overlaps with one that has no byte
+                // image still answers.
+                let cellSize, fieldType =
+                    match readProjectedValue state rootValue parentProjs with
+                    | CliType.ValueType parent ->
+                        snd (CliValueType.GetFieldLayoutById field parent),
+                        CliValueType.FieldDeclaredTypeById field parent
+                    | other ->
+                        failwith
+                            $"cannot store through %O{src}: its field %O{field} is taken of %O{other}, which is not a value type and has no fields"
+
+                let newSize = CliType.sizeOf newValue
+
+                // What the cell becomes, when replacing it is the store.
+                let replacement : CliType voption =
+                    if newSize <> cellSize then
+                        ValueNone
+                    else
+
+                    match newValue, baseClassTypes with
+                    | CliType.ValueType stored, _ when stored.Declared = fieldType -> ValueSome newValue
+                    | _, _ when not valueIsByteRenderable -> ValueSome newValue
+                    | _, None ->
+                        // Nothing here says what the field declares, so the caller's word that the
+                        // value is of the field's type is taken.
+                        ValueSome newValue
+                    | _, Some baseClassTypes ->
+                        // The shape the field declares, and not the cell it holds now: a store of a
+                        // pointer leaves a `double` field holding a pointer, and the next store to
+                        // the field must not take that for its type.
+                        let declared = zeroOfHandleWithoutLoading baseClassTypes state fieldType
+
+                        if isCellCoercionCompatible declared newValue then
+                            // A value of the declared type, which a primitive-like wrapper may be
+                            // missing from or added to: `stind.i` stores an `IntPtr` field as the
+                            // native int alone, and the field holds either.
+                            ValueSome newValue
+                        else
+                            match CliType.ByteAddressability declared with
+                            | CliByteAddressability.ByteAddressable ->
+                                // A value of another type that covers the field exactly: the
+                                // field takes its bytes and keeps its type. Built from the
+                                // declared shape, so that what the cell held is not read, and a
+                                // pointer it held, which has no bytes, is simply replaced.
+                                ValueSome (CliType.ofBytesLike declared (CliType.ToBytes newValue))
+                            | CliByteAddressability.SymbolicallyAddressable _
+                            | CliByteAddressability.Rejected _ -> ValueSome newValue
+
+                let writeBack (updatedRoot : CliType option) : IlMachineState =
+                    match updatedRoot with
+                    | None -> state
+                    | Some updatedRoot -> writeRootValue state root updatedRoot
+
+                match replacement with
+                | ValueSome installed -> applyProjectionsForWriteIfChanged state rootValue projs installed |> writeBack
+                | ValueNone ->
+
+                if valueIsByteRenderable then
+                    writeManagedByrefBytesOrTypedCellCore baseClassTypes state src newValue
+                elif newSize < cellSize then
+                    // The value has no byte image, so the only store there can be is into the one
+                    // cell its extent names within the field, as for a bare byref.
+                    let cell = readProjectedValue state rootValue projs
+
+                    match tryWriteValueIntoStorageAt 0 cell newValue with
+                    | ValueSome None -> state
+                    | ValueSome (Some updatedCell) ->
+                        applyProjectionsForWriteIfChanged state rootValue projs updatedCell |> writeBack
+                    | ValueNone ->
+                        failwith
+                            $"TODO: storing %d{newSize} bytes at the start of a %d{cellSize}-byte field names no cell of it, and the value stored has no byte image: %O{src}"
+                else
+                    failwith
+                        $"TODO: storing %d{newSize} bytes through a byref to a %d{cellSize}-byte field runs on into the storage after the field, which is written bytewise, and the value stored has no byte image: %O{src}"
 
     let writeManagedByref (state : IlMachineState) (src : AddressedByref) (newValue : CliType) : IlMachineState =
         // Call sites that can supply BaseClassTypes should use writeManagedByrefWithBase so
-        // non-trailing ReinterpretAs projections can be applied bytewise. This metadata-light entry point
+        // non-trailing ReinterpretAs projections can be applied bytewise, and so that a store of a
+        // field's own width is held to the type the field declares. This metadata-light entry point
         // remains for primitive/external boundaries that do not currently carry type metadata.
         writeManagedByrefCore None state src newValue
 
