@@ -208,11 +208,11 @@ module NativeSystemNative =
         | NamedType concreteTypes ("", "SysLogPriority", generics) when generics.IsEmpty -> Some ()
         | _ -> None
 
-    /// What a read did: the bytes it moved into the caller's buffer, however
-    /// the kernel describes them, or the errno it failed with.
-    let private (|Moved|ReadFailed|) (answer : ReadAnswer) : Choice<ImmutableArray<byte>, UnixError> =
+    /// What a read did: the bytes it moved into the caller's buffer, not yet
+    /// built, or the errno it failed with.
+    let private (|Moved|ReadFailed|) (answer : ReadAnswer) : Choice<CopyOutBytes, UnixError> =
         match answer with
-        | ReadAnswer.Completed bytes -> Moved (CopyOutBytes.bytes bytes)
+        | ReadAnswer.Completed bytes -> Moved bytes
         | ReadAnswer.Failed error -> ReadFailed error
 
     /// What a guest did to reach one of the kernel's refusals of a Darwin row
@@ -888,6 +888,20 @@ module NativeSystemNative =
         state
 
     /// Drain `byteCount` bytes from a caller-supplied `byte*`: the mirror of
+    /// `writeBytesThrough` for the bytes a read moved, which are built only
+    /// once `buffer` is known to have room for as many as there are: a read of
+    /// a large file into a small buffer is refused without building them.
+    let internal writeCopiedOutThrough
+        (ctx : NativeCallContext)
+        (operation : string)
+        (buffer : ManagedPointerSource)
+        (bytes : CopyOutBytes)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        requireBufferRoom ctx operation BufferTransfer.Into buffer (CopyOutBytes.count bytes) state
+        writeBytesThrough ctx operation buffer (CopyOutBytes.bytes bytes) state
+
     /// `writeBytesThrough`, with the same room requirement and the same per-byte
     /// walk.
     let internal readBytesThrough
@@ -1814,7 +1828,9 @@ module NativeSystemNative =
                     Ok state
                 else
 
-                writeAll bytes state
+                // At most the shim's own buffer's worth, so building them all
+                // is bounded.
+                writeAll (CopyOutBytes.bytes bytes) state
                 |> Result.bind (fun state ->
                     // A source that never reaches end-of-file, once a whole
                     // round has been read and written, leaves the loop nothing
@@ -4670,7 +4686,7 @@ module NativeSystemNative =
                         failwith
                             $"%s{operation}: fd %d{fd}: the kernel produced %d{bytes.Length} bytes for a buffer that names no storage. Every such buffer is answered or refused before the transfer (this is an interpreter bug)."
 
-                writeBytesThrough ctx operation destination bytes state
+                writeCopiedOutThrough ctx operation destination bytes state
 
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim bytes.Length)) ctx.Thread
@@ -5012,7 +5028,8 @@ module NativeSystemNative =
                             failwith
                                 $"%s{operation}: fd %d{fd}: the kernel produced %d{bytes.Length} bytes for a buffer that names no storage. Every such buffer is answered or refused before the transfer (this is an interpreter bug)."
 
-                    withAnswered system state |> writeBytesThrough ctx operation destination bytes
+                    withAnswered system state
+                    |> writeCopiedOutThrough ctx operation destination bytes
 
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim bytes.Length)) ctx.Thread
@@ -6770,7 +6787,8 @@ module NativeSystemNative =
                                     failwith
                                         $"%s{operation}: fd %d{fd}: the kernel produced %d{bytes.Length} bytes for a buffer that names no storage. Every such buffer is answered or refused before the transfer (this is an interpreter bug)."
 
-                            withAnswered system state |> writeBytesThrough ctx operation destination bytes
+                            withAnswered system state
+                            |> writeCopiedOutThrough ctx operation destination bytes
 
                     state |> storeReceived bytes.Length |> complete UnixErrorPal.palSuccess
 

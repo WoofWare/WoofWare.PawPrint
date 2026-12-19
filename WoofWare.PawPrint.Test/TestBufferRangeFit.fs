@@ -342,7 +342,9 @@ class Program
     /// refused without the host building the ~2 GiB the read would move.
     [<TestCase("PRead(f, small, int.MaxValue, 0)", "SystemNative_PRead")>]
     [<TestCase("Read(f, small, int.MaxValue)", "SystemNative_Read")>]
-    let ``a large read into a small buffer is refused before its bytes are built`` (call : string, entryPoint : string) =
+    let ``a large read into a small buffer is refused before its bytes are built``
+        (call : string, entryPoint : string)
+        =
         let body =
             $"""
         byte* path = stackalloc byte[4];
