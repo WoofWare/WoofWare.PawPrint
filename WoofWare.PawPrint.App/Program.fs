@@ -136,27 +136,18 @@ module AppProgram =
         // host's variables alone, so a run recorded here replays identically on a
         // machine whose `environ` held the same variables in another order.
         //
-        // Environment variables are the *only* thing the CLI takes from the host:
-        // the rest of `KernelConfig` keeps its defaults. In particular the guest's
-        // `Environment.ProcessorCount` stays at the deterministic default rather
-        // than reporting this machine's core count, and its `DateTime.UtcNow`
-        // starts at the Unix epoch rather than at this machine's clock, so a run
-        // recorded here replays identically elsewhere — and at the same *times*.
-        // Env vars don't break replay: unlike the core count, they are visible in,
-        // and reproducible from, the recorded kernel state.
-        let kernelConfig : KernelConfig =
-            let entries =
-                [
-                    for entry in System.Environment.GetEnvironmentVariables () do
-                        let entry = entry :?> System.Collections.DictionaryEntry
-                        entry.Key :?> string, entry.Value :?> string
-                ]
-                |> List.sortWith (fun (left, _) (right, _) -> System.String.CompareOrdinal (left, right))
-                |> List.map (fun (name, value) -> EnvironmentPal.nameValueEntry name value)
-
-            { KernelConfig.Default with
-                Environment = entries
-            }
+        // Environment variables are the *only* thing the CLI takes from the host's
+        // kernel (`GuestKernel.forRuntimeDirs` says what the rest of the guest's
+        // kernel is). Env vars don't break replay: unlike the core count, they are
+        // visible in, and reproducible from, the recorded kernel state.
+        let hostEnvironment : string list =
+            [
+                for entry in System.Environment.GetEnvironmentVariables () do
+                    let entry = entry :?> System.Collections.DictionaryEntry
+                    entry.Key :?> string, entry.Value :?> string
+            ]
+            |> List.sortWith (fun (left, _) (right, _) -> System.String.CompareOrdinal (left, right))
+            |> List.map (fun (name, value) -> EnvironmentPal.nameValueEntry name value)
 
         let runNormal (launch : GuestLaunch) (pctSeed : uint64 option) (args : string list) : int =
             // Echo the active seed to stderr (so it doesn't pollute the
@@ -169,6 +160,12 @@ module AppProgram =
 
             let dotnetRuntimes =
                 DotnetRuntime.SelectForDll launch.Image |> ImmutableArray.CreateRange
+
+            match GuestKernel.forRuntimeDirs loggerFactory hostEnvironment dotnetRuntimes with
+            | Error message ->
+                logger.LogCritical ("{Message}", message)
+                1
+            | Ok kernelConfig ->
 
             use fileStream = new FileStream (launch.Image, FileMode.Open, FileAccess.Read)
 
@@ -356,7 +353,11 @@ module AppProgram =
             | Some seed -> eprintfn "PCT seed: 0x%016X" seed
             | None -> ()
 
-            DebuggerServer.run loggerFactory launch dotnetRuntimes kernelConfig pctSeed args
+            match GuestKernel.forRuntimeDirs loggerFactory hostEnvironment dotnetRuntimes with
+            | Error message ->
+                logger.LogCritical ("{Message}", message)
+                1
+            | Ok kernelConfig -> DebuggerServer.run loggerFactory launch dotnetRuntimes kernelConfig pctSeed args
 
         match mode, launch with
         | AppMode.RunGuest (_, pctSeed, args), Some (Ok launch) -> runNormal launch pctSeed args

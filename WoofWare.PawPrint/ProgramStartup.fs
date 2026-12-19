@@ -52,8 +52,7 @@ module internal ProgramStartup =
     /// and check that CoreCLR would load it for execution (`ImageAdmission.refusal`) and that its
     /// entry point is one PawPrint can run: a non-generic `Main` taking nothing or a `string[]`,
     /// returning `void` or `int`. Fails loudly otherwise, and if no CoreLib along
-    /// `dotnetRuntimeDirs` (`AssemblyProbe.tryReadCoreLib`) names a native runtime
-    /// (`NativeRuntimeMachine.ofCoreLib`).
+    /// `dotnetRuntimeDirs` names a native runtime (`NativeRuntimePlatform.ofRuntimeDirs`).
     ///
     /// Raises `UnsupportedRuntimeException` first if that CoreLib's `AssemblyVersion` major is not
     /// in `EmulatedRuntime.supported`.
@@ -64,19 +63,7 @@ module internal ProgramStartup =
         (image : Stream)
         : EntryImage
         =
-        let native =
-            match AssemblyProbe.tryReadCoreLib loggerFactory dotnetRuntimeDirs with
-            | None ->
-                let dirs = dotnetRuntimeDirs |> String.concat " ; "
-
-                failwith
-                    $"no runtime dir holds System.Private.CoreLib.dll (runtime dirs: %s{dirs}), so PawPrint cannot tell which native runtime executes the run"
-            | Some corelib ->
-                // A CoreLib of an unsupported runtime may describe its native runtime in a way this
-                // one does not, so its major is the reason to give.
-                match EmulatedRuntime.classify corelib with
-                | Error unsupported -> raise (UnsupportedRuntimeException (unsupported, dotnetRuntimeDirs))
-                | Ok _ -> NativeRuntimeMachine.ofCoreLib corelib
+        let native = NativeRuntimePlatform.ofRuntimeDirs loggerFactory dotnetRuntimeDirs
 
         let dumped = Assembly.read loggerFactory originalPath image
 
