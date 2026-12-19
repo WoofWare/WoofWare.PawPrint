@@ -195,9 +195,10 @@ class ReforegroundsMain
     /// moment, and the worker started afterwards is abandoned when `Main` returns.
     ///
     /// This is not a differential case because real .NET does not decide it: the runtime's own
-    /// threads count too, and one that has not yet started when `Main` goes background holds the
-    /// event unset until the worker exists, after which nothing sets it and the process waits for
-    /// the worker for ever. `docs/divergences.md` records the choice, under "The runtime's own
+    /// threads count too. One that is still starting when `Main` goes background leaves the event
+    /// unset; if it finishes starting before the worker does, its own check sets the event, but if
+    /// the worker is started first, nothing ever sets it and the process waits for the worker for
+    /// ever. `docs/divergences.md` records the choice, under "The runtime's own
     /// threads have all started before `Main` runs".
     [<Test>]
     let ``Main going background before it starts a foreground worker abandons the worker`` () : unit =

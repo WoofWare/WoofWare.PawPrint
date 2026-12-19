@@ -1187,10 +1187,12 @@ runtime's own threads as well as the program's, and two of them start asynchrono
   `m_PendingThreadCount` from `Thread::CreateNewThread` until it reaches
   `ThreadStore::TransferStartedThread`.
 
-If either is still in that state when `Main` goes background, the event is not set then. By the
-time that thread gets there, the program's worker is alive and foreground, so the event is never
-set, and the process waits for the worker for ever. Which happens depends on how the OS
-schedules the runtime's threads against `Main`.
+If either is still in that state when `Main` goes background, the event is not set then. When
+that thread leaves it, it runs the check again (`Thread::SetBackground` and
+`ThreadStore::TransferStartedThread` both call `CheckForEEShutdown`), and the event is set
+unless the program's worker has been started in the meantime. If it has, the event is never set,
+and the process waits for the worker for ever. Which happens depends on how the OS schedules the
+runtime's threads against `Main`.
 
 **PawPrint**: has no threads of its own, so the guest's threads are the only ones the check
 counts, and it answers as CoreCLR does when its own threads have started before `Main` runs:
