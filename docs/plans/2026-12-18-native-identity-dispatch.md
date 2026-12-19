@@ -119,13 +119,20 @@ Choices within it:
       matching assembly, type and name, and its entry leaves the fallback list. Such a PR conflicts only with a native
       added to the same module meanwhile. A native added to a module that has not moved goes into that module as
       today, and moves with it; one added to a module that has moved follows the keyed pattern there.
+
+      A keyed handler checks the declaration's signature as the arm it replaces did, and refuses one it does not
+      implement (`NativeCall.refuseDeclaration`). A module's QCalls also leave `NativeQCall`'s entry-point table,
+      which routes them by entry point today. An arm for a native that no supported framework declares is
+      deleted rather than keyed: `NativeDebugger`, the first module moved, had one for an `InternalCall`
+      `Debugger.get_IsAttached` that both supported CoreLibs replaced with a QCall. `TestNativeDispatch` holds
+      every key to a native that some supported runtime's linux-x64 or osx-arm64 pack declares. The check is
+      over every runtime at once, because a key only one runtime declares may sit in both runtimes' tables.
    3. *Delete the fallback* once its list is empty, so that one dispatch mechanism remains.
 
    The fallback list only ever loses entries, and nothing new needs to go into it, so the two mechanisms coexist for
    a bounded time. Until step 3 lands, which natives PawPrint implements is still not fully listable.
-3. **The survey**, once stage 2's fallback is gone. A test that every key of each runtime's map names a native some
-   assembly of that runtime declares (no dead handlers), and a way to print the natives the framework declares that
-   the map lacks. Whether that is an IlDump command or an explicit test is decided then. It is not a checked-in file: every native implemented would
+3. **The survey**, once stage 2's fallback is gone: a way to print the natives the framework declares that the map
+   lacks. Whether that is an IlDump command or an explicit test is decided then. It is not a checked-in file: every native implemented would
    change it, and concurrent branches would conflict on it.
 
 Not planned: a handler that implements a native for some inputs and refuses others (`failwith "TODO..."`, 20 of

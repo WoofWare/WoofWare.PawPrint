@@ -2,11 +2,6 @@ namespace WoofWare.PawPrint
 
 open System.Reflection
 
-/// What `NativeDispatch` runs for a method whose `NativeIdentity` is this handler's key. It runs
-/// every method that identity names, and refuses with a `failwith` one it cannot run: dispatch
-/// tries no other handler for a method whose identity has a handler.
-type KeyedNativeHandler = NativeCallContext -> NativeHandlerResult
-
 [<RequireQualifiedAccess>]
 module NativeDispatch =
     // The native/extern boundary is the only runtime-specific surface PawPrint supplies (the managed
@@ -49,7 +44,6 @@ module NativeDispatch =
             NativeCryptoNative.tryExecute
             NativeLowLevelMonitor.tryExecute
             NativeLowLevelFutex.tryExecute
-            NativeDebugger.tryExecute
             NativeException.tryExecute
             NativeDelegate.tryExecute
         ]
@@ -68,7 +62,8 @@ module NativeDispatch =
 
     // The keyed handlers both runtimes share. As for the handlers tried in order, a key that only
     // one runtime's CoreLib declares is never looked up on the other.
-    let private sharedKeyedHandlers : (NativeIdentity * KeyedNativeHandler) list = []
+    let private sharedKeyedHandlers : (NativeIdentity * KeyedNativeHandler) list =
+        NativeDebugger.handlers
 
     let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
         lazy (keyedTable sharedKeyedHandlers)
