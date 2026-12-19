@@ -19812,10 +19812,17 @@ module TestDeterministicMath =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNonInteger) property)
 
+    /// The float32 with exactly these bits, a signalling NaN included.
+    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+    let private singleOfBitsUnfolded (bits : uint32) : float32 =
+        // Called with a constant, `UInt32BitsToSingle` is folded by the JIT in an optimised build, which quietens a
+        // signalling NaN; behind a call it cannot inline, it is only a register move.
+        BitConverter.UInt32BitsToSingle bits
+
     /// The IEEE 754-2019 / C17 F.10.4.4 `pow` special cases at binary32, and the ends of binary32's range, as (x, y,
     /// expected bits). Every row without a NaN in it is one every libm measured returns.
     let private powSingleSpecialCases : (float32 * float32 * uint32) list =
-        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+        let ofBits (bits : uint32) : float32 = singleOfBitsUnfolded bits
         let positiveNaN = 0x7FC0_0000u
         let one = 0x3F80_0000u
         let positiveZero = 0x0000_0000u
