@@ -859,6 +859,11 @@ module DeterministicMath =
     /// whose square has 107 bits and is not a double.)
     let sqrt (x : float) : float = unroundedToDouble (sqrtUnrounded x)
 
+    /// The square root at binary32. Not yet implemented.
+    let sqrtSingle (x : float32) : float32 =
+        failwith
+            $"DeterministicMath.sqrtSingle: not yet implemented (argument bits %08x{BitConverter.SingleToUInt32Bits x})"
+
     /// `ceiling x`, unrounded; see `ceiling`.
     let private ceilingUnrounded (x : float) : Unrounded =
         if Double.IsNaN x then

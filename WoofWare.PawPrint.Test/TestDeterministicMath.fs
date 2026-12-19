@@ -17696,3 +17696,312 @@ module TestDeterministicMath =
 
         BitConverter.SingleToInt32Bits (DeterministicMath.binaryOpcodeNaN32 second first (second + first))
         |> shouldEqual 0x7FC00BBB
+
+    /// Whether `r` is the float32 nearest the exact square root of the positive finite float32 `x`, decided as
+    /// `isCorrectlyRoundedSqrt` decides it for doubles and without reference to any square-root implementation: `x`
+    /// lies between the squares of the midpoints between `r` and its float32 neighbours.
+    ///
+    /// The comparisons are non-strict at both ends, which would admit either neighbour at a tie, but no tie exists to
+    /// admit: a binary32 midpoint is an odd integer of 25 bits times a power of two, whose square has an odd part of 49
+    /// or 50 bits and so is not a float32.
+    let private isCorrectlyRoundedSqrtSingle (x : float32) (r : float32) : bool =
+        if not (Single.IsFinite r) || r <= 0.0f then
+            false
+        else
+
+        // A float32 is an integer count of 2^-149, so each midpoint is one of 2^-150; this leaves room below both.
+        let fixedPoint = -160
+        let asFixed (v : float32) : BigInteger = atExponent fixedPoint (float v)
+
+        // Twice each midpoint, which keeps the arithmetic in integers with no division.
+        let twiceLower = asFixed r + asFixed (MathF.BitDecrement r)
+        let twiceUpper = asFixed r + asFixed (MathF.BitIncrement r)
+
+        // `twiceLower^2 <= 4x <= twiceUpper^2`, with `4x` carried at the squared scale.
+        let fourX = asFixed x <<< (2 - fixedPoint)
+
+        twiceLower * twiceLower <= fourX && fourX <= twiceUpper * twiceUpper
+
+    /// Where a positive finite float32 argument of `sqrtSingle` was drawn from.
+    [<RequireQualifiedAccess>]
+    type private SqrtSingleRegion =
+        /// A subnormal, its bit length drawn uniformly, so that short mantissas, whose roots `sqrtSingle` widens most,
+        /// are as common as long ones.
+        | Subnormal
+        /// A normal, uniform over the bit patterns.
+        | Normal
+        /// The square of a float32 whose odd part has at most 12 bits, so that the square is a float32 too and the
+        /// root is exact.
+        | ExactSquare
+        /// Up to four float32s either side of an `ExactSquare`.
+        | NextToExactSquare
+        /// The float32 nearest the square of a binary32 midpoint, or up to two float32s either side of it: the root is
+        /// within a fraction of an ulp of the midpoint, where the rounding is decided by the bits furthest down.
+        | NearMidpointSquare
+
+    let private everySqrtSingleRegion : SqrtSingleRegion list =
+        [
+            SqrtSingleRegion.Subnormal
+            SqrtSingleRegion.Normal
+            SqrtSingleRegion.ExactSquare
+            SqrtSingleRegion.NextToExactSquare
+            SqrtSingleRegion.NearMidpointSquare
+        ]
+
+    /// A positive finite float32 tagged with the `SqrtSingleRegion` it was drawn from, each region equally often.
+    let private genSqrtSingleCase : Gen<SqrtSingleRegion * float32> =
+        let ofPattern (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        let step (steps : int) (x : float32) : float32 =
+            ofPattern (uint32 (max 1L (int64 (BitConverter.SingleToUInt32Bits x) + int64 steps)))
+
+        let subnormal =
+            gen {
+                let! bits = Gen.choose (1, 23)
+                let! low = Gen.choose (0, (1 <<< (bits - 1)) - 1)
+                return ofPattern ((1u <<< (bits - 1)) ||| uint32 low)
+            }
+
+        let normal =
+            gen {
+                let! biased = Gen.choose (1, 254)
+                let! fraction = Gen.choose (0, 0x7F_FFFF)
+                return ofPattern ((uint32 biased <<< 23) ||| uint32 fraction)
+            }
+
+        // `n^2 2^(2f)`, with `n` odd of up to 12 bits, so `n^2` has at most 24; `2f` from -148 keeps the square at or
+        // above the smallest subnormal's exponent, and to 104 keeps it below 2^128.
+        let exactSquare =
+            gen {
+                let! bits = Gen.choose (1, 12)
+                let! n = genOddOfBits bits
+                let! f = Gen.choose (-74, 52)
+                return DeterministicMath.roundToSingle (n * n) (2 * f)
+            }
+
+        let nextToExactSquare =
+            gen {
+                let! square = exactSquare
+                let! steps = Gen.choose (1, 4)
+                let! down = Gen.elements [ false ; true ]
+                return step (if down then -steps else steps) square
+            }
+
+        // `m^2 2^(2f)` with `m` odd of 25 bits, a binary32 midpoint once scaled, rounded to float32; the square has 49
+        // or 50 bits, and `f` keeps it among the normals.
+        let nearMidpointSquare =
+            gen {
+                let! m = genOddOfBits 25
+                let! f = Gen.choose (-87, 38)
+                let! steps = Gen.choose (-2, 2)
+                return step steps (DeterministicMath.roundToSingle (m * m) (2 * f))
+            }
+
+        [
+            SqrtSingleRegion.Subnormal, subnormal
+            SqrtSingleRegion.Normal, normal
+            SqrtSingleRegion.ExactSquare, exactSquare
+            SqrtSingleRegion.NextToExactSquare, nextToExactSquare
+            SqrtSingleRegion.NearMidpointSquare, nearMidpointSquare
+        ]
+        |> List.map (fun (region, g) -> g |> Gen.map (fun x -> region, x))
+        |> Gen.oneof
+
+    [<Test>]
+    let ``sqrtSingle is correctly rounded`` () : unit =
+        let property (cover : SqrtSingleRegion -> unit) (region : SqrtSingleRegion, x : float32) : bool =
+            cover region
+            isCorrectlyRoundedSqrtSingle x (DeterministicMath.sqrtSingle x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen genSqrtSingleCase) property
+
+        requireCoverage coverage (everySqrtSingleRegion |> List.map (fun region -> region, 60))
+
+    [<Test>]
+    let ``the sqrtSingle oracle rejects the neighbours of the right answer`` () : unit =
+        // Keeps `isCorrectlyRoundedSqrtSingle` honest independently of `sqrtSingle`. The host's square root is an
+        // exact-by-specification hardware instruction, so it serves as the right answer here.
+        let property (_ : SqrtSingleRegion, x : float32) : bool =
+            let right = MathF.Sqrt x
+
+            isCorrectlyRoundedSqrtSingle x right
+            && not (isCorrectlyRoundedSqrtSingle x (MathF.BitIncrement right))
+            && not (isCorrectlyRoundedSqrtSingle x (MathF.BitDecrement right))
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSqrtSingleCase) property)
+
+    [<Test>]
+    let ``sqrtSingle is exact on squares of float32s`` () : unit =
+        // A float32 whose odd part has at most 12 bits has a square that is a float32 too, so the root is recoverable
+        // exactly.
+        let property (bits : int, f : int) : bool =
+            let y = DeterministicMath.roundToSingle (BigInteger bits) f
+            BitConverter.SingleToUInt32Bits (DeterministicMath.sqrtSingle (y * y)) = BitConverter.SingleToUInt32Bits y
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll (Arb.fromGen (Gen.zip (Gen.choose (1, (1 <<< 12) - 1)) (Gen.choose (-74, 52)))) property
+        )
+
+    [<Test>]
+    let ``sqrtSingle agrees with the host bit-for-bit wherever IEEE 754 fixes the answer`` () : unit =
+        // squareRoot is a clause 5.4.1 operation, correctly rounded on every platform, and its NaN operand propagates
+        // with its sign and payload, quietened, so on every bit pattern but one class the host is an exact oracle. The
+        // exception is the NaN generated for a negative non-zero argument, which is the hardware's own: x86's `sqrtss`
+        // gives the negative quiet NaN and Arm's `fsqrt` the positive one, which is PawPrint's.
+        let property (x : float32) : bool =
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.sqrtSingle x)
+            let host = BitConverter.SingleToUInt32Bits (MathF.Sqrt x)
+
+            if x < 0.0f then
+                actual = 0x7FC0_0000u && (host = 0x7FC0_0000u || host = 0xFFC0_0000u)
+            else
+                actual = host
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen (Gen.oneof [ genAnySingle ; genSingleNaNBits |> Gen.map BitConverter.UInt32BitsToSingle ]))
+                property
+        )
+
+    [<Test>]
+    let ``sqrtSingle of every negative non-zero argument is the positive quiet NaN`` () : unit =
+        // -infinity included; -0 is not a domain error, and is in the special-case table.
+        let property (bits : uint32) : bool =
+            let x = BitConverter.UInt32BitsToSingle (0x8000_0000u ||| bits)
+            BitConverter.SingleToUInt32Bits (DeterministicMath.sqrtSingle x) = 0x7FC0_0000u
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.choose (1, 0x7F80_0000) |> Gen.map uint32)) property)
+
+    [<Test>]
+    let ``sqrtSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        let property (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.sqrtSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                     ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
+
+    [<Test>]
+    let ``sqrtSingle is the correctly rounded double square root, narrowed`` () : unit =
+        // A cross-check rather than the specification. Rounding the square root of a float32 first to binary64 and
+        // then to binary32 cannot go wrong, because 53 >= 2 * 24 + 2: a binary64 value can be a binary32 midpoint only
+        // if the root is within 2^-53 relative of one, and the root of a float32 is never that close to one without
+        // being a float32 itself. Any disagreement would mean one of the two roundings is wrong.
+        let property (x : float32) : bool =
+            let narrowed =
+                DeterministicMath.narrowDouble (DeterministicMath.sqrt (DeterministicMath.widenSingle x))
+
+            BitConverter.SingleToUInt32Bits (DeterministicMath.sqrtSingle x) = BitConverter.SingleToUInt32Bits narrowed
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (genSqrtSingleCase |> Gen.map snd)) property)
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genAnySingle) property)
+
+    [<Test>]
+    let ``sqrtSingle is monotone`` () : unit =
+        // The correct rounding of a monotone function is monotone, so this holds exactly.
+        let property (a : float32, b : float32) : bool =
+            let smaller, larger = if a <= b then a, b else b, a
+            DeterministicMath.sqrtSingle smaller <= DeterministicMath.sqrtSingle larger
+
+        let positive = genSqrtSingleCase |> Gen.map snd
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.zip positive positive)) property)
+
+    /// `(argument, expected bits)` for `sqrtSingle`. Stated in bits so that the sign of a zero and the payload of a NaN
+    /// are pinned. The finite rows are not transcribed on trust: a test re-derives each against the oracle.
+    let private sqrtSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (b : uint32) : float32 = BitConverter.UInt32BitsToSingle b
+        let positiveNaN = 0x7FC0_0000u
+
+        [
+            // Clause 5.4.1: squareRoot(±0) is that same zero, and squareRoot(+infinity) is +infinity.
+            0.0f, 0x0000_0000u
+            -0.0f, 0x8000_0000u
+            infinityf, 0x7F80_0000u
+
+            // Every other negative argument is outside the domain.
+            -1.0f, positiveNaN
+            -0.5f, positiveNaN
+            -Single.Epsilon, positiveNaN
+            -infinityf, positiveNaN
+            Single.MinValue, positiveNaN
+
+            // Roots that are themselves float32s.
+            1.0f, 0x3F80_0000u
+            4.0f, 0x4000_0000u
+            9.0f, 0x4040_0000u
+            2.25f, 0x3FC0_0000u
+            0.25f, 0x3F00_0000u
+            16777216.0f, 0x4580_0000u
+            // The smallest normal, 2^-126, whose root is 2^-63.
+            ofBits 0x0080_0000u, 0x2000_0000u
+
+            // Irrational roots, correctly rounded, including both ends of the range and the largest subnormal.
+            2.0f, 0x3FB5_04F3u
+            3.0f, 0x3FDD_B3D7u
+            10.0f, 0x404A_62C2u
+            0.5f, 0x3F35_04F3u
+            16777215.0f, 0x457F_FFFFu
+            ofBits 0x3F80_0001u, 0x3F80_0000u
+            ofBits 0x3F7F_FFFFu, 0x3F7F_FFFFu
+            Single.Epsilon, 0x1A35_04F3u
+            ofBits 0x007F_FFFFu, 0x1FFF_FFFFu
+            Single.MaxValue, 0x5F7F_FFFFu
+
+            // A NaN argument comes back with its sign and payload, quietened if it was signalling.
+            ofBits 0x7FC0_0000u, 0x7FC0_0000u
+            ofBits 0xFFC0_0000u, 0xFFC0_0000u
+            ofBits 0x7FC0_0123u, 0x7FC0_0123u
+            ofBits 0xFFC0_0123u, 0xFFC0_0123u
+            ofBits 0x7F80_0123u, 0x7FC0_0123u
+            ofBits 0xFF80_0123u, 0xFFC0_0123u
+            ofBits 0x7F80_0001u, 0x7FC0_0001u
+            ofBits 0x7FBF_FFFFu, 0x7FFF_FFFFu
+        ]
+
+    [<Test>]
+    let ``the sqrtSingle special cases are correctly rounded`` () : unit =
+        sqrtSingleSpecialCases
+        |> List.choose (fun (x, expected) ->
+            let result = BitConverter.UInt32BitsToSingle expected
+
+            if not (Single.IsFinite x) || x <= 0.0f then
+                None
+            elif isCorrectlyRoundedSqrtSingle x result then
+                None
+            else
+                Some
+                    $"the table's sqrtSingle(bits %08x{BitConverter.SingleToUInt32Bits x}) = %08x{expected} is not the correctly rounded root"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``sqrtSingle matches the IEEE 754 special cases`` () : unit =
+        sqrtSingleSpecialCases
+        |> List.choose (fun (x, expected) ->
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.sqrtSingle x)
+
+            if actual = expected then
+                None
+            else
+                Some
+                    $"sqrtSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+        )
+        |> reportFailures
+
+    /// The rows of `sqrtSingleSpecialCases` on which the host may disagree, with the one other answer it may give: the
+    /// NaN generated for a negative argument, which is x86's negative quiet NaN where Arm's is the positive one.
+    let private sqrtSingleHostAlternatives : Map<uint32, uint32> =
+        [ -1.0f ; -0.5f ; -Single.Epsilon ; -infinityf ; Single.MinValue ]
+        |> List.map (fun x -> BitConverter.SingleToUInt32Bits x, 0xFFC0_0000u)
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the sqrtSingle special cases`` () : unit =
+        sqrtSingleSpecialCases
+        |> List.map (fun (x, expected) ->
+            BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Sqrt x)
+        )
+        |> hostSpecialCaseFailures "MathF.Sqrt" sqrtSingleHostAlternatives (sprintf "%08x")
+        |> reportFailures
