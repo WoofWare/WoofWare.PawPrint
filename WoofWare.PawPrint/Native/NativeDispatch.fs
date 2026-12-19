@@ -35,7 +35,6 @@ module NativeDispatch =
             NativeRuntimeType.tryExecute
             NativeRuntimeAssembly.tryExecute
             NativeThreading.tryExecute
-            NativeType.tryExecute
             NativeString.tryExecute
             NativeSystemNative.tryExecute
             NativeLibc.tryExecute
