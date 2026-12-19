@@ -208,13 +208,14 @@ module TestByteViewCrossesContainer =
     // Byte-imageless storage: a container may hold cells with no byte rendering.
     // -----------------------------------------------------------------------
 
-    /// `{ int A; object O }`: the first field is byte-addressable, the second is not.
+    /// `{ int A; object O }`, laid out references first: `O`, a live reference, at byte 0, `A` at
+    /// byte 8, and four bytes of padding after it. `A` is byte-addressable and `O` is not.
     let private mixedValueType (state : IlMachineState) : CliValueType =
         [
             {
                 Id = FieldId.named "A"
                 Name = "A"
-                Contents = CliType.Numeric (CliNumericType.Int32 0)
+                Contents = CliType.Numeric (CliNumericType.Int32 0x11223344)
                 Offset = None
                 Type = int32Handle
                 MarshallingDescriptor = None
@@ -222,7 +223,7 @@ module TestByteViewCrossesContainer =
             {
                 Id = FieldId.named "O"
                 Name = "O"
-                Contents = CliType.ObjectRef None
+                Contents = CliType.ObjectRef (Some (ManagedHeapAddress.ManagedHeapAddress 7))
                 Offset = None
                 Type = objectHandle
                 MarshallingDescriptor = None
@@ -235,8 +236,8 @@ module TestByteViewCrossesContainer =
             Layout.Default
             System.Runtime.InteropServices.CharSet.Ansi
 
-    /// A byref rooted at the byte-addressable field of a mixed object, displaced far enough
-    /// that the access crosses into the reference field.
+    /// A byref rooted at the byte-addressable field of a mixed object, displaced `byteOffset`
+    /// bytes from the start of that field.
     let private mixedObjectByref (byteOffset : int) : IlMachineState * ManagedPointerSource =
         let state = state ()
         let contents = mixedValueType state
@@ -258,9 +259,8 @@ module TestByteViewCrossesContainer =
     /// Stepping out of `A` reaches the whole object — but the object holds a managed
     /// reference, and a reference has no byte image by design: rendering one would have to
     /// invent an address, which a deterministic replay cannot do. The refusal is
-    /// `readHeapValueBytesAs`'s, covering the payload as a whole rather than this particular
-    /// four-byte window (which happens to be padding): the step-out hands the access to the
-    /// container reader's own rule rather than around it.
+    /// `readHeapValueBytesAs`'s, of a range that reaches the reference's bytes: the step-out
+    /// hands the access to the container reader's own rule rather than around it.
     ///
     /// The assertion is on the specific text: any exception would satisfy a looser check —
     /// including the "there is nothing larger to read from" refusal — so a regression that
@@ -276,14 +276,35 @@ module TestByteViewCrossesContainer =
                 int32Template
         )
 
-    [<Test>]
-    let ``an access crossing into a reference cell is refused, not rendered as bytes`` () : unit =
-        let message = crossesIntoReference 4
+    [<TestCase -1>]
+    [<TestCase -4>]
+    [<TestCase -8>]
+    let ``an access crossing into a reference cell is refused, not rendered as bytes`` (byteOffset : int) : unit =
+        let message = crossesIntoReference byteOffset
 
         message
         |> shouldContainText "refusing byte view over boxed value type containing object references"
 
         message |> shouldNotContainText "nothing larger"
+
+    /// The same step out, by a read that reaches none of the reference's bytes: every byte it asks
+    /// for has a value, so it is read. At 2 it takes the upper half of `A` and two bytes of the
+    /// padding after it, and at 4 that padding alone.
+    [<TestCase(2, 0x00001122)>]
+    [<TestCase(4, 0)>]
+    let ``an access stepping out beside a reference cell reads the bytes it reaches``
+        (byteOffset : int)
+        (expected : int)
+        : unit
+        =
+        let state, ptr = mixedObjectByref byteOffset
+
+        IlMachineManagedByref.readManagedByrefBytesAs
+            baseClassTypes
+            state
+            (ManagedPointerSource.requireAddressed ptr)
+            int32Template
+        |> shouldEqual (CliType.Numeric (CliNumericType.Int32 expected))
 
     [<Test>]
     let ``the write path refuses to render a reference too`` () : unit =

@@ -919,19 +919,18 @@ module IlMachineManagedByref =
             failwith
                 $"refusing byte view over %s{rejection.Description} in %s{context}. Value layout:\n%s{CliType.DescribeByteLayout None value}"
 
-    /// A cell's width, for a byte view that can serve *named* bytes: a cell whose bytes only name
-    /// a native int still has a width, and only a cell with no byte image at all is refused.
-    let private namedByteCellSize (context : string) (value : CliType) : int =
-        match CliType.ByteAddressability value with
-        | CliByteAddressability.ByteAddressable
-        | CliByteAddressability.SymbolicallyAddressable _ -> CliType.sizeOf value
-        | CliByteAddressability.Rejected rejection ->
-            failwith
-                $"refusing byte view over %s{rejection.Description} in %s{context}. Value layout:\n%s{CliType.DescribeByteLayout None value}"
-
+    /// The bytes of `[offset, offset + count)` of `value`, for a byte view that can serve *named*
+    /// bytes: a byte that only names a native int comes back as that name.
+    ///
+    /// Refused only when the range reaches a byte with neither a value nor a name, such as one of
+    /// a pointer or of a non-null reference. A value holding one is read wherever the range
+    /// misses it.
     let private namedCellBytesAt (context : string) (offset : int) (count : int) (value : CliType) : UInt8Source[] =
-        namedByteCellSize context value |> ignore
-        CliType.SymbolicBytesAt offset count value
+        match CliType.TryNamedBytesAt offset count value with
+        | Ok bytes -> bytes
+        | Error obstruction ->
+            failwith
+                $"refusing byte view over %s{CliType.DescribeWithoutByteImage obstruction value} in %s{context}: bytes [%d{offset}, %d{offset + count}) of it have no byte image (%s{obstruction.Description}). Value layout:\n%s{CliType.DescribeByteLayout None value}"
 
     let private byteAddressableCellSize (context : string) (value : CliType) : int =
         validateByteAddressableCell context value
@@ -1020,8 +1019,8 @@ module IlMachineManagedByref =
         // whole-cell-aligned read of such a cell is exactly what the short-circuit below
         // exists to serve. For non-byte-addressable cells that match the target shape
         // exactly we return the typed cell directly, preserving provenance; everything else
-        // falls through to the byte-scatter loop, which validates byte addressability per
-        // cell as it gathers.
+        // falls through to the byte-scatter loop, which takes from each cell the part of the
+        // range that lands in it, and refuses a part that reaches a byte with no value.
         let stride = shape.ElementStride
         let cellAdvance, inCellStart = floorDivRem byteOffset stride
 
@@ -1055,14 +1054,15 @@ module IlMachineManagedByref =
             else
                 ValueNone
 
-        // An element with no byte image — a pointer, or a value type containing object references
-        // or pointers — cannot be served by the byte-scatter loop below, so the only thing to
-        // return is the cell the byte range names, read as the target. That is the element itself
-        // for a whole-element read (`MemoryMarshal.GetArrayDataReference` over an `int*[]`), and a
-        // field of it for a read that lands inside one. `tryNameCellForByteRead` yields `None` for
-        // byte-addressable elements, so nothing that reaches the byte walk today is diverted.
-        // A range spilling past the element yields `None` too, and falls through to the walk,
-        // which reports the unrenderable cell.
+        // In an element with no byte image — a pointer, or a value type containing object
+        // references or pointers — the bytes of a pointer or of a reference are not there for the
+        // byte-scatter loop below to read, so a read of one returns the cell the byte range names,
+        // read as the target. That is the element itself for a whole-element read
+        // (`MemoryMarshal.GetArrayDataReference` over an `int*[]`), and a field of it for a read
+        // that lands inside one. `tryNameCellForByteRead` yields `None` for byte-addressable
+        // elements, so nothing that reaches the byte walk today is diverted. A range that is no
+        // cell's extent yields `None` too, and falls through to the walk, which reads it if it
+        // misses every such byte.
         let namedInnerCell =
             match shortCircuitCell with
             | ValueSome _ -> ValueNone
@@ -1098,7 +1098,7 @@ module IlMachineManagedByref =
                         $"TODO: byte-view read past array bounds at cell %d{cell} of length %d{shape.Length} while gathering %d{targetSize} bytes"
 
                 let cellValue = ManagedHeap.getArrayValue arr cell state.ManagedHeap
-                let cellSize = namedByteCellSize $"array %O{arr} element %d{cell}" cellValue
+                let cellSize = CliType.sizeOf cellValue
 
                 let canTake = cellSize - inCellOffset
                 let take = min canTake (targetSize - filled)
@@ -1223,9 +1223,8 @@ module IlMachineManagedByref =
         let obj = ManagedHeap.get addr state.ManagedHeap
 
         match CliValueType.ByteAddressability obj.Contents with
-        // A boxed value whose bytes only *name* a native int is served the same way a stack local
-        // or an array cell holding one is: the read comes back naming the handle and the position
-        // within it, and only a payload with no byte image at all is refused.
+        // Only a payload with no byte image at all is refused here. One whose bytes only *name* a
+        // native int is left to the caller's byte writer.
         | CliByteAddressability.ByteAddressable
         | CliByteAddressability.SymbolicallyAddressable _ -> obj
         | CliByteAddressability.Rejected rejection ->
@@ -1286,11 +1285,11 @@ module IlMachineManagedByref =
         | None ->
 
         // `tryReadHeapValueFieldPrecise` preserves provenance for a top-level field when a byte
-        // route also exists; this serves the case where none does. A boxed value type containing
-        // object references has no byte image, so naming the cell the range picks out is the only
-        // way to answer, and unlike the precise reader it descends to any depth. Byte-addressable
+        // route also exists; this serves the case where none does. A reference or a pointer in a
+        // boxed value type has no bytes, so naming the cell the range picks out is the only way
+        // to read one, and unlike the precise reader it descends to any depth. Byte-addressable
         // payloads get `None` here, so the byte rendering below stays the route for everything
-        // that already works.
+        // that already works, and it reads any range that reaches no such cell.
         let namedCell =
             let boxed = CliType.ValueType (ManagedHeap.get addr state.ManagedHeap).Contents
 
@@ -1301,17 +1300,39 @@ module IlMachineManagedByref =
         | Some cell -> cell
         | None ->
 
-        let existing, payloadSize =
-            heapValueByteSize "boxed value byte-view read" state addr
-
+        let existing = ManagedHeap.get addr state.ManagedHeap
+        let payload = CliType.ValueType existing.Contents
+        let payloadSize = CliType.sizeOf payload
         let targetSize = CliType.sizeOf targetTemplate
+
+        // The part of the range inside the payload is read first, so that a read reaching a
+        // reference or a pointer is refused as one whether or not it also runs past the
+        // payload's end. Formed in `int64`, since the range's end need not fit in an `int`.
+        let startInPayload = max 0L (int64<int> byteOffset)
+
+        let endInPayload =
+            min (int64<int> payloadSize) (int64<int> byteOffset + int64<int> targetSize)
+
+        let inPayload : Result<UInt8Source[], CliByteAddressabilityRejection> =
+            if startInPayload < endInPayload then
+                CliType.TryNamedBytesAt
+                    (int32<int64> startInPayload)
+                    (int32<int64> (endInPayload - startInPayload))
+                    payload
+            else
+                Ok [||]
+
+        match inPayload with
+        | Error obstruction ->
+            failwith
+                $"boxed value byte-view read: refusing byte view over boxed %s{CliType.DescribeWithoutByteImage obstruction payload} of %s{describeConcreteType state existing.ConcreteType} at %O{addr}: bytes [%d{startInPayload}, %d{endInPayload}) of it have no byte image (%s{obstruction.Description}). Boxed value layout:\n%s{CliValueType.DescribeByteLayout (Some state.TypeSystem.ConcreteTypes) existing.Contents}"
+        | Ok bytes ->
 
         if byteOffset < 0 || targetSize > payloadSize - byteOffset then
             failwith
                 $"boxed value byte-view read at offset %d{byteOffset} for %d{targetSize} bytes is outside %d{payloadSize}-byte boxed payload at %O{addr}"
 
-        CliValueType.SymbolicBytesAt byteOffset targetSize existing.Contents
-        |> CliType.ofSymbolicBytesLike targetTemplate
+        CliType.ofSymbolicBytesLike targetTemplate bytes
 
     /// A read of `targetTemplate` at `byteOffset` of a raw memory block, answered by naming a cell
     /// of the typed value `covering` — the block's `tryFindCellCovering` at `byteOffset` — when
@@ -1321,7 +1342,8 @@ module IlMachineManagedByref =
     ///
     /// `None` when no cell covers the offset, when the covering cell has a byte image (bytes stay
     /// the route for those), or when the range is not exactly one nameable cell of it — in which
-    /// case the byte read the caller falls back to refuses the cell loudly.
+    /// case the byte read the caller falls back to answers from the bytes the range reaches, and
+    /// refuses a range reaching one with no value.
     let private tryReadNamedBlockCell
         (covering : (int * CliType) option)
         (byteOffset : int)
@@ -2015,10 +2037,16 @@ module IlMachineManagedByref =
                 // its way to a parent, or out into the root's container.
                 //
                 // Storage with no byte image — a value type holding object references or
-                // pointers — cannot be read bytewise where the read fits, so the fitting level
-                // first descends instead: if the range is exactly some cell's extent, that cell,
-                // read as the target, is the read. The lift widens, the naming narrows; between
-                // them the walk is total for the shapes the byte path cannot represent.
+                // pointers — cannot be read bytewise as a whole where the read fits, so the
+                // fitting level first descends instead: if the range is exactly some cell's
+                // extent, that cell, read as the target, is the read. The lift widens, the naming
+                // narrows; between them the walk is total for the shapes the byte path cannot
+                // represent.
+                //
+                // A range that is no cell's extent may still miss every reference and pointer in
+                // such storage: `*(short*)&s.A`, where `s` holds two bytes and then an `object`,
+                // reaches the two bytes and nothing else. Those bytes have values, and the read
+                // is of them; only a range that reaches a byte with no value is refused.
                 //
                 // `Error (offset, cellSize)` when the lift runs out at the root — the read
                 // does not fit in the root's own storage, `offset` is where it starts
@@ -2123,7 +2151,8 @@ module IlMachineManagedByref =
             // The byte range picked out is exactly one cell of the storage, so the byref addresses
             // precisely that cell and we can hand it back. Storage where the range merely
             // *straddles* a cell, or is aliased by a sibling, names nothing and still routes
-            // bytewise, where it fails loudly rather than silently dropping the rest of the struct.
+            // bytewise, where it is read if every byte it reaches has a value, and fails loudly
+            // otherwise rather than silently dropping the rest of the struct.
             tryNameCellForByrefAccessCoercible byteOffset cell targetTemplate
             |> Option.map (fun path -> coerceToCellShape targetTemplate (CliType.getCellAtPath path cell))
         | _ ->

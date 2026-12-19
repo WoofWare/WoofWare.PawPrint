@@ -15,16 +15,21 @@ open WoofWare.PawPrint
 /// of another type in the same localloc or native-heap block, or in another element of the same
 /// array.
 ///
-/// Such storage cannot be read or written bytewise, so an access to it is served by naming the
-/// cell it lands on: the innermost cell on the byref's own field chain that contains the access
-/// or, when the access leaves that chain, the cell of the container it lands in. The oracle is a
-/// byte image of the container built from the layout as stated here rather than as PawPrint
-/// computes it, together with the rule that decides whether an access has an answer at all:
+/// The oracle is a byte image of the container built from the layout as stated here rather than
+/// as PawPrint computes it, in which a pointer's bytes have no values, together with the rule
+/// that decides whether an access has an answer at all.
+///
+/// A load is served exactly when it reaches none of a pointer's bytes, and it reads the image's
+/// bytes. Every byte it asks for then has a value, whatever else the cells it lands in hold.
+///
+/// A store is stricter. Such storage cannot be written bytewise, so a store to it is served by
+/// naming the cell it lands on: the innermost cell on the byref's own field chain that contains
+/// the access or, when the access leaves that chain, the cell of the container it lands in.
 ///
 /// * the innermost enclosing cell, looking first along the byref's field chain and then in its
-///   container, holds no pointer: served, with the image's bytes;
+///   container, holds no pointer: served;
 /// * that cell holds a pointer, and the access is exactly one of its `int` fields viewed as an
-///   `int`: served, with that field's bytes;
+///   `int`: served;
 /// * anything else touching a cell that holds a pointer: refused.
 ///
 /// A store has one more way to be served. An all-zero store through an array element, with no
@@ -33,9 +38,9 @@ open WoofWare.PawPrint
 /// holding references. Such a store is served, nulling any pointer it covers whole, unless it
 /// covers only part of a pointer, which is refused.
 ///
-/// So a served access always returns the image's bytes, a store changes exactly its bytes and
+/// So a served load always returns the image's bytes, a store changes exactly its bytes and
 /// leaves every pointer it does not clear as it was, and no access reaching a pointer's bytes is
-/// ever served except a store clearing the whole pointer. The refusals of accesses that miss the
+/// ever served except a store clearing the whole pointer. The refusals of stores that miss the
 /// pointer (a byte of an `int` field, say, or a clear that has a field chain) are where naming and
 /// clearing stop rather than a claim about the real runtime, which serves them.
 ///
@@ -259,8 +264,8 @@ module TestPointerStructByteViewCells =
                     yield! bytes
         |]
 
-    /// Whether naming gives the access an answer; see the fixture's docstring.
-    let private isServed (case : Case) : bool =
+    /// Whether naming gives a store an answer; see the fixture's docstring.
+    let private isNamed (case : Case) : bool =
         let address = accessAddress case
         let size = viewSize case.View
 
@@ -313,12 +318,21 @@ module TestPointerStructByteViewCells =
         /// Refused, with an exception whose message contains `fragment`.
         | Refused of fragment : string
 
-    /// A byte view is refused for naming no cell, by the reader or writer that found a cell with no
-    /// byte image where it needed bytes.
+    /// A byte view is refused by the reader that found a byte with no value where it needed one,
+    /// or by the writer that found a cell with no byte image and could name none.
     let private refusedByteView : Outcome = Outcome.Refused "refusing byte view"
 
+    /// A load is served exactly when every byte it asks for has a value.
     let private loadOutcome (case : Case) : Outcome =
-        if isServed case then Outcome.Served else refusedByteView
+        let address = accessAddress case
+
+        if
+            (image case.Cells).[address .. address + viewSize case.View - 1]
+            |> Array.forall Option.isSome
+        then
+            Outcome.Served
+        else
+            refusedByteView
 
     /// Whether a store is a clear; see the fixture's docstring. A field chain before the view sends
     /// the store to the writer that lifts through the chain, which does not clear.
@@ -341,8 +355,10 @@ module TestPointerStructByteViewCells =
                 Outcome.Refused "refusing to zero the partial range"
             else
                 Outcome.Served
+        elif isNamed case then
+            Outcome.Served
         else
-            loadOutcome case
+            refusedByteView
 
     let private pointerGen : Gen<CliRuntimePointer> =
         Gen.oneof

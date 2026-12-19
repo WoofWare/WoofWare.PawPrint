@@ -890,6 +890,155 @@ module TestCliTypeBytes =
         coverage.Count Rendering.Renderable > 0 |> shouldEqual true
         coverage.Count Rendering.Unrenderable > 0 |> shouldEqual true
 
+    /// `struct { IntPtr Handle; object B; int N; }` with explicit layout, `Handle` a tagged native
+    /// int and `B` a live reference: the bytes at [0, 8) are only nameable, those at [8, 16) are
+    /// neither numbers nor names, and those at [16, 20) have values.
+    let private handleThenReferenceThenIntValueType () : CliValueType =
+        SynthesisedLayoutKind.ofFields
+            bct
+            allCt
+            declaredHandle
+            (Layout.Custom (size = 24, packingSize = 0))
+            CharSet.Ansi
+            [
+                cliField
+                    "Handle"
+                    (CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.FieldHandlePtr 1234L)))
+                    (Some 0)
+                    intPtrHandle
+                cliField "B" (CliType.ObjectRef (Some (ManagedHeapAddress 11))) (Some 8) objectHandle
+                cliField "N" (CliType.Numeric (CliNumericType.Int32 0x11223344)) (Some 16) int32Handle
+            ]
+
+    /// What `TryNamedBytesAt` made of a slice.
+    [<RequireQualifiedAccess>]
+    type private NamedSlice =
+        /// Answered with numbers alone, from a value that has a byte image.
+        | Verbatim
+        /// Answered with at least one named byte.
+        | Named
+        /// Answered from a value that, as a whole, has no byte image.
+        | BesideAByteWithNoImage
+        | Refused
+
+    [<Test>]
+    let ``TryNamedBytesAt judges each byte alone, and agrees with TryBytesAt and SymbolicBytesAt wherever they answer``
+        ()
+        : unit
+        =
+        let genValueAndSlice : Gen<CliType * int * int> =
+            gen {
+                let! value =
+                    Gen.frequency
+                        [
+                            8, genByteAddressabilityCliType
+                            1, Gen.constant (handleThenReferenceThenIntValueType () |> CliType.ValueType)
+                        ]
+
+                let! offset, count = genSliceRange (CliType.SizeOf(value).Size)
+                return value, offset, count
+            }
+
+        let isNamed (b : UInt8Source) : bool =
+            match b with
+            | UInt8Source.NativeIntByte _ -> true
+            | UInt8Source.Verbatim _ -> false
+
+        let property (cover : NamedSlice -> unit) (value : CliType, offset : int, count : int) : unit =
+            let actual = CliType.TryNamedBytesAt offset count value
+
+            // A slice is its bytes, each asked for alone, and is refused for the first of them
+            // that has no image.
+            let alone = Array.init count (fun i -> CliType.TryNamedBytesAt (offset + i) 1 value)
+
+            match actual with
+            | Ok bytes -> alone |> shouldEqual (bytes |> Array.map (fun b -> Ok [| b |]))
+            | Error rejection ->
+                alone
+                |> Array.tryPick (fun b ->
+                    match b with
+                    | Error r -> Some r
+                    | Ok _ -> None
+                )
+                |> shouldEqual (Some rejection)
+
+            // `TryBytesAt` answers exactly the slices whose every byte is a number, with those
+            // numbers.
+            match CliType.TryBytesAt offset count value, actual with
+            | Ok numbers, _ -> actual |> shouldEqual (Ok (numbers |> Array.map UInt8Source.Verbatim))
+            | Error _, Ok bytes -> bytes |> Array.exists isNamed |> shouldEqual true
+            | Error _, Error _ -> ()
+
+            // `SymbolicBytesAt` answers every slice of a value it does not refuse as a whole.
+            let whole = CliType.ByteAddressability value
+
+            match whole with
+            | CliByteAddressability.ByteAddressable
+            | CliByteAddressability.SymbolicallyAddressable _ ->
+                actual |> shouldEqual (Ok (CliType.SymbolicBytesAt offset count value))
+            | CliByteAddressability.Rejected _ -> ()
+
+            match actual, whole with
+            | Error _, _ -> cover NamedSlice.Refused
+            | Ok _, CliByteAddressability.Rejected _ -> cover NamedSlice.BesideAByteWithNoImage
+            | Ok bytes, _ when bytes |> Array.exists isNamed -> cover NamedSlice.Named
+            | Ok _, _ -> cover NamedSlice.Verbatim
+
+        let coverage = CoverageSample.check config (Arb.fromGen genValueAndSlice) property
+
+        // Counted over a fixed sample: a run cannot miss one by chance.
+        for kind in
+            [
+                NamedSlice.Verbatim
+                NamedSlice.Named
+                NamedSlice.BesideAByteWithNoImage
+                NamedSlice.Refused
+            ] do
+            if coverage.Count kind = 0 then
+                failwith $"the property never reached %A{kind}"
+
+    [<Test>]
+    let ``TryNamedBytesAt names a handle, reads a number and refuses a live reference, all in one value`` () : unit =
+        let value = handleThenReferenceThenIntValueType () |> CliType.ValueType
+        let handle = NativeIntSource.FieldHandlePtr 1234L
+        let number = GuestBytes.GetBytes 0x11223344
+
+        CliType.TryNamedBytesAt 0 8 value
+        |> shouldEqual (Ok (Array.init 8 (fun i -> UInt8Source.NativeIntByte (handle, i))))
+
+        CliType.TryNamedBytesAt 6 2 value
+        |> shouldEqual (
+            Ok
+                [|
+                    UInt8Source.NativeIntByte (handle, 6)
+                    UInt8Source.NativeIntByte (handle, 7)
+                |]
+        )
+
+        CliType.TryNamedBytesAt 16 4 value
+        |> shouldEqual (Ok (number |> Array.map UInt8Source.Verbatim))
+
+        CliType.TryNamedBytesAt 17 2 value
+        |> shouldEqual (Ok [| UInt8Source.Verbatim number.[1] ; UInt8Source.Verbatim number.[2] |])
+
+        for offset, count in [ 8, 8 ; 4, 8 ; 6, 3 ; 15, 2 ; 15, 1 ; 0, 24 ] do
+            match CliType.TryNamedBytesAt offset count value with
+            | Error (CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (_,
+                                                                                              field,
+                                                                                              CliByteAddressabilityRejection.ObjectReference)) ->
+                field |> shouldEqual (FieldId.named "B")
+            | other -> failwith $"slice [%d{offset}, %d{offset + count}) should be refused for the reference: %O{other}"
+
+        // The two readers it stands between: a named byte is no number, and a live reference
+        // denies the value as a whole a byte image.
+        CliType.TryBytesAt 6 2 value |> expectRefusal |> ignore
+
+        (fun () -> CliType.SymbolicBytesAt 16 4 value |> ignore) |> shouldFail<exn>
+
+        // A null reference is eight zero bytes.
+        CliType.TryNamedBytesAt 3 2 (CliType.ObjectRef None)
+        |> shouldEqual (Ok [| UInt8Source.Verbatim 0uy ; UInt8Source.Verbatim 0uy |])
+
     [<Test>]
     let ``TryBytesAt renders a null reference as zero and refuses a live one`` () : unit =
         CliType.TryBytesAt 0 8 (CliType.ObjectRef None)

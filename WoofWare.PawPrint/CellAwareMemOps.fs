@@ -431,9 +431,9 @@ module internal CellAwareMemOps =
     ///
     /// Padding is the bytes a value type's fields do not cover — alignment filler between them and
     /// at the tail. It belongs to no cell, so `tryWholeCellMoveAt` can propose no width anchored on
-    /// it; and inside a value type holding object references it has no byte rendering either, since
-    /// `BytesAt` refuses the whole of such a value. A cursor there has nowhere to go, and the copy
-    /// stops with "refusing byte view over value type containing object references".
+    /// it; and inside a value type holding object references it cannot be written bytewise either,
+    /// since the byte writers refuse the whole of such a value. A cursor there has nowhere to go, and
+    /// the copy stops with "refusing byte view over value type containing object references".
     ///
     /// That state is only reachable when a move starts or ends *inside* an element, because a walk
     /// beginning on an element boundary takes the whole element as one cell and carries its interior
