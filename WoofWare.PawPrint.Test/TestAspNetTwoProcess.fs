@@ -168,6 +168,7 @@ module TestAspNetTwoProcess =
                 | RealRuntimeResult.NormalExit code -> Ok code
                 | RealRuntimeResult.UnhandledException report -> Error $"ended by an unhandled exception:\n%s{report}"
                 | RealRuntimeResult.Aborted (observed, report) -> Error $"aborted (%O{observed}):\n%s{report}"
+                | RealRuntimeResult.SignalTerminated signal -> Error $"killed by %O{signal}"
             Stdout = run.Stdout
             Stderr = run.Stderr
         }

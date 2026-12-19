@@ -425,6 +425,7 @@ public class TestBulkMoveShapeMismatch
             | RealRuntimeResult.UnhandledException report ->
                 failwith $"real runtime terminated with an unhandled exception:\n%s{report}"
             | RealRuntimeResult.Aborted (code, report) -> failwith $"real runtime aborted (%O{code}):\n%s{report}"
+            | RealRuntimeResult.SignalTerminated signal -> failwith $"real runtime was killed by %O{signal}"
 
         runUnderPawPrint "shapeMismatch" image |> shouldEqual expected
 
@@ -442,6 +443,7 @@ public class TestBulkMoveShapeMismatch
                 failwith $"%s{case}: real runtime terminated with an unhandled exception:\n%s{report}"
             | RealRuntimeResult.Aborted (code, report) ->
                 failwith $"%s{case}: real runtime aborted (%O{code}):\n%s{report}"
+            | RealRuntimeResult.SignalTerminated signal -> failwith $"%s{case}: real runtime was killed by %O{signal}"
 
         let expected = (measure 0) ||| ((measure 1) <<< 8) ||| ((measure 2) <<< 16)
 

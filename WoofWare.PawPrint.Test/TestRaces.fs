@@ -61,6 +61,8 @@ module TestRaces =
             failwith $"%s{sourceName} terminated with an unhandled exception under the real runtime:\n%s{report}"
         | RealRuntimeResult.Aborted (observed, report) ->
             failwith $"%s{sourceName} aborted (%O{observed}) under the real runtime:\n%s{report}"
+        | RealRuntimeResult.SignalTerminated signal ->
+            failwith $"%s{sourceName} was killed by %O{signal} under the real runtime"
 
     // Seed sweep used to characterise PCT coverage. The first 30 splitmix64
     // outputs already hit both interleavings of ReadWriteRace; running 64

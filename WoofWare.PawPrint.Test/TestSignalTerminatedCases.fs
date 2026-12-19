@@ -10,12 +10,9 @@ open WoofWare.PosixKernel
 /// runtime.
 ///
 /// Kept apart from `DifferentialOracle.compareOutcomes`, which refuses every
-/// signal-terminated outcome: the real runtime reports a signalled child's
-/// exit status as `128 + signo` (`SystemNative_WaitPidExitedNoHang`), exactly as
-/// a guest returning that number would, so the only comparison available is of
-/// the exit code. That is a weaker claim than the rest of the corpus makes, and
-/// a case has to say it wants it. PawPrint's side stays structured: its outcome
-/// must be `SignalTerminated` with the case's signal.
+/// signal-terminated outcome, so that a case has to say it wants one. Both sides
+/// must report a death by the case's signal: PawPrint's outcome
+/// `SignalTerminated`, and the real runtime's `RealRuntimeResult.SignalTerminated`.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 // Runs guests under the interpreter; see AGENTS.md for why that makes it
@@ -117,19 +114,20 @@ module TestSignalTerminatedCases =
                         (HostConfig.Default dotnetRuntimes)
                 )
 
-        match ExpectRun.ended pawPrintResult with
-        | RunOutcome.SignalTerminated (state, signal, _) ->
-            let numbering = SimulatedUnixPlatform.signalNumbering state.Kernel.UnixPlatform
-            Signal.toRawSignoUnder numbering signal |> shouldEqual case.Signo
-        | RunOutcome.GuestUnhandledException (state, _, exn, _) ->
-            failwith
-                $"%s{case.FileName}: expected PawPrint to report a signal termination, but the guest threw:\n%s{UnhandledExceptionReport.describe state exn}"
-        | other -> failwith $"%s{case.FileName}: expected PawPrint to report a signal termination, got %O{other}"
+        let pawPrintSignal =
+            match ExpectRun.ended pawPrintResult with
+            | RunOutcome.SignalTerminated (state, signal, _) ->
+                let numbering = SimulatedUnixPlatform.signalNumbering state.Kernel.UnixPlatform
+                Signal.toRawSignoUnder numbering signal |> shouldEqual case.Signo
+                signal
+            | RunOutcome.GuestUnhandledException (state, _, exn, _) ->
+                failwith
+                    $"%s{case.FileName}: expected PawPrint to report a signal termination, but the guest threw:\n%s{UnhandledExceptionReport.describe state exn}"
+            | other -> failwith $"%s{case.FileName}: expected PawPrint to report a signal termination, got %O{other}"
 
         match realResult with
-        | RealRuntimeResult.NormalExit exitCode -> exitCode |> shouldEqual (128 + case.Signo)
-        | other ->
-            failwith $"%s{case.FileName}: expected the real runtime to exit with 128 + %d{case.Signo}, got %O{other}"
+        | RealRuntimeResult.SignalTerminated signal -> signal |> shouldEqual pawPrintSignal
+        | other -> failwith $"%s{case.FileName}: expected the real runtime to die of %O{pawPrintSignal}, got %O{other}"
 
     [<Test>]
     let ``A guest that fails fast with SIGABRT pending dies of the fail-fast on both runtimes`` () : unit =

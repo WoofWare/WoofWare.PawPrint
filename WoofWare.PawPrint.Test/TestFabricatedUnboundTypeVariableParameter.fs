@@ -39,10 +39,6 @@ module TestFabricatedUnboundTypeVariableParameter =
     /// refused to run it (`IDS_EE_CODEEXECUTION_CONTAINSGENERICVAR`).
     let private notInstantiated : int = 201
 
-    /// The real runtime crashed with a segmentation fault, which `RealRuntime` reports as an exit
-    /// code of 128 + SIGSEGV. No scenario returns 139 itself.
-    let private segfault : int = 139
-
     /// The MethodSpec's argument violates the method's constraint.
     let private verification : int = 202
 
@@ -66,8 +62,8 @@ module TestFabricatedUnboundTypeVariableParameter =
         /// It refuses, with a message beginning with this.
         | Refuses of messagePrefix : string
 
-    /// One call shape, with the real runtime's exit codes and PawPrint's outcome on each runtime.
-    /// More than one code is allowed where the real runtime's answer depends on how the JIT
+    /// One call shape, with the real runtime's endings and PawPrint's outcome on each runtime.
+    /// More than one ending is allowed where the real runtime's answer depends on how the JIT
     /// compiles the call.
     type private Scenario =
         {
@@ -77,8 +73,8 @@ module TestFabricatedUnboundTypeVariableParameter =
             Call : string
             /// Whether the driver touches `G<string>` and `G<int>` before the call, loading `G`.
             LoadsG : bool
-            Net10 : int list * OnPawPrint
-            Net11 : int list * OnPawPrint
+            Net10 : RealRuntimeResult list * OnPawPrint
+            Net11 : RealRuntimeResult list * OnPawPrint
         }
 
     let private virtualAttributes : MethodAttributes =
@@ -686,11 +682,18 @@ module TestFabricatedUnboundTypeVariableParameter =
     let private onG (name : string) : string = $"new G<int>().%s{name}()"
 
     let private scenarios : Scenario list =
-        let both (code : int) (onPawPrint : OnPawPrint) = [ code ], onPawPrint
+        let both (code : int) (onPawPrint : OnPawPrint) =
+            [ RealRuntimeResult.NormalExit code ], onPawPrint
 
         // At tier 0 the real runtime segfaults; optimised, it runs the receiver's method, which
         // returns `returned`.
-        let segfaultUnlessOptimised (returned : int) (onPawPrint : OnPawPrint) = [ segfault ; returned ], onPawPrint
+        let segfaultUnlessOptimised (returned : int) (onPawPrint : OnPawPrint) =
+            [
+                RealRuntimeResult.SignalTerminated WoofWare.PosixKernel.Signal.SIGSEGV
+                RealRuntimeResult.NormalExit returned
+            ],
+            onPawPrint
+
         let net11Refuses = both invalidProgram OnPawPrint.Agrees
 
         [
@@ -1071,17 +1074,11 @@ public static class Driver
         let onHost, outcome =
             FabricatedGuest.runOnBoth "UnboundTv" image.Value $"UnboundTvDriver%s{method}" (driverSource scenario)
 
-        let onHost =
-            match onHost with
-            | RealRuntimeResult.NormalExit code ->
-                if not (List.contains code allowedOnHost) then
-                    failwith $"the real runtime exited %d{code}, where %A{allowedOnHost} was expected"
-
-                code
-            | other -> failwith $"real runtime did not exit normally: %O{other}"
+        if not (List.contains onHost allowedOnHost) then
+            failwith $"the real runtime ended %O{onHost}, where one of %A{allowedOnHost} was expected"
 
         match onPawPrint, outcome with
-        | OnPawPrint.Agrees, FabricatedOutcome.Exited code -> code |> shouldEqual onHost
+        | OnPawPrint.Agrees, FabricatedOutcome.Exited code -> RealRuntimeResult.NormalExit code |> shouldEqual onHost
         | OnPawPrint.Agrees, FabricatedOutcome.Failed e ->
             raise (Exception ("PawPrint did not run the guest to completion", e))
         | OnPawPrint.Refuses prefix, FabricatedOutcome.Failed e ->

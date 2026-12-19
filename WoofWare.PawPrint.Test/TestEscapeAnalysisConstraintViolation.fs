@@ -2772,7 +2772,7 @@ public static class Cases
 
         let overflowed =
             match hostRun.Result with
-            | RealRuntimeResult.NormalExit 139 -> hostRun.Stderr = ""
+            | RealRuntimeResult.SignalTerminated WoofWare.PosixKernel.Signal.SIGSEGV -> hostRun.Stderr = ""
             | RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, report) ->
                 report.Contains "at Client.Cases.LoadsToken()"
             | _ -> false

@@ -309,6 +309,7 @@ module TestFabricatedNativeKind =
             else
                 failwith $"real .NET's report names no exception type: %s{report}"
         | RealRuntimeResult.Aborted (observed, _) -> $"aborted: %O{observed}"
+        | RealRuntimeResult.SignalTerminated signal -> $"killed by %O{signal}"
 
     /// The real outcome each Domain kind predicts for a method outside CoreLib.
     let private predicted (kind : string) : string =

@@ -302,6 +302,7 @@ public class TestInlineArrayLayoutSweep
                 failwith $"%s{case}: real runtime terminated with an unhandled exception:\n%s{report}"
             | RealRuntimeResult.Aborted (code, report) ->
                 failwith $"%s{case}: real runtime aborted (%O{code}):\n%s{report}"
+            | RealRuntimeResult.SignalTerminated signal -> failwith $"%s{case}: real runtime was killed by %O{signal}"
 
         // The four oracle processes run while PawPrint interprets the same guest; the two
         // sides do not interact. See `DifferentialOracle.alongsideInterpreted`.
@@ -346,3 +347,4 @@ public class TestInlineArrayLayoutSweep
             failwith
                 $"%s{case}: the real runtime now runs this shape (exit code %d{exitCode}), so it has an oracle again and belongs in the sweep rather than in `unrunnableOn`"
         | RealRuntimeResult.Aborted (code, report) -> failwith $"%s{case}: real runtime aborted (%O{code}):\n%s{report}"
+        | RealRuntimeResult.SignalTerminated signal -> failwith $"%s{case}: real runtime was killed by %O{signal}"

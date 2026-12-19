@@ -81,9 +81,7 @@ module TestFabricatedCpblk =
         image.ToArray ()
 
     /// Each scenario returns its own index on the first check it fails, and 0 when every check
-    /// passes, so a disagreement names the scenario. A packed bitmask would not fit: a process's
-    /// exit code on Unix is eight bits and `128 + signo` reports a signalled child, so eight
-    /// independent bits cannot be distinguished from a crash.
+    /// passes, so a disagreement names the scenario.
     let private driverSource : string =
         """
 using System;

@@ -66,9 +66,11 @@
     <Compile Include="HostStat.fs" />
     <Compile Include="HostCLibrary.fs" />
     <Compile Include="HostDefaultNaNMode.fs" />
+    <Compile Include="HostChild.fs" />
     <Compile Include="RealRuntime.fs" />
     <Compile Include="GuestEnding.fs" />
     <Compile Include="TestRealRuntimeOracle.fs" />
+    <Compile Include="TestHostChild.fs" />
     <Compile Include="TestHarness.fs"/>
     <Compile Include="TestFrameworkUnderTest.fs" />
     <Compile Include="TestParkedOn.fs" />

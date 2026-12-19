@@ -91,16 +91,13 @@ module DifferentialOracle =
                 failwith
                     $"PawPrint exited with code %d{pawPrintExitCode} for %s{fileName}, but the real runtime exited with %d{exitCode}."
 
-            // `Process.ExitCode` is how .NET renders the real process's wait status, which
-            // is how a shell renders it too.
-            let rendered =
-                ProcessTermination.shellStatus
-                    (SimulatedUnixPlatform.signalNumbering terminalState.Kernel.UnixPlatform)
-                    termination
-
-            if rendered <> exitCode then
+            // The real process exited (`WIFEXITED`), so PawPrint's must have too, with the status a
+            // parent's `waitpid` reads.
+            match termination with
+            | ProcessTermination.Exited status when ExitStatus.waitpidExitCode status = exitCode -> ()
+            | other ->
                 failwith
-                    $"PawPrint's kernel says %s{fileName} ended by %O{termination}, which a parent reads as %d{rendered}, but the real runtime exited with %d{exitCode}."
+                    $"PawPrint's kernel says %s{fileName} ended by %O{other}, but the real runtime's process exited with %d{exitCode}."
         | RealRuntimeResult.UnhandledException realExn,
           RunOutcome.GuestUnhandledException (finalState, _, exn, termination) ->
             if not expectsUnhandledException then
@@ -120,6 +117,9 @@ module DifferentialOracle =
         | RealRuntimeResult.Aborted (observed, report), _ ->
             failwith
                 $"Real runtime aborted (%O{observed}) for %s{fileName}; this fixture does not exercise fatal errors:\n%s{report}"
+        | RealRuntimeResult.SignalTerminated signal, _ ->
+            failwith
+                $"Real runtime was killed by %O{signal} for %s{fileName}; this test does not exercise signal-driven termination"
         | RealRuntimeResult.UnhandledException realExn, RunOutcome.NormalExit (terminalState, _, _) ->
             failwith
                 $"Real runtime terminated with an unhandled exception, but PawPrint exited normally (code: %d{terminalState.LatchedExitCode}):\n%s{realExn}"

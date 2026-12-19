@@ -21,8 +21,8 @@ open WoofWare.PosixKernel
 /// prints its own banner. Every other fatal error goes to <c>EEPolicy::HandleFatalError</c>, whose
 /// <c>LogInfoForFatalError</c> picks the banner from the <c>COR_E_*</c> code with a single equality
 /// test, <c>exitCode == COR_E_FAILFAST</c>; so of those, stderr separates <c>COR_E_FAILFAST</c>
-/// from everything else and nothing finer. The exit status adds nothing: on Unix the process aborts
-/// to 134 whichever it was.
+/// from everything else and nothing finer. The wait status adds nothing: on Unix the process dies
+/// of SIGABRT whichever it was.
 [<RequireQualifiedAccess>]
 type ObservedFatalError =
     /// Banner <c>Process terminated.</c>, so the code was <c>COR_E_FAILFAST</c>: the guest called
@@ -46,21 +46,23 @@ type ObservedFatalError =
 /// These cases mirror the terminal `WoofWare.PawPrint.RunOutcome` cases that a real process can
 /// actually reach, so that the oracle is comparable against PawPrint.
 type RealRuntimeResult =
-    /// The program terminated with this exit code: by returning from `Main`, by falling off the end
-    /// of a `void` entry point, or by calling `Environment.Exit`.
-    ///
-    /// This is also where a guest killed by a signal lands, which `RunOutcome` would call
-    /// `SignalTerminated`. `Process.ExitCode` reports a signalled child as `128 + signo`, exactly as
-    /// a shell would, and that is indistinguishable from a guest that returned the same number — so
-    /// a segfaulting guest is reported here as `NormalExit 139` rather than as a fault. No guest in
-    /// the suite does this; a case that needs the distinction cannot be a comparison test.
+    /// The program exited with this status: by returning from `Main`, by falling off the end of a
+    /// `void` entry point, or by calling `Environment.Exit`. Never a death by signal, even one
+    /// whose `128 + signo` a shell would report as the same number.
     | NormalExit of exitCode : int
-    /// The runtime terminated the program because an exception escaped. The payload is the
-    /// runtime's own stderr report, which names the exception type and carries its stack trace.
+    /// The runtime terminated the program because an exception escaped: the process died of
+    /// SIGABRT after the runtime's report. The payload is that report, from stderr, which names the
+    /// exception type and carries its stack trace.
     | UnhandledException of report : string
-    /// A fatal error tore the program down: `Environment.FailFast`, or a refusal the runtime
-    /// itself raised. The payload is the runtime's stderr report, banner included.
+    /// A fatal error tore the program down: `Environment.FailFast`, a refusal the runtime itself
+    /// raised, or a stack overflow. The process died of SIGABRT (or, for an overflow, of SIGSEGV)
+    /// after the runtime's report. The payload is that report, from stderr, banner included.
     | Aborted of observed : ObservedFatalError * report : string
+    /// A signal killed the program, and stderr carries none of the runtime's reports that would
+    /// make it one of the cases above: the guest was killed, or raised the signal itself, or the
+    /// runtime died without reporting why, as .NET 10 does when its C++ runtime terminates on an
+    /// exception it cannot handle. What it wrote, if anything, is the run's stderr.
+    | SignalTerminated of signal : Signal
 
 /// The shared frameworks a guest's generated `runtimeconfig.json` names. Each is named at the
 /// framework under test's version, with roll-forward disabled.
@@ -112,10 +114,9 @@ module RealRuntime =
 
     /// The banner for every *other* fatal error, chosen by the same `if` that chooses the one
     /// above (eepolicy.cpp:374-383) -- so a guest whose runtime refused to continue prints this
-    /// one and exits 134, exactly as `Environment.FailFast` does. Without this the two are
-    /// indistinguishable from the exit code alone, and a runtime-raised abort would be classified
-    /// as an ordinary `NormalExit 134`. It says only "not `COR_E_FAILFAST`": see
-    /// `ObservedFatalError.Other`.
+    /// one and dies of SIGABRT, exactly as `Environment.FailFast` does. Without this a
+    /// runtime-raised abort would be classified as a bare `SignalTerminated SIGABRT`. It says only
+    /// "not `COR_E_FAILFAST`": see `ObservedFatalError.Other`.
     [<Literal>]
     let private FatalErrorBanner = "Fatal error."
 
@@ -128,11 +129,23 @@ module RealRuntime =
     [<Literal>]
     let private StackOverflowBanner = "Stack overflow."
 
-    /// The statuses a stack overflow ends the process with on Unix: 134 (SIGABRT) where the runtime
-    /// or the Mach exception handler reports it and aborts, and 139 (SIGSEGV) where the PAL's signal
-    /// handler reports it and leaves the fault to the signal's default action. No other status
-    /// follows the banner, so a guest that writes it and exits with any other code exited normally.
-    let private stackOverflowStatuses : Set<int> = Set.ofList [ 134 ; 139 ]
+    /// The numbering of this host's signals, in which `waitpid` reports the one that killed a
+    /// child.
+    let private hostSignalNumbering : Lazy<SignalNumbering> =
+        lazy
+            match HostPlatform.flavour () with
+            | Some flavour -> SimulatedUnixPlatform.signalNumbering (HostPlatform.platformOf flavour)
+            | None ->
+                failwith
+                    $"RealRuntime: the test host runs on %s{RuntimeInformation.OSDescription}, whose signal numbering is neither Linux's nor Darwin's"
+
+    /// The signal a child's wait status says killed it.
+    let private signalOf (signo : int) : Signal =
+        match Signal.ofRawSignoUnder hostSignalNumbering.Value signo with
+        | ValueSome signal -> signal
+        | ValueNone ->
+            failwith
+                $"RealRuntime: a guest died of signal %d{signo}, which the %O{hostSignalNumbering.Value} numbering does not name"
 
     /// A guest that neither exits nor blocks is a bug in the guest, but without a bound it hangs CI
     /// with no diagnostic at all. This only has to be larger than any legitimate guest; the
@@ -338,15 +351,12 @@ module RealRuntime =
     ///
     /// `standardStreams` is PawPrint's `KernelConfig.StandardStreams`: its
     /// `Input` is written into the child's standard input, a pipe, and the pipe
-    /// then closed; an output stream it calls `Gone` has its reader closed as
-    /// soon as the child has started, and anything else is read.
-    ///
-    /// That is just after the child starts rather than before, which
-    /// `Process` cannot do, so a write the child made in between would find a
-    /// reader. Guests written for a gone stream write more than a pipe holds,
-    /// so that whichever comes first, they meet EPIPE. A child whose standard
-    /// error is gone cannot show the runtime's fatal-error banners, so its end
-    /// is classified by its exit code alone.
+    /// then closed; an output stream it calls `Gone` has no reader from before
+    /// the child starts, and anything else is read. Guests written for a gone
+    /// stream write more than a pipe holds, so that they meet EPIPE however the
+    /// child's writes and the reader's close are ordered. A child whose
+    /// standard error is gone cannot show the runtime's reports, so a fatal
+    /// error there is classified as the signal it died of.
     ///
     /// Echoes nothing: see `runToCompletion` for the echoing variant.
     let private runCapturing
@@ -359,58 +369,74 @@ module RealRuntime =
         (description : string)
         : CapturedRun
         =
-        let startInfo = ProcessStartInfo exePath
+        let childEnvironment =
+            let inherited =
+                Environment.GetEnvironmentVariables ()
+                |> Seq.cast<Collections.DictionaryEntry>
+                |> Seq.map (fun entry -> string entry.Key, string entry.Value)
+                |> Map.ofSeq
 
-        for arg in arguments do
-            startInfo.ArgumentList.Add arg
-
-        for KeyValue (name, value) in environment do
-            startInfo.Environment.[name] <- value
+            Map.fold (fun acc name value -> Map.add name value acc) inherited environment
+            |> Map.toList
 
         // A published app runs from its own directory; match that rather than leaking the test
         // host's working directory, which varies by how the suite was invoked.
-        startInfo.WorkingDirectory <- workingDirectory
-        startInfo.UseShellExecute <- false
-        startInfo.RedirectStandardInput <- true
-        startInfo.RedirectStandardOutput <- true
-        startInfo.RedirectStandardError <- true
+        let child =
+            HostChild.spawn exePath arguments workingDirectory childEnvironment standardStreams
 
-        use proc = new Process ()
-        proc.StartInfo <- startInfo
+        // Dedicated threads, since each spends its life blocked on the child.
+        let onOwnThread (work : unit -> 'a) : Tasks.Task<'a> =
+            Tasks.Task.Factory.StartNew (work, Tasks.TaskCreationOptions.LongRunning)
 
         let stdout = StringBuilder ()
         let stderr = StringBuilder ()
-        // Reading asynchronously is not optional: a guest that writes more than a pipe buffer would
-        // block forever if we waited for exit before draining. The two readers are separate threads,
-        // and on the timeout path below we snapshot the buffers while they may still be appending,
-        // so guard both rather than reason about when each reader has finished.
+        // Reading while the child runs is not optional: a guest that writes more than a pipe
+        // buffer would block forever if we waited for exit before draining. On the timeout path
+        // below we snapshot the buffers while the readers may still be appending, so guard both
+        // rather than reason about when each reader has finished.
         let sync = obj ()
-
-        let append (buffer : StringBuilder) (line : string) : unit =
-            lock sync (fun () -> buffer.AppendLine line |> ignore)
 
         let snapshot (buffer : StringBuilder) : string =
             lock sync (fun () -> buffer.ToString ())
 
-        proc.OutputDataReceived.Add (fun e ->
-            if not (isNull e.Data) then
-                append stdout e.Data
-        )
+        // Set when this run fails while a process may still hold a pipe's write end: a reader then
+        // keeps nothing more it reads, and stops at its next line, rather than holding whatever
+        // that process goes on writing. Until that line, or the end of the pipe, the reader's
+        // thread stays blocked; the run has failed by then, and nothing waits for it.
+        let abandon = new CancellationTokenSource ()
 
-        proc.ErrorDataReceived.Add (fun e ->
-            if not (isNull e.Data) then
-                append stderr e.Data
-        )
+        // As `Process` reads a redirected stream: as UTF-8, a leading U+FEFF included. In bounded
+        // chunks, so that nothing is held past `abandon` but the chunk being read.
+        let readAll (stream : Stream option) (buffer : StringBuilder) : Tasks.Task =
+            match stream with
+            | None -> Tasks.Task.CompletedTask
+            | Some stream ->
+                onOwnThread (fun () ->
+                    use reader = new StreamReader (stream, UTF8Encoding (false), false)
+                    let chunk = Array.zeroCreate<char> 4096
+                    let mutable read = reader.Read (chunk, 0, chunk.Length)
 
-        proc.Start () |> ignore
+                    while read > 0 && not abandon.IsCancellationRequested do
+                        let count = read
+                        lock sync (fun () -> buffer.Append (chunk, 0, count) |> ignore)
+                        read <- reader.Read (chunk, 0, chunk.Length)
+                )
+                :> Tasks.Task
 
-        match standardStreams.Output with
-        | OutputStreamReader.Drained -> proc.BeginOutputReadLine ()
-        | OutputStreamReader.Gone -> proc.StandardOutput.Close ()
+        // Split at `\n`, `\r` or `\r\n`, as `Process` splits what it reads into lines, and each line
+        // ended by `Environment.NewLine`.
+        let asLines (text : string) : string =
+            let lines = StringBuilder ()
+            use reader = new StringReader (text)
+            let mutable line = reader.ReadLine ()
 
-        match standardStreams.Error with
-        | OutputStreamReader.Drained -> proc.BeginErrorReadLine ()
-        | OutputStreamReader.Gone -> proc.StandardError.Close ()
+            while not (isNull line) do
+                lines.AppendLine line |> ignore
+                line <- reader.ReadLine ()
+
+            lines.ToString ()
+
+        let readers = [| readAll child.Output stdout ; readAll child.Error stderr |]
 
         let standardInput = standardStreams.Input
 
@@ -421,41 +447,44 @@ module RealRuntime =
         // pipe closes and the write fails with EPIPE (an IOException; .NET ignores SIGPIPE),
         // which is the guest's doing and no fault of the oracle's.
         let standardInputWriter : Tasks.Task =
-            if standardInput.IsEmpty then
-                proc.StandardInput.Close ()
-                Tasks.Task.CompletedTask
-            else
-                Tasks.Task.Run (fun () ->
+            match child.Input with
+            | None -> Tasks.Task.CompletedTask
+            | Some stream ->
+                onOwnThread (fun () ->
                     try
                         try
-                            let stream = proc.StandardInput.BaseStream
                             stream.Write (standardInput.AsSpan ())
                             stream.Flush ()
                         with :? IOException ->
                             ()
                     finally
                         try
-                            proc.StandardInput.Close ()
+                            stream.Dispose ()
                         with :? IOException ->
                             ()
                 )
+                :> Tasks.Task
 
-        if not (proc.WaitForExit (int timeout.TotalMilliseconds)) then
-            try
-                proc.Kill true
-            with _ ->
-                ()
+        let status =
+            match HostChild.waitFor timeout child.Pid with
+            | Some status -> status
+            | None ->
+                // Give the readers a bounded moment to drain what the guest managed to emit; that
+                // output is the only clue to why it hung.
+                Tasks.Task.WaitAll (readers, 5_000) |> ignore
+                abandon.Cancel ()
 
-            // Give the readers a bounded moment to drain what the guest managed to emit; that
-            // output is the only clue to why it hung. Proceed regardless if the kill did not take.
-            proc.WaitForExit 5_000 |> ignore
+                failwith
+                    $"Guest %s{description} did not terminate within %g{timeout.TotalSeconds}s under the real runtime, and was killed.\nPartial stdout:\n%s{snapshot stdout}\nPartial stderr:\n%s{snapshot stderr}"
+
+        // The child has exited, so the pipes reach end of file once every descendant that inherited
+        // them has closed them too. The bound turns a descendant that outlives the guest into a
+        // failure rather than a hang.
+        if not (Tasks.Task.WaitAll (readers, TimeSpan.FromSeconds 30.0)) then
+            abandon.Cancel ()
 
             failwith
-                $"Guest %s{description} did not terminate within %g{timeout.TotalSeconds}s under the real runtime, and was killed.\nPartial stdout:\n%s{snapshot stdout}\nPartial stderr:\n%s{snapshot stderr}"
-
-        // The parameterless overload additionally waits for the async readers to finish, so the
-        // buffers are complete before we read them.
-        proc.WaitForExit ()
+                $"Guest %s{description} exited under the real runtime, but its standard output or error was still open 30s later, held by a process it started.\nPartial stdout:\n%s{snapshot stdout}\nPartial stderr:\n%s{snapshot stderr}"
 
         // The guest has exited, so its end of the pipe is closed and the write cannot still be
         // blocked on it; this bound only turns a defect here into a failure rather than a hang.
@@ -463,14 +492,15 @@ module RealRuntime =
             failwith
                 $"Guest %s{description} exited under the real runtime, but writing its standard input had not finished 30s later."
 
-        let exitCode = proc.ExitCode
-        let outputText = snapshot stdout
-        let errorText = snapshot stderr
+        let outputText = asLines (snapshot stdout)
+        let errorText = asLines (snapshot stderr)
 
-        // Exit code alone cannot classify this: an escaped exception, any fatal error, and a guest that merely returns 134 all exit 134 on Unix (128 + SIGABRT).
-        // Requiring a nonzero exit *and* the runtime's banner keeps both a plain `return 134` and
-        // a guest that prints the banner itself on the normal path. A guest that does both at once
-        // would be misclassified, but it's either impossible or extremely hard to repair that.
+        // A process that exited did so by `exit`, whatever its status and whatever it wrote: the
+        // runtime ends an escaped exception and every fatal error with SIGABRT (on Linux and macOS,
+        // .NET 10 and 11 alike), never with `exit (134)`. So only a death by signal is read for a
+        // banner, and then only the signal the runtime dies of after that banner. A guest that
+        // writes a banner and then raises that signal itself would be misclassified, but it's either
+        // impossible or extremely hard to repair that.
         //
         // `Process terminated.` and `Fatal error.` are the two sides of the single equality test
         // CoreCLR's `LogInfoForFatalError` makes on the `COR_E_*` code, so that is exactly what they
@@ -482,19 +512,22 @@ module RealRuntime =
         // report is last because it carries only frames: C# cannot name one with a space, so only
         // a method named in hand-written IL could spell a banner there.
         let result =
-            if exitCode <> 0 && errorText.Contains UnhandledExceptionBanner then
-                RealRuntimeResult.UnhandledException (errorText.Trim ())
-            elif exitCode <> 0 && errorText.Contains FailFastBanner then
-                RealRuntimeResult.Aborted (ObservedFatalError.FailFast, errorText.Trim ())
-            elif exitCode <> 0 && errorText.Contains FatalErrorBanner then
-                RealRuntimeResult.Aborted (ObservedFatalError.Other, errorText.Trim ())
-            elif
-                stackOverflowStatuses.Contains exitCode
-                && errorText.Contains StackOverflowBanner
-            then
-                RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, errorText.Trim ())
-            else
-                RealRuntimeResult.NormalExit exitCode
+            match status with
+            | ChildWaitStatus.Exited exitCode -> RealRuntimeResult.NormalExit exitCode
+            | ChildWaitStatus.Signaled signo ->
+                let signal = signalOf signo
+                let aborted = signal = Signal.SIGABRT
+
+                if aborted && errorText.Contains UnhandledExceptionBanner then
+                    RealRuntimeResult.UnhandledException (errorText.Trim ())
+                elif aborted && errorText.Contains FailFastBanner then
+                    RealRuntimeResult.Aborted (ObservedFatalError.FailFast, errorText.Trim ())
+                elif aborted && errorText.Contains FatalErrorBanner then
+                    RealRuntimeResult.Aborted (ObservedFatalError.Other, errorText.Trim ())
+                elif (aborted || signal = Signal.SIGSEGV) && errorText.Contains StackOverflowBanner then
+                    RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, errorText.Trim ())
+                else
+                    RealRuntimeResult.SignalTerminated signal
 
         {
             Result = result
@@ -515,7 +548,8 @@ module RealRuntime =
         // Only when it is not already the payload of `run.Result`, which a caller prints if a case
         // that should not have crashed did.
         match run.Result with
-        | RealRuntimeResult.NormalExit _ ->
+        | RealRuntimeResult.NormalExit _
+        | RealRuntimeResult.SignalTerminated _ ->
             if run.Stderr.Length > 0 then
                 // Start the header on a line of its own when standard output did not end one.
                 if run.Stdout.Length > 0 && not (run.Stdout.EndsWith '\n') then

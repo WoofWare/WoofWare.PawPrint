@@ -456,6 +456,9 @@ static class Program
         | Exited of int
         /// The guest overflowed its stack (`ObservedFatalError.StackOverflow`).
         | StackOverflow
+        /// A signal killed the guest, with no report from the runtime
+        /// (`RealRuntimeResult.SignalTerminated`).
+        | Killed of WoofWare.PosixKernel.Signal
         /// Any other ending, which no test here expects.
         | Otherwise of RealRuntimeResult
 
@@ -463,6 +466,7 @@ static class Program
         match result with
         | RealRuntimeResult.NormalExit code -> Ending.Exited code
         | RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, _) -> Ending.StackOverflow
+        | RealRuntimeResult.SignalTerminated signal -> Ending.Killed signal
         | other -> Ending.Otherwise other
 
     /// How the guest ends on the real runtime, run with these arguments.
@@ -533,7 +537,7 @@ static class Program
             // The exception escapes the handler's native frames as a C++ `PAL_SEHException`, which
             // nothing catches, so the C++ runtime aborts the process, printing no banner the
             // oracle reads.
-            | EmulatedRuntime.Net10 -> Ending.Exited 134
+            | EmulatedRuntime.Net10 -> Ending.Killed WoofWare.PosixKernel.Signal.SIGABRT
             // Preserving the stack trace of each exception the culture raises raises another.
             | EmulatedRuntime.Net11 -> Ending.StackOverflow
 
