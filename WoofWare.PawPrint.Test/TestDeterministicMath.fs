@@ -9148,10 +9148,17 @@ module TestDeterministicMath =
                 neighbourhood 1 (BitConverter.SingleToUInt32Bits x)
             )
 
+        // 2^k for every k from -149 to 127: a subnormal below 2^-126, a normal from it up.
         let powersOfTwo =
-            [ 0..253 ]
-            |> List.collect (fun biased -> neighbourhood 1 (uint32 biased <<< 23))
-            |> List.append (neighbourhood 1 0x0000_0001u)
+            [ -149 .. 127 ]
+            |> List.collect (fun k ->
+                neighbourhood
+                    1
+                    (if k < -126 then
+                         1u <<< (k + 149)
+                     else
+                         uint32 (k + 127) <<< 23)
+            )
 
         let landmarks =
             [
@@ -9443,8 +9450,9 @@ module TestDeterministicMath =
         : unit
         =
         // MPFR, computing the tanh at 120 bits, found exactly these 15 non-negative finite float32s whose tanh lies
-        // within 2^-24 binary32 ulp of a midpoint, searching [2^-13, 10): below it `tanh x` is within 2^-27 ulp of `x`,
-        // and from it up within 0.07 ulp of 1, so about half an ulp from every midpoint. The nearest, 0x1.86fbc4p-10, is
+        // within 2^-24 binary32 ulp of a midpoint, searching [2^-13, 10). Below it `x - tanh x` is under `x^3 / 3`, which
+        // is under 1/12 of an ulp of `x` (that much only just below 2^-13), and from it up `1 - tanh x` is under 0.07
+        // ulp of 1, so the tanh is over 5/12 ulp from every midpoint. The nearest, 0x1.86fbc4p-10, is
         // about 2^-26.7 ulp from one, and a search of every non-negative finite float32 found no other within 2^-26.
         // These are the float32s where rounding is hardest; a rounding that dropped the bits below a midpoint would
         // miss them. As (x bits, the correctly rounded float32 bits, from MPFR).
