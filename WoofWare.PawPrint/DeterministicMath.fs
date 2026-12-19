@@ -491,6 +491,14 @@ module DeterministicMath =
         Double.IsNaN x
         && BitConverter.DoubleToUInt64Bits x &&& 0x0008000000000000UL = 0UL
 
+    /// `isSignallingNaN` at binary32.
+    let private isSignallingNaNSingle (x : float32) : bool =
+        Single.IsNaN x && BitConverter.SingleToUInt32Bits x &&& 0x0040_0000u = 0u
+
+    /// `quieted` at binary32: a NaN with the quiet bit set and its sign and payload otherwise preserved.
+    let private quietedSingle (x : float32) : float32 =
+        BitConverter.UInt32BitsToSingle (BitConverter.SingleToUInt32Bits x ||| 0x0040_0000u)
+
     /// The largest integer exponent handled by exact integer exponentiation. Chosen so
     /// that the intermediate `BigInteger` stays under about 54 000 bits.
     let private maxExactPower = 1024
@@ -3044,23 +3052,41 @@ module DeterministicMath =
     /// sum that rounds to a zero keeps its own sign. An infinite times a zero is invalid, as is an exact infinity plus the
     /// opposite one; either gives the positive quiet NaN, as every generated NaN here is.
     ///
-    /// A NaN operand is refused with an exception. Real .NET returns a NaN there, but its sign depends on whether the JIT
-    /// folded a negation of an operand into the call, which the operands' values do not show.
+    /// A NaN operand comes back quieted, with its sign and payload: the first signalling NaN of `x`, `y` and `z`, in that
+    /// order, or if none is signalling the first NaN, as `pow` chooses between its operands. A NaN addend comes back so
+    /// even when the product is an infinite times a zero. IEEE 754-2019 §6.2.3 asks for one of the NaN operands, and
+    /// leaves which one to the implementation.
     let fusedMultiplyAdd (x : float) (y : float) (z : float) : float =
-        if Double.IsNaN x || Double.IsNaN y || Double.IsNaN z then
-            failwith
-                $"Math.FusedMultiplyAdd refuses a NaN operand, at bits %016x{BitConverter.DoubleToUInt64Bits x}, %016x{BitConverter.DoubleToUInt64Bits y}, %016x{BitConverter.DoubleToUInt64Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
-
-        unroundedToDouble (fusedMultiplyAddOfNumbers x y z)
+        // No case of C17 F.10.10.1 overrides a NaN operand, so a quiet NaN is chosen only once every operand is known not
+        // to be a signalling one.
+        if isSignallingNaN x then quieted x
+        elif isSignallingNaN y then quieted y
+        elif isSignallingNaN z then quieted z
+        elif Double.IsNaN x then x
+        elif Double.IsNaN y then y
+        elif Double.IsNaN z then z
+        else unroundedToDouble (fusedMultiplyAddOfNumbers x y z)
 
     /// `x * y + z` computed exactly and rounded once, straight to binary32: C17 `fmaf` (F.10.10.1), which is what
-    /// CoreCLR's `MathF.FusedMultiplyAdd` computes. The special cases and the refusal of a NaN operand are
-    /// `fusedMultiplyAdd`'s. The operands are widened exactly, and the exact sum is rounded once to binary32, never to a
-    /// double first: narrowing the double `fusedMultiplyAdd` would round twice and be a ulp out wherever the exact sum
-    /// lies within half a double ulp of a binary32 midpoint, such as `(1 + 2^-12)^2 + 2^-80`.
+    /// CoreCLR's `MathF.FusedMultiplyAdd` computes. The special cases and the choice of a NaN operand are
+    /// `fusedMultiplyAdd`'s, a signalling NaN being one whose float32 quiet bit is clear. The operands are widened
+    /// exactly, and the exact sum is rounded once to binary32, never to a double first: narrowing the double
+    /// `fusedMultiplyAdd` would round twice and be a ulp out wherever the exact sum lies within half a double ulp of a
+    /// binary32 midpoint, such as `(1 + 2^-12)^2 + 2^-80`.
     let fusedMultiplyAddSingle (x : float32) (y : float32) (z : float32) : float32 =
-        if Single.IsNaN x || Single.IsNaN y || Single.IsNaN z then
-            failwith
-                $"MathF.FusedMultiplyAdd refuses a NaN operand, at bits %08x{BitConverter.SingleToUInt32Bits x}, %08x{BitConverter.SingleToUInt32Bits y}, %08x{BitConverter.SingleToUInt32Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
+        // The NaN is chosen here rather than after widening, which would quieten a signalling NaN and so hide it.
+        if isSignallingNaNSingle x then
+            quietedSingle x
+        elif isSignallingNaNSingle y then
+            quietedSingle y
+        elif isSignallingNaNSingle z then
+            quietedSingle z
+        elif Single.IsNaN x then
+            x
+        elif Single.IsNaN y then
+            y
+        elif Single.IsNaN z then
+            z
+        else
 
         unroundedToSingle (fusedMultiplyAddOfNumbers (widenSingle x) (widenSingle y) (widenSingle z))
