@@ -1,6 +1,7 @@
 # Name each native by what the runtime binds it to, and dispatch by that name
 
-Status: stage 1 in progress.
+Status: stage 1 done (#2452). Stage 2 under way: the keyed path is in place, and handler modules move to it
+one at a time.
 
 Measured 2026-12-18 on `origin/main` at `4e2706051`, inside the Nix devshell, against the pinned linux-x64 packs of
 .NET 10.0.15 and 11.0.0. Each claim is marked *read* (from the pinned source, `$DOTNET_RUNTIME_SRC_NET10`, or from
@@ -109,7 +110,11 @@ Choices within it:
    shrinks:
    1. *Add the keyed path.* `NativeDispatch` looks the executing method's `NativeIdentity` up in a map, which starts
       empty, and falls back to today's `tryPick` list when the map has no entry. No handler moves, so nothing
-      conflicts with this PR. A key bound twice in the map is refused when the map is built.
+      conflicts with this PR. A key bound twice in the map is refused when the map is built. A keyed handler runs
+      every method of its identity, refusing one it cannot run rather than returning `None`: a handler that
+      could decline would make which handler runs depend on the fallback list again. A method whose identity
+      is refused (`UnnamedNative`) goes to the fallback list, which matches by name as it does today; step 3
+      refuses it.
    2. *Move one `Native*` module per PR.* The module exposes its handlers keyed by `NativeIdentity`, its arms stop
       matching assembly, type and name, and its entry leaves the fallback list. Such a PR conflicts only with a native
       added to the same module meanwhile. A native added to a module that has not moved goes into that module as

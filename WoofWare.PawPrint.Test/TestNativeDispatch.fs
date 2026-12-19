@@ -1,0 +1,251 @@
+namespace WoofWare.PawPrint.Test
+
+open System.Collections.Immutable
+open System.IO
+open FsCheck
+open FsCheck.FSharp
+open FsUnitTyped
+open Microsoft.CodeAnalysis
+open NUnit.Framework
+open WoofWare.PawPrint
+
+/// Which handler `NativeDispatch` runs a native method with: the one its keyed table binds the
+/// method's `NativeIdentity` to, else the first of the fallback handlers that implements it. The
+/// natives are a guest's own, so that each has the identity the test needs on every runtime, and
+/// the handlers are the test's, which record that they ran.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+module TestNativeDispatch =
+
+    let private source : string =
+        """
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+public static class Entry
+{
+    [DllImport("libguest")]
+    public static extern int Imported();
+
+    [MethodImpl(MethodImplOptions.InternalCall)]
+    public static extern int Internal();
+
+    public static int Main(string[] args)
+    {
+        return 0;
+    }
+}
+"""
+
+    let private prepareProgram (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory) : Program.PreparedProgram =
+        let image =
+            Roslyn.compileAssemblyWithResources "NativeDispatchTest" OutputKind.ConsoleApplication [] [] [ source ]
+
+        use peImage = new MemoryStream (image)
+
+        match
+            Program.prepare
+                loggerFactory
+                (Some "NativeDispatchTest.cs")
+                peImage
+                (HostConfig.Default (
+                    FrameworkUnderTest.assembliesFor
+                        (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                        GuestApplication.InMemory
+                ))
+        with
+        | Program.ProgramStartResult.Ready prepared -> prepared
+
+    /// A native call, on the entry thread, of the guest's method `name`.
+    let private nativeCall
+        (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
+        (prepared : Program.PreparedProgram)
+        (name : string)
+        : NativeCallContext
+        =
+        let bct = prepared.BaseClassTypes
+        let state = prepared.State
+        let frame = state.ThreadState.[prepared.EntryThread].MethodState
+
+        // Not the entry frame's assembly: on .NET 11 that frame is CoreLib's `Environment.CallEntryPoint`.
+        let guest = state.LoadedAssembly state.EntryAssembly.FullName |> Option.get
+
+        let entry =
+            guest.TryGetTopLevelTypeDef "" "Entry"
+            |> Option.defaultWith (fun () -> failwith "the guest declares no type Entry")
+
+        let raw =
+            match entry.Methods |> List.filter (fun m -> m.Name = name) with
+            | [ method ] -> method
+            | methods -> failwith $"expected one method %s{name} on Entry, found %d{methods.Length}"
+
+        let state, methodResult =
+            ExecutionConcretization.concretizeMethodWithTypeGenerics
+                loggerFactory
+                bct
+                ImmutableArray.Empty
+                raw
+                None
+                guest.DefinitionFullName
+                ImmutableArray.Empty
+                state
+
+        let method, _ = BindingResult.value methodResult
+
+        {
+            LoggerFactory = loggerFactory
+            BaseClassTypes = bct
+            Thread = prepared.EntryThread
+            State = state
+            Instruction =
+                { frame with
+                    ExecutingMethod = method
+                    Arguments = ImmutableArray.Empty
+                    EvaluationStack = EvalStack.Empty
+                }
+            TargetAssembly = guest
+            TargetType = entry
+        }
+
+    /// Which of the test's handlers ran, in order.
+    type private Ran =
+        | Keyed of NativeIdentity
+        | Fallback of int
+
+    /// Dispatches `ctx` with `keyed` binding each of its identities to a handler that records it,
+    /// and with fallback handlers that record their index, of which those in `implementing`
+    /// implement the method. What dispatch returned, and which handlers ran.
+    let private dispatch
+        (keyed : NativeIdentity list)
+        (fallbackCount : int)
+        (implementing : Set<int>)
+        (ctx : NativeCallContext)
+        : bool * Ran list
+        =
+        let ran = ResizeArray<Ran> ()
+
+        let table =
+            keyed
+            |> List.map (fun identity ->
+                identity,
+                (fun (ctx : NativeCallContext) ->
+                    ran.Add (Ran.Keyed identity)
+                    NativeHandlerResult.Completed (ctx.State, StepEffect.NoEffect)
+                )
+            )
+            |> NativeDispatch.keyedTable
+
+        let fallback =
+            List.init
+                fallbackCount
+                (fun index (ctx : NativeCallContext) ->
+                    ran.Add (Ran.Fallback index)
+
+                    if implementing.Contains index then
+                        Some (NativeHandlerResult.Completed (ctx.State, StepEffect.NoEffect))
+                    else
+                        None
+                )
+
+        let result = NativeDispatch.tryExecuteWith table fallback ctx
+        result.IsSome, List.ofSeq ran
+
+    let private imported : NativeIdentity =
+        NativeIdentity.PInvoke ("libguest", "Imported")
+
+    [<Test>]
+    let ``a method whose identity is keyed runs that handler, and no fallback`` () : unit =
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+        let prepared = prepareProgram loggerFactory
+        let ctx = nativeCall loggerFactory prepared "Imported"
+
+        dispatch [ NativeIdentity.PInvoke ("libguest", "Other") ; imported ] 2 (Set.ofList [ 0 ; 1 ]) ctx
+        |> shouldEqual (true, [ Ran.Keyed imported ])
+
+    [<Test>]
+    let ``a method whose identity is not keyed runs the fallbacks in order until one implements it`` () : unit =
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+        let prepared = prepareProgram loggerFactory
+        let ctx = nativeCall loggerFactory prepared "Imported"
+
+        // Keyed by the wrong library, and by the wrong entry point.
+        let keyed =
+            [
+                NativeIdentity.PInvoke ("libother", "Imported")
+                NativeIdentity.PInvoke ("libguest", "Other")
+                NativeIdentity.StringConstructor
+            ]
+
+        dispatch keyed 3 (Set.ofList [ 1 ; 2 ]) ctx
+        |> shouldEqual (true, [ Ran.Fallback 0 ; Ran.Fallback 1 ])
+
+        dispatch keyed 3 Set.empty ctx
+        |> shouldEqual (false, [ Ran.Fallback 0 ; Ran.Fallback 1 ; Ran.Fallback 2 ])
+
+    [<Test>]
+    let ``a method the identity cannot name runs the fallbacks`` () : unit =
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+        let prepared = prepareProgram loggerFactory
+        let ctx = nativeCall loggerFactory prepared "Internal"
+
+        NativeIdentity.ofMethod ctx.TargetAssembly ctx.Instruction.ExecutingMethod.TryMetadata.Value.Handle
+        |> shouldEqual (Error UnnamedNative.InternalCallOutsideCoreLib)
+
+        dispatch [ imported ] 2 (Set.ofList [ 1 ]) ctx
+        |> shouldEqual (true, [ Ran.Fallback 0 ; Ran.Fallback 1 ])
+
+    [<Test>]
+    let ``a keyed table holds each entry, and refuses two entries of one identity`` () : unit =
+        // A few names, so that duplicates are common.
+        let genName : Gen<string> = Gen.elements [ "a" ; "b" ; "c" ]
+
+        let genIdentity : Gen<NativeIdentity> =
+            Gen.oneof
+                [
+                    Gen.constant NativeIdentity.StringConstructor
+                    Gen.zip genName genName |> Gen.map NativeIdentity.PInvoke
+                    Gen.zip genName genName
+                    |> Gen.map (TabulatedNative.FCall >> NativeIdentity.CoreLib)
+                    Gen.zip genName genName
+                    |> Gen.map (TabulatedNative.InstanceFCall >> NativeIdentity.CoreLib)
+                    genName |> Gen.map (TabulatedNative.QCall >> NativeIdentity.CoreLib)
+                ]
+
+        let property (identities : NativeIdentity list) : unit =
+            let entries = identities |> List.mapi (fun index identity -> identity, index)
+
+            let built =
+                try
+                    Ok (NativeDispatch.keyedTable entries)
+                with e ->
+                    Error e.Message
+
+            match built with
+            | Ok table ->
+                List.distinct identities |> shouldEqual identities
+                table |> Map.toList |> List.sortBy snd |> shouldEqual entries
+            | Error message ->
+                let duplicate =
+                    identities
+                    |> List.countBy id
+                    |> List.filter (fun (_, count) -> count > 1)
+                    |> List.map fst
+
+                duplicate |> shouldNotEqual []
+
+                duplicate
+                |> List.exists (fun identity -> message.Contains $"%A{identity}")
+                |> shouldEqual true
+
+        Check.One (
+            Config.QuickThrowOnFailure.WithMaxTest 500,
+            Prop.forAll (Arb.fromGen (Gen.listOf genIdentity)) property
+        )
+
+    [<Test>]
+    let ``each runtime's keyed handlers have distinct keys`` () : unit =
+        for runtime in [ EmulatedRuntime.Net10 ; EmulatedRuntime.Net11 ] do
+            NativeDispatch.keyedHandlers runtime |> ignore
