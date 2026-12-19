@@ -97,6 +97,25 @@ type EvpDigestAlgorithm =
         | EvpDigestAlgorithm.Sha384 -> "SHA-384"
         | EvpDigestAlgorithm.Sha512 -> "SHA-512"
 
+/// A value of the Objective-C runtime that `libobjc`'s entry points hand to the guest, which
+/// holds it as an `IntPtr` (see `NativeIntSource.ObjcPtr`) and hands it back to `objc_msgSend`.
+/// Only the values macOS CoreLib's `Interop.libobjc.GetOperatingSystemVersion` asks for exist.
+[<RequireQualifiedAccess>]
+type ObjcHandle =
+    /// The `Class` `objc_getClass("NSProcessInfo")` returns: Foundation's `NSProcessInfo`.
+    | NSProcessInfoClass
+    /// The `SEL` `sel_getUid` returns for this name. The runtime registers a selector for any
+    /// name and returns one value per name, so a selector is its name.
+    | Selector of name : string
+    /// The object `+[NSProcessInfo processInfo]` returns: the process's one `NSProcessInfo`.
+    | ProcessInfo
+
+    override this.ToString () =
+        match this with
+        | ObjcHandle.NSProcessInfoClass -> "<Class NSProcessInfo>"
+        | ObjcHandle.Selector name -> $"<SEL %s{name}>"
+        | ObjcHandle.ProcessInfo -> "<NSProcessInfo processInfo>"
+
 /// Opaque handle for one `EVP_MD_CTX` minted by `CryptoNative_EvpMdCtxCreate` or
 /// `CryptoNative_EvpMdCtxCopyEx`. Round-trips through guest code as an `IntPtr` (see
 /// `NativeIntSource.EvpMdCtxPtr`), wrapped by the BCL in a `SafeEvpMdCtxHandle`. Globally

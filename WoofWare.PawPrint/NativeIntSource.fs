@@ -447,6 +447,11 @@ type NativeIntSource =
     /// that load into that context. Distinguished by tag so a foreign `IntPtr` cannot be mistaken for
     /// a binder; never compares equal to `Verbatim 0L`.
     | AssemblyBinderPtr of AssemblyBinder
+    /// A value of the Objective-C runtime (a class, a selector or an object) that `libobjc`'s
+    /// entry points returned. Distinguished by tag so a foreign `IntPtr` cannot be mistaken for
+    /// one; never compares equal to `Verbatim 0L`, since the runtime returns NULL for none of the
+    /// values modelled.
+    | ObjcPtr of ObjcHandle
     /// Returned by `Unsafe.ByteOffset` or managed-pointer subtraction for two byrefs into distinct byte-addressed
     /// storage containers.
     | SyntheticCrossArrayOffset of SyntheticCrossArrayOffset
@@ -488,6 +493,7 @@ type NativeIntSource =
         | NativeIntSource.EvpMdPtr algorithm -> $"<EVP_MD for %O{algorithm}>"
         | NativeIntSource.EvpMdCtxPtr handle -> $"%O{handle}"
         | NativeIntSource.AssemblyBinderPtr binder -> $"%O{binder}"
+        | NativeIntSource.ObjcPtr handle -> $"%O{handle}"
         | NativeIntSource.SyntheticCrossArrayOffset _ -> "<synthetic cross-storage byte offset>"
         | NativeIntSource.OpaqueHashBits bits -> $"<opaque hash bits (native int) 0x%x{bits}>"
 
@@ -519,6 +525,7 @@ type NativeIntSource =
             | NativeIntSource.EvpMdPtr left, NativeIntSource.EvpMdPtr right -> left = right
             | NativeIntSource.EvpMdCtxPtr left, NativeIntSource.EvpMdCtxPtr right -> left = right
             | NativeIntSource.AssemblyBinderPtr left, NativeIntSource.AssemblyBinderPtr right -> left = right
+            | NativeIntSource.ObjcPtr left, NativeIntSource.ObjcPtr right -> left = right
             | NativeIntSource.SyntheticCrossArrayOffset left, NativeIntSource.SyntheticCrossArrayOffset right ->
                 left = right
             | NativeIntSource.OpaqueHashBits left, NativeIntSource.OpaqueHashBits right -> left = right
@@ -544,6 +551,7 @@ type NativeIntSource =
             | NativeIntSource.EvpMdPtr _, _
             | NativeIntSource.EvpMdCtxPtr _, _
             | NativeIntSource.AssemblyBinderPtr _, _
+            | NativeIntSource.ObjcPtr _, _
             | NativeIntSource.SyntheticCrossArrayOffset _, _
             | NativeIntSource.OpaqueHashBits _, _ -> false
         | _ -> false
@@ -574,6 +582,7 @@ type NativeIntSource =
         | NativeIntSource.EvpMdPtr algorithm -> HashCode.Combine (21, algorithm)
         | NativeIntSource.EvpMdCtxPtr handle -> HashCode.Combine (22, handle)
         | NativeIntSource.AssemblyBinderPtr binder -> HashCode.Combine (23, binder)
+        | NativeIntSource.ObjcPtr handle -> HashCode.Combine (24, handle)
 
 /// CoreCLR's `TypeHandle` is a tagged pointer: it wraps either a `MethodTable*`
 /// or a `TypeDesc*`, and distinguishes them by setting bit 1 in the TypeDesc
@@ -700,6 +709,7 @@ module NativeIntSource =
         | NativeIntSource.EvpMdPtr _
         | NativeIntSource.EvpMdCtxPtr _
         | NativeIntSource.AssemblyBinderPtr _
+        | NativeIntSource.ObjcPtr _
         | NativeIntSource.SyntheticCrossArrayOffset _
         | NativeIntSource.OpaqueHashBits _ -> ValueNone
 
@@ -739,6 +749,7 @@ module NativeIntSource =
         | NativeIntSource.EvpMdPtr _
         | NativeIntSource.EvpMdCtxPtr _
         | NativeIntSource.AssemblyBinderPtr _
+        | NativeIntSource.ObjcPtr _
         | NativeIntSource.AssemblyHandle _
         | NativeIntSource.MetadataImportHandle _
         | NativeIntSource.ModuleHandle _ -> false
@@ -773,6 +784,7 @@ module NativeIntSource =
         | NativeIntSource.EvpMdPtr _
         | NativeIntSource.EvpMdCtxPtr _
         | NativeIntSource.AssemblyBinderPtr _
+        | NativeIntSource.ObjcPtr _
         | NativeIntSource.AssemblyHandle _
         | NativeIntSource.MetadataImportHandle _
         | NativeIntSource.ModuleHandle _ -> true

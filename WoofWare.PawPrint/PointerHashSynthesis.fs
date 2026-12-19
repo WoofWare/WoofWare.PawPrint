@@ -216,6 +216,11 @@ module PointerHashSynthesis =
         | NativeIntSource.EvpMdPtr algorithm -> CanonicalPointerKey.EvpMd algorithm
         | NativeIntSource.EvpMdCtxPtr handle -> CanonicalPointerKey.EvpMdCtx handle
         | NativeIntSource.AssemblyBinderPtr binder -> CanonicalPointerKey.AssemblyBinder binder
+        | NativeIntSource.ObjcPtr handle ->
+            // CoreLib's one consumer, `Interop.libobjc.GetOperatingSystemVersion`, only compares
+            // the object against null and passes each handle back to `objc_msgSend`.
+            failwith
+                $"PointerHashSynthesis.canonicalKey: %O{handle} has no synthesised address bits; nothing hashes or does arithmetic on an Objective-C runtime value today"
         | NativeIntSource.AssemblyHandle name -> CanonicalPointerKey.AssemblyHandle name
         | NativeIntSource.ModuleHandle name -> CanonicalPointerKey.ModuleHandle name
         | NativeIntSource.MetadataImportHandle name -> CanonicalPointerKey.MetadataImportHandle name

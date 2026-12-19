@@ -770,7 +770,8 @@ module NativeSystemNative =
             | NativeIntSource.WaitHandlePtr _
             | NativeIntSource.EvpMdPtr _
             | NativeIntSource.EvpMdCtxPtr _
-            | NativeIntSource.AssemblyBinderPtr _ -> BufferPointer.Symbolic (operation, argName, arg)
+            | NativeIntSource.AssemblyBinderPtr _
+            | NativeIntSource.ObjcPtr _ -> BufferPointer.Symbolic (operation, argName, arg)
             // Not an address at all, but classification must stay total: an
             // entry point that never inspects its buffer has to keep answering,
             // so the refusal waits until something actually needs the address.

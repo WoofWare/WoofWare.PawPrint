@@ -97,6 +97,11 @@ module TestKernelConfigSplit =
             | None -> image
             | Some name -> UnixBootImage.withHostName name image
         )
+        |> machine (fun image ->
+            match config.MacOsProductVersion with
+            | None -> image
+            | Some version -> UnixBootImage.withMacOsProductVersion version image
+        )
         |> machine (UnixBootImage.withTcpSendSpace config.TcpSendSpace)
         |> machine (UnixBootImage.withTcpReceiveSpace config.TcpReceiveSpace)
         |> machine (UnixBootImage.withTcpSendSpaceMax config.TcpSendSpaceMax)
@@ -201,6 +206,21 @@ module TestKernelConfigSplit =
             let! ports = Gen.elements [ None ; Some (40000us, 40100us) ]
             let! soMaxConn = Gen.elements [ None ; Some 17 ]
 
+            let! macOsProductVersion =
+                match flavour with
+                | SimulatedUnixFlavour.Linux -> Gen.constant None
+                | SimulatedUnixFlavour.Darwin ->
+                    Gen.elements
+                        [
+                            None
+                            Some
+                                {
+                                    MajorVersion = 27u
+                                    MinorVersion = 2u
+                                    PatchVersion = 1u
+                                }
+                        ]
+
             let! hostName =
                 Gen.elements [ None ; Some "pawprint.example" ]
                 |> Gen.map (
@@ -275,6 +295,7 @@ module TestKernelConfigSplit =
                     EphemeralPortRange = ports
                     SoMaxConn = soMaxConn
                     HostName = hostName
+                    MacOsProductVersion = macOsProductVersion
                     TcpSendSpace = tcpSendSpace
                     TcpReceiveSpace = tcpReceiveSpace
                     TcpSendSpaceMax = tcpSendSpaceMax

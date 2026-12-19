@@ -159,6 +159,7 @@ module EvalStackValue =
         | NativeIntSource.EvpMdCtxPtr handle -> failwith $"%s{operation}: refusing to convert %O{handle} to a float"
         | NativeIntSource.AssemblyBinderPtr binder ->
             failwith $"%s{operation}: refusing to convert %O{binder} to a float"
+        | NativeIntSource.ObjcPtr handle -> failwith $"%s{operation}: refusing to convert %O{handle} to a float"
         | NativeIntSource.AssemblyHandle assemblyName ->
             failwith $"%s{operation}: refusing to convert assembly handle %s{assemblyName} to a float"
         | NativeIntSource.ModuleHandle moduleName ->
@@ -317,6 +318,8 @@ module EvalStackValue =
                 failwith $"Conv_U: refusing to convert %O{handle} to unsigned native int"
             | NativeIntSource.AssemblyBinderPtr binder ->
                 failwith $"Conv_U: refusing to convert %O{binder} to unsigned native int"
+            | NativeIntSource.ObjcPtr handle ->
+                failwith $"Conv_U: refusing to convert %O{handle} to unsigned native int"
             | NativeIntSource.AssemblyHandle assemblyName ->
                 failwith $"Conv_U: refusing to convert assembly handle %s{assemblyName} to unsigned native int"
             | NativeIntSource.ModuleHandle moduleName ->
@@ -862,6 +865,7 @@ module EvalStackValue =
                         failwith $"refusing to coerce EVP_MD for %O{algorithm} to int64"
                     | NativeIntSource.EvpMdCtxPtr handle -> failwith $"refusing to coerce %O{handle} to int64"
                     | NativeIntSource.AssemblyBinderPtr binder -> failwith $"refusing to coerce %O{binder} to int64"
+                    | NativeIntSource.ObjcPtr handle -> failwith $"refusing to coerce %O{handle} to int64"
                     | NativeIntSource.AssemblyHandle f -> failwith $"TODO: {f}"
                     | NativeIntSource.ModuleHandle f -> failwith $"TODO: {f}"
                     | NativeIntSource.MetadataImportHandle f ->
@@ -1023,6 +1027,9 @@ module EvalStackValue =
                 | NativeIntSource.EvpMdCtxPtr _ -> failwith "refusing to interpret EVP_MD_CTX handle as an object ref"
                 | NativeIntSource.AssemblyBinderPtr _ ->
                     failwith "refusing to interpret assembly binder as an object ref"
+                | NativeIntSource.ObjcPtr handle ->
+                    failwith
+                        $"refusing to interpret %O{handle} as an object ref: it is an Objective-C runtime value, not a managed object"
                 | NativeIntSource.AssemblyHandle _ -> failwith "refusing to interpret assembly handle as an object ref"
                 | NativeIntSource.ModuleHandle _ -> failwith "refusing to interpret module handle as an object ref"
                 | NativeIntSource.MetadataImportHandle _ ->
@@ -1104,6 +1111,9 @@ module EvalStackValue =
                 | NativeIntSource.AssemblyBinderPtr binder ->
                     failwith
                         $"refusing to coerce %O{binder} to runtime pointer: an assembly binder is opaque, not an address"
+                | NativeIntSource.ObjcPtr handle ->
+                    failwith
+                        $"refusing to coerce %O{handle} to runtime pointer: an Objective-C runtime value is opaque, not an address"
                 | NativeIntSource.AssemblyHandle _ -> failwith "todo: AssemblyHandle into CliType.RuntimePointer"
                 | NativeIntSource.ModuleHandle _ -> failwith "todo: ModuleHandle into CliType.RuntimePointer"
                 | NativeIntSource.MetadataImportHandle _ ->
