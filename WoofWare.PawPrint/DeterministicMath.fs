@@ -663,6 +663,23 @@ module DeterministicMath =
     let internal lnTen : BigInteger =
         BigInteger 3 * lnTwo + BigInteger 2 * atanhOfFixed (scale / BigInteger 9)
 
+    /// `log10 x`, unrounded; see `log10` for the accuracy argument.
+    let private log10Unrounded (x : float) : Unrounded =
+        // The special cases are `log`'s, which F.10.3.8 repeats for this function.
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif x = 0.0 then
+            // A pole, the same for both zeros; it must precede the negative case, which -0 would
+            // otherwise fall into.
+            Unrounded.Infinity true
+        elif Double.IsNegative x then
+            // Every other negative, including -infinity, is a domain error.
+            Unrounded.NaN quietNaN
+        elif Double.IsPositiveInfinity x then
+            Unrounded.Infinity false
+        else
+            Unrounded.Dyadic (divFixed (lnOfDyadic (decompose x)) lnTen, -fractionBits)
+
     /// The decimal logarithm of `x`, with the semantics of C99 `log10` (C17 F.10.3.8) — which is
     /// what CoreCLR's `Math.Log10` inherits from the platform C library.
     ///
@@ -685,22 +702,39 @@ module DeterministicMath =
     /// so never exactly a midpoint; whether some double's comes within the bound of one is the
     /// table maker's dilemma, as for `log`, and heuristically the expected number of such doubles
     /// is under 2^-80.
-    let log10 (x : float) : float =
-        // The special cases are `log`'s, which F.10.3.8 repeats for this function.
-        if Double.IsNaN x then
-            quieted x
-        elif x = 0.0 then
-            // A pole, the same for both zeros; it must precede the negative case, which -0 would
-            // otherwise fall into.
-            -infinity
-        elif Double.IsNegative x then
-            // Every other negative, including -infinity, is a domain error.
-            quietNaN
-        elif Double.IsPositiveInfinity x then
-            infinity
-        else
+    let log10 (x : float) : float = unroundedToDouble (log10Unrounded x)
 
-        roundToDouble (divFixed (lnOfDyadic (decompose x)) lnTen) -fractionBits
+    /// The decimal logarithm at binary32, with the semantics of C17 `log10f` (F.10.3.8) — which is what CoreCLR's
+    /// `MathF.Log10` inherits from the platform C library: the same function as `log10`, correctly rounded, once,
+    /// straight to binary32. The special cases are `log10`'s: log10(1) is +0, log10(±0) is -infinity, log10(+infinity)
+    /// is +infinity, log10 of every other negative argument (-infinity included) is the positive quiet NaN, and a NaN
+    /// comes back quieted with its sign and payload. At 10^n for n from 0 to 10, the powers of ten that are float32s,
+    /// the result is exactly n.
+    let log10Single (x : float32) : float32 =
+        // The argument is widened exactly, and the unrounded value `log10` rounds to binary64 is rounded to binary32
+        // instead. `log10Unrounded` takes no shortcut, so only its error bound needs arguing again at this width.
+        //
+        // A positive finite float32 `x` other than 1 is reduced to `m 2^e` with `m` in [sqrt(1/2), sqrt 2) and `e`
+        // from -149 to 128, so `ln x` comes off `lnOfDyadic` within `150 * 2^-247`, under 2^-239. Dividing by `lnTen`,
+        // over 2 and off by a relative 2^-245, and truncating the quotient to 2^-256, leaves the value within
+        // 2^-240 + 45 * 2^-245 + 2^-256, under 2^-238, of `log10 x`, since `|log10 x|` is at most 45.
+        //
+        // Next to 1 is where that matters. There `e` is zero and only `ln m` contributes, off by under 2^-247, so the
+        // value is within 2^-248 + 2^-245 |log10 x| + 2^-256 of `log10 x`. The float32s nearest 1 are `1 - 2^-24` and
+        // `1 + 2^-23`, and `|ln x| > 2^-24` for every float32 `x` other than 1 (`logSingle`), so `|log10 x|` is over
+        // `2^-24 / ln 10`, over 2^-26; the error is therefore under a relative 2^-222 of the answer. When `e` is not
+        // zero, `|log10 x|` is at least `log10 2 / 2`, over 1/8, and the error under a relative 2^-235.
+        //
+        // Every answer other than log10(1) is normal at binary32, `|log10 x|` lying between 2^-26 and 45, so no
+        // underflow or overflow threshold arises, and a binary32 ulp of the answer is more than 2^-24 of it: the value
+        // handed to the rounding is within 2^-198 ulp of `log10 x`. At 10^n for n from 1 to 10 the answer is the
+        // integer n, a float32 whose nearest midpoint is at least 2^-25 away, so the value rounds to n exactly; at 1 it
+        // is exactly zero. Every other answer is irrational (`log10`), so never on a midpoint. How near one it can come
+        // is the table maker's dilemma, which an error budget cannot settle, so it was searched: see
+        // `TestDeterministicMath`, which checks `log10Single` on the float32s whose logarithm MPFR put nearest a
+        // midpoint, and on those whose correctly rounded double logarithm is a binary32 midpoint, where narrowing that
+        // double would round twice.
+        unroundedToSingle (log10Unrounded (widenSingle x))
 
     /// The integer square root of a non-negative `n`: the greatest `r` with `r * r <= n`.
     let internal integerSqrt (n : BigInteger) : BigInteger =

@@ -2252,6 +2252,29 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Log10" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Log10(float)` is declared as `Math.Log10(double)` is (MathF.CoreCLR.cs in the pinned runtime
+            // source), and lowered to the C library's `log10f`. `DeterministicMath.log10Single` rounds the exact
+            // logarithm once, straight to binary32, rather than narrowing the double `Math.Log10` would give. The
+            // argument is taken at its own width, as for `MathF.Exp` below.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Log10: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Log10: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.log10Single argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Tanh" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Log` above is: `[Intrinsic]` + `MethodImplOptions.InternalCall`
             // with no IL body (Math.CoreCLR.cs in the pinned runtime source), and lowered by the
