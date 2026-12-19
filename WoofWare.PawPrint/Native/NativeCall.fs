@@ -13,6 +13,11 @@ type NativeCallContext =
         TargetType : TypeInfo<GenericParamFromMetadata, TypeDefn>
     }
 
+/// What `NativeDispatch` runs for a method whose `NativeIdentity` is this handler's key. It runs
+/// every method that identity names, and refuses with a `failwith` one it cannot run: dispatch
+/// tries no other handler for a method whose identity has a handler.
+type KeyedNativeHandler = NativeCallContext -> NativeHandlerResult
+
 [<RequireQualifiedAccess>]
 module NativeCall =
     let tryQCallEntryPoint (ctx : NativeCallContext) : string option =
@@ -978,43 +983,10 @@ module NativeCall =
 
             assemblyFullNameOfHandle concreteTypeHandle
 
-    let failUnimplemented (ctx : NativeCallContext) : NativeHandlerResult =
-        let instruction = ctx.Instruction
+    /// The method `ctx` is executing, as `Assembly Namespace.Type::Name(parameters) -> return`.
+    let private describeMethod (ctx : NativeCallContext) : string =
         let state = ctx.State
-
-        let implKind =
-            match instruction.ExecutingMethod.Body with
-            | MethodBody.InternalCall -> "InternalCall"
-            | MethodBody.PInvoke ->
-                match instruction.ExecutingMethod.TryNativeImport with
-                | Some import -> $"PInvokeImpl %s{import.ModuleName}!%s{import.EntryPointName}"
-                | None -> "PInvokeImpl"
-            | MethodBody.RuntimeProvided behaviour ->
-                match behaviour with
-                | RuntimeBehaviour.DelegateCtor -> "Runtime (delegate .ctor)"
-                | RuntimeBehaviour.DelegateInvoke -> "Runtime (delegate Invoke)"
-                | RuntimeBehaviour.StructMarshalStub -> "Runtime (struct-marshal stub)"
-                | RuntimeBehaviour.StructureMarshalerBody operation ->
-                    $"Runtime (StructureMarshaler<T> body, %O{operation})"
-                | RuntimeBehaviour.MulticastDelegateInvoke -> "Runtime (multicast delegate invoke stub)"
-                | RuntimeBehaviour.UnsafeAccessor (kind, targetName, typeNameOverrides) ->
-                    let nameStr =
-                        match targetName with
-                        | Some n -> $"\"%s{n}\""
-                        | None -> "<attributed method name>"
-
-                    let overrides = UnsafeAccessorTypeOverride.describeAll typeNameOverrides
-
-                    $"Runtime (UnsafeAccessor: kind=%O{kind}, target=%s{nameStr}%s{overrides})"
-                | RuntimeBehaviour.UnsafeAccessorInvalidKind (raw, typeNameOverrides) ->
-                    let overrides = UnsafeAccessorTypeOverride.describeAll typeNameOverrides
-
-                    $"Runtime (UnsafeAccessor naming no kind: %d{raw}%s{overrides})"
-                | RuntimeBehaviour.Unrecognised name -> $"Runtime (unrecognised: %s{name})"
-            | MethodBody.Abstract -> "Abstract"
-            | MethodBody.MissingIl -> "IL with no body"
-            | MethodBody.Il _ -> "IL"
-            | MethodBody.AsyncIl _ -> "runtime-async IL"
+        let instruction = ctx.Instruction
 
         let rec formatTypeHandle (cth : ConcreteTypeHandle) : string =
             match AllConcreteTypes.lookup cth state.TypeSystem.ConcreteTypes with
@@ -1050,5 +1022,51 @@ module NativeCall =
             | MethodReturnType.Void -> "void"
             | MethodReturnType.Returns retType -> formatTypeHandle retType
 
+        $"%s{ctx.TargetAssembly.Name.Name} %s{ctx.TargetType.Namespace}.%s{ctx.TargetType.Name}::%s{instruction.ExecutingMethod.Name}(%s{paramStr}) -> %s{retStr}"
+
+    /// Refuses the method `ctx` is executing, which was dispatched to the keyed handler of its
+    /// `NativeIdentity` but is declared with a signature that handler does not implement.
+    /// `implemented` describes the declarations it does implement.
+    let refuseDeclaration<'a> (ctx : NativeCallContext) (implemented : string) : 'a =
         failwith
-            $"Unimplemented native method (%s{implKind}): %s{ctx.TargetAssembly.Name.Name} %s{ctx.TargetType.Namespace}.%s{ctx.TargetType.Name}::%s{instruction.ExecutingMethod.Name}(%s{paramStr}) -> %s{retStr}. Implement it as a handler in Native/ and register that handler in NativeDispatch."
+            $"Native method %s{describeMethod ctx} has a keyed handler, which implements only %s{implemented}; a CoreLib declaring it otherwise is not one PawPrint supports"
+
+    let failUnimplemented (ctx : NativeCallContext) : NativeHandlerResult =
+        let instruction = ctx.Instruction
+
+        let implKind =
+            match instruction.ExecutingMethod.Body with
+            | MethodBody.InternalCall -> "InternalCall"
+            | MethodBody.PInvoke ->
+                match instruction.ExecutingMethod.TryNativeImport with
+                | Some import -> $"PInvokeImpl %s{import.ModuleName}!%s{import.EntryPointName}"
+                | None -> "PInvokeImpl"
+            | MethodBody.RuntimeProvided behaviour ->
+                match behaviour with
+                | RuntimeBehaviour.DelegateCtor -> "Runtime (delegate .ctor)"
+                | RuntimeBehaviour.DelegateInvoke -> "Runtime (delegate Invoke)"
+                | RuntimeBehaviour.StructMarshalStub -> "Runtime (struct-marshal stub)"
+                | RuntimeBehaviour.StructureMarshalerBody operation ->
+                    $"Runtime (StructureMarshaler<T> body, %O{operation})"
+                | RuntimeBehaviour.MulticastDelegateInvoke -> "Runtime (multicast delegate invoke stub)"
+                | RuntimeBehaviour.UnsafeAccessor (kind, targetName, typeNameOverrides) ->
+                    let nameStr =
+                        match targetName with
+                        | Some n -> $"\"%s{n}\""
+                        | None -> "<attributed method name>"
+
+                    let overrides = UnsafeAccessorTypeOverride.describeAll typeNameOverrides
+
+                    $"Runtime (UnsafeAccessor: kind=%O{kind}, target=%s{nameStr}%s{overrides})"
+                | RuntimeBehaviour.UnsafeAccessorInvalidKind (raw, typeNameOverrides) ->
+                    let overrides = UnsafeAccessorTypeOverride.describeAll typeNameOverrides
+
+                    $"Runtime (UnsafeAccessor naming no kind: %d{raw}%s{overrides})"
+                | RuntimeBehaviour.Unrecognised name -> $"Runtime (unrecognised: %s{name})"
+            | MethodBody.Abstract -> "Abstract"
+            | MethodBody.MissingIl -> "IL with no body"
+            | MethodBody.Il _ -> "IL"
+            | MethodBody.AsyncIl _ -> "runtime-async IL"
+
+        failwith
+            $"Unimplemented native method (%s{implKind}): %s{describeMethod ctx}. Implement it as a handler in Native/ and register that handler in NativeDispatch."

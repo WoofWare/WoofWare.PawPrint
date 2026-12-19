@@ -8,6 +8,7 @@ open FsUnitTyped
 open Microsoft.CodeAnalysis
 open NUnit.Framework
 open WoofWare.PawPrint
+open WoofWare.PosixKernel
 
 /// Which handler `NativeDispatch` runs a native method with: the one its keyed table binds the
 /// method's `NativeIdentity` to, else the first of the fallback handlers that implements it. The
@@ -245,7 +246,45 @@ public static class Entry
             Prop.forAll (Arb.fromGen (Gen.listOf genIdentity)) property
         )
 
+    /// Every `NativeIdentity` that some supported runtime's linux-x64 or osx-arm64 pack declares.
+    let private declaredIdentities : Lazy<Set<NativeIdentity>> =
+        lazy
+            let _, loggerFactory = LoggerFactory.makeTest ()
+
+            [
+                for runtime in EmulatedRuntime.supported do
+                    for flavour in [ SimulatedUnixFlavour.Linux ; SimulatedUnixFlavour.Darwin ] do
+                        let directory = FrameworkUnderTest.requireFrameworkPackDirectoryOf flavour runtime
+
+                        for path in Directory.GetFiles (directory, "*.dll") |> Array.sort do
+                            use stream = File.OpenRead path
+                            use assembly = Assembly.read loggerFactory (Some path) stream
+
+                            for KeyValue (handle, method) in assembly.Methods do
+                                match method.Body with
+                                | MethodBody.InternalCall
+                                | MethodBody.PInvoke ->
+                                    match NativeIdentity.ofMethod assembly handle with
+                                    | Ok identity -> yield identity
+                                    | Error _ -> ()
+                                | MethodBody.Il _
+                                | MethodBody.AsyncIl _
+                                | MethodBody.Abstract
+                                | MethodBody.MissingIl
+                                | MethodBody.RuntimeProvided _ -> ()
+            ]
+            |> Set.ofList
+
     [<Test>]
-    let ``each runtime's keyed handlers have distinct keys`` () : unit =
-        for runtime in [ EmulatedRuntime.Net10 ; EmulatedRuntime.Net11 ] do
-            NativeDispatch.keyedHandlers runtime |> ignore
+    let ``every keyed handler's identity is a native some supported framework declares`` () : unit =
+        let declared = declaredIdentities.Force ()
+
+        // A key only one runtime declares may be in both runtimes' tables, since the other never
+        // looks it up; a key no runtime declares is a handler nothing can reach.
+        [
+            for runtime in EmulatedRuntime.supported do
+                for KeyValue (identity, _) in NativeDispatch.keyedHandlers runtime do
+                    if not (declared.Contains identity) then
+                        yield runtime, identity
+        ]
+        |> shouldEqual []
