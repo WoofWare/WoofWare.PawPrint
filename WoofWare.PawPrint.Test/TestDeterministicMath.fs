@@ -19970,6 +19970,22 @@ module TestDeterministicMath =
         ]
 
     [<Test>]
+    let ``the powSingle special-case table holds its signalling NaNs as signalling`` () : unit =
+        // A signalling NaN that arrives quieted turns a row about clause 9.2.1's overrides into one about a quiet NaN,
+        // which other rows already cover, and the tests above would pass without testing it.
+        let isSignalling (f : float32) : bool =
+            let bits = BitConverter.SingleToUInt32Bits f
+
+            bits &&& 0x7F80_0000u = 0x7F80_0000u
+            && bits &&& 0x0040_0000u = 0u
+            && bits &&& 0x007F_FFFFu <> 0u
+
+        powSingleSpecialCases
+        |> List.filter (fun (x, y, _) -> isSignalling x || isSignalling y)
+        |> List.length
+        |> shouldEqual 13
+
+    [<Test>]
     let ``powSingle matches the special cases`` () : unit =
         powSingleSpecialCases
         |> List.choose (fun (x, y, expected) ->
