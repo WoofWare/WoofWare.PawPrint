@@ -51,16 +51,20 @@ module TestAppContextBaseDirectory =
         | Error _ -> false
 
     [<Test>]
-    let ``An arbitrary string derives a directory exactly when it is a canonical file path, and then hostpolicy's`` () =
+    let ``An arbitrary string derives a directory exactly when it is a canonical, colon-free file path, and then hostpolicy's``
+        ()
+        =
         // The alphabet is the characters that decide the outcome: the separator, the dot that
-        // makes `.` and `..` segments, an ordinary character, and the two a .NET string can hold
-        // but a path cannot (a NUL and an unpaired surrogate).
+        // makes `.` and `..` segments, an ordinary character, the colon that separates CoreCLR's
+        // path lists, and the two a .NET string can hold but a path cannot (a NUL and an
+        // unpaired surrogate).
         let charGen =
             Gen.frequency
                 [
                     6, Gen.constant '/'
                     4, Gen.constant 'a'
                     3, Gen.constant '.'
+                    1, Gen.constant ':'
                     1, Gen.constant '\000'
                     1, Gen.constant '\uD800'
                 ]
@@ -73,8 +77,9 @@ module TestAppContextBaseDirectory =
             | Ok directory ->
                 isAbsoluteUnixPath candidate
                 && candidate <> "/"
+                && not (candidate.Contains ':')
                 && directory = hostpolicyAppDir candidate
-            | Error _ -> not (isAbsoluteUnixPath candidate) || candidate = "/"
+            | Error _ -> not (isAbsoluteUnixPath candidate) || candidate = "/" || candidate.Contains ':'
 
         Check.One (config, Prop.forAll (Arb.fromGen stringGen) property)
 
@@ -111,6 +116,8 @@ module TestAppContextBaseDirectory =
                 "/opt/app/"
                 "/opt//Guest.dll"
                 "/opt/../Guest.dll"
+                "/opt/app:1/Guest.dll"
+                "/opt/app/Gu:est.dll"
                 ""
             ] do
             match AppContextProperties.baseDirectoryOf refused with
@@ -293,6 +300,15 @@ class EchoBaseDirectory
             |> refusalFor (Some "/") AppContextProperties.empty
 
         message |> shouldContainText "GuestConfig.AssemblyPath"
+
+    [<Test>]
+    let ``An assembly path containing a colon is refused`` () : unit =
+        let message =
+            Roslyn.compile [ echoSource ]
+            |> refusalFor (Some "/opt/app:1/Guest.dll") AppContextProperties.empty
+
+        message |> shouldContainText "GuestConfig.AssemblyPath"
+        message |> shouldContainText "colon"
 
     [<Test>]
     let ``A host that also supplies the base directory itself is refused`` () : unit =

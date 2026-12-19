@@ -63,7 +63,9 @@ type GuestConfig =
         /// unless it is an absolute path with no `.` or `..` segment, no repeated
         /// separator and no trailing separator, which is the shape hostfxr's
         /// `realpath(3)` gives every app path before hostpolicy takes its
-        /// directory.
+        /// directory. Refused too if it contains a colon: CoreCLR reads one as a
+        /// separator in the trusted platform assemblies list, which names the app,
+        /// so no real host launches an app from such a path.
         AssemblyPath : string option
         /// Properties to seed `System.AppContext` with before any guest code
         /// runs, as `hostpolicy` does from `runtimeOptions.configProperties` in

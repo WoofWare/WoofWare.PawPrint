@@ -167,7 +167,7 @@ public static class Program
         var marker = System.AppContext.GetData("PawPrintTest.Marker") as string ?? "<null>";
         System.IO.File.WriteAllText(
             args[0],
-            System.Environment.GetCommandLineArgs()[0] + "\n" + System.AppContext.BaseDirectory + "\n" + marker);
+            System.Environment.GetCommandLineArgs()[0] + "\0" + System.AppContext.BaseDirectory + "\0" + marker);
         return 0;
     }
 }
@@ -219,13 +219,17 @@ public static class Program
             Spelling : Spelling
         }
 
-    /// A path component built from the characters that decide the outcome: a dot, a space, a
-    /// backslash (a separator to hostfxr's `get_filename_without_ext` but not to .NET on Unix),
-    /// a non-ASCII letter, and letters of both cases.
+    /// A path component of up to four characters: any printable ASCII character but `/` (a
+    /// backslash is a separator to hostfxr's `get_filename_without_ext` but not to .NET on Unix,
+    /// and a colon separates CoreCLR's path lists), a tab and a newline, and non-ASCII letters,
+    /// one of them outside the Basic Multilingual Plane.
     let private stemGen : Gen<string> =
-        Gen.elements [ 'a' ; 'B' ; '.' ; ' ' ; '\\' ; 'é' ]
+        let printable =
+            [ 0x20..0x7E ] |> List.map (char >> string) |> List.filter (fun c -> c <> "/")
+
+        Gen.elements (printable @ [ "\t" ; "\n" ; "é" ; "中" ; "\U0001F600" ])
         |> Gen.nonEmptyListOf
-        |> Gen.map (fun cs -> System.String (List.toArray (List.truncate 4 cs)))
+        |> Gen.map (fun atoms -> System.String.Concat (List.truncate 4 atoms))
 
     let private isComponent (name : string) : bool = name <> "." && name <> ".."
 
@@ -364,7 +368,7 @@ public static class Program
         stdout.Wait ()
 
         if proc.ExitCode = 0 && File.Exists output then
-            match File.ReadAllText(output).Split '\n' with
+            match File.ReadAllText(output).Split '\000' with
             | [| argv0 ; baseDirectory ; marker |] -> Ok (argv0, baseDirectory, marker)
             | lines -> Error $"the guest wrote %A{lines}"
         else

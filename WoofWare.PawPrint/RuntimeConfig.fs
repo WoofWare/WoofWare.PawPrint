@@ -198,12 +198,19 @@ module AppContextProperties =
     /// app's path through `realpath(3)` before hostpolicy takes its directory, so a real host
     /// only ever reports the directory of a path of that shape; for any other, the answer
     /// would depend on a filesystem walk that PawPrint does not make.
+    ///
+    /// `Error` too if `assemblyPath` contains a colon. No real host launches an app from such a
+    /// path: CoreCLR reads a colon as a separator in the trusted platform assemblies list, which
+    /// names the app, and refuses to start on the fragments that leaves.
     let baseDirectoryOf (assemblyPath : string) : Result<string, string> =
         match WoofWare.PosixKernel.AbsoluteUnixPath.parse assemblyPath with
         | Error e ->
             Error
                 $"%A{assemblyPath} is not the absolute, canonical path a real host resolves an app to: %s{WoofWare.PosixKernel.AbsoluteUnixPath.describe e}"
         | Ok _ when assemblyPath = "/" -> Error "\"/\" names the root directory, not an assembly"
+        | Ok _ when assemblyPath.Contains ':' ->
+            Error
+                $"%A{assemblyPath} contains a colon, which CoreCLR reads as a separator in the trusted platform assemblies list that names the app, so no real host launches an app from it"
         | Ok _ ->
             // hostpolicy's `get_directory` keeps what precedes the last run of separators, and
             // `get_app_dir` appends one. A parsed path other than the root has a single

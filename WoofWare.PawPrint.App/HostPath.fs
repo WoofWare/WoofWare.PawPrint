@@ -67,7 +67,8 @@ module internal HostPath =
     /// if a real host might launch it differently.
     ///
     /// On a Unix host, `parse` accepts exactly the `dllPath` which ends in `.dll` and whose
-    /// `realPath` succeeds and has a last component ending in `.dll` and containing no `\`. The
+    /// `realPath` succeeds, is a path `AppContextProperties.baseDirectoryOf` accepts (so has no
+    /// `:`), and has a last component ending in `.dll` and containing no `\`. The
     /// App then reads the image and its `runtimeconfig.json` from that resolved path, and names
     /// the guest by it, which is what `dotnet <dllPath>` does: hostfxr tests the spelling's
     /// extension, resolves it with `realpath`, and finds the runtimeconfig beside the result.
@@ -103,6 +104,12 @@ module internal HostPath =
                 Error
                     $"%s{dllPath} resolves to %s{resolved}, whose name contains a backslash, which a real host reads as a directory separator when it finds the runtimeconfig."
             else
+
+            // The guest is named by `resolved`, so refuse here what PawPrint would refuse at
+            // startup, with the path the user gave.
+            match AppContextProperties.baseDirectoryOf resolved with
+            | Error reason -> Error $"%s{dllPath} resolves to a path no real host launches an app from: %s{reason}"
+            | Ok _ ->
                 Ok
                     {
                         image = resolved
