@@ -3941,9 +3941,14 @@ module Intrinsics =
                         // `Unsafe.IsNullRef` recognises the result.
                         EvalStackValue.ManagedPointer ManagedPointerSource.Null
                     | EvalStackValue.ManagedPointer src when from = to_ ->
-                        // Unsafe.As<T,T> is a no-op: same address and same type view.
-                        // Skipping the projection keeps the representation canonical so
-                        // that AreSame / ceq on the result compares equal to the input.
+                        // `Unsafe.As<T, T>` hands back the byref it was given. Skipping the
+                        // projection keeps the representation canonical so that AreSame / ceq on
+                        // the result compares equal to the input.
+                        //
+                        // That byref need not view a `T`: `ref *q`, with `q` an `int*` holding
+                        // the address of a one-byte field, still views the byte. It is left so,
+                        // because an indirect load through a byref takes its width from the load
+                        // and not from what the byref views.
                         EvalStackValue.ManagedPointer src
                     | EvalStackValue.ManagedPointer src ->
                         // `reinterpretAs` rather than a bare `appendProjection`: the change of
