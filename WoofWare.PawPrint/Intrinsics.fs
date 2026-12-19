@@ -2924,7 +2924,9 @@ module Intrinsics =
             // Declared as `Math.Pow` above is, and expanded by the JIT to Arm's `fmadd` or, with AVX2, x86's `vfmadd`,
             // and otherwise called through to the platform C library's `fma`. Every route is correctly rounded, as IEEE
             // 754 requires, so hosts disagree only about NaNs; `DeterministicMath.fusedMultiplyAdd` computes it from
-            // integer arithmetic alone, so that the answer depends on the operands alone, and refuses a NaN operand.
+            // integer arithmetic alone, so that the answer depends on the operands alone. A NaN operand is refused: real
+            // .NET returns a NaN there, but its sign depends on whether the JIT folded a negation of an operand into the
+            // call, which the operands' values do not show.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes
                 ConcreteDouble state.TypeSystem.ConcreteTypes
@@ -2942,8 +2944,15 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.FusedMultiplyAdd: unexpected eval stack value for %s{name}: %O{value}"
 
-            let result =
-                DeterministicMath.fusedMultiplyAdd (asFloat "x" x) (asFloat "y" y) (asFloat "z" z)
+            let x = asFloat "x" x
+            let y = asFloat "y" y
+            let z = asFloat "z" z
+
+            if Double.IsNaN x || Double.IsNaN y || Double.IsNaN z then
+                failwith
+                    $"Math.FusedMultiplyAdd refuses a NaN operand, at bits %016x{BitConverter.DoubleToUInt64Bits x}, %016x{BitConverter.DoubleToUInt64Bits y}, %016x{BitConverter.DoubleToUInt64Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
+
+            let result = DeterministicMath.fusedMultiplyAdd x y z
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2954,7 +2963,7 @@ module Intrinsics =
             // pinned runtime source), and computed as single-precision `fmadd`/`vfmadd` or the C library's `fmaf`.
             // `DeterministicMath.fusedMultiplyAddSingle` rounds the exact sum once, straight to binary32, rather than
             // narrowing the double `Math.FusedMultiplyAdd` would give, which would round twice. The arguments are taken
-            // at their own width, as for `MathF.Exp` above.
+            // at their own width, as for `MathF.Exp` above. A NaN operand is refused, as by `Math.FusedMultiplyAdd`.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteSingle state.TypeSystem.ConcreteTypes
                 ConcreteSingle state.TypeSystem.ConcreteTypes
@@ -2972,8 +2981,15 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.FusedMultiplyAdd: unexpected eval stack value for %s{name}: %O{value}"
 
-            let result =
-                DeterministicMath.fusedMultiplyAddSingle (asSingle "x" x) (asSingle "y" y) (asSingle "z" z)
+            let x = asSingle "x" x
+            let y = asSingle "y" y
+            let z = asSingle "z" z
+
+            if Single.IsNaN x || Single.IsNaN y || Single.IsNaN z then
+                failwith
+                    $"MathF.FusedMultiplyAdd refuses a NaN operand, at bits %08x{BitConverter.SingleToUInt32Bits x}, %08x{BitConverter.SingleToUInt32Bits y}, %08x{BitConverter.SingleToUInt32Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
+
+            let result = DeterministicMath.fusedMultiplyAddSingle x y z
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
