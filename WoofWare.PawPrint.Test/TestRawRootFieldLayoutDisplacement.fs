@@ -23,12 +23,13 @@ open WoofWare.PawPrint
 /// * a byref's flat address is its root's byte plus the stated field offsets plus its cursor, and
 ///   `StorageLocation.resolve` reports exactly that, so `Unsafe.AreSame` of two byrefs is equality
 ///   of their addresses;
-/// * an access touching no pointer is served with the model's bytes, and a store changes exactly
-///   its own bytes;
-/// * an access touching a pointer is served only when it is exactly the pointer or exactly one
-///   `int` field of a stored `Holder`, and refused otherwise. The refusals of accesses that miss
-///   the pointer but are not one field of the `Holder` are where naming stops, not a claim about
-///   the real runtime;
+/// * a load reaching none of a pointer's bytes is served with the model's bytes, whatever else the
+///   cells it lands in hold, and a load reaching one is served only when it is exactly the pointer;
+/// * a store touching no cell that holds a pointer changes exactly its own bytes;
+/// * a store touching a cell that holds a pointer is served only when it is exactly the pointer or
+///   exactly one `int` field of a stored `Holder`, and refused otherwise. The refusals of stores
+///   that miss the pointer but are not one field of the `Holder` are where naming stops, not a
+///   claim about the real runtime;
 /// * no store disturbs any other byte, and every pointer keeps its provenance.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
@@ -623,7 +624,7 @@ public unsafe struct Nest
         | Some (ModelCell.Holder (true, _)) -> Some Declaring.Twin
         | _ -> None
 
-    /// How an access through a field chain is served when the block already holds a value of the
+    /// How a store through a field chain is served when the block already holds a value of the
     /// chain's declaring type at the root, so that the chain is resolved in that value by identity
     /// rather than read from the type's layout (see `tryAnchorRawRootFieldPrefix`). The address is
     /// the same either way; this is the rule `TestPointerStructByteViewCells` states for a typed
@@ -700,38 +701,39 @@ public unsafe struct Nest
                 else
                     Some ChainVerdict.Refused
 
-    let private holderPointerAt (model : Model) (offset : int) : CliRuntimePointer =
-        match Map.tryFind offset model.Cells with
-        | Some (ModelCell.Holder (_, pointer)) -> pointer
-        | other -> failwith $"expected a Holder at %d{offset}, got %A{other}"
+    /// The pointers the block holds, each with the offset of its first byte: a `Holder`'s is its
+    /// first field.
+    let private pointers (model : Model) : (int * CliRuntimePointer) list =
+        model.Cells
+        |> Map.toList
+        |> List.choose (fun (offset, cell) ->
+            match cell with
+            | ModelCell.Holder (_, pointer)
+            | ModelCell.Pointer pointer -> Some (offset, pointer)
+            | ModelCell.Scalar _
+            | ModelCell.Struct _ -> None
+        )
 
-    /// What the model says a load of `access` at `address` through `spec` does: `None` when it is
-    /// refused.
+    /// The pointers of which `[address, address + size)` reaches at least one byte.
+    let private pointersReached (model : Model) (address : int) (size : int) : (int * CliRuntimePointer) list =
+        pointers model
+        |> List.filter (fun (start, _) -> start < address + size && address < start + accessSize Access.Pointer)
+
+    /// What the model says a load of `access` at `address` does: `None` when it is refused. A
+    /// pointer's bytes have no values, so a load is of the model's bytes exactly when it reaches
+    /// none of them, and the only load that reaches any is a load of the pointer itself.
     let private expectedLoad
         (model : Model)
-        (spec : ByrefSpec)
         (address : int)
         (access : Access)
         : Choice<byte[], CliRuntimePointer> option
         =
         let size = accessSize access
 
-        match chainVerdict model spec address access with
-        | Some ChainVerdict.Bytes -> Some (Choice1Of2 model.Image.[address .. address + size - 1])
-        | Some ChainVerdict.ThePointer -> Some (Choice2Of2 (holderPointerAt model spec.Root))
-        | Some ChainVerdict.Refused -> None
-        | None ->
-
-        match intersecting address size model with
-        | touched when touched |> List.exists (snd >> hasNoByteImage) ->
-            match touched, access with
-            | [ offset, ModelCell.Holder _ ], Access.Int32 when address = offset + 8 || address = offset + 12 ->
-                Some (Choice1Of2 model.Image.[address .. address + 3])
-            | [ offset, ModelCell.Holder (_, pointer) ], Access.Pointer when address = offset ->
-                Some (Choice2Of2 pointer)
-            | [ offset, ModelCell.Pointer pointer ], Access.Pointer when address = offset -> Some (Choice2Of2 pointer)
-            | _ -> None
-        | _ -> Some (Choice1Of2 model.Image.[address .. address + size - 1])
+        match pointersReached model address size, access with
+        | [], _ -> Some (Choice1Of2 model.Image.[address .. address + size - 1])
+        | [ start, pointer ], Access.Pointer when start = address -> Some (Choice2Of2 pointer)
+        | _ -> None
 
     let private config : Config = Config.QuickThrowOnFailure.WithMaxTest 1500
 
@@ -827,7 +829,7 @@ public unsafe struct Nest
                 | _ -> None
 
             let check (actual : CliType option) : unit =
-                match expectedLoad model case.Byref a access, actual with
+                match expectedLoad model a access, actual with
                 | None, None -> ()
                 | None, Some v -> failwith $"expected a refusal at %d{a} for %O{access}, got %O{v}"
                 | Some expected, None -> failwith $"expected %A{expected} at %d{a} for %O{access}, got a refusal"
@@ -837,7 +839,7 @@ public unsafe struct Nest
             // A pointer read from bytes that hold no pointer has no model answer.
             let modelHasAnswer =
                 access <> Access.Pointer
-                || intersecting a 8 model |> List.exists (snd >> hasNoByteImage)
+                || not (List.isEmpty (pointersReached model a (accessSize access)))
 
             if modelHasAnswer then
                 actuals |> List.iter check

@@ -623,20 +623,22 @@ module TestNarrowByrefAccess =
 
         Check.QuickThrowOnFailure property
 
-    /// Where the rule above stops: one of the fields is a managed pointer. A pointer has no bytes,
-    /// so the struct holding it has no byte image, and the byte path serves such storage only by
-    /// naming a whole cell of it (`TestPointerStructByteViewCells` states that rule). A load no
-    /// wider than the field it starts at is within that field's own cell, which has bytes, and is
-    /// served from them. A load wider than its field is no cell's extent, so it is refused, whether
-    /// or not it reaches the pointer.
+    /// The same rule where one of the fields is a managed pointer. A pointer has no bytes, so the
+    /// struct holding it has no byte image as a whole; but a load that reaches none of the
+    /// pointer's bytes asks for none of them, and is answered from the bytes it does reach. Only a
+    /// load that reaches the pointer, or runs past the end of the storage, is refused.
     ///
-    /// The real runtime serves the wider loads that miss the pointer. What this pins is that
-    /// PawPrint refuses them, and says why, rather than answering from the field alone.
-    ///
-    /// The oracle for a served load is a twin of the storage holding an integer where the pointer
-    /// is: it has a byte image, and every byte outside the pointer is the same in both.
+    /// The oracle is a twin of the storage holding an integer where the pointer is: it has a byte
+    /// image, and every byte outside the pointer is the same in both.
     [<Test>]
-    let ``a load beside a pointer is served within its own field and refused beyond it`` () : unit =
+    let ``a load beside a pointer reads the bytes it reaches, and is refused only if it reaches the pointer``
+        ()
+        : unit
+        =
+        let mutable served = 0
+        let mutable servedBeyondItsField = 0
+        let mutable refusedForThePointer = 0
+
         let property
             (widthSeeds : int list)
             (pointerIndex : int)
@@ -661,28 +663,48 @@ module TestNarrowByrefAccess =
                 structWith (CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L)))
 
             let loadedField = fields.[abs (fieldIndex % fields.Length)]
+            let pointerId = FieldId.named "P"
             let template = loadTemplates.[abs (templateIndex % loadTemplates.Length)]
             let storage, projections, offset = fieldWithin nested seed inner loadedField.Id
             let twinStorage, _, twinOffset = fieldWithin nested seed twin loadedField.Id
+            let _, _, pointerStart = fieldWithin nested seed inner pointerId
+            let _, _, twinPointerStart = fieldWithin nested seed twin pointerId
+            let pointerSize = CliType.sizeOf (CliValueType.DereferenceField "P" inner)
 
-            if offset <> twinOffset then
+            if offset <> twinOffset || pointerStart <> twinPointerStart then
                 failwith
-                    $"the twin is laid out differently: the field is at %d{offset} and at %d{twinOffset} in the twin"
+                    $"the twin is laid out differently: field at %d{offset} against %d{twinOffset}, pointer at %d{pointerStart} against %d{twinPointerStart}"
 
             let image = CliType.ToBytes (CliType.ValueType twinStorage)
             let count = CliType.sizeOf template
-            let withinItsField = count <= CliType.sizeOf loadedField.Contents
+            let fits = offset + count <= image.Length
+
+            let reachesPointer =
+                offset < pointerStart + pointerSize && pointerStart < offset + count
 
             match loadThroughField storage projections template with
             | Choice1Of2 loaded ->
-                withinItsField
+                served <- served + 1
+
+                if count > CliType.sizeOf loadedField.Contents then
+                    servedBeyondItsField <- servedBeyondItsField + 1
+
+                fits
+                && not reachesPointer
                 && CliType.sizeOf loaded = count
                 && CliType.ToBytes loaded = image.[offset .. offset + count - 1]
             | Choice2Of2 e ->
-                not withinItsField
-                && (offset + count > image.Length || e.Message.Contains "refusing byte view")
+                if fits then
+                    refusedForThePointer <- refusedForThePointer + 1
 
-        Check.QuickThrowOnFailure property
+                not fits || (reachesPointer && e.Message.Contains "refusing byte view")
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 500, property)
+
+        // Each outcome must be common enough for the property to have tested it.
+        if served < 50 || servedBeyondItsField < 20 || refusedForThePointer < 20 then
+            failwith
+                $"the cases are lopsided: %d{served} served, %d{servedBeyondItsField} of them wider than the field they start at, and %d{refusedForThePointer} refused for reaching the pointer"
 
     /// Two `int`s, so that byte 0 and byte 4 hold distinguishable values.
     let private twoWords () : CliValueType =
