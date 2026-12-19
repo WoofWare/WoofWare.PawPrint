@@ -35,6 +35,7 @@
         <Compile Include="TaskReturningThunk.fs" />
         <Compile Include="IntrinsicPrimitive.fs" />
         <Compile Include="NativeContract.fs" />
+        <Compile Include="NativeIdentity.fs" />
         <Compile Include="SharedNativeField.fs" />
         <Compile Include="VmBoundField.fs" />
         <Compile Include="VmLaidOutClass.fs" />

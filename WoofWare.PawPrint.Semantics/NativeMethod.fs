@@ -67,9 +67,6 @@ module NativeMethod =
 
     let private corelib : string = "System.Private.CoreLib"
 
-    /// The library name by which CoreLib's P/Invokes call CoreCLR's own functions.
-    let private qcall : string = "QCall"
-
     /// Each function, with the number of arguments it takes.
     let private mathFunctions : Map<string * int, MathFunction> =
         [
@@ -249,20 +246,21 @@ module NativeMethod =
                 | MethodReturnType.Void -> true
                 | MethodReturnType.Returns returned -> copiedAsIs assembly returned
 
-            match definition.TryNativeImport with
-            | Some import when
+            if
                 returnsAsIs
                 && definition.Signature.ParameterTypes |> List.forall (copiedAsIs assembly)
-                ->
-                match Map.tryFind import.ModuleName shims with
-                | Some shim -> Some (NativeMethod.ShimFunction (shim, import.EntryPointName))
-                // CoreCLR binds CoreLib's P/Invokes into `QCall` to its own functions by entry point
-                // (`vm/qcallentrypoints.cpp`), without loading a library.
-                | None when import.ModuleName = qcall ->
-                    Map.tryFind import.EntryPointName (NativeContractTable.qcalls (EmulatedRuntime.ofCoreLib assembly))
+            then
+                match NativeIdentity.ofMethod assembly method with
+                | Ok (NativeIdentity.PInvoke (library, entryPoint)) ->
+                    Map.tryFind library shims
+                    |> Option.map (fun shim -> NativeMethod.ShimFunction (shim, entryPoint))
+                | Ok (NativeIdentity.CoreLib native) ->
+                    NativeContractTable.tryFind (EmulatedRuntime.ofCoreLib assembly) native
                     |> Option.map NativeMethod.Tabulated
-                | None -> None
-            | _ -> None
+                | Ok NativeIdentity.StringConstructor
+                | Error _ -> None
+            else
+                None
         | MethodBody.InternalCall when
             assembly.ThisAssemblyDefinition.Name.Name = corelib
             && not declaringType.IsNested
@@ -272,32 +270,6 @@ module NativeMethod =
                 match declaringType.Namespace, declaringType.Name with
                 | "System", "Math" when definition.IsStatic -> Some (FloatWidth.Double, PrimitiveType.Double)
                 | "System", "MathF" when definition.IsStatic -> Some (FloatWidth.Single, PrimitiveType.Single)
-                | _ -> None
-
-            // A row names an FCall by its name alone, as `vm/ecalllist.h` binds most, so it names one
-            // only when its type declares no other FCall of that name. The row says whether it is
-            // static, as the C++ it binds to does by whether it takes the receiver first.
-            let tabulated () =
-                let fcallsNamed =
-                    declaringType.Methods
-                    |> List.filter (fun candidate ->
-                        match candidate.Body with
-                        | MethodBody.InternalCall -> candidate.Name = definition.Name
-                        | _ -> false
-                    )
-
-                match fcallsNamed with
-                | [ _ ] when declaringType.Generics.IsEmpty ->
-                    let rows =
-                        if definition.IsStatic then
-                            NativeContractTable.fcalls
-                        else
-                            NativeContractTable.instanceFCalls
-
-                    Map.tryFind
-                        (declaringType.Namespace + "." + declaringType.Name, definition.Name)
-                        (rows (EmulatedRuntime.ofCoreLib assembly))
-                    |> Option.map NativeMethod.Tabulated
                 | _ -> None
 
             let mathFunction =
@@ -315,7 +287,18 @@ module NativeMethod =
                     else
                         None
 
-            mathFunction |> Option.orElseWith tabulated
+            // A maths function and a tabulated FCall are each a method that CoreCLR binds as an FCall,
+            // which is what `NativeIdentity` names `CoreLib`.
+            match NativeIdentity.ofMethod assembly method with
+            | Ok (NativeIdentity.CoreLib native) ->
+                mathFunction
+                |> Option.orElseWith (fun () ->
+                    NativeContractTable.tryFind (EmulatedRuntime.ofCoreLib assembly) native
+                    |> Option.map NativeMethod.Tabulated
+                )
+            | Ok NativeIdentity.StringConstructor
+            | Ok (NativeIdentity.PInvoke _)
+            | Error _ -> None
         | _ -> None
 
     /// What `native` can do to its caller.
