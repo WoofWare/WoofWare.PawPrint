@@ -7,9 +7,9 @@ open Checked
 ///
 /// Almost every byte is an ordinary number. The exception is a byte of a handle: a native int,
 /// such as a type handle, a method table pointer or a function pointer, that PawPrint carries as
-/// an identity in place of an address, and which has no numeric value to give. A native int with
-/// no such identity, such as a byref, has no byte of this kind: its bytes have neither a value
-/// nor a name, and `CliType.TryNamedBytesAt` refuses them.
+/// an identity in place of an address, and which has no numeric value to give. A native int that
+/// is neither a number nor a handle, such as a byref, has no byte of this kind: its bytes have
+/// neither a value nor a name, and `CliType.TryNamedBytesAt` refuses them.
 ///
 /// `SignatureHelper.InternalAddRuntimeType` is what makes a named byte reachable:
 /// with no module to spell a type against, it copies the eight bytes of `type.TypeHandle.Value`
