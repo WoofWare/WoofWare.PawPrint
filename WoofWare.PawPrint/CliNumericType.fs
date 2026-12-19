@@ -5,9 +5,13 @@ open Checked
 
 /// The provenance of one byte of a value's materialised byte image.
 ///
-/// Almost every byte is an ordinary number. The exception is a byte of a native int whose bits
-/// PawPrint does not model — a type handle, a method table pointer, a byref — which has no
-/// numeric value to give. `SignatureHelper.InternalAddRuntimeType` is what makes that reachable:
+/// Almost every byte is an ordinary number. The exception is a byte of a handle: a native int,
+/// such as a type handle, a method table pointer or a function pointer, that PawPrint carries as
+/// an identity in place of an address, and which has no numeric value to give. A native int that
+/// is neither a number nor a handle, such as a byref, has no byte of this kind: its bytes have
+/// neither a value nor a name, and `CliType.TryNamedBytesAt` refuses them.
+///
+/// `SignatureHelper.InternalAddRuntimeType` is what makes a named byte reachable:
 /// with no module to spell a type against, it copies the eight bytes of `type.TypeHandle.Value`
 /// into a `Reflection.Emit` signature blob one at a time and hands the blob straight back to the
 /// runtime, so the bytes are only ever moved, never inspected.
@@ -22,8 +26,8 @@ open Checked
 [<RequireQualifiedAccess>]
 type UInt8Source =
     | Verbatim of uint8
-    /// Byte `index` (0-based, little-endian) of the eight-byte image of a native int PawPrint
-    /// models as an identity rather than as an address.
+    /// Byte `index` (0-based, little-endian) of the eight-byte image of a handle: a native int
+    /// PawPrint carries as an identity in place of an address.
     | NativeIntByte of source : NativeIntSource * index : int
 
     override this.ToString () : string =
@@ -34,13 +38,8 @@ type UInt8Source =
 [<RequireQualifiedAccess>]
 module UInt8Source =
 
-    /// The numeric value of a byte.
-    ///
-    /// A byte of an unmodelled native int has none: it names a position in an identity PawPrint
-    /// carries instead of an address. `operation` names the consumer, so a guest that reaches one
-    /// fails precisely rather than somewhere downstream.
-    /// `ValueSome` for a byte that has a numeric value, `ValueNone` for one that names a native
-    /// int instead.
+    /// `ValueSome` for a byte that has a numeric value, `ValueNone` for one that names a position
+    /// in a handle instead.
     let tryValue (src : UInt8Source) : uint8 voption =
         match src with
         | UInt8Source.Verbatim b -> ValueSome b
@@ -62,6 +61,11 @@ module UInt8Source =
 
         if ok then ValueSome result else ValueNone
 
+    /// The numeric value of a byte.
+    ///
+    /// A byte of a handle has none: it names a position in an identity PawPrint carries instead
+    /// of an address, and this fails on it. `operation` names the consumer, so a guest that
+    /// reaches one fails precisely rather than somewhere downstream.
     let value (operation : string) (src : UInt8Source) : uint8 =
         match src with
         | UInt8Source.Verbatim b -> b
