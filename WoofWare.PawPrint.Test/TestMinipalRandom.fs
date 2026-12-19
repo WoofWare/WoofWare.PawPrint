@@ -332,9 +332,7 @@ module TestMinipalRandom =
             | other -> failwith $"open: %A{other}"
 
         let system =
-            match
-                UnixDescriptor.ftruncate (LoneProcess.leader system) fd (int64 System.Array.MaxLength) system
-            with
+            match UnixDescriptor.ftruncate (LoneProcess.leader system) fd (int64 System.Array.MaxLength) system with
             | SyscallAnswer.Completed _, system -> system
             | other -> failwith $"ftruncate: %A{other}"
 
