@@ -1,0 +1,770 @@
+namespace WoofWare.PawPrint.Test
+
+open System
+open System.Collections.Immutable
+open System.Runtime.InteropServices
+open FsCheck
+open FsCheck.FSharp
+open FsUnitTyped
+open NUnit.Framework
+open WoofWare.PawPrint
+
+/// A store through a byref to a field takes its width from the value stored, not from the field.
+///
+/// `*(int*)&s.B = v`, `Unsafe.Write<int>(&s.B, v)` and `stobj !!T` through a `T*` that came from
+/// `&s.B` all reach the interpreter as a byref whose projections are `Field` steps and nothing
+/// else, with a value wider, narrower, or of another kind than the field. Real .NET writes the
+/// value's bytes at the field's address. So does this: the bytes the store covers change, in the
+/// field and in whatever follows it, no other byte does, and every field goes on being of its
+/// declared type.
+///
+/// The oracle is a byte image of the storage built from a layout stated here (each field aligned
+/// to its width, a struct to its widest field), not from the layout PawPrint computes, with the
+/// stored bytes spliced into it. A store is served exactly when it stays inside the storage that
+/// holds the struct: the box, the argument slot, or the array the struct is an element of. One
+/// that runs past the end of that storage has nowhere to put its last bytes and is refused.
+///
+/// `sourcesPure/IndirectStoreWiderThanTheFieldItsPointerNames.cs` holds the same stores to what
+/// real .NET does, on the storage a guest can build.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+module TestStoreWidthThroughFieldByref =
+
+    // Factory intentionally undisposed: corelib.Logger outlives this scope.
+    let private corelib : DumpedAssembly =
+        let corelibPath = HostImage.coreLibPath
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        Assembly.readFile loggerFactory corelibPath
+
+    let private bct : BaseClassTypes<DumpedAssembly> = BaseClassTypes.ofCorelib corelib
+
+    let private loadedAssemblies : LoadedAssemblies =
+        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
+
+    /// The type a field is declared with.
+    [<RequireQualifiedAccess>]
+    type private Kind =
+        | Bool
+        | Byte
+        | SByte
+        | Char
+        | Int16
+        | UInt16
+        | Int32
+        | Single
+        | Int64
+        | Double
+        /// `System.IntPtr`: a struct whose one field is a native int, which the evaluation stack
+        /// holds as the native int alone.
+        | IntPtr
+
+    let private systemType (name : string) : TypeInfo<GenericParamFromMetadata, TypeDefn> =
+        corelib.TypeDefs.Values
+        |> Seq.filter (fun ty -> ty.Namespace = "System" && ty.Name = name)
+        |> Seq.exactlyOne
+
+    /// The CoreLib structs a case nests and stores, each with the name and kind of its instance
+    /// fields in layout order. The layouts are stated here, and the check that opens every case
+    /// holds them to the ones PawPrint computes.
+    let private structFields : (string * (string * Kind) list) list =
+        [
+            "DateTime", [ "_dateData", Kind.Int64 ]
+            "TimeSpan", [ "_ticks", Kind.Int64 ]
+            "Guid",
+            [
+                "_a", Kind.Int32
+                "_b", Kind.Int16
+                "_c", Kind.Int16
+                "_d", Kind.Byte
+                "_e", Kind.Byte
+                "_f", Kind.Byte
+                "_g", Kind.Byte
+                "_h", Kind.Byte
+                "_i", Kind.Byte
+                "_j", Kind.Byte
+                "_k", Kind.Byte
+            ]
+            "Decimal", [ "_flags", Kind.Int32 ; "_hi32", Kind.Int32 ; "_lo64", Kind.Int64 ]
+            "Half", [ "_value", Kind.UInt16 ]
+            "Index", [ "_value", Kind.Int32 ]
+            "DateOnly", [ "_dayNumber", Kind.Int32 ]
+        ]
+
+    /// Most of those structs are not among the types `Corelib.concretizeAll` registers up front,
+    /// so they are registered here.
+    let private concreteTypes : AllConcreteTypes =
+        let baseline = Corelib.concretizeAll loadedAssemblies bct AllConcreteTypes.Empty
+
+        (baseline, structFields |> List.map (fst >> systemType))
+        ||> List.fold (fun concreteTypes ty ->
+            let ctx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
+                {
+                    TypeConcretization.ConcretizationContext.ConcreteTypes = concreteTypes
+                    TypeConcretization.ConcretizationContext.LoadedAssemblies = loadedAssemblies
+                    TypeConcretization.ConcretizationContext.BaseTypes = bct
+                }
+
+            let _handle, ctx =
+                TypeConcretization.concretizeType
+                    ctx
+                    IAssemblyLoad.alreadyLoadedOnly
+                    ty.AssemblyFullName
+                    ImmutableArray.Empty
+                    ImmutableArray.Empty
+                    (TypeDefn.FromDefinition (ty.Identity, LoadedTypeInfo.signatureTypeKind bct loadedAssemblies ty))
+
+            ctx.ConcreteTypes
+        )
+
+    let private handleOf (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>) : ConcreteTypeHandle =
+        AllConcreteTypes.getRequiredNonGenericHandle concreteTypes typeInfo
+
+    /// A stand-in for the declared type of the struct the byref points into, whose fields are a
+    /// case's own. All that matters is that it differs from the type of every field. No store
+    /// asks what it declares, because it is never the type of a field.
+    let private outerDeclared : ConcreteTypeHandle = handleOf bct.TypedReference
+
+    let private intPtrHandle : ConcreteTypeHandle = handleOf bct.IntPtr
+
+    let private kinds : Kind list =
+        [
+            Kind.Bool
+            Kind.Byte
+            Kind.SByte
+            Kind.Char
+            Kind.Int16
+            Kind.UInt16
+            Kind.Int32
+            Kind.Single
+            Kind.Int64
+            Kind.Double
+            Kind.IntPtr
+        ]
+
+    let private width (kind : Kind) : int =
+        match kind with
+        | Kind.Bool
+        | Kind.Byte
+        | Kind.SByte -> 1
+        | Kind.Char
+        | Kind.Int16
+        | Kind.UInt16 -> 2
+        | Kind.Int32
+        | Kind.Single -> 4
+        | Kind.Int64
+        | Kind.Double
+        | Kind.IntPtr -> 8
+
+    let private kindHandle (kind : Kind) : ConcreteTypeHandle =
+        match kind with
+        | Kind.Bool -> handleOf bct.Boolean
+        | Kind.Byte -> handleOf bct.Byte
+        | Kind.SByte -> handleOf bct.SByte
+        | Kind.Char -> handleOf bct.Char
+        | Kind.Int16 -> handleOf bct.Int16
+        | Kind.UInt16 -> handleOf bct.UInt16
+        | Kind.Int32 -> handleOf bct.Int32
+        | Kind.Single -> handleOf bct.Single
+        | Kind.Int64 -> handleOf bct.Int64
+        | Kind.Double -> handleOf bct.Double
+        | Kind.IntPtr -> intPtrHandle
+
+    let private field (name : string) (handle : ConcreteTypeHandle) (contents : CliType) : CliField =
+        {
+            Id = FieldId.named name
+            Name = name
+            Contents = contents
+            Offset = None
+            Type = handle
+            MarshallingDescriptor = None
+        }
+
+    let private synthesise (declared : ConcreteTypeHandle) (fields : CliField list) : CliValueType =
+        SynthesisedLayoutKind.ofFields bct concreteTypes declared Layout.Default CharSet.Ansi fields
+
+    /// The cell of a `kind` field whose bytes are `bytes`.
+    let private cellOf (kind : Kind) (bytes : byte[]) : CliType =
+        match kind with
+        | Kind.Bool -> CliType.Bool bytes.[0]
+        | Kind.Byte -> CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim bytes.[0]))
+        | Kind.SByte -> CliType.Numeric (CliNumericType.Int8 (sbyte<byte> bytes.[0]))
+        | Kind.Char -> CliType.Char (bytes.[1], bytes.[0])
+        | Kind.Int16 -> CliType.Numeric (CliNumericType.Int16 (GuestBytes.ToInt16 (bytes, 0)))
+        | Kind.UInt16 -> CliType.Numeric (CliNumericType.UInt16 (GuestBytes.ToUInt16 (bytes, 0)))
+        | Kind.Int32 -> CliType.Numeric (CliNumericType.Int32 (GuestBytes.ToInt32 (bytes, 0)))
+        | Kind.Single -> CliType.Numeric (CliNumericType.Float32 (GuestBytes.ToSingle (bytes, 0)))
+        | Kind.Int64 -> CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim (GuestBytes.ToInt64 (bytes, 0))))
+        | Kind.Double -> CliType.Numeric (CliNumericType.Float64 (GuestBytes.ToDouble (bytes, 0)))
+        | Kind.IntPtr ->
+            [
+                CliNumericType.NativeInt (NativeIntSource.Verbatim (GuestBytes.ToInt64 (bytes, 0)))
+                |> CliType.Numeric
+                |> field "_value" intPtrHandle
+            ]
+            |> synthesise intPtrHandle
+            |> CliType.ValueType
+
+    /// The bytes of `cell` if it is still a cell of a `kind` field, and `None` if it has become a
+    /// cell of some other type.
+    let private bytesOfKind (kind : Kind) (cell : CliType) : byte[] option =
+        match kind, cell with
+        | Kind.Bool, CliType.Bool b -> Some [| b |]
+        | Kind.Byte, CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim b)) -> Some [| b |]
+        | Kind.SByte, CliType.Numeric (CliNumericType.Int8 v) -> Some [| byte<sbyte> v |]
+        | Kind.Char, CliType.Char (high, low) -> Some [| low ; high |]
+        | Kind.Int16, CliType.Numeric (CliNumericType.Int16 v) -> Some (GuestBytes.GetBytes v)
+        | Kind.UInt16, CliType.Numeric (CliNumericType.UInt16 v) -> Some (GuestBytes.GetBytes v)
+        | Kind.Int32, CliType.Numeric (CliNumericType.Int32 v) -> Some (GuestBytes.GetBytes v)
+        | Kind.Single, CliType.Numeric (CliNumericType.Float32 v) -> Some (GuestBytes.GetBytes v)
+        | Kind.Int64, CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim v)) -> Some (GuestBytes.GetBytes v)
+        | Kind.Double, CliType.Numeric (CliNumericType.Float64 v) -> Some (GuestBytes.GetBytes v)
+        | Kind.IntPtr, CliType.ValueType vt when vt.Declared = intPtrHandle ->
+            match CliType.getFieldById (FieldId.named "_value") cell with
+            | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim v)) -> Some (GuestBytes.GetBytes v)
+            | _ -> None
+        // An `IntPtr` field also holds the native int alone, which is how `stind.i` stores one.
+        | Kind.IntPtr, CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim v)) ->
+            Some (GuestBytes.GetBytes v)
+        | _, _ -> None
+
+    /// A field of the struct the byref points into: a primitive, or the case's nested struct.
+    [<RequireQualifiedAccess>]
+    type private Member =
+        | Leaf of Kind
+        | Inner
+
+    /// Offsets of members of the given sizes and alignments laid out in order, each at the next
+    /// multiple of its alignment, with the size and alignment of the struct they make.
+    let private layOut (members : (int * int) list) : int list * int * int =
+        let alignment = members |> List.map snd |> List.max
+
+        let roundUp (n : int) (to' : int) : int = (n + to' - 1) / to' * to'
+
+        let offsets, unpadded =
+            (0, members)
+            ||> List.mapFold (fun cursor (size, alignment) ->
+                let offset = roundUp cursor alignment
+                offset, offset + size
+            )
+
+        offsets, roundUp unpadded alignment, alignment
+
+    let private layOutKinds (fields : Kind list) : int list * int * int =
+        fields |> List.map (fun kind -> width kind, width kind) |> layOut
+
+    /// The byte image of a struct of `fields`, its primitives taking `seed`'s bytes at their own
+    /// offsets and its padding zero.
+    let private imageOfKinds (fields : Kind list) (seed : byte[]) : byte[] =
+        let offsets, size, _ = layOutKinds fields
+        let image = Array.zeroCreate<byte> size
+
+        for kind, offset in List.zip fields offsets do
+            Array.blit seed offset image offset (width kind)
+
+        image
+
+    /// One of `structFields`' types.
+    type private StructType =
+        {
+            Name : string
+            Declared : ConcreteTypeHandle
+            /// The type's zero, as PawPrint builds it.
+            Zero : CliType
+            Fields : (string * Kind) list
+        }
+
+        member this.Kinds : Kind list = this.Fields |> List.map snd
+
+    let private structTypes : StructType list =
+        structFields
+        |> List.map (fun (name, fields) ->
+            let declared = handleOf (systemType name)
+
+            let zero, _, _ =
+                CliType.zeroOf IAssemblyLoad.alreadyLoadedOnly concreteTypes loadedAssemblies bct declared
+
+            {
+                Name = name
+                Declared = declared
+                Zero = zero
+                Fields = fields
+            }
+        )
+
+    [<RequireQualifiedAccess>]
+    type private RootKind =
+        /// A boxed struct: the box is all the storage there is.
+        | Boxed
+        /// An argument slot holding the struct, which is likewise all the storage there is.
+        | Argument
+        /// Element 1 of a three-element array of the struct.
+        | ArrayElement
+
+    /// How the store reaches the interpreter.
+    [<RequireQualifiedAccess>]
+    type private Writer =
+        /// `stobj`, `Unsafe.Write` and `initobj`.
+        | Stobj
+        /// `stind.*`.
+        | Stind
+        /// `Unsafe.WriteUnaligned`.
+        | WriteUnaligned
+
+    /// The type of the value stored.
+    [<RequireQualifiedAccess>]
+    type private Stored =
+        | Primitive of Kind
+        | NativeInt
+        /// A value of the case's nested struct type.
+        | Inner
+        /// A value of a struct type other than the nested struct's.
+        | Foreign
+
+    type private Case =
+        {
+            Inner : StructType
+            Foreign : StructType
+            Outer : Member list
+            RootKind : RootKind
+            /// One seed per struct the storage holds: one, or three for an array. A struct's
+            /// primitives take the seed's bytes at their own offsets.
+            Seeds : byte[] list
+            /// The field of the struct the byref names.
+            Field : int
+            /// The field of that field it goes on to name, when that field is the nested struct
+            /// and the byref does not stop there.
+            InnerField : int option
+            Writer : Writer
+            Stored : Stored
+            /// The bytes of the value stored, for a primitive; the seed of its fields, for a struct.
+            StoredSeed : byte[]
+        }
+
+    let private innerExtent (case : Case) : int * int =
+        let _, size, alignment = layOutKinds case.Inner.Kinds
+        size, alignment
+
+    let private outerLayout (case : Case) : int list * int =
+        let offsets, size, _ =
+            case.Outer
+            |> List.map (fun m ->
+                match m with
+                | Member.Leaf kind -> width kind, width kind
+                | Member.Inner -> innerExtent case
+            )
+            |> layOut
+
+        offsets, size
+
+    let private outerSize (case : Case) : int = snd (outerLayout case)
+
+    /// The byte image of one struct of the storage.
+    let private outerImage (case : Case) (seed : byte[]) : byte[] =
+        let offsets, size = outerLayout case
+        let image = Array.zeroCreate<byte> size
+
+        for m, offset in List.zip case.Outer offsets do
+            match m with
+            | Member.Leaf kind -> Array.blit seed offset image offset (width kind)
+            | Member.Inner ->
+                let inner = imageOfKinds case.Inner.Kinds seed.[offset..]
+                Array.blit inner 0 image offset inner.Length
+
+        image
+
+    /// The byte image of the whole storage.
+    let private containerImage (case : Case) : byte[] =
+        case.Seeds |> List.map (outerImage case) |> Array.concat
+
+    /// The index, among the storage's structs, of the one the byref points into.
+    let private rootIndex (case : Case) : int =
+        match case.RootKind with
+        | RootKind.Boxed
+        | RootKind.Argument -> 0
+        | RootKind.ArrayElement -> 1
+
+    /// Where the store lands, in bytes from the start of the storage.
+    let private storeAddress (case : Case) : int =
+        let offsets, size = outerLayout case
+
+        let within =
+            match case.InnerField with
+            | None -> 0
+            | Some innerField ->
+                let innerOffsets, _, _ = layOutKinds case.Inner.Kinds
+                innerOffsets.[innerField]
+
+        rootIndex case * size + offsets.[case.Field] + within
+
+    /// The extent of the field the byref names, and the type it is declared with.
+    let private namedField (case : Case) : int * Stored =
+        match case.Outer.[case.Field], case.InnerField with
+        | Member.Leaf kind, _ -> width kind, Stored.Primitive kind
+        | Member.Inner, None -> fst (innerExtent case), Stored.Inner
+        | Member.Inner, Some innerField ->
+            let kind = case.Inner.Kinds.[innerField]
+            width kind, Stored.Primitive kind
+
+    /// The bytes the store writes.
+    let private storedBytes (case : Case) : byte[] =
+        match case.Stored with
+        | Stored.Primitive kind -> case.StoredSeed.[.. width kind - 1]
+        | Stored.NativeInt -> case.StoredSeed.[..7]
+        | Stored.Inner -> imageOfKinds case.Inner.Kinds case.StoredSeed
+        | Stored.Foreign -> imageOfKinds case.Foreign.Kinds case.StoredSeed
+
+    /// Whether the store stays inside the storage, which is whether it is served.
+    let private staysInside (case : Case) : bool =
+        storeAddress case + (storedBytes case).Length <= (containerImage case).Length
+
+    /// Longer than the largest struct a case can have: five fields of at most 16 bytes each.
+    let private seedLength : int = 192
+
+    let private seedGen : Gen<byte[]> =
+        Gen.arrayOfLength seedLength (Gen.choose (0, 255) |> Gen.map byte<int>)
+
+    let private caseGen : Gen<Case> =
+        gen {
+            let! inner = Gen.elements structTypes
+            let! foreign = Gen.elements (structTypes |> List.filter (fun ty -> ty.Name <> inner.Name))
+            let! count = Gen.choose (1, 5)
+
+            let! outer =
+                Gen.listOfLength
+                    count
+                    (Gen.frequency [ 4, Gen.elements kinds |> Gen.map Member.Leaf ; 1, Gen.constant Member.Inner ])
+
+            let! rootKind = Gen.elements [ RootKind.Boxed ; RootKind.Argument ; RootKind.ArrayElement ]
+
+            let! seeds =
+                match rootKind with
+                | RootKind.Boxed
+                | RootKind.Argument -> Gen.listOfLength 1 seedGen
+                | RootKind.ArrayElement -> Gen.listOfLength 3 seedGen
+
+            let! field = Gen.choose (0, count - 1)
+
+            let! innerField =
+                match outer.[field] with
+                | Member.Leaf _ -> Gen.constant None
+                | Member.Inner ->
+                    Gen.oneof [ Gen.constant None ; Gen.choose (0, inner.Fields.Length - 1) |> Gen.map Some ]
+
+            let! writer = Gen.elements [ Writer.Stobj ; Writer.Stind ; Writer.WriteUnaligned ]
+
+            let! stored =
+                match writer with
+                | Writer.Stind ->
+                    // What the `stind.*` opcodes store: `i1`, `i2`, `i4`, `i8`, `i`, `r4` and `r8`.
+                    Gen.elements
+                        [
+                            Stored.Primitive Kind.SByte
+                            Stored.Primitive Kind.Int16
+                            Stored.Primitive Kind.Int32
+                            Stored.Primitive Kind.Int64
+                            Stored.NativeInt
+                            Stored.Primitive Kind.Single
+                            Stored.Primitive Kind.Double
+                        ]
+                | Writer.Stobj
+                | Writer.WriteUnaligned ->
+                    Gen.frequency
+                        [
+                            6, Gen.elements kinds |> Gen.map Stored.Primitive
+                            1, Gen.constant Stored.NativeInt
+                            2, Gen.constant Stored.Inner
+                            2, Gen.constant Stored.Foreign
+                        ]
+
+            let! storedSeed = seedGen
+
+            return
+                {
+                    Inner = inner
+                    Foreign = foreign
+                    Outer = outer
+                    RootKind = rootKind
+                    Seeds = seeds
+                    Field = field
+                    InnerField = innerField
+                    Writer = writer
+                    Stored = stored
+                    StoredSeed = storedSeed
+                }
+        }
+
+    let private outerFieldName (index : int) : string = $"F%d{index}"
+
+    /// A value of `ty`, its fields taking `seed`'s bytes at their own offsets.
+    let private structOf (ty : StructType) (seed : byte[]) : CliType =
+        CliType.ofBytesLike ty.Zero (imageOfKinds ty.Kinds seed)
+
+    let private outerValue (case : Case) (seed : byte[]) : CliValueType =
+        let offsets, _ = outerLayout case
+
+        List.zip case.Outer offsets
+        |> List.mapi (fun index (m, offset) ->
+            match m with
+            | Member.Leaf kind -> field (outerFieldName index) (kindHandle kind) (cellOf kind seed.[offset..])
+            | Member.Inner ->
+                structOf case.Inner seed.[offset..]
+                |> field (outerFieldName index) case.Inner.Declared
+        )
+        |> synthesise outerDeclared
+
+    let private storedValue (case : Case) : CliType =
+        match case.Stored with
+        | Stored.Primitive kind -> cellOf kind case.StoredSeed
+        | Stored.NativeInt ->
+            CliType.Numeric (
+                CliNumericType.NativeInt (NativeIntSource.Verbatim (GuestBytes.ToInt64 (case.StoredSeed, 0)))
+            )
+        | Stored.Inner -> structOf case.Inner case.StoredSeed
+        | Stored.Foreign -> structOf case.Foreign case.StoredSeed
+
+    let private methodFrame (arguments : ImmutableArray<CliType>) (state : IlMachineState) : IlMachineState * ThreadId =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let objectToString =
+            bct.Object.Methods
+            |> List.find (fun method -> method.Name = "ToString" && (MethodInfo.arity method = 0))
+
+        let state, signature =
+            IlMachineState.concretizeMethodSignature
+                loggerFactory
+                bct
+                state
+                corelib.DefinitionFullName
+                ImmutableArray.Empty
+                ImmutableArray.Empty
+                objectToString.Signature
+
+        let method =
+            objectToString
+            |> MethodInfo.mapTypeGenerics (fun _ -> failwith "System.Object::ToString is not type-generic")
+            |> MethodInfo.mapMethodGenerics (fun _ _ -> failwith "System.Object::ToString is not method-generic")
+            |> MethodInfo.setMethodVars (MethodBody.Il (MethodInstructions.onlyRet ())) signature
+
+        let methodState =
+            match
+                MethodState.Empty
+                    state.TypeSystem.ConcreteTypes
+                    bct
+                    state.TypeSystem._LoadedAssemblies
+                    corelib
+                    method
+                    ImmutableArray.Empty
+                    ImmutableArray.Empty
+                    arguments
+                    None
+            with
+            | Ok methodState -> methodState
+            | Error missing -> failwith $"Unexpected missing assembly references creating a frame: %O{missing}"
+
+        let thread = ThreadId.ThreadId 0
+
+        { state with
+            ThreadState = Map.empty |> Map.add thread (ThreadState.New methodState)
+        },
+        thread
+
+    /// The state holding the storage, and the root of each struct in it, in address order.
+    let private allocate (case : Case) : IlMachineState * ByrefRoot list =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let state =
+            let initialState =
+                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
+
+            { initialState with
+                TypeSystem =
+                    { initialState.TypeSystem with
+                        ConcreteTypes = concreteTypes
+                    }
+            }
+
+        let values = case.Seeds |> List.map (outerValue case)
+
+        match case.RootKind with
+        | RootKind.Boxed ->
+            let addr, state =
+                IlMachineState.allocateManagedObject outerDeclared (List.exactlyOne values) state
+
+            state, [ ByrefRoot.HeapValue addr ]
+        | RootKind.Argument ->
+            let state, thread =
+                methodFrame (ImmutableArray.Create (CliType.ValueType (List.exactlyOne values))) state
+
+            let frame = state.ThreadState.[thread].ActiveMethodState
+            state, [ ByrefRoot.Argument (thread, frame, 0us) ]
+        | RootKind.ArrayElement ->
+            let values = values |> List.map CliType.ValueType
+
+            let arr, state =
+                IlMachineState.allocateArray
+                    (ConcreteTypeHandle.OneDimArrayZero outerDeclared)
+                    (fun () -> List.head values)
+                    values.Length
+                    state
+
+            let state =
+                (state, List.indexed values)
+                ||> List.fold (fun state (index, value) -> IlMachineState.setArrayValue arr value index state)
+
+            state, List.init values.Length (fun index -> ByrefRoot.ArrayElement (arr, index))
+
+    /// The byref the store goes through: `Field` steps from the root, and nothing else.
+    let private destination (case : Case) (roots : ByrefRoot list) : AddressedByref =
+        {
+            Root = roots.[rootIndex case]
+            Projections =
+                [
+                    ByrefProjection.Field (FieldId.named (outerFieldName case.Field))
+                    match case.InnerField with
+                    | None -> ()
+                    | Some innerField -> ByrefProjection.Field (FieldId.named (fst case.Inner.Fields.[innerField]))
+                ]
+        }
+
+    let private write (case : Case) (state : IlMachineState) (dest : AddressedByref) : IlMachineState =
+        let value = storedValue case
+
+        match case.Writer with
+        | Writer.Stobj -> IlMachineState.writeManagedByrefWithBase bct state dest value
+        | Writer.Stind -> IlMachineState.writeIndirectPrimitiveStore bct state dest value
+        | Writer.WriteUnaligned -> IlMachineState.writeManagedByrefBytesOrTypedCell bct state dest value
+
+    /// Fails unless `value` is a `ty`, each field a cell of the type it was declared with, holding
+    /// `image`'s bytes at its own offset.
+    let private assertStructIs (what : string) (ty : StructType) (image : byte[]) (value : CliType) : unit =
+        match value with
+        | CliType.ValueType vt when vt.Declared = ty.Declared ->
+            let offsets, _, _ = layOutKinds ty.Kinds
+
+            for (name, kind), offset in List.zip ty.Fields offsets do
+                let cell = CliType.getFieldById (FieldId.named name) value
+
+                match bytesOfKind kind cell with
+                | Some bytes -> bytes |> shouldEqual image.[offset .. offset + width kind - 1]
+                | None -> failwith $"%s{what}.%s{name}, declared %O{kind}, now holds %O{cell}"
+        | other -> failwith $"%s{what}, a %s{ty.Name}, now holds %O{other}"
+
+    /// Fails unless the storage's bytes are `expected`, read both as each struct's whole image and
+    /// field by field, and every field is still a cell of the type it was declared with.
+    let private assertStorageIs
+        (case : Case)
+        (roots : ByrefRoot list)
+        (state : IlMachineState)
+        (expected : byte[])
+        : unit
+        =
+        let offsets, size = outerLayout case
+
+        for index, root in List.indexed roots do
+            let image = expected.[index * size .. (index + 1) * size - 1]
+
+            let value =
+                IlMachineState.readManagedByref
+                    bct
+                    state
+                    {
+                        Root = root
+                        Projections = []
+                    }
+
+            CliType.ToBytes value |> shouldEqual image
+
+            match value with
+            | CliType.ValueType vt when vt.Declared = outerDeclared -> ()
+            | other -> failwith $"struct %d{index}, declared %O{outerDeclared}, now holds %O{other}"
+
+            for fieldIndex, (m, offset) in List.indexed (List.zip case.Outer offsets) do
+                let name = outerFieldName fieldIndex
+                let cell = CliType.getFieldById (FieldId.named name) value
+
+                match m with
+                | Member.Leaf kind ->
+                    match bytesOfKind kind cell with
+                    | Some bytes -> bytes |> shouldEqual image.[offset .. offset + width kind - 1]
+                    | None -> failwith $"struct %d{index}'s %s{name}, declared %O{kind}, now holds %O{cell}"
+                | Member.Inner -> assertStructIs $"struct %d{index}'s %s{name}" case.Inner image.[offset..] cell
+
+    let private checkStore (case : Case) : unit =
+        let state, roots = allocate case
+        let before = containerImage case
+
+        // The layout stated here is the one the storage really has.
+        assertStorageIs case roots state before
+
+        let dest = destination case roots
+
+        if staysInside case then
+            let stored = storedBytes case
+            let expected = Array.copy before
+            Array.blit stored 0 expected (storeAddress case) stored.Length
+
+            assertStorageIs case roots (write case state dest) expected
+        else
+            let ex = Assert.Throws<Exception> (fun () -> write case state dest |> ignore)
+
+            if ex.Message.Contains "interpreter bug" then
+                failwith $"a store past the end of its storage was refused as an interpreter bug: %s{ex.Message}"
+
+    /// How the width and type of the value stored stand to those of the field the byref names.
+    [<RequireQualifiedAccess>]
+    type private Relation =
+        | SameType
+        | SameWidthAnotherType
+        | Narrower
+        | WiderInsideTheStruct
+        | WiderIntoTheNextElement
+        | PastTheEndOfTheStorage
+
+    let private relation (case : Case) : Relation =
+        let fieldWidth, fieldType = namedField case
+        let storedWidth = (storedBytes case).Length
+        let endsAt = storeAddress case + storedWidth
+
+        if not (staysInside case) then
+            Relation.PastTheEndOfTheStorage
+        elif storedWidth < fieldWidth then
+            Relation.Narrower
+        elif storedWidth = fieldWidth && case.Stored = fieldType then
+            Relation.SameType
+        elif storedWidth = fieldWidth then
+            Relation.SameWidthAnotherType
+        elif endsAt <= (rootIndex case + 1) * outerSize case then
+            Relation.WiderInsideTheStruct
+        else
+            Relation.WiderIntoTheNextElement
+
+    [<Test>]
+    let ``a store through a byref to a field writes the value's bytes there and leaves every field its type``
+        ()
+        : unit
+        =
+        let coverage =
+            CoverageSample.check
+                (Config.QuickThrowOnFailure.WithMaxTest 2000)
+                (Arb.fromGen caseGen)
+                (fun (cover : Relation * Writer -> unit) (case : Case) ->
+                    cover (relation case, case.Writer)
+                    checkStore case
+                )
+
+        // Counted over a fixed sample, so a run cannot fall short by chance. The sample reaches the
+        // rarest pairing 23 times; the floor catches only a generator that has lost one.
+        for relation in
+            [
+                Relation.SameType
+                Relation.SameWidthAnotherType
+                Relation.Narrower
+                Relation.WiderInsideTheStruct
+                Relation.WiderIntoTheNextElement
+                Relation.PastTheEndOfTheStorage
+            ] do
+            for writer in [ Writer.Stobj ; Writer.Stind ; Writer.WriteUnaligned ] do
+                let count = coverage.Count (relation, writer)
+
+                if count < 10 then
+                    failwith $"only %d{count} of 2000 cases are %O{relation} through %O{writer}"
