@@ -145,6 +145,9 @@ module TestFSharpPureCases =
             | RealRuntimeResult.Aborted (observed, report), _ ->
                 failwith
                     $"Real runtime aborted (%O{observed}) for %s{testCaseName}; this fixture does not exercise fatal errors:\n%s{report}"
+            | RealRuntimeResult.SignalTerminated signal, _ ->
+                failwith
+                    $"Real runtime was killed by %O{signal} for %s{testCaseName}; this fixture does not exercise signal-driven termination"
             | RealRuntimeResult.UnhandledException realExn, RunOutcome.NormalExit (terminalState, _, _) ->
                 failwith
                     $"Real runtime terminated with an unhandled exception, but PawPrint exited normally (code: %d{terminalState.LatchedExitCode}):\n%s{realExn}"

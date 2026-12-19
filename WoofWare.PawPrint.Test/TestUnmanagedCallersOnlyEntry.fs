@@ -112,6 +112,9 @@ module TestUnmanagedCallersOnlyEntry =
         | RealRuntimeResult.UnhandledException report ->
             failwith
                 $"%s{sourceName}: the real runtime terminated with an unhandled exception, so the refusal has become catchable:\n%s{report}"
+        | RealRuntimeResult.SignalTerminated signal ->
+            failwith
+                $"%s{sourceName}: the real runtime was killed by %O{signal} without reporting the UnmanagedCallersOnly transition"
 
         match runUnderPawPrint sourceName [] image with
         | RunOutcome.Aborted (_, _, fatal, _) ->

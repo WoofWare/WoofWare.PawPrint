@@ -173,7 +173,7 @@ class Program
             | other -> failwith $"PawPrint: expected death by SIGUSR2, got %O{other}"
 
             RealRuntime.executeWithRealRuntime [| string<int> usr2 |] image
-            |> shouldEqual (RealRuntimeResult.NormalExit (128 + usr2))
+            |> shouldEqual (RealRuntimeResult.SignalTerminated Signal.SIGUSR2)
         )
 
     [<Test>]
@@ -197,7 +197,7 @@ class Program
             | other -> failwith $"PawPrint: expected death by SIGINT, got %O{other}"
 
             RealRuntime.executeWithRealRuntime [||] image
-            |> shouldEqual (RealRuntimeResult.NormalExit (128 + 2))
+            |> shouldEqual (RealRuntimeResult.SignalTerminated Signal.SIGINT)
         )
 
     [<Test>]
@@ -216,7 +216,7 @@ class Program
             | other -> failwith $"PawPrint: expected death by SIGABRT, got %O{other}"
 
             RealRuntime.executeWithInheritedIgnores [ 4 ] [||] image
-            |> shouldEqual (RealRuntimeResult.NormalExit (128 + 6))
+            |> shouldEqual (RealRuntimeResult.SignalTerminated Signal.SIGABRT)
 
             match runUnderPawPrint platform Set.empty 0 image with
             | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode |> shouldEqual 0

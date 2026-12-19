@@ -27,6 +27,7 @@ module TestFloatWidthJoin =
         | RealRuntimeResult.UnhandledException report ->
             failwith $"real runtime terminated with an unhandled exception:\n%s{report}"
         | RealRuntimeResult.Aborted (code, report) -> failwith $"real runtime aborted (%O{code}):\n%s{report}"
+        | RealRuntimeResult.SignalTerminated signal -> failwith $"real runtime was killed by %O{signal}"
 
         let dotnetRuntimes =
             FrameworkUnderTest.assembliesFor

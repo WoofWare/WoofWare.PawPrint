@@ -45,6 +45,8 @@ module GuestEnding =
                 $"Real runtime terminated with an unhandled exception for %s{caseName}, but exit code %d{expectedCode} was expected:\n%s{report}"
         | _, RealRuntimeResult.Aborted (observed, report) ->
             Error $"Real runtime aborted (%O{observed}) for %s{caseName}:\n%s{report}"
+        | _, RealRuntimeResult.SignalTerminated signal ->
+            Error $"Real runtime was killed by %O{signal} for %s{caseName}"
 
     /// Fails unless `result`, the real runtime's run of the guest `caseName`, ended as `expected`.
     let assertReal (caseName : string) (expected : GuestEnding) (result : RealRuntimeResult) : unit =

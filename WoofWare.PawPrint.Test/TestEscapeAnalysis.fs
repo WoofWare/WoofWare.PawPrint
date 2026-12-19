@@ -7731,8 +7731,7 @@ public static class Program
                 [||]
                 (Roslyn.compileAssembly "NullCallConvs" OutputKind.ConsoleApplication [] [ guest ])
         with
-        // A signal reports as `128 + signo`: SIGSEGV's 11.
-        | RealRuntimeResult.NormalExit 139
+        | RealRuntimeResult.SignalTerminated WoofWare.PosixKernel.Signal.SIGSEGV
         | RealRuntimeResult.Aborted _ -> ()
         | other -> failwith $"Compiling the method ends %A{other}, not in the process's death"
 

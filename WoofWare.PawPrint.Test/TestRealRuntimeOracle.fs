@@ -5,6 +5,7 @@ open System.Threading.Tasks
 open NUnit.Framework
 open FsUnitTyped
 open WoofWare.PawPrint
+open WoofWare.PosixKernel
 
 /// Tests for the differential oracle itself.
 ///
@@ -117,8 +118,8 @@ public static class Program
 
     [<Test>]
     let ``an exit code of 134 is not mistaken for a crash`` () : unit =
-        // A guest that merely *returns* 134 is indistinguishable from an aborted one by exit code
-        // alone: the CLR aborts on an unhandled exception, and the shell reports 128 + SIGABRT.
+        // A shell reports a death by SIGABRT, which is how the runtime ends an unhandled exception,
+        // as 134 too.
         let image = guest """    public static int Main() { return 134; }"""
 
         RealRuntime.executeWithRealRuntime [||] image
@@ -134,6 +135,56 @@ public static class Program
         |> shouldEqual (RealRuntimeResult.NormalExit 0)
 
     [<Test>]
+    let ``a guest killed by a signal is reported as killed, not as exiting`` () : unit =
+        // A shell, and `Process.ExitCode`, report a death by SIGKILL as 137, which a guest could
+        // equally have returned; the next test returns it.
+        let image =
+            guest
+                """    public static int Main() { System.Diagnostics.Process.GetCurrentProcess().Kill(); Thread.Sleep(Timeout.Infinite); return 0; }"""
+
+        RealRuntime.executeWithRealRuntime [||] image
+        |> shouldEqual (RealRuntimeResult.SignalTerminated Signal.SIGKILL)
+
+    [<Test>]
+    let ``a guest returning 128 plus a signal number exits`` () : unit =
+        let image = guest """    public static int Main() { return 137; }"""
+
+        RealRuntime.executeWithRealRuntime [||] image
+        |> shouldEqual (RealRuntimeResult.NormalExit 137)
+
+    [<Test>]
+    let ``an abort without the runtime's report is reported as the signal`` () : unit =
+        // libc's `abort` kills the process as the runtime's own fatal-error paths do, but without
+        // any of their reports, so nothing says which, if any, it was.
+        let image =
+            Roslyn.compile
+                [
+                    """
+using System.Runtime.InteropServices;
+
+public static class Program
+{
+    [DllImport("libc")]
+    static extern void abort();
+
+    public static int Main() { abort(); return 0; }
+}
+"""
+                ]
+
+        RealRuntime.executeWithRealRuntime [||] image
+        |> shouldEqual (RealRuntimeResult.SignalTerminated Signal.SIGABRT)
+
+    [<Test>]
+    let ``a guest writing the crash banner and returning 134 is not mistaken for a crash`` () : unit =
+        let image =
+            guest
+                """    public static int Main() { Console.Error.WriteLine("Unhandled exception. System.Exception: not really"); return 134; }"""
+
+        RealRuntime.executeWithRealRuntime [||] image
+        |> shouldEqual (RealRuntimeResult.NormalExit 134)
+
+    [<Test>]
     let ``Environment Exit reports the requested code`` () : unit =
         let image =
             guest """    public static int Main() { Environment.Exit(5); return 0; }"""
@@ -143,8 +194,7 @@ public static class Program
 
     [<Test>]
     let ``FailFast is distinguished from an unhandled exception`` () : unit =
-        // Both abort the process with the same exit code, so only the runtime's stderr banner tells
-        // them apart. PawPrint models them as distinct `RunOutcome`s, so the oracle must too.
+        // Both kill the process with SIGABRT, so only the runtime's stderr banner tells them apart. PawPrint models them as distinct `RunOutcome`s, so the oracle must too.
         let image =
             guest """    public static int Main() { Environment.FailFast("nope"); return 0; }"""
 
@@ -159,8 +209,8 @@ public static class Program
         // CoreCLR routes both through `EEPolicy::HandleFatalError`, and picks the banner from the
         // `COR_E_*` code it was handed: `Process terminated.` for `COR_E_FAILFAST`, `Fatal error.`
         // for everything else (eepolicy.cpp:374-383). Both then die via
-        // `CrashDumpAndTerminateProcess`, which on Unix is `abort()` -- so both exit 134 and the
-        // banner is the only thing that tells them apart.
+        // `CrashDumpAndTerminateProcess`, which on Unix is `abort()` -- so both die of SIGABRT and
+        // the banner is the only thing that tells them apart.
         //
         // Entering an `[UnmanagedCallersOnly]` method from managed code is the second kind
         // (`ReversePInvokeBadTransition`, dllimportcallback.cpp:167-180). It is used here purely
@@ -227,7 +277,7 @@ public static class Program
     let ``a stack overflow is reported as an abort, not as a normal exit`` (where : string) : unit =
         // CoreCLR reports an overflow through `EEPolicy::HandleFatalStackOverflow`, not through
         // `HandleFatalError`, so it prints neither of that function's banners; it then aborts the
-        // process, which exits 134, as a guest returning 134 does.
+        // process.
         match RealRuntime.executeWithRealRuntime [| where |] overflowingGuest.Value with
         | RealRuntimeResult.Aborted (ObservedFatalError.StackOverflow, report) ->
             if not (report.Contains "Program.Recurse(Int32)") then
@@ -247,7 +297,6 @@ public static class Program
 
     [<Test>]
     let ``a guest writing the stack overflow banner and failing is not mistaken for a crash`` () : unit =
-        // Unlike a guest returning 134, one returning a code no overflow ends with is told apart.
         let image =
             guest
                 """    public static int Main() { Console.Error.WriteLine("Validation: Stack overflow."); return 1; }"""
@@ -293,6 +342,30 @@ public static class Program
 
         RealRuntime.executeWithRealRuntime [||] image
         |> shouldEqual (RealRuntimeResult.NormalExit 6)
+
+    [<Test>]
+    let ``a byte order mark the guest writes is part of its output`` () : unit =
+        // PawPrint's side decodes the guest's bytes as UTF-8 and keeps a leading U+FEFF, so the
+        // oracle must not take it for a byte order mark and drop it.
+        let image =
+            guest
+                """    public static void Main() { var stdout = Console.OpenStandardOutput(); stdout.Write(new byte[] { 0xEF, 0xBB, 0xBF, (byte)'f', (byte)'o', (byte)'o', (byte)'\n' }); stdout.Flush(); }"""
+
+        let run =
+            RealRuntime.executeConcurrently
+                OracleFrameworks.NetCoreApp
+                AppContextProperties.empty
+                []
+                [
+                    {
+                        Image = image
+                        Args = []
+                    }
+                ]
+            |> List.exactlyOne
+
+        run.Result |> shouldEqual (RealRuntimeResult.NormalExit 0)
+        run.Stdout |> shouldEqual ("\uFEFFfoo" + Environment.NewLine)
 
     [<Test>]
     [<NonParallelizable>]

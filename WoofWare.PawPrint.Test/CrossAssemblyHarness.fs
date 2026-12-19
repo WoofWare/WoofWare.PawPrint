@@ -164,6 +164,7 @@ module CrossAssemblyHarness =
         | RealRuntimeResult.UnhandledException report ->
             failwith $"Real runtime terminated with an unhandled exception:\n%s{report}"
         | RealRuntimeResult.Aborted (code, report) -> failwith $"Real runtime aborted (%O{code}):\n%s{report}"
+        | RealRuntimeResult.SignalTerminated signal -> failwith $"Real runtime was killed by %O{signal}"
 
     /// The `AssemblyRef` table's names in row order, and row order is precisely what
     /// a `TypeRefResolutionScope.Assembly` handle indexes into.

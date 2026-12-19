@@ -33,9 +33,8 @@ open WoofWare.PawPrint
 [<Parallelizable(ParallelScope.All)>]
 module TestFabricatedSlotContent =
 
-    /// One tag per body, so a wrong answer names the body that ran. Kept below 128: a guest's exit
-    /// code is 8 bits and `Process.ExitCode` reports a signalled child as `128 + signo`, so a tag at
-    /// or above 128 is indistinguishable from a crash.
+    /// One tag per body, so a wrong answer names the body that ran. A guest's exit code is 8 bits,
+    /// so each is below 256.
     let private tags : (string * int) list =
         [
             "A", 11
@@ -148,7 +147,7 @@ module TestFabricatedSlotContent =
 
     /// One process per spelling, with the spelling chosen by argv and the observed tag returned as the
     /// exit code. Folding every spelling into one exit code would not fit: eight tags do not encode in
-    /// the seven usable bits, and a hash of them would make a disagreement invisible.
+    /// an exit code's eight bits, and a hash of them would make a disagreement invisible.
     let private driverSource : string =
         """
 public static class Driver

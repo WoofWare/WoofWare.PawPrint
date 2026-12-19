@@ -94,6 +94,7 @@ public static class Program
             | RealRuntimeResult.UnhandledException report ->
                 failwith $"Real runtime terminated with an unhandled exception:\n%s{report}"
             | RealRuntimeResult.Aborted (code, report) -> failwith $"Real runtime aborted (%O{code}):\n%s{report}"
+            | RealRuntimeResult.SignalTerminated signal -> failwith $"Real runtime was killed by %O{signal}"
 
             let hostFailure =
                 Assert.Throws<GuestFailureException> (fun () ->

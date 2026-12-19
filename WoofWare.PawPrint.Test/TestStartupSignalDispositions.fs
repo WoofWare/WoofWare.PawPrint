@@ -214,14 +214,14 @@ class Program
             // default is not what happens.
             let notDiedOfIt (signo : int) (sends : int) : string option =
                 match observed.[(signo, sends)] with
-                | Ok result when result = RealRuntimeResult.NormalExit (128 + signo) ->
+                | Ok result when result = RealRuntimeResult.SignalTerminated (signalOf signo) ->
                     Some
                         $"%s{describeRun signo sends}: the table says the runtime overrides the default, but the real runtime died of it (%O{result})"
                 | Ok _ -> None
                 | Error e -> Some $"%s{describeRun signo sends}: the real runtime could not be observed: %s{e.Message}"
 
             let mismatchesOf (signo : int, claim : Claim) : string list =
-                let diedOfIt = RealRuntimeResult.NormalExit (128 + signo)
+                let diedOfIt = RealRuntimeResult.SignalTerminated (signalOf signo)
 
                 match claim with
                 | Claim.Inherited ->
