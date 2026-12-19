@@ -1106,6 +1106,11 @@ module DeterministicMath =
     /// sweep of the bit space.
     let truncate (x : float) : float = unroundedToDouble (truncateUnrounded x)
 
+    /// `truncate` at binary32. Not yet implemented.
+    let truncateSingle (x : float32) : float32 =
+        failwith
+            $"DeterministicMath.truncateSingle: not yet implemented (argument bits %08x{BitConverter.SingleToUInt32Bits x})"
+
     /// The integral double nearest to `x`, ties going to the even one, with the semantics of
     /// IEEE 754's `roundToIntegralTiesToEven` (clause 5.9) — which is what CoreCLR's
     /// `Math.Round(double)` means.

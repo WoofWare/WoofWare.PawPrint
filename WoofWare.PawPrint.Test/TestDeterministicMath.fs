@@ -18011,26 +18011,51 @@ module TestDeterministicMath =
     type private IntegralRounding =
         | Ceiling
         | Floor
+        | Truncate
 
     /// The name of `op`'s PawPrint function at binary32, for messages.
     let private integralSingleName (op : IntegralRounding) : string =
         match op with
         | IntegralRounding.Ceiling -> "ceilingSingle"
+        | IntegralRounding.Truncate -> "truncateSingle"
         | IntegralRounding.Floor -> "floorSingle"
 
     let private pawPrintIntegralSingle (op : IntegralRounding) (x : float32) : float32 =
         match op with
         | IntegralRounding.Ceiling -> DeterministicMath.ceilingSingle x
+        | IntegralRounding.Truncate -> DeterministicMath.truncateSingle x
         | IntegralRounding.Floor -> DeterministicMath.floorSingle x
 
     let private hostIntegralSingle (op : IntegralRounding) (x : float32) : float32 =
         match op with
         | IntegralRounding.Ceiling -> MathF.Ceiling x
+        | IntegralRounding.Truncate -> MathF.Truncate x
         | IntegralRounding.Floor -> MathF.Floor x
+
+    /// The answer, other than the exact one, that the host may give `op` at the argument with bits `x`: for
+    /// `Truncate` given a signalling NaN, that NaN unquietened.
+    let private hostIntegralSingleAlternative (op : IntegralRounding) (x : uint32) : uint32 option =
+        // Real .NET implements `MathF.Truncate` twice, as it does `Math.Truncate`. The JIT expands the call to
+        // `frintz`/`roundss`, which quietens a signalling NaN; but at tier 0 and under MinOpts the managed body
+        // `ModF(x, &x); return x;` runs instead, reaching the C library's `modff`, and Apple's `modff` hands a
+        // signalling NaN back unquietened. Over every float32, Apple's `modff` and the exact answer differ on the
+        // signalling NaNs and on nothing else, so that is all this admits. `MathF.Ceiling` and `MathF.Floor` have no
+        // such second route: un-expanded, they are FCalls to `ceilf` and `floorf`, which quieten.
+        match op with
+        | IntegralRounding.Truncate when
+            (x &&& 0x7F80_0000u) = 0x7F80_0000u
+            && (x &&& 0x007F_FFFFu) <> 0u
+            && (x &&& 0x0040_0000u) = 0u
+            ->
+            Some x
+        | IntegralRounding.Truncate
+        | IntegralRounding.Ceiling
+        | IntegralRounding.Floor -> None
 
     let private pawPrintIntegralDouble (op : IntegralRounding) (x : float) : float =
         match op with
         | IntegralRounding.Ceiling -> DeterministicMath.ceiling x
+        | IntegralRounding.Truncate -> DeterministicMath.truncate x
         | IntegralRounding.Floor -> DeterministicMath.floor x
 
     /// Whether `r` is `op` of the finite `x` by its exact definition, from `isCeilingOf` and its siblings, which read
@@ -18039,6 +18064,7 @@ module TestDeterministicMath =
         Single.IsFinite r
         && match op with
            | IntegralRounding.Ceiling -> isCeilingOf (float x) (float r)
+           | IntegralRounding.Truncate -> isTruncationOf (float x) (float r)
            | IntegralRounding.Floor -> isFloorOf (float x) (float r)
 
     /// A float32 of either sign with magnitude in [1, 2^23), the only range where a float32 has both an integer part
@@ -18113,11 +18139,13 @@ module TestDeterministicMath =
     let private checkIntegralSingleAgreesWithHost (op : IntegralRounding) : unit =
         // The host is an exact oracle here, signs of zeros and NaN payloads included: the operation is exact, generates
         // no NaN of its own, and quietens a NaN operand keeping its sign and payload on x86's `roundss` and Arm's
-        // `frint*` alike.
+        // `frint*` alike. `hostIntegralSingleAlternative` names the one answer a host's other route may give instead.
         let property (x : float32) : bool =
-            BitConverter.SingleToUInt32Bits (pawPrintIntegralSingle op x) = BitConverter.SingleToUInt32Bits (
-                hostIntegralSingle op x
-            )
+            let ours = BitConverter.SingleToUInt32Bits (pawPrintIntegralSingle op x)
+            let host = BitConverter.SingleToUInt32Bits (hostIntegralSingle op x)
+
+            ours = host
+            || hostIntegralSingleAlternative op (BitConverter.SingleToUInt32Bits x) = Some host
 
         let nans = genSingleNaNBits |> Gen.map BitConverter.UInt32BitsToSingle
 
@@ -18294,6 +18322,40 @@ module TestDeterministicMath =
                     Single.MaxValue, bits Single.MaxValue
                     Single.MinValue, bits Single.MinValue
                 ]
+            | IntegralRounding.Truncate ->
+                [
+                    0.0f, bits 0.0f
+                    -0.0f, bits -0.0f
+                    infinityf, bits infinityf
+                    -infinityf, bits -infinityf
+                    // Anything in (-1, 1) truncates to the zero of its own sign: both signs are reachable.
+                    Single.Epsilon, bits 0.0f
+                    1e-40f, bits 0.0f
+                    0.25f, bits 0.0f
+                    0.5f, bits 0.0f
+                    0.75f, bits 0.0f
+                    -Single.Epsilon, bits -0.0f
+                    -1e-40f, bits -0.0f
+                    -0.25f, bits -0.0f
+                    -0.5f, bits -0.0f
+                    -0.75f, bits -0.0f
+                    1.0f, bits 1.0f
+                    -1.0f, bits -1.0f
+                    1.5f, bits 1.0f
+                    -1.5f, bits -1.0f
+                    2.5f, bits 2.0f
+                    -2.5f, bits -2.0f
+                    123.456f, bits 123.0f
+                    -123.456f, bits -123.0f
+                    justBelowTwoToThe23, bits 8388607.0f
+                    -justBelowTwoToThe23, bits -8388607.0f
+                    8388608.0f, bits 8388608.0f
+                    -8388608.0f, bits -8388608.0f
+                    1e30f, bits 1e30f
+                    -1e30f, bits -1e30f
+                    Single.MaxValue, bits Single.MaxValue
+                    Single.MinValue, bits Single.MinValue
+                ]
 
         rows @ integralSingleNaNRows
 
@@ -18325,12 +18387,23 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
-        // No alternatives: the operation is exact and generates no NaN, so every host must give every row.
+        // The operation is exact and generates no NaN, so every host must give every row, but for the answer
+        // `hostIntegralSingleAlternative` names.
+        let alternatives =
+            cases
+            |> List.choose (fun (x, _) ->
+                let x = BitConverter.SingleToUInt32Bits x
+
+                hostIntegralSingleAlternative op x
+                |> Option.map (fun alternative -> x, alternative)
+            )
+            |> Map.ofList
+
         cases
         |> List.map (fun (x, expected) ->
             BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (hostIntegralSingle op x)
         )
-        |> hostSpecialCaseFailures name Map.empty (sprintf "%08x")
+        |> hostSpecialCaseFailures name alternatives (sprintf "%08x")
         |> reportFailures
 
     [<Test>]
@@ -18388,3 +18461,31 @@ module TestDeterministicMath =
     [<Test>]
     let ``floorSingle matches its special cases, as does the host`` () : unit =
         checkIntegralSingleSpecialCases IntegralRounding.Floor
+
+    [<Test>]
+    let ``truncateSingle matches its exact definition`` () : unit =
+        checkIntegralSingleDefinition IntegralRounding.Truncate
+
+    [<Test>]
+    let ``truncateSingle agrees with the host bit-for-bit`` () : unit =
+        checkIntegralSingleAgreesWithHost IntegralRounding.Truncate
+
+    [<Test>]
+    let ``truncateSingle is truncate on the widened argument, narrowed`` () : unit =
+        checkIntegralSingleIsTheDoubleOperation IntegralRounding.Truncate
+
+    [<Test>]
+    let ``truncateSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        checkIntegralSingleQuietensNaNs IntegralRounding.Truncate
+
+    [<Test>]
+    let ``truncateSingle is idempotent and monotone`` () : unit =
+        checkIntegralSingleIsIdempotentAndMonotone IntegralRounding.Truncate
+
+    [<Test>]
+    let ``truncateSingle agrees with the host and the definition on a dense sweep`` () : unit =
+        checkIntegralSingleDenseSweep IntegralRounding.Truncate
+
+    [<Test>]
+    let ``truncateSingle matches its special cases, as does the host`` () : unit =
+        checkIntegralSingleSpecialCases IntegralRounding.Truncate
