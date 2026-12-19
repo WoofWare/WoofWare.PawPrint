@@ -25,34 +25,15 @@ module NativeBuffer =
         | CliType.Numeric (CliNumericType.Int32 count) -> checkedByteCount operation (int64 count)
         | other -> failwith $"%s{operation}: expected UIntPtr byte count, got %O{other}"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    /// `Buffer_MemMove`, the QCall behind `Buffer.MemmoveInternal(byte*, byte*, nuint)`: the C library's `memmove`.
+    let private memMove (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
 
         match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
+            instruction.ExecutingMethod.Signature.ParameterTypes, instruction.ExecutingMethod.Signature.ReturnType
         with
-        | "Buffer_MemMove",
-          "System.Private.CoreLib",
-          "System",
-          "Buffer",
-          "__Memmove",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
-            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
-            ConcreteUIntPtr state.TypeSystem.ConcreteTypes ],
-          MethodReturnType.Void
-        | "Buffer_MemMove",
-          "System.Private.CoreLib",
-          "System",
-          "Buffer",
-          "MemmoveInternal",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
             ConcreteUIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Void ->
@@ -83,32 +64,19 @@ module NativeBuffer =
                         src
                         byteCount
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (byte*, byte*, nuint)"
 
-    /// Dispatches the InternalCall (FCall) variants of `System.Buffer` that
-    /// take byref `byte` endpoints rather than the QCall pointer endpoints.
-    ///
-    /// This handler wires `BulkMoveWithWriteBarrierInternal` into native
-    /// dispatch and implements CoreCLR's FCall short-circuits
-    /// (`dst != src && byteCount != 0`, see comutilnative.cpp).
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    /// `Buffer.BulkMoveWithWriteBarrierInternal(ref byte, ref byte, nuint)`, the FCall that moves bytes which may hold
+    /// object references, with CoreCLR's short-circuits for `dst == src` and `byteCount == 0` (comutilnative.cpp).
+    let private bulkMoveWithWriteBarrier (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
 
         match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
+            instruction.ExecutingMethod.Signature.ParameterTypes, instruction.ExecutingMethod.Signature.ReturnType
         with
-        | "System.Private.CoreLib",
-          "System",
-          "Buffer",
-          "BulkMoveWithWriteBarrierInternal",
-          [ ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+        | [ ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
             ConcreteUIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Void ->
@@ -157,5 +125,13 @@ module NativeBuffer =
                         src
                         byteCount
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ref byte, ref byte, nuint)"
+
+    /// `System.Buffer`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Buffer_MemMove"), memMove
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Buffer", "BulkMoveWithWriteBarrierInternal")),
+            bulkMoveWithWriteBarrier
+        ]

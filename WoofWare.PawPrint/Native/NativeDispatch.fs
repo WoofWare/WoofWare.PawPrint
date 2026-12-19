@@ -19,7 +19,6 @@ module NativeDispatch =
             NativeGcFrameRegistration.tryExecute
             NativeEnvironment.tryExecute
             NativeMarshal.tryExecute
-            NativeBuffer.tryExecute
             NativeQCall.tryExecute
             // QCall migration note: some name-based native handlers below still model
             // CoreCLR QCalls on newer runtimes. Move each to NativeQCall as its import
@@ -61,7 +60,7 @@ module NativeDispatch =
     // The keyed handlers both runtimes share. As for the handlers tried in order, a key that only
     // one runtime's CoreLib declares is never looked up on the other.
     let private sharedKeyedHandlers : (NativeIdentity * KeyedNativeHandler) list =
-        NativeDebugger.handlers @ NativeMath.handlers
+        NativeDebugger.handlers @ NativeMath.handlers @ NativeBuffer.handlers
 
     let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
         lazy (keyedTable sharedKeyedHandlers)
