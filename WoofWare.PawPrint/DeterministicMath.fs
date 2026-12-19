@@ -947,6 +947,11 @@ module DeterministicMath =
     /// the host in `TestDeterministicMath` rather than merely chosen here.
     let ceiling (x : float) : float = unroundedToDouble (ceilingUnrounded x)
 
+    /// `ceiling` at binary32. Not yet implemented.
+    let ceilingSingle (x : float32) : float32 =
+        failwith
+            $"DeterministicMath.ceilingSingle: not yet implemented (argument bits %08x{BitConverter.SingleToUInt32Bits x})"
+
     /// `floor x`, unrounded; see `floor`.
     let private floorUnrounded (x : float) : Unrounded =
         if Double.IsNaN x then

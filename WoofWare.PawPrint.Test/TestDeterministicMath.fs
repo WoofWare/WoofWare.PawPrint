@@ -18005,3 +18005,317 @@ module TestDeterministicMath =
         )
         |> hostSpecialCaseFailures "MathF.Sqrt" sqrtSingleHostAlternatives (sprintf "%08x")
         |> reportFailures
+
+    /// The exact `roundToIntegral` operations of IEEE 754 clause 5.9 that PawPrint computes at binary32.
+    [<RequireQualifiedAccess>]
+    type private IntegralRounding = | Ceiling
+
+    /// The name of `op`'s PawPrint function at binary32, for messages.
+    let private integralSingleName (op : IntegralRounding) : string =
+        match op with
+        | IntegralRounding.Ceiling -> "ceilingSingle"
+
+    let private pawPrintIntegralSingle (op : IntegralRounding) (x : float32) : float32 =
+        match op with
+        | IntegralRounding.Ceiling -> DeterministicMath.ceilingSingle x
+
+    let private hostIntegralSingle (op : IntegralRounding) (x : float32) : float32 =
+        match op with
+        | IntegralRounding.Ceiling -> MathF.Ceiling x
+
+    let private pawPrintIntegralDouble (op : IntegralRounding) (x : float) : float =
+        match op with
+        | IntegralRounding.Ceiling -> DeterministicMath.ceiling x
+
+    /// Whether `r` is `op` of the finite `x` by its exact definition, from `isCeilingOf` and its siblings, which read
+    /// their arguments as doubles: every float32 is one.
+    let private isIntegralRoundingOf (op : IntegralRounding) (x : float32) (r : float32) : bool =
+        Single.IsFinite r
+        && match op with
+           | IntegralRounding.Ceiling -> isCeilingOf (float x) (float r)
+
+    /// A float32 of either sign with magnitude in [1, 2^23), the only range where a float32 has both an integer part
+    /// and a fractional one.
+    let private genFractionalSingle : Gen<float32> =
+        gen {
+            let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
+            // 127 is the binade [1, 2); 149 is [2^22, 2^23), the last whose ulp is below 1.
+            let! biased = Gen.choose (127, 149)
+            let! fraction = Gen.choose (0, 0x7F_FFFF)
+            return BitConverter.UInt32BitsToSingle (sign ||| (uint32 biased <<< 23) ||| uint32 fraction)
+        }
+
+    /// An integer of magnitude below 2^24 and either sign, or the float32 either side of one: where the answer turns
+    /// on whether the lowest bit is set.
+    let private genNearIntegerSingle : Gen<float32> =
+        gen {
+            let! magnitude = Gen.choose (0, (1 <<< 24) - 1)
+            let! negative = Gen.elements [ false ; true ]
+            let! offset = Gen.elements [ -1 ; 0 ; 1 ]
+            let integral = if negative then -(float32 magnitude) else float32 magnitude
+
+            return
+                match offset with
+                | -1 -> MathF.BitDecrement integral
+                | 1 -> MathF.BitIncrement integral
+                | _ -> integral
+        }
+
+    /// A float32 of either sign with magnitude below 1, the subnormals among them with their bit length drawn
+    /// uniformly: where the answer is a zero or a one, and the sign of a zero is part of it.
+    let private genBelowOneSingle : Gen<float32> =
+        let subnormal =
+            gen {
+                let! bits = Gen.choose (1, 23)
+                let! low = Gen.choose (0, (1 <<< (bits - 1)) - 1)
+                return (1u <<< (bits - 1)) ||| uint32 low
+            }
+
+        let normal =
+            gen {
+                let! biased = Gen.choose (1, 126)
+                let! fraction = Gen.choose (0, 0x7F_FFFF)
+                return (uint32 biased <<< 23) ||| uint32 fraction
+            }
+
+        gen {
+            let! magnitude = Gen.oneof [ subnormal ; normal ]
+            let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
+            return BitConverter.UInt32BitsToSingle (sign ||| magnitude)
+        }
+
+    let private genFiniteSingle : Gen<float32> =
+        genAnySingle |> Gen.filter Single.IsFinite
+
+    let private integralSingleGenerators : Gen<float32> list =
+        [
+            genFractionalSingle
+            genNearIntegerSingle
+            genBelowOneSingle
+            genFiniteSingle
+        ]
+
+    let private checkIntegralSingleDefinition (op : IntegralRounding) : unit =
+        // The operation is exact, so there is a single right answer, checked against the definition itself.
+        let property (x : float32) : bool =
+            isIntegralRoundingOf op x (pawPrintIntegralSingle op x)
+
+        for generator in integralSingleGenerators do
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen generator) property)
+
+    let private checkIntegralSingleAgreesWithHost (op : IntegralRounding) : unit =
+        // The host is an exact oracle here, signs of zeros and NaN payloads included: the operation is exact, generates
+        // no NaN of its own, and quietens a NaN operand keeping its sign and payload on x86's `roundss` and Arm's
+        // `frint*` alike.
+        let property (x : float32) : bool =
+            BitConverter.SingleToUInt32Bits (pawPrintIntegralSingle op x) = BitConverter.SingleToUInt32Bits (
+                hostIntegralSingle op x
+            )
+
+        let nans = genSingleNaNBits |> Gen.map BitConverter.UInt32BitsToSingle
+
+        for generator in integralSingleGenerators @ [ genAnySingle ; nans ] do
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen generator) property)
+
+    let private checkIntegralSingleIsTheDoubleOperation (op : IntegralRounding) : unit =
+        // The operation at binary32 is the binary64 one on the widened argument, narrowed: its answer is a float32, so
+        // the narrowing is exact, and a NaN comes back with the payload `widenSingle` kept.
+        let property (x : float32) : bool =
+            let viaDouble =
+                DeterministicMath.narrowDouble (pawPrintIntegralDouble op (DeterministicMath.widenSingle x))
+
+            BitConverter.SingleToUInt32Bits (pawPrintIntegralSingle op x) = BitConverter.SingleToUInt32Bits viaDouble
+
+        for generator in integralSingleGenerators @ [ genAnySingle ] do
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen generator) property)
+
+    let private checkIntegralSingleQuietensNaNs (op : IntegralRounding) : unit =
+        let property (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (pawPrintIntegralSingle op (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                  ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
+
+    let private checkIntegralSingleIsIdempotentAndMonotone (op : IntegralRounding) : unit =
+        // The result is integral, so a second application changes nothing, not even the sign of a zero.
+        let idempotent (x : float32) : bool =
+            let once = pawPrintIntegralSingle op x
+            BitConverter.SingleToUInt32Bits (pawPrintIntegralSingle op once) = BitConverter.SingleToUInt32Bits once
+
+        for generator in integralSingleGenerators do
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen generator) idempotent)
+
+        let monotone (a : float32, b : float32) : bool =
+            let smaller, larger = if a <= b then a, b else b, a
+            pawPrintIntegralSingle op smaller <= pawPrintIntegralSingle op larger
+
+        for generator in integralSingleGenerators do
+            Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.zip generator generator)) monotone)
+
+    let private checkIntegralSingleDenseSweep (op : IntegralRounding) : unit =
+        // Quarter-integers either side of zero, and every float32 within 64 bit patterns of each place where the answer
+        // changes character: the zeros, the halves and ones, and 2^23 and 2^24, the first float32s whose ulp is 1 and 2.
+        let quarters =
+            [ -2000 .. 2000 ]
+            |> List.collect (fun n -> [ 0.0f ; 0.25f ; 0.5f ; 0.75f ] |> List.map (fun f -> float32 n + f))
+
+        let landmarks =
+            [ 0.0f ; 0.5f ; 1.0f ; 1.5f ; 8388608.0f ; 16777216.0f ]
+            |> List.collect (fun v ->
+                [ v ; -v ]
+                |> List.collect (fun v ->
+                    let bits = int64 (BitConverter.SingleToUInt32Bits v)
+
+                    [ -64L .. 64L ]
+                    |> List.map (fun d ->
+                        let b = bits + d
+                        // Stepping below a zero's pattern crosses to the zero of the other sign.
+                        if b < 0L then
+                            BitConverter.UInt32BitsToSingle (0x8000_0000u ||| uint32 -b)
+                        else
+                            BitConverter.UInt32BitsToSingle (uint32 b)
+                    )
+                )
+            )
+
+        quarters @ landmarks
+        |> List.filter Single.IsFinite
+        |> List.choose (fun x ->
+            let actual = pawPrintIntegralSingle op x
+            let host = hostIntegralSingle op x
+
+            if
+                BitConverter.SingleToUInt32Bits actual = BitConverter.SingleToUInt32Bits host
+                && isIntegralRoundingOf op x actual
+            then
+                None
+            else
+                Some
+                    $"%s{integralSingleName op}(bits %08x{BitConverter.SingleToUInt32Bits x}): got %08x{BitConverter.SingleToUInt32Bits actual}, host %08x{BitConverter.SingleToUInt32Bits host}"
+        )
+        |> reportFailures
+
+    /// NaN rows shared by every `IntegralRounding` table: a NaN comes back with its sign and payload, quietened if it was
+    /// signalling.
+    let private integralSingleNaNRows : (float32 * uint32) list =
+        [
+            0x7FC0_0000u, 0x7FC0_0000u
+            0xFFC0_0000u, 0xFFC0_0000u
+            0x7FC0_0123u, 0x7FC0_0123u
+            0xFFC0_0123u, 0xFFC0_0123u
+            0x7F80_0123u, 0x7FC0_0123u
+            0xFF80_0123u, 0xFFC0_0123u
+            0x7F80_0001u, 0x7FC0_0001u
+            0x7FBF_FFFFu, 0x7FFF_FFFFu
+        ]
+        |> List.map (fun (x, expected) -> BitConverter.UInt32BitsToSingle x, expected)
+
+    /// `(argument, expected bits)` for `op` at binary32: a spread of shapes, since the operation fixes every answer.
+    /// Stated in bits so that the sign of a zero and the payload of a NaN are pinned.
+    let private integralSingleSpecialCases (op : IntegralRounding) : (float32 * uint32) list =
+        let bits (v : float32) : uint32 = BitConverter.SingleToUInt32Bits v
+        // Half a unit below 2^23: the largest non-integral float32 there is, in the last binade whose ulp is 1/2.
+        let justBelowTwoToThe23 = 8388607.5f
+
+        let rows =
+            match op with
+            | IntegralRounding.Ceiling ->
+                [
+                    0.0f, bits 0.0f
+                    -0.0f, bits -0.0f
+                    infinityf, bits infinityf
+                    -infinityf, bits -infinityf
+                    // Anything in (0, 1) rounds up to 1, and anything in (-1, 0) up to *negative* zero.
+                    Single.Epsilon, bits 1.0f
+                    1e-40f, bits 1.0f
+                    0.25f, bits 1.0f
+                    0.5f, bits 1.0f
+                    0.75f, bits 1.0f
+                    -Single.Epsilon, bits -0.0f
+                    -1e-40f, bits -0.0f
+                    -0.25f, bits -0.0f
+                    -0.5f, bits -0.0f
+                    -0.75f, bits -0.0f
+                    1.0f, bits 1.0f
+                    -1.0f, bits -1.0f
+                    1.5f, bits 2.0f
+                    -1.5f, bits -1.0f
+                    2.5f, bits 3.0f
+                    -2.5f, bits -2.0f
+                    123.456f, bits 124.0f
+                    -123.456f, bits -123.0f
+                    justBelowTwoToThe23, bits 8388608.0f
+                    -justBelowTwoToThe23, bits -8388607.0f
+                    8388608.0f, bits 8388608.0f
+                    -8388608.0f, bits -8388608.0f
+                    1e30f, bits 1e30f
+                    -1e30f, bits -1e30f
+                    Single.MaxValue, bits Single.MaxValue
+                    Single.MinValue, bits Single.MinValue
+                ]
+
+        rows @ integralSingleNaNRows
+
+    let private checkIntegralSingleSpecialCases (op : IntegralRounding) : unit =
+        let cases = integralSingleSpecialCases op
+        let name = integralSingleName op
+
+        // The table against the definition, so that a mistyped constant fails whatever the implementation does.
+        cases
+        |> List.choose (fun (x, expected) ->
+            if not (Single.IsFinite x) then
+                None
+            elif isIntegralRoundingOf op x (BitConverter.UInt32BitsToSingle expected) then
+                None
+            else
+                Some $"the table's %s{name}(bits %08x{BitConverter.SingleToUInt32Bits x}) = %08x{expected} is wrong"
+        )
+        |> reportFailures
+
+        cases
+        |> List.choose (fun (x, expected) ->
+            let actual = BitConverter.SingleToUInt32Bits (pawPrintIntegralSingle op x)
+
+            if actual = expected then
+                None
+            else
+                Some
+                    $"%s{name}(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+        )
+        |> reportFailures
+
+        // No alternatives: the operation is exact and generates no NaN, so every host must give every row.
+        cases
+        |> List.map (fun (x, expected) ->
+            BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (hostIntegralSingle op x)
+        )
+        |> hostSpecialCaseFailures name Map.empty (sprintf "%08x")
+        |> reportFailures
+
+    [<Test>]
+    let ``ceilingSingle matches its exact definition`` () : unit =
+        checkIntegralSingleDefinition IntegralRounding.Ceiling
+
+    [<Test>]
+    let ``ceilingSingle agrees with the host bit-for-bit`` () : unit =
+        checkIntegralSingleAgreesWithHost IntegralRounding.Ceiling
+
+    [<Test>]
+    let ``ceilingSingle is ceiling on the widened argument, narrowed`` () : unit =
+        checkIntegralSingleIsTheDoubleOperation IntegralRounding.Ceiling
+
+    [<Test>]
+    let ``ceilingSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        checkIntegralSingleQuietensNaNs IntegralRounding.Ceiling
+
+    [<Test>]
+    let ``ceilingSingle is idempotent and monotone`` () : unit =
+        checkIntegralSingleIsIdempotentAndMonotone IntegralRounding.Ceiling
+
+    [<Test>]
+    let ``ceilingSingle agrees with the host and the definition on a dense sweep`` () : unit =
+        checkIntegralSingleDenseSweep IntegralRounding.Ceiling
+
+    [<Test>]
+    let ``ceilingSingle matches its special cases, as does the host`` () : unit =
+        checkIntegralSingleSpecialCases IntegralRounding.Ceiling
