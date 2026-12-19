@@ -177,8 +177,51 @@ public class Program
         hex stdout.[64..95] |> shouldEqual expectedEmpty
         hex stdout.[96..127] |> shouldEqual expectedPrefix
 
-    /// Only SHA-256 is modelled. Asking for another algorithm must stop the run naming that
-    /// algorithm, rather than answer with SHA-256's `EVP_MD` or with a null one — which for MD5
+    // Pinned from the host: `SHA1.HashData` over `guestData ()`, its first 100 bytes, and
+    // nothing, for the same reason as the SHA-256 literals above.
+    let private expectedSha1Whole = "15f8433c77291cc87b7f19719ff15cb8c90c412e"
+
+    let private expectedSha1Prefix = "92fcacd99d592388e1f1470ac5615be8b14423ee"
+
+    let private expectedSha1Empty = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+
+    [<Test>]
+    let ``the pinned SHA-1 expectations are the host's digests of the guest's message`` () : unit =
+        let data = guestData ()
+        hex (SHA1.HashData data) |> shouldEqual expectedSha1Whole
+        hex (SHA1.HashData data.[0..99]) |> shouldEqual expectedSha1Prefix
+        hex (SHA1.HashData Array.empty<byte>) |> shouldEqual expectedSha1Empty
+
+    /// The SHA-256 guest with every algorithm name swapped for SHA-1, so that SHA-1 is seen
+    /// through the same four CoreLib paths: `ComputeHash(Stream)`, `HashData`, an empty stream,
+    /// and `IncrementalHash`'s current hash, clone and reset.
+    let private sha1GuestSource =
+        guestSource.Replace("SHA256", "SHA1").Replace ("streamed.Length != 32", "streamed.Length != 20")
+
+    [<Test>]
+    let ``SHA1 through the EVP digest natives agrees with the host on the linux-x64 CoreLib`` () : unit =
+        let frameworkDir = FrameworkUnderTest.requireLinuxFrameworkDirectory ()
+
+        let terminalState =
+            runOnLinuxFramework "EvpDigestNativesSha1.cs" frameworkDir sha1GuestSource
+
+        loadedCorelibPath terminalState |> shouldEqual (corelibPath frameworkDir)
+
+        let stdout =
+            OutputLogEntry.bytesFor FileDescriptorRole.StandardOutput terminalState.Kernel.OutputLog
+            |> Seq.toArray
+
+        // The guest's sentinels are 1 to 8, and the expected first byte, 0x15 = 21, is none of them.
+        terminalState.LatchedExitCode |> shouldEqual 0x15
+
+        stdout.Length |> shouldEqual 80
+        hex stdout.[0..19] |> shouldEqual expectedSha1Whole
+        hex stdout.[20..39] |> shouldEqual expectedSha1Whole
+        hex stdout.[40..59] |> shouldEqual expectedSha1Empty
+        hex stdout.[60..79] |> shouldEqual expectedSha1Prefix
+
+    /// Only SHA-1 and SHA-256 are modelled. Asking for another algorithm must stop the run naming
+    /// that algorithm, rather than answer with a modelled algorithm's `EVP_MD` or with a null one — which for MD5
     /// CoreLib does not screen at all, so it would surface as a failure much further in.
     [<Test>]
     let ``an unmodelled algorithm is refused by name on the linux-x64 CoreLib`` () : unit =

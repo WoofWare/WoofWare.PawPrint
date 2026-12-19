@@ -83,10 +83,12 @@ type WaitHandleId =
 /// `Interop.Crypto` caches in a static and hands back to every other EVP entry point.
 [<RequireQualifiedAccess>]
 type EvpDigestAlgorithm =
+    | Sha1
     | Sha256
 
     override this.ToString () =
         match this with
+        | EvpDigestAlgorithm.Sha1 -> "SHA-1"
         | EvpDigestAlgorithm.Sha256 -> "SHA-256"
 
 /// Opaque handle for one `EVP_MD_CTX` minted by `CryptoNative_EvpMdCtxCreate` or

@@ -11,7 +11,7 @@ open System.Collections.Immutable
 /// `Interop.Crypto` member is preceded by that class constructor), and
 /// `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`.
 ///
-/// Only SHA-256 is modelled. Both of the opaque pointers OpenSSL hands out are tagged
+/// Only SHA-1 and SHA-256 are modelled. Both of the opaque pointers OpenSSL hands out are tagged
 /// `NativeIntSource` cases rather than numbers, so a guest cannot invent one: the `const
 /// EVP_MD*` is `NativeIntSource.EvpMdPtr`, naming the algorithm and nothing else, and each
 /// `EVP_MD_CTX` is a `NativeIntSource.EvpMdCtxPtr` naming an entry in
@@ -84,7 +84,7 @@ module NativeCryptoNative =
         | CliType.RuntimePointer (CliRuntimePointer.Verbatim 0L) -> EvpPointerArgument.Null
         | other ->
             failwith
-                $"%s{operation}: %s{argName} is %O{other}, which is not a pointer this shim handed out. Pass the EVP_MD CryptoNative_EvpSha256 returns, or an EVP_MD_CTX from CryptoNative_EvpMdCtxCreate/CopyEx; libcrypto's allocations have no numeric address a guest can compute, so an invented one names nothing on a real run."
+                $"%s{operation}: %s{argName} is %O{other}, which is not a pointer this shim handed out. Pass the EVP_MD CryptoNative_EvpSha1 or CryptoNative_EvpSha256 returns, or an EVP_MD_CTX from CryptoNative_EvpMdCtxCreate/CopyEx; libcrypto's allocations have no numeric address a guest can compute, so an invented one names nothing on a real run."
 
     /// The algorithm a `const EVP_MD*` argument names.
     let private algorithmOfEvpMd (operation : string) (argName : string) (arg : CliType) : EvpDigestAlgorithm =
@@ -92,10 +92,10 @@ module NativeCryptoNative =
         | EvpPointerArgument.Md algorithm -> algorithm
         | EvpPointerArgument.Null ->
             failwith
-                $"%s{operation}: %s{argName} is a null EVP_MD. CoreLib never passes one: HashAlgorithmToEvp throws for a name it has no EVP_MD for, so this is a hand-rolled P/Invoke. Whether the shim screens a null type or hands it to EVP_DigestInit_ex -- which OpenSSL documents as reusing the context's existing digest -- is not decidable from the pinned source, since pal_evp.c is outside its sparse checkout; widen that checkout and answer this from the C rather than guessing. Pass the EVP_MD CryptoNative_EvpSha256 returns."
+                $"%s{operation}: %s{argName} is a null EVP_MD. CoreLib never passes one: HashAlgorithmToEvp throws for a name it has no EVP_MD for, so this is a hand-rolled P/Invoke. Whether the shim screens a null type or hands it to EVP_DigestInit_ex -- which OpenSSL documents as reusing the context's existing digest -- is not decidable from the pinned source, since pal_evp.c is outside its sparse checkout; widen that checkout and answer this from the C rather than guessing. Pass the EVP_MD CryptoNative_EvpSha1 or CryptoNative_EvpSha256 returns."
         | EvpPointerArgument.MdCtx handle ->
             failwith
-                $"%s{operation}: %s{argName} is %O{handle}, which is an EVP_MD_CTX rather than an EVP_MD. Pass the EVP_MD CryptoNative_EvpSha256 returns."
+                $"%s{operation}: %s{argName} is %O{handle}, which is an EVP_MD_CTX rather than an EVP_MD. Pass the EVP_MD CryptoNative_EvpSha1 or CryptoNative_EvpSha256 returns."
 
     /// The context an `EVP_MD_CTX*` argument names, for an entry point that dereferences it.
     let private ctxHandleOfArgument (operation : string) (argName : string) (arg : CliType) : EvpMdCtxHandle =
@@ -144,14 +144,14 @@ module NativeCryptoNative =
         |> NativeSystemNative.writeBytesThrough ctx operation sStorage (ImmutableArray.CreateRange size)
 
     /// A digest algorithm accessor this shim does not model. Named, so that a guest asking for
-    /// MD5 is told that MD5 is the gap rather than answered with SHA-256's `EVP_MD` or with a
+    /// MD5 is told that MD5 is the gap rather than answered with a modelled algorithm's `EVP_MD` or with a
     /// null one. A null is no safer a stand-in: `HashAlgorithmSupported` reports MD5, SHA-1,
     /// SHA-384 and SHA-512 as supported whatever these accessors answer, and
     /// `HashAlgorithmToEvp` passes the pointer on unchecked, so a null would surface as a
     /// failure somewhere further in rather than as "not supported on this platform".
     let private unmodelledAlgorithm (entryPoint : string) (algorithm : string) : NativeHandlerResult option =
         failwith
-            $"%s{entryPoint}: the %s{algorithm} digest is not modelled; only SHA-256 (CryptoNative_EvpSha256) is. Implement %s{algorithm} in EvpDigestRegistry.fs and NativeCryptoNative.fs."
+            $"%s{entryPoint}: the %s{algorithm} digest is not modelled; only SHA-1 (CryptoNative_EvpSha1) and SHA-256 (CryptoNative_EvpSha256) are. Implement %s{algorithm} in EvpDigestRegistry.fs and NativeCryptoNative.fs."
 
     let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
         let state = ctx.State
@@ -174,6 +174,12 @@ module NativeCryptoNative =
           [],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             pushInt32 evpMaxMdSize ctx state |> Some
+        // `const EVP_MD* CryptoNative_EvpSha1(void)`: `EVP_sha1()`.
+        | Some "CryptoNative_EvpSha1",
+          [],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            pushNativeInt (NativeIntSource.EvpMdPtr EvpDigestAlgorithm.Sha1) ctx state
+            |> Some
         // `const EVP_MD* CryptoNative_EvpSha256(void)`: `EVP_sha256()`.
         | Some "CryptoNative_EvpSha256",
           [],
@@ -182,8 +188,6 @@ module NativeCryptoNative =
             |> Some
         | Some ("CryptoNative_EvpMd5" as entryPoint), [], MethodReturnType.Returns _ ->
             unmodelledAlgorithm entryPoint "MD5"
-        | Some ("CryptoNative_EvpSha1" as entryPoint), [], MethodReturnType.Returns _ ->
-            unmodelledAlgorithm entryPoint "SHA-1"
         | Some ("CryptoNative_EvpSha384" as entryPoint), [], MethodReturnType.Returns _ ->
             unmodelledAlgorithm entryPoint "SHA-384"
         | Some ("CryptoNative_EvpSha512" as entryPoint), [], MethodReturnType.Returns _ ->
