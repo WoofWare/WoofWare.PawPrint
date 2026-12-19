@@ -687,6 +687,11 @@ module DeterministicMath =
     /// being on one, which is the table maker's dilemma, and which no error budget can rule out.
     let pow (x : float) (y : float) : float = unroundedToDouble (powUnrounded x y)
 
+    /// `x` raised to the power `y` at binary32. Not yet implemented.
+    let powSingle (x : float32) (y : float32) : float32 =
+        failwith
+            $"DeterministicMath.powSingle: not yet implemented (x bits %08x{BitConverter.SingleToUInt32Bits x}, y bits %08x{BitConverter.SingleToUInt32Bits y})"
+
     /// `ln x`, unrounded; see `log` for the accuracy argument.
     let private logUnrounded (x : float) : Unrounded =
         // No case overrides a NaN operand, so as for `cos` no separate signalling test is
