@@ -62,6 +62,58 @@ public unsafe class Program
         return 0;
     }
 
+    // The pointer's own type says nothing about the storage: here it is the same on both sides of
+    // the call, and neither side is what the array holds.
+    private static int SameTypeOverStorageOfAnotherType()
+    {
+        int[] ints = new int[2] { 0x04030201, 0x08070605 };
+
+        fixed (int* p = ints)
+        {
+            nint address = (nint)p;
+
+            ref byte b = ref Unsafe.As<byte, byte>(ref *(byte*)address);
+            if (b != 1) return 60;
+            b = 0x7F;
+            if (ints[0] != 0x0403027F) return 61;
+            if (Unsafe.Add(ref b, 5) != 6) return 62;
+
+            ref long l = ref Unsafe.As<long, long>(ref *(long*)address);
+            if (l != 0x080706050403027FL) return 63;
+            l = 0x1122334455667788L;
+            if (ints[0] != 0x55667788 || ints[1] != 0x11223344) return 64;
+
+            ref short s = ref Unsafe.As<byte, short>(ref *(byte*)(address + 2));
+            if (s != 0x5566) return 65;
+        }
+
+        return 0;
+    }
+
+    private struct FourBytes
+    {
+        public byte A;
+        public byte B;
+        public byte C;
+        public byte D;
+    }
+
+    // Nor is the storage an array: the address of one byte field, viewed as the four it begins.
+    private static int SameTypeOverAFieldOfAnotherType()
+    {
+        FourBytes f = new FourBytes { A = 1, B = 2, C = 3, D = 4 };
+        nint address = (nint)(&f.A);
+
+        ref int r = ref Unsafe.As<int, int>(ref *(int*)address);
+        if (r != 0x04030201) return 70;
+        r = 0x0A0B0C0D;
+        if (f.A != 0x0D || f.B != 0x0C || f.C != 0x0B || f.D != 0x0A) return 71;
+
+        ref short s = ref Unsafe.As<short, short>(ref *(short*)(address + 2));
+        if (s != 0x0A0B) return 72;
+        return 0;
+    }
+
     private static int ThroughANativeIntOfNativeMemory()
     {
         byte* block = (byte*)NativeMemory.AllocZeroed(16);
@@ -133,6 +185,10 @@ public unsafe class Program
         int r = ThroughAPointerLocal();
         if (r != 0) return r;
         r = ThroughANativeIntOfAnArray();
+        if (r != 0) return r;
+        r = SameTypeOverStorageOfAnotherType();
+        if (r != 0) return r;
+        r = SameTypeOverAFieldOfAnotherType();
         if (r != 0) return r;
         r = ThroughANativeIntOfNativeMemory();
         if (r != 0) return r;

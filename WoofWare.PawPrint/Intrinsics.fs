@@ -3713,10 +3713,7 @@ module Intrinsics =
 
                 let inputAddr, state = IlMachineState.popEvalStack currentThread state
 
-                // The byref the argument is, in the one spelling `Unsafe.NullRef` and
-                // `Unsafe.AsRef(void*)` give theirs, so that `Unsafe.IsNullRef` and
-                // `Unsafe.AreSame` recognise the result whichever spelling arrived.
-                let src : ManagedPointerSource =
+                let ptr =
                     match inputAddr with
                     | EvalStackValue.Int32 _
                     | EvalStackValue.Int64 _
@@ -3732,7 +3729,13 @@ module Intrinsics =
                         // whichever operation later reads or writes through the result is the one
                         // that knows what an unmodelled address means to it.
                         match NativeIntSource.tryAsManagedPointer nativeIntSource with
-                        | ValueSome src -> src
+                        | ValueSome src ->
+                            // Reinterpreted even when `TFrom` is `TTo`. A pointer's type is only
+                            // what the last cast called it, so `TFrom` says nothing about how this
+                            // one views the storage it was taken from: `(int*)address`, where
+                            // `address` is that of a byte field, is still a view of one byte until
+                            // it is given the view the caller asked for.
+                            ManagedPointerSource.reinterpretAs to_ src |> EvalStackValue.ManagedPointer
                         | ValueNone ->
                             let describe (handle : ConcreteTypeHandle) : string =
                                 AllConcreteTypes.describe
@@ -3744,27 +3747,31 @@ module Intrinsics =
                                 $"Unsafe.As<%s{describe from}, %s{describe to_}>: refusing to reinterpret the native int %O{nativeIntSource} as a managed pointer; PawPrint holds it neither as an address in storage nor as known bits, so the byref real .NET would return has no representation"
                     | EvalStackValue.NullObjectRef ->
                         // A null byref spelled as an object reference, which is what hand-written
-                        // IL produces. `Unsafe.As` does not null-check (its CoreLib body is
-                        // `ldarg.0; ret`, and the JIT's `NI_SRCS_UNSAFE_As` expansion is a bare
-                        // `impPopStack().val`), and reinterpreting is address-preserving, so null
-                        // in means null out.
-                        ManagedPointerSource.Null
-                    | EvalStackValue.ManagedPointer src -> src
-                    | EvalStackValue.ObjectRef addr -> failwith "todo: Unsafe.As on ObjectRef"
-                    | EvalStackValue.UserDefinedValueType evalStackValueUserType -> failwith "todo"
-
-                let ptr =
-                    if from = to_ then
+                        // IL produces; `reinterpretAs` below handles the
+                        // `ManagedPointer ManagedPointerSource.Null` spelling that guest C#
+                        // produces, but it takes a `ManagedPointerSource` and so cannot see this
+                        // one. Same answer either way: `Unsafe.As` does not null-check (its CoreLib
+                        // body is `ldarg.0; ret`, and the JIT's `NI_SRCS_UNSAFE_As` expansion is a
+                        // bare `impPopStack().val`), and reinterpreting is address-preserving, so
+                        // null in means null out.
+                        //
+                        // Normalising to the managed-pointer spelling matches how `Unsafe.NullRef`
+                        // and `Unsafe.AsRef(void*)` above represent a null byref, so that
+                        // `Unsafe.IsNullRef` recognises the result.
+                        EvalStackValue.ManagedPointer ManagedPointerSource.Null
+                    | EvalStackValue.ManagedPointer src when from = to_ ->
                         // Unsafe.As<T,T> is a no-op: same address and same type view.
                         // Skipping the projection keeps the representation canonical so
                         // that AreSame / ceq on the result compares equal to the input.
                         EvalStackValue.ManagedPointer src
-                    else
+                    | EvalStackValue.ManagedPointer src ->
                         // `reinterpretAs` rather than a bare `appendProjection`: the change of
                         // type view is address-preserving and never dereferences, so it is also
-                        // defined on a null byref and on a bit-pattern placeholder, neither of
-                        // which can carry a projection.
+                        // defined on a null byref and on an `Unsafe.AsRef<T>((void*)bits)`
+                        // placeholder, neither of which can carry a projection.
                         ManagedPointerSource.reinterpretAs to_ src |> EvalStackValue.ManagedPointer
+                    | EvalStackValue.ObjectRef addr -> failwith "todo: Unsafe.As on ObjectRef"
+                    | EvalStackValue.UserDefinedValueType evalStackValueUserType -> failwith "todo"
 
                 let state =
                     state |> IlMachineState.pushToEvalStack' ptr currentThread |> advanceCaller
