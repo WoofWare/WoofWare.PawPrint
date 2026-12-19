@@ -1965,108 +1965,101 @@ module IlMachineManagedByref =
             // (`Unsafe.As<byte, CastCacheEntry>(...)` then `entry._version`
             // then `Volatile.Read` wrapping the result in `VolatileUInt32`)
             // is the canonical example.
-            let byteViewShape : (ByrefProjection list * int) voption =
-                peelTrailingByteView (Some baseClassTypes) state outerProjs
+            //
+            // A chain with no `ReinterpretAs` is `Field` navigation alone, and addresses the
+            // first byte of the cell it navigates to: it is all structural prefix, at byte
+            // offset 0. Nothing about the cell bounds the read. `*(int*)&s.B`, with `B` a
+            // one-byte field, reaches here as `[Field B]` with a four-byte template, and reads
+            // `B` and the three bytes after it, exactly as it would through a reinterpreting
+            // byref to the same address.
+            let prefixProjs, byteOffset =
+                match peelTrailingByteView (Some baseClassTypes) state outerProjs with
+                | ValueSome shape -> shape
+                | ValueNone -> outerProjs, 0
 
-            match byteViewShape with
-            | ValueSome (prefixProjs, byteOffset) ->
-                match outerRoot, prefixProjs with
-                | ByrefRoot.StackMemoryByte (thread, frame, block, rootByteOffset), [] ->
-                    readStackMemoryBytesAs
-                        state
-                        thread
-                        frame
-                        block
-                        (rootRelativeByteOffset outerProjs rootByteOffset byteOffset)
-                        targetTemplate
-                | ByrefRoot.NativeMemoryByte (block, rootByteOffset), [] ->
-                    readNativeMemoryBytesAs
-                        state
-                        block
-                        (rootRelativeByteOffset outerProjs rootByteOffset byteOffset)
-                        targetTemplate
-                | ByrefRoot.ArrayElement (arr, index), [] -> readArrayBytesAs state arr index byteOffset targetTemplate
-                | ByrefRoot.PeByteRange peByteRange, [] ->
-                    readPeByteRangeBytesAs state peByteRange byteOffset targetTemplate
-                | ByrefRoot.PeByteRange peByteRange, prefixProjs ->
-                    failwith
-                        $"TODO: PE byte-view read with non-empty prefix projections %O{prefixProjs}: %O{peByteRange}"
-                | ByrefRoot.StringCharAt (str, charIndex), [] ->
-                    readStringBytesAs state str charIndex byteOffset targetTemplate
-                | ByrefRoot.HeapValue addr, [] -> readHeapValueBytesAs state addr byteOffset targetTemplate
-                | _, prefixProjs ->
-                    let rootValue = readRootValueFor state outerRoot prefixProjs
-                    let targetSize = CliType.sizeOf targetTemplate
-
-                    // CLR pointer arithmetic on a managed pointer to a struct
-                    // field is allowed to cross into sibling fields of the parent
-                    // (e.g. `Unsafe.Add(ref guid._a, 1)` reaches `_b`/`_c`). When
-                    // the byte read overflows the immediate cell, lift back
-                    // through trailing `Field` projections, accumulating each
-                    // field's offset within its parent until the read fits, and read it there. A
-                    // cell the lift only passes through is measured and nothing more: its bytes are
-                    // never asked for, so the lift can pass through a struct holding a pointer on
-                    // its way to a parent, or out into the root's container.
-                    //
-                    // Storage with no byte image — a value type holding object references or
-                    // pointers — cannot be read bytewise where the read fits, so the fitting level
-                    // first descends instead: if the range is exactly some cell's extent, that cell,
-                    // read as the target, is the read. The lift widens, the naming narrows; between
-                    // them the walk is total for the shapes the byte path cannot represent.
-                    //
-                    // `Error (offset, cellSize)` when the lift runs out at the root — the read
-                    // does not fit in the root's own storage, `offset` is where it starts
-                    // relative to that storage, and `cellSize` is how big it is. The root may
-                    // still be a *view* into something larger, which the caller tries next.
-                    // Exhaustion can only happen with an empty projection list: the structural
-                    // prefix contains nothing but `Field`s, since `peelTrailingByteView` cut it
-                    // at the first `ReinterpretAs` and a `ByteOffset` may not follow a `Field`
-                    // unanchored.
-                    let rec resolveCell (projs : ByrefProjection list) (offset : int) : Result<CliType, int * int> =
-                        let cell = readProjectedValue state rootValue projs
-                        let cellSize = CliType.sizeOf cell
-
-                        if offset >= 0 && targetSize <= cellSize - offset then
-                            match tryNameCellForByteRead offset cell targetTemplate with
-                            | Some path -> Ok (readCellNamedForByteRead path cell targetTemplate)
-                            | None ->
-                                namedCellBytesAt $"single-cell byref %O{src}" offset targetSize cell
-                                |> CliType.ofSymbolicBytesLike targetTemplate
-                                |> Ok
-                        else
-                            match List.tryLast projs with
-                            | Some (ByrefProjection.Field field) ->
-                                let parentProjs = projs |> List.take (List.length projs - 1)
-                                let parentValue = readProjectedValue state rootValue parentProjs
-                                let fieldOffset, _ = CliType.getFieldLayoutById field parentValue
-                                resolveCell parentProjs (offset + fieldOffset)
-                            | Some _ ->
-                                failwith
-                                    $"TODO: byte-view read at offset %d{offset} for %d{targetSize} bytes does not fit in single primitive cell of size %d{cellSize}, and the remaining projections %O{projs} are not a `Field` to lift through: %O{src}"
-                            | None -> Error (offset, cellSize)
-
-                    match resolveCell prefixProjs byteOffset with
-                    | Ok value -> value
-                    | Error (rootRelativeOffset, rootCellSize) ->
-
-                    match tryReadThroughContainer state outerProjs outerRoot rootRelativeOffset targetTemplate with
-                    | Some value -> value
-                    | None ->
-                        failwith
-                            $"TODO: byte-view read at offset %d{rootRelativeOffset} for %d{targetSize} bytes does not fit in single primitive cell of size %d{rootCellSize}, and the root is its own storage container so there is nothing larger to read it from: %O{src}"
-            | ValueNone ->
-                let raw =
-                    readProjectedValue state (readRootValueFor state outerRoot outerProjs) outerProjs
-
-                let rawSize = namedByteCellSize $"plain byref %O{src}" raw
+            match outerRoot, prefixProjs with
+            | ByrefRoot.StackMemoryByte (thread, frame, block, rootByteOffset), [] ->
+                readStackMemoryBytesAs
+                    state
+                    thread
+                    frame
+                    block
+                    (rootRelativeByteOffset outerProjs rootByteOffset byteOffset)
+                    targetTemplate
+            | ByrefRoot.NativeMemoryByte (block, rootByteOffset), [] ->
+                readNativeMemoryBytesAs
+                    state
+                    block
+                    (rootRelativeByteOffset outerProjs rootByteOffset byteOffset)
+                    targetTemplate
+            | ByrefRoot.ArrayElement (arr, index), [] -> readArrayBytesAs state arr index byteOffset targetTemplate
+            | ByrefRoot.PeByteRange peByteRange, [] ->
+                readPeByteRangeBytesAs state peByteRange byteOffset targetTemplate
+            | ByrefRoot.PeByteRange peByteRange, prefixProjs ->
+                failwith $"TODO: PE byte-view read with non-empty prefix projections %O{prefixProjs}: %O{peByteRange}"
+            | ByrefRoot.StringCharAt (str, charIndex), [] ->
+                readStringBytesAs state str charIndex byteOffset targetTemplate
+            | ByrefRoot.HeapValue addr, [] -> readHeapValueBytesAs state addr byteOffset targetTemplate
+            | _, prefixProjs ->
+                let rootValue = readRootValueFor state outerRoot prefixProjs
                 let targetSize = CliType.sizeOf targetTemplate
 
-                if targetSize > rawSize then
-                    failwith
-                        $"TODO: byte-view read of %d{targetSize} bytes does not fit in plain primitive cell of size %d{rawSize}: %O{src}"
+                // CLR pointer arithmetic on a managed pointer to a struct
+                // field is allowed to cross into sibling fields of the parent
+                // (e.g. `Unsafe.Add(ref guid._a, 1)` reaches `_b`/`_c`). When
+                // the byte read overflows the immediate cell, lift back
+                // through trailing `Field` projections, accumulating each
+                // field's offset within its parent until the read fits, and read it there. A
+                // cell the lift only passes through is measured and nothing more: its bytes are
+                // never asked for, so the lift can pass through a struct holding a pointer on
+                // its way to a parent, or out into the root's container.
+                //
+                // Storage with no byte image — a value type holding object references or
+                // pointers — cannot be read bytewise where the read fits, so the fitting level
+                // first descends instead: if the range is exactly some cell's extent, that cell,
+                // read as the target, is the read. The lift widens, the naming narrows; between
+                // them the walk is total for the shapes the byte path cannot represent.
+                //
+                // `Error (offset, cellSize)` when the lift runs out at the root — the read
+                // does not fit in the root's own storage, `offset` is where it starts
+                // relative to that storage, and `cellSize` is how big it is. The root may
+                // still be a *view* into something larger, which the caller tries next.
+                // Exhaustion can only happen with an empty projection list: the structural
+                // prefix contains nothing but `Field`s, since `peelTrailingByteView` cut it
+                // at the first `ReinterpretAs` and a `ByteOffset` may not follow a `Field`
+                // unanchored.
+                let rec resolveCell (projs : ByrefProjection list) (offset : int) : Result<CliType, int * int> =
+                    let cell = readProjectedValue state rootValue projs
+                    let cellSize = CliType.sizeOf cell
 
-                namedCellBytesAt $"plain byref %O{src}" 0 targetSize raw
-                |> CliType.ofSymbolicBytesLike targetTemplate
+                    if offset >= 0 && targetSize <= cellSize - offset then
+                        match tryNameCellForByteRead offset cell targetTemplate with
+                        | Some path -> Ok (readCellNamedForByteRead path cell targetTemplate)
+                        | None ->
+                            namedCellBytesAt $"single-cell byref %O{src}" offset targetSize cell
+                            |> CliType.ofSymbolicBytesLike targetTemplate
+                            |> Ok
+                    else
+                        match List.tryLast projs with
+                        | Some (ByrefProjection.Field field) ->
+                            let parentProjs = projs |> List.take (List.length projs - 1)
+                            let parentValue = readProjectedValue state rootValue parentProjs
+                            let fieldOffset, _ = CliType.getFieldLayoutById field parentValue
+                            resolveCell parentProjs (offset + fieldOffset)
+                        | Some _ ->
+                            failwith
+                                $"TODO: byte-view read at offset %d{offset} for %d{targetSize} bytes does not fit in single primitive cell of size %d{cellSize}, and the remaining projections %O{projs} are not a `Field` to lift through: %O{src}"
+                        | None -> Error (offset, cellSize)
+
+                match resolveCell prefixProjs byteOffset with
+                | Ok value -> value
+                | Error (rootRelativeOffset, rootCellSize) ->
+
+                match tryReadThroughContainer state outerProjs outerRoot rootRelativeOffset targetTemplate with
+                | Some value -> value
+                | None ->
+                    failwith
+                        $"TODO: byte-view read at offset %d{rootRelativeOffset} for %d{targetSize} bytes does not fit in single primitive cell of size %d{rootCellSize}, and the root is its own storage container so there is nothing larger to read it from: %O{src}"
 
     /// The storage cell a byref names, for reads the bytewise path cannot serve.
     ///

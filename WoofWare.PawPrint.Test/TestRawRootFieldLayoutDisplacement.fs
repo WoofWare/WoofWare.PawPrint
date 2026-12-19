@@ -632,8 +632,8 @@ public unsafe struct Nest
     type private ChainVerdict =
         /// The innermost cell of the chain containing the access holds no pointer.
         | Bytes
-        /// The access is exactly the pointer field the chain names, which only the readers and
-        /// writers that follow the chain structurally serve.
+        /// The access is exactly the pointer field the chain names. Every reader serves it; of the
+        /// writers, only those that follow the chain structurally do.
         | ThePointer
         | Refused
 
@@ -706,12 +706,10 @@ public unsafe struct Nest
         | other -> failwith $"expected a Holder at %d{offset}, got %A{other}"
 
     /// What the model says a load of `access` at `address` through `spec` does: `None` when it is
-    /// refused. `structural` says whether the reader follows the chain structurally rather than
-    /// reading the bytes at its end.
+    /// refused.
     let private expectedLoad
         (model : Model)
         (spec : ByrefSpec)
-        (structural : bool)
         (address : int)
         (access : Access)
         : Choice<byte[], CliRuntimePointer> option
@@ -720,11 +718,7 @@ public unsafe struct Nest
 
         match chainVerdict model spec address access with
         | Some ChainVerdict.Bytes -> Some (Choice1Of2 model.Image.[address .. address + size - 1])
-        | Some ChainVerdict.ThePointer ->
-            if structural then
-                Some (Choice2Of2 (holderPointerAt model spec.Root))
-            else
-                None
+        | Some ChainVerdict.ThePointer -> Some (Choice2Of2 (holderPointerAt model spec.Root))
         | Some ChainVerdict.Refused -> None
         | None ->
 
@@ -778,11 +772,9 @@ public unsafe struct Nest
             let access = accessOf case.Byref
             let a = address case.Byref
 
-            // `ldobj T`, `ldind`, and a load of whatever the byref's own type says, respectively;
-            // the last follows the chain structurally.
+            // `ldobj T`, `ldind`, and a load of whatever the byref's own type says, respectively.
             let actuals =
                 [
-                    false,
                     tryRun (fun () ->
                         IlMachineState.readManagedByrefAs
                             bct
@@ -790,7 +782,6 @@ public unsafe struct Nest
                             (template access)
                             (ManagedPointerSource.requireAddressed ptr)
                     )
-                    false,
                     tryRun (fun () ->
                         IlMachineState.readManagedByrefBytesAs
                             bct
@@ -798,7 +789,6 @@ public unsafe struct Nest
                             (ManagedPointerSource.requireAddressed ptr)
                             (template access)
                     )
-                    true,
                     tryRun (fun () ->
                         IlMachineState.readManagedByref bct state (ManagedPointerSource.requireAddressed ptr)
                     )
@@ -826,7 +816,6 @@ public unsafe struct Nest
                         )
 
                     Some (
-                        true,
                         tryRun (fun () ->
                             IlMachineState.readManagedByrefField
                                 bct
@@ -837,8 +826,8 @@ public unsafe struct Nest
                     )
                 | _ -> None
 
-            let check (structural : bool, actual : CliType option) =
-                match expectedLoad model case.Byref structural a access, actual with
+            let check (actual : CliType option) : unit =
+                match expectedLoad model case.Byref a access, actual with
                 | None, None -> ()
                 | None, Some v -> failwith $"expected a refusal at %d{a} for %O{access}, got %O{v}"
                 | Some expected, None -> failwith $"expected %A{expected} at %d{a} for %O{access}, got a refusal"

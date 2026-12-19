@@ -1079,17 +1079,26 @@ module NullaryIlOp =
         )
 
     /// Does a plain-byref `ldind` of `target` over a storage cell of `cell` have to
-    /// reinterpret the cell's bytes, rather than read the cell and coerce it?
+    /// reinterpret the bytes at the cell's address, rather than read the cell and coerce it?
     ///
     /// Reading the typed cell is right when the cell already holds a value of the requested
     /// kind, and it is the *only* possibility for a cell whose provenance has no byte image —
     /// a `TypeHandlePtr`, a `WidenedNativeInt`, synthesised hash bits — because
     /// `CliType.ToBytes` deliberately refuses those. It is not right when the requested type
-    /// is strictly *narrower* than the cell: `*(byte*)&aLong` asks for the byte at that
-    /// address, and the cell is eight bytes of something else, so the answer is a
-    /// reinterpretation rather than a numeric conversion. Exactly that case routes through
-    /// `readManagedByrefBytesAs`, which is what every other byref root already does for it
-    /// (`readArrayBytesAs`, `readStackMemoryBytesAs`, `tryReadHeapValueFieldPrecise`).
+    /// is a different *width* from the cell, because the load reads as many bytes as its opcode
+    /// says and the cell does not get a say:
+    ///
+    /// * Strictly narrower: `*(byte*)&aLong` asks for the byte at that address, and the cell is
+    ///   eight bytes of something else, so the answer is a reinterpretation rather than a
+    ///   numeric conversion.
+    /// * Strictly wider: `*(int*)&s.B`, with `B` a one-byte field, asks for four bytes, of which
+    ///   the cell is only the first. The rest are whatever follows the cell in the storage that
+    ///   holds it, which coercing the cell's own value cannot supply.
+    ///
+    /// Both route through `readManagedByrefBytesAs`, which is what every other byref root
+    /// already does for them (`readArrayBytesAs`, `readStackMemoryBytesAs`,
+    /// `tryReadHeapValueFieldPrecise`), and which refuses a load that runs past the end of the
+    /// storage holding the cell.
     ///
     /// The test is on *width* alone, with no same-kind clause. Same-width kind changes
     /// (`ldind.i4` over a `Float32` cell, `ldind.i` over an `Int64` one) therefore keep the
@@ -1109,26 +1118,29 @@ module NullaryIlOp =
         | CliType.ValueType vt when vt.PrimitiveLikeKind.IsSome ->
             ldindNeedsByteView target (CliValueType.PrimitiveLikeField vt).Contents
         // `CliNumericType.SizeOf` is a function of the kind constructor, so a same-kind pair
-        // can never be strictly narrower and a `not (SameKind ...)` conjunct would be
+        // is never of different widths and a `not (SameKind ...)` conjunct would be
         // unfalsifiable.
-        | CliType.Numeric c -> CliNumericType.SizeOf target < CliNumericType.SizeOf c
-        // A load strictly narrower than the struct is a byte view of its leading bytes,
-        // exactly as it is over a numeric cell; route it through the same byte walk that
-        // already serves nonzero displacements and `conv`'d pointers — but only when the
-        // typed descent has nothing to answer with. A field chain exactly covering the
-        // window (an exact-size field at offset 0, recursively so through nested value
-        // types, matching `viewValueTypeAsPrimitive`'s own descent) is served by the
-        // typed cell route, which preserves provenance — a leading pointer field, say —
-        // that a byte rendering cannot carry. Equal-or-wider targets and exactly-covered
-        // windows therefore keep their old route, and the byte view fires precisely on
-        // the loads that previously crashed.
+        | CliType.Numeric c -> CliNumericType.SizeOf target <> CliNumericType.SizeOf c
         | CliType.ValueType vt ->
             let targetSize = CliNumericType.SizeOf target
+            let cellSize = (CliValueType.SizeOf vt).Size
 
-            targetSize < (CliValueType.SizeOf vt).Size
-            && not (hasExactLeadingCell targetSize vt)
+            // A load strictly narrower than the struct is a byte view of its leading bytes,
+            // exactly as it is over a numeric cell; route it through the same byte walk that
+            // already serves nonzero displacements and `conv`'d pointers — but only when the
+            // typed descent has nothing to answer with. A field chain exactly covering the
+            // window (an exact-size field at offset 0, recursively so through nested value
+            // types, matching `viewValueTypeAsPrimitive`'s own descent) is served by the
+            // typed cell route, which preserves provenance — a leading pointer field, say —
+            // that a byte rendering cannot carry. An exactly-covered window and a load the
+            // struct's own width therefore keep the typed route.
+            targetSize > cellSize
+            || (targetSize < cellSize && not (hasExactLeadingCell targetSize vt))
+        // One byte and two: a load of either's own width, or of a narrower one, reads the
+        // cell, whose coercion is that load.
         | CliType.Bool _
-        | CliType.Char _
+        | CliType.Char _ -> CliNumericType.SizeOf target > CliType.sizeOf cell
+        // Pointer-sized, and no `ldind` is wider than a pointer.
         | CliType.ObjectRef _
         | CliType.RuntimePointer _ -> false
 
