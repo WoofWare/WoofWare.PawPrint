@@ -627,6 +627,10 @@ module DeterministicMath =
     /// is about 2^-78.
     let log (x : float) : float = unroundedToDouble (logUnrounded x)
 
+    /// The natural logarithm at binary32.
+    let logSingle (x : float32) : float32 =
+        failwith "TODO: DeterministicMath.logSingle is not implemented yet"
+
     /// ln 10 in fixed point, as `3 ln 2 + ln(5/4)` with `ln(5/4) = 2 atanh(1/9)`. `lnTwo` is off
     /// by under 2^-247 and the `atanhOfFixed` series by under 2^-248, so this is off by under 2^-244.
     let internal lnTen : BigInteger =
