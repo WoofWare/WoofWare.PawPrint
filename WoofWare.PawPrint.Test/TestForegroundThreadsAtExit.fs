@@ -204,7 +204,7 @@ class ReforegroundsMain
         // Measured on real .NET 10, macOS arm64: exit code 3 in each of 200 runs, 16 at a time
         // beside 14 busy loops, and 4 of another 200 such runs hung. Delaying the start of the
         // finalizer thread, or of the tiered compilation worker, by a second (an interposed
-        // `pthread_create`) hung every run.
+        // `pthread_create`) hung each of 20 runs.
         let source =
             """
 using System.Threading;

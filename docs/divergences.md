@@ -1202,7 +1202,7 @@ the worker is abandoned and the process exits with `Main`'s exit code.
 real .NET 10, macOS arm64, with the observable example below: every one of 200 runs exited 3,
 16 at a time beside 14 busy loops, while 4 of another 200 such runs hung; delaying the start of
 the finalizer thread, or of the tiered compilation worker, by a second (an interposed
-`pthread_create`) made every run hang. The other lawful answer, in which a runtime thread has
+`pthread_create`) made each of 20 runs hang. The other lawful answer, in which a runtime thread has
 not started when `Main` goes background, needs PawPrint to model threads it does not have and a
 moment at which they start, and any such moment would be arbitrary.
 
