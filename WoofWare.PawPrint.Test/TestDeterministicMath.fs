@@ -9004,6 +9004,495 @@ module TestDeterministicMath =
         ]
         |> reportFailures
 
+    /// Whether the float32 with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `tanh x` rounded to
+    /// nearest, for a finite non-zero float32 `x`, decided as `isCorrectlyRoundedTanh` decides it at binary64 and
+    /// without computing a hyperbolic tangent. `tanh` is odd and increasing, and `tanh |x|` lies in (0, 1), so the
+    /// pattern is the nearest exactly when it has the sign of `x` and `|x|` lies strictly above `atanh` of the midpoint
+    /// it makes with its neighbour below, and, unless it is 1, strictly below `atanh` of the one with its neighbour
+    /// above; `compareWithAtanh` places `|x|` against each, and every float32 being a double, forms the midpoint
+    /// exactly. A zero is never right: `tanh |x|` is at least `tanh 2^-149`, above half the smallest subnormal. No tie
+    /// can occur: `tanh x` is transcendental for every non-zero rational `x`, by Lindemann–Weierstrass.
+    let private isCorrectlyRoundedTanhSingle (x : float32) (isNegative : bool, magnitudeBits : BigInteger) : bool =
+        if x = 0.0f || not (Single.IsFinite x) then
+            failwith $"isCorrectlyRoundedTanhSingle: %.9g{x} is zero or not finite"
+
+        let one = BigInteger 0x3F80_0000u
+
+        if
+            isNegative <> Single.IsNegative x
+            || magnitudeBits.Sign <= 0
+            || magnitudeBits > one
+        then
+            false
+        else
+
+        let valueOf (bits : BigInteger) : float =
+            float (BitConverter.UInt32BitsToSingle (uint32 bits))
+
+        let a = abs (float x)
+        let c = valueOf magnitudeBits
+
+        compareWithAtanh a (valueOf (magnitudeBits - BigInteger.One)) c > 0
+        && (magnitudeBits = one
+            || compareWithAtanh a c (valueOf (magnitudeBits + BigInteger.One)) < 0)
+
+    /// PawPrint's `tanhSingle x`, as a sign and a magnitude bit pattern.
+    let private pawPrintTanhSingle (x : float32) : bool * BigInteger =
+        singleSignAndMagnitude (DeterministicMath.tanhSingle x)
+
+    /// The host's `MathF.Tanh x`, as `pawPrintTanhSingle`.
+    let private hostTanhSingle (x : float32) : bool * BigInteger = singleSignAndMagnitude (MathF.Tanh x)
+
+    /// Where a finite non-zero float32 `tanh` argument lies. Only `|x|` matters, `tanh` being odd. The landmarks are
+    /// `DeterministicMath`'s own: the small-argument shortcut below 2^-30, the step of `k = floor(2|x| / ln 2)` from 0
+    /// to 1 at ln 2 / 2, and the saturation from 20; and binary32's: where the correctly rounded `tanh x` stops being
+    /// `x`, near 2^-12, and where it becomes 1, near 9.01.
+    [<RequireQualifiedAccess>]
+    type private TanhSingleRegion =
+        /// Below 2^-126.
+        | Subnormal
+        /// A normal below 2^-32: the shortcut answers.
+        | BelowShortcut
+        /// [2^-32, 2^-28]: straddles the shortcut's threshold, 2^-30.
+        | NearShortcut
+        /// (2^-28, 2^-14): the fixed-point path, answering `x` itself.
+        | ReturnsArgument
+        /// [2^-14, 2^-10]: straddles where the answer stops being `x`.
+        | LeavingArgument
+        /// (2^-10, ln 2 / 2): the fixed-point path with `k = 0`.
+        | ZeroReduction
+        /// [ln 2 / 2, 8): the fixed-point path with `k >= 1`.
+        | PositiveReduction
+        /// [8, 10]: straddles where the answer becomes 1.
+        | NearSaturation
+        /// (10, 19): the fixed-point path, answering 1.
+        | SaturatedFixedPoint
+        /// [19, 21]: straddles the shortcut's saturation, from 20.
+        | NearLargeThreshold
+        /// Above 21, to the largest finite float32.
+        | Saturated
+
+    /// Each `TanhSingleRegion` as the inclusive range of magnitude bit patterns it covers. 0x3EB17217 is the largest
+    /// float32 below ln 2 / 2, and 0x3EB17218 the smallest above it.
+    let private tanhSingleRegionBounds : (TanhSingleRegion * uint32 * uint32) list =
+        [
+            TanhSingleRegion.Subnormal, 0x0000_0001u, 0x007F_FFFFu
+            TanhSingleRegion.BelowShortcut, 0x0080_0000u, 0x2F7F_FFFFu
+            TanhSingleRegion.NearShortcut, 0x2F80_0000u, 0x3180_0000u
+            TanhSingleRegion.ReturnsArgument, 0x3180_0001u, 0x387F_FFFFu
+            TanhSingleRegion.LeavingArgument, 0x3880_0000u, 0x3A80_0000u
+            TanhSingleRegion.ZeroReduction, 0x3A80_0001u, 0x3EB1_7217u
+            TanhSingleRegion.PositiveReduction, 0x3EB1_7218u, 0x40FF_FFFFu
+            TanhSingleRegion.NearSaturation, 0x4100_0000u, 0x4120_0000u
+            TanhSingleRegion.SaturatedFixedPoint, 0x4120_0001u, 0x4197_FFFFu
+            TanhSingleRegion.NearLargeThreshold, 0x4198_0000u, 0x41A8_0000u
+            TanhSingleRegion.Saturated, 0x41A8_0001u, 0x7F7F_FFFFu
+        ]
+
+    let private classifyTanhSingleArgument (x : float32) : TanhSingleRegion =
+        let magnitude = BitConverter.SingleToUInt32Bits x &&& 0x7FFF_FFFFu
+
+        match
+            tanhSingleRegionBounds
+            |> List.tryFind (fun (_, lo, hi) -> lo <= magnitude && magnitude <= hi)
+        with
+        | Some (region, _, _) -> region
+        | None -> failwith $"classifyTanhSingleArgument: bits %08x{magnitude} are zero or not finite"
+
+    /// Finite non-zero float32s of either sign, weighted evenly across every `TanhSingleRegion`, and within each
+    /// uniform over its bit patterns, so uniform over its binades and over each binade's values.
+    let private genTanhSingleArgument : Gen<float32> =
+        gen {
+            let! _, lo, hi = Gen.elements tanhSingleRegionBounds
+            let! magnitude = Gen.choose64 (int64 lo, int64 hi)
+            let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
+            return BitConverter.UInt32BitsToSingle (sign ||| uint32 magnitude)
+        }
+
+    [<Test>]
+    let ``tanhSingle is correctly rounded`` () : unit =
+        let property (cover : TanhSingleRegion -> unit) (x : float32) : bool =
+            cover (classifyTanhSingleArgument x)
+            isCorrectlyRoundedTanhSingle x (pawPrintTanhSingle x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen genTanhSingleArgument) property
+
+        requireCoverage coverage (tanhSingleRegionBounds |> List.map (fun (region, _, _) -> region, 25))
+
+    /// The magnitude bit pattern of the smallest positive float32 whose correctly rounded binary32 `tanh` is not the
+    /// argument itself, 0x1.713746p-12; below it every one's is. `tanhSingle is x below the first float32 whose tanh
+    /// is not, and 1 from the first whose tanh is` says where it comes from.
+    let private tanhSingleLeavesArgument : uint32 = 0x39B8_9BA3u
+
+    /// The magnitude bit pattern of the smallest positive float32 whose correctly rounded binary32 `tanh` is 1,
+    /// 0x1.205968p+3; from it up every one's is.
+    let private tanhSingleReachesOne : uint32 = 0x4110_2CB4u
+
+    /// Float32s a random draw is unlikely to produce, each with its negation: four places either side of
+    /// `DeterministicMath`'s thresholds 2^-30 and 20, of ln 2 / 2, and of binary32's own, where the answer stops being
+    /// `x` and where it becomes 1; one place either side of the float32 nearest each multiple of ln 2 / 2 below 20,
+    /// where `k` steps; every power of two with its neighbours; and the ends of the range.
+    let private tanhSingleBoundaryArguments : float32 list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        let neighbourhood (radius : int) (bits : uint32) : uint32 list =
+            [ -radius .. radius ]
+            |> List.map (fun steps -> uint32 (int64 bits + int64 steps))
+
+        let multiplesOfHalfLnTwo =
+            [ 1..57 ]
+            |> List.collect (fun k ->
+                // The float32 nearest k ln 2 / 2.
+                let x = float32 (float k * 0.34657359027997264)
+                neighbourhood 1 (BitConverter.SingleToUInt32Bits x)
+            )
+
+        // 2^k for every k from -149 to 127: a subnormal below 2^-126, a normal from it up.
+        let powersOfTwo =
+            [ -149 .. 127 ]
+            |> List.collect (fun k ->
+                neighbourhood
+                    1
+                    (if k < -126 then
+                         1u <<< (k + 149)
+                     else
+                         uint32 (k + 127) <<< 23)
+            )
+
+        let landmarks =
+            [
+                0x3080_0000u // 2^-30
+                0x41A0_0000u // 20
+                0x3EB1_7218u // above ln 2 / 2
+                tanhSingleLeavesArgument
+                tanhSingleReachesOne
+                0x0080_0000u // the smallest normal
+            ]
+            |> List.collect (neighbourhood 4)
+
+        multiplesOfHalfLnTwo @ powersOfTwo @ landmarks @ [ 0x7F7F_FFFFu ; 0x7F7F_FFFEu ]
+        |> List.filter (fun bits -> bits > 0u && bits < 0x7F80_0000u)
+        |> List.collect (fun bits -> [ ofBits bits ; ofBits (bits ||| 0x8000_0000u) ])
+        |> List.distinct
+
+    [<Test>]
+    let ``tanhSingle is correctly rounded at its thresholds, binary32's, multiples of ln 2 / 2, powers of two and ends of the range``
+        ()
+        : unit
+        =
+        tanhSingleBoundaryArguments
+        |> List.choose (fun x ->
+            let actual = pawPrintTanhSingle x
+
+            if isCorrectlyRoundedTanhSingle x actual then
+                None
+            else
+                Some
+                    $"tanhSingle(bits %08x{BitConverter.SingleToUInt32Bits x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the tanhSingle oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedTanhSingle` is what every other tanhSingle test leans on, so check it is not vacuous: of a
+        // correctly rounded answer, the patterns either side of it in the order of the reals, and its negation, it
+        // accepts exactly the answer.
+        let property (x : float32) : bool =
+            let answer = pawPrintTanhSingle x
+            let below, above = signedNeighbours binary32Layout answer
+
+            let wrong =
+                [
+                    yield! Option.toList below
+                    yield! Option.toList above
+                    yield not (fst answer), snd answer
+                ]
+
+            isCorrectlyRoundedTanhSingle x answer
+            && wrong |> List.forall (fun wrong -> not (isCorrectlyRoundedTanhSingle x wrong))
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genTanhSingleArgument) property)
+
+    [<Test>]
+    let ``tanhSingle is odd, bit for bit`` () : unit =
+        // IEEE 754-2019 clause 9.2 requires an operation defined by an odd function to be odd under roundTiesToEven, so
+        // `-x` may change only the sign bit of the result.
+        let property (x : float32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.tanhSingle -x) = (BitConverter.SingleToUInt32Bits (
+                                                                                     DeterministicMath.tanhSingle x
+                                                                                 )
+                                                                                 ^^^ 0x8000_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genTanhSingleArgument) property)
+
+    [<Test>]
+    let ``tanhSingle keeps its argument's sign, moves towards zero, and stays within 1`` () : unit =
+        // `0 < tanh |x| < min (|x|, 1)`, and both bounds are float32s, so rounding cannot carry the answer past either.
+        let property (x : float32) : bool =
+            let isNegative, magnitudeBits = pawPrintTanhSingle x
+            let xMagnitude = BigInteger (BitConverter.SingleToUInt32Bits x &&& 0x7FFF_FFFFu)
+
+            isNegative = Single.IsNegative x
+            && magnitudeBits.Sign > 0
+            && magnitudeBits <= xMagnitude
+            && magnitudeBits <= BigInteger 0x3F80_0000u
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genTanhSingleArgument) property)
+
+    [<Test>]
+    let ``tanhSingle is monotone`` () : unit =
+        // Correct rounding of an increasing function is non-decreasing. Each draw checks the pair of adjacent float32s
+        // most likely to be reordered, and a pair of draws.
+        let property (a : float32, b : float32) : bool =
+            let above = MathF.BitIncrement a
+
+            let adjacent =
+                Single.IsInfinity above
+                || orderedPattern (pawPrintTanhSingle a)
+                   <= orderedPattern (pawPrintTanhSingle above)
+
+            let smaller, larger = if a <= b then a, b else b, a
+
+            adjacent
+            && orderedPattern (pawPrintTanhSingle smaller)
+               <= orderedPattern (pawPrintTanhSingle larger)
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll (Arb.fromGen (Gen.zip genTanhSingleArgument genTanhSingleArgument)) property
+        )
+
+    [<Test>]
+    let ``tanhSingle agrees with the host libm to within two ulps`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
+        // `tanhSingle is correctly rounded` asserts. Measured against MPFR on every non-negative finite float32: glibc
+        // 2.44's `tanhf` on x86-64 was correctly rounded on every one, but glibc 2.40's was one ulp out on 58 972 266
+        // of them and two on 364 891, and macOS/Arm's one ulp out on 2 210 673, never more.
+        let property (x : float32) : bool =
+            BigInteger.Abs (orderedPattern (pawPrintTanhSingle x) - orderedPattern (hostTanhSingle x))
+            <= BigInteger 2
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genTanhSingleArgument) property)
+
+    [<Test>]
+    let ``tanhSingle is x below the first float32 whose tanh is not, and 1 from the first whose tanh is`` () : unit =
+        // MPFR, over every positive finite float32, found the correctly rounded binary32 tanh to be the argument itself
+        // on every float32 below `tanhSingleLeavesArgument`, 0x1.713746p-12, and on none from it up; and to be 1 on
+        // every float32 from `tanhSingleReachesOne`, 0x1.205968p+3, up, and on none below. The first is where
+        // `x - tanh x`, about `x^3 / 3`, reaches 2^-36, half an ulp in the binade [2^-12, 2^-11), near cbrt(3) 2^-12; the
+        // second where `1 - tanh x = 2 / (e^(2x) + 1)` falls to 2^-25, half the gap below 1, at
+        // `ln(2^26 - 1) / 2`, about 9.0109134. `DeterministicMath`'s shortcuts, below 2^-30 and from 20, lie outside
+        // both, so the fixed-point path finds the answers either side of each.
+        let genBelow : Gen<float32> =
+            gen {
+                let! magnitude = Gen.choose64 (1L, int64 tanhSingleLeavesArgument - 1L)
+                let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
+                return BitConverter.UInt32BitsToSingle (sign ||| uint32 magnitude)
+            }
+
+        let genSaturated : Gen<float32> =
+            gen {
+                let! magnitude = Gen.choose64 (int64 tanhSingleReachesOne, 0x7F7F_FFFFL)
+                let! sign = Gen.elements [ 0u ; 0x8000_0000u ]
+                return BitConverter.UInt32BitsToSingle (sign ||| uint32 magnitude)
+            }
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen genBelow)
+                (fun x ->
+                    BitConverter.SingleToUInt32Bits (DeterministicMath.tanhSingle x) = BitConverter.SingleToUInt32Bits
+                        x
+                )
+        )
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen genSaturated)
+                (fun x ->
+                    BitConverter.SingleToUInt32Bits (DeterministicMath.tanhSingle x) = ((BitConverter.SingleToUInt32Bits
+                                                                                             x
+                                                                                         &&& 0x8000_0000u)
+                                                                                        ||| 0x3F80_0000u)
+                )
+        )
+
+        // As (x bits, expected bits), each also at its negation.
+        [
+            0x39B8_9BA1u, 0x39B8_9BA1u
+            0x39B8_9BA2u, 0x39B8_9BA2u
+            0x39B8_9BA3u, 0x39B8_9BA2u
+            0x39B8_9BA4u, 0x39B8_9BA3u
+            0x4110_2CB2u, 0x3F7F_FFFFu
+            0x4110_2CB3u, 0x3F7F_FFFFu
+            0x4110_2CB4u, 0x3F80_0000u
+            0x4110_2CB5u, 0x3F80_0000u
+        ]
+        |> List.collect (fun (bits, expected) -> [ bits, expected ; bits ^^^ 0x8000_0000u, expected ^^^ 0x8000_0000u ])
+        |> List.collect (fun (bits, expected) ->
+            let x = BitConverter.UInt32BitsToSingle bits
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.tanhSingle x)
+
+            [
+                if actual <> expected then
+                    $"tanhSingle(bits %08x{bits}): expected bits %08x{expected}, got %08x{actual}"
+                if
+                    not (
+                        isCorrectlyRoundedTanhSingle
+                            x
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                    )
+                then
+                    $"the oracle rejects tanhSingle(bits %08x{bits}) = bits %08x{expected}"
+            ]
+        )
+        |> reportFailures
+
+    /// The IEEE 754-2019 / C17 F.10.2.6 `tanh` special cases at binary32, and finite values every libm measured
+    /// rounds correctly, as (x, expected bits).
+    let private tanhSingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+
+        [
+            // tanh(±0) is ±0, sign kept (clause 9.2.1, C17 F.10.2.6).
+            0.0f, 0x00000000u
+            -0.0f, 0x80000000u
+            // tanh(±infinity) is ±1, exactly.
+            infinityf, 0x3F800000u
+            -infinityf, 0xBF800000u
+            // The smallest subnormals and normals, 2^-30 and 2^-12 answer themselves.
+            Single.Epsilon, 0x00000001u
+            -Single.Epsilon, 0x80000001u
+            ofBits 0x00800000u, 0x00800000u
+            ofBits 0x80800000u, 0x80800000u
+            ofBits 0x30800000u, 0x30800000u
+            ofBits 0xB0800000u, 0xB0800000u
+            ofBits 0x39800000u, 0x39800000u
+            ofBits 0xB9800000u, 0xB9800000u
+            // From MPFR, at 1/2 and 1; at 9, the float32 below 1; from 10 up, 1.
+            0.5f, 0x3EEC9A9Fu
+            1.0f, 0x3F42F7D6u
+            -1.0f, 0xBF42F7D6u
+            9.0f, 0x3F7FFFFFu
+            10.0f, 0x3F800000u
+            -10.0f, 0xBF800000u
+            20.0f, 0x3F800000u
+            -20.0f, 0xBF800000u
+            Single.MaxValue, 0x3F800000u
+            -Single.MaxValue, 0xBF800000u
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Single.NaN` is the
+            // *negative* quiet NaN.
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, 0x7FC00000u
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``tanhSingle matches the special cases`` () : unit =
+        tanhSingleSpecialCases
+        |> List.choose (fun (x, expected) ->
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.tanhSingle x)
+
+            if actual = expected then
+                None
+            else
+                Some
+                    $"tanhSingle(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the tanhSingle special-case table agrees with the oracle wherever the argument is finite and non-zero``
+        ()
+        : unit
+        =
+        tanhSingleSpecialCases
+        |> List.filter (fun (x, _) -> Single.IsFinite x && x <> 0.0f)
+        |> List.choose (fun (x, expected) ->
+            if isCorrectlyRoundedTanhSingle x (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected)) then
+                None
+            else
+                Some
+                    $"the oracle rejects tanhSingle(bits %08x{BitConverter.SingleToUInt32Bits x}) = bits %08x{expected}"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the host agrees about the tanhSingle special cases`` () : unit =
+        // No table of permitted alternatives accompanies this one: glibc 2.40 and 2.44 on x86-64 and macOS/Arm's libm
+        // all match PawPrint bit for bit on every row, including all eight NaN shapes.
+        tanhSingleSpecialCases
+        |> List.map (fun (x, expected) ->
+            BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Tanh x)
+        )
+        |> hostSpecialCaseFailures "MathF.Tanh" Map.empty (sprintf "%08x")
+        |> reportFailures
+
+    [<Test>]
+    let ``tanhSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        let property (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.tanhSingle (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                     ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
+
+    [<Test>]
+    let ``tanhSingle is correctly rounded at every float32 whose tanh lies within 2^-24 ulp of a binary32 midpoint``
+        ()
+        : unit
+        =
+        // MPFR, computing the tanh at 120 bits, found exactly these 15 non-negative finite float32s whose tanh lies
+        // within 2^-24 binary32 ulp of a midpoint, searching [2^-13, 10). Below it `x - tanh x` is under `x^3 / 3`, which
+        // is under 1/12 of an ulp of `x` (that much only just below 2^-13), and from it up `1 - tanh x` is under 0.07
+        // ulp of 1, so the tanh is over 5/12 ulp from every midpoint. The nearest, 0x1.86fbc4p-10, is
+        // about 2^-26.7 ulp from one, and a search of every non-negative finite float32 found no other within 2^-26.
+        // These are the float32s where rounding is hardest; a rounding that dropped the bits below a midpoint would
+        // miss them. As (x bits, the correctly rounded float32 bits, from MPFR).
+        [
+            0x3AC3_7DE2u, 0x3AC3_7DD9u
+            0x3ADB_C904u, 0x3ADB_C8F6u
+            0x3BC8_B605u, 0x3BC8_B561u
+            0x3C96_AE2Eu, 0x3C96_A9D5u
+            0x3CD4_1B91u, 0x3CD4_0F70u
+            0x3D7C_3055u, 0x3D7B_DEE1u
+            0x3EEE_0566u, 0x3EDE_3CBEu
+            0x3EF6_AFEEu, 0x3EE5_37FEu
+            0x3F20_B67Fu, 0x3F0E_786Bu
+            0x3F97_FBC7u, 0x3F54_6B44u
+            0x3FF8_BC7Eu, 0x3F75_B4DFu
+            0x4013_CD84u, 0x3F7A_FFB3u
+            0x40A6_EF82u, 0x3F7F_FC25u
+            0x40AC_B4D0u, 0x3F7F_FD50u
+            0x40C5_E8CAu, 0x3F7F_FF71u
+        ]
+        |> List.collect (fun (bits, expected) -> [ bits, expected ; bits ^^^ 0x8000_0000u, expected ^^^ 0x8000_0000u ])
+        |> List.collect (fun (bits, expected) ->
+            let x = BitConverter.UInt32BitsToSingle bits
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.tanhSingle x)
+
+            [
+                if actual <> expected then
+                    $"tanhSingle(bits %08x{bits}): expected bits %08x{expected}, got %08x{actual}"
+                if
+                    not (
+                        isCorrectlyRoundedTanhSingle
+                            x
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                    )
+                then
+                    $"the oracle rejects tanhSingle(bits %08x{bits}) = bits %08x{expected}"
+            ]
+        )
+        |> reportFailures
+
     /// `(sin m, cos m)` with `bits` fractional bits, for a dyadic `m = n * 2^e` in [0, 2] with `e >= -bits`, by
     /// their Taylor series summed term by term. `m` is exact at `bits` places and `m^2` is floored; each term is
     /// the last times `m^2 / ((j + 1)(j + 2))`, at most two thirds, and is truncated twice, so it carries an error

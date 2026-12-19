@@ -2249,6 +2249,29 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Tanh" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Tanh(float)` is declared as `Math.Tanh(double)` is (MathF.CoreCLR.cs in the pinned
+            // runtime source), and lowered to the C library's `tanhf`. `DeterministicMath.tanhSingle`
+            // rounds the exact hyperbolic tangent once, straight to binary32, rather than narrowing the
+            // double `Math.Tanh` would give. The argument is taken at its own width, as for `MathF.Exp` below.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Tanh: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Tanh: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.tanhSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Exp" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Log` above is: `[Intrinsic]` + `MethodImplOptions.InternalCall` with no
             // IL body (Math.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to the

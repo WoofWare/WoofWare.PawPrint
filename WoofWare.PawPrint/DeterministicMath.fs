@@ -1389,9 +1389,6 @@ module DeterministicMath =
     /// powers of two, and larger for non-powers and subnormals); `x^3 / 3 < x * 2^-54` holds for
     /// all `|x| < sqrt(3) * 2^-27 ≈ 2^-26.2`, so returning `x` is provably the correctly rounded
     /// answer everywhere below `2^-30`, with more than three octaves of margin.
-    ///
-    /// This also disposes of the zeros: IEEE 754-2019 clause 9.2.1 and C17 F.10.2.6 give
-    /// `tanh(+0) = +0` and `tanh(-0) = -0`, and returning the argument gives both.
     let private smallTanhThreshold : float = roundToDouble BigInteger.One -30
 
     /// At or above this magnitude `tanh x` saturates to `±1.0`.
@@ -1401,6 +1398,44 @@ module DeterministicMath =
     /// fixed-point path decide the actual saturation boundary rather than hardcoding a constant,
     /// while bounding the integer shift `k = floor(2|x| / ln 2)` to at most 57.
     let private largeTanhThreshold : float = 20.0
+
+    /// `tanh x`, unrounded; see `tanh` for the accuracy argument.
+    let private tanhUnrounded (x : float) : Unrounded =
+        // ±1, exactly.
+        let signedOne =
+            Unrounded.Dyadic (
+                (if Double.IsNegative x then
+                     BigInteger.MinusOne
+                 else
+                     BigInteger.One),
+                0
+            )
+
+        if Double.IsNaN x then
+            Unrounded.NaN (quieted x)
+        elif Double.IsInfinity x then
+            signedOne
+        elif x = 0.0 then
+            // Clause 9.2.1 gives tanh(±0) = ±0. A `Dyadic` zero would lose the sign.
+            Unrounded.Zero (Double.IsNegative x)
+        elif abs x < smallTanhThreshold then
+            Unrounded.Dyadic (decompose x)
+        elif abs x >= largeTanhThreshold then
+            signedOne
+        else
+
+        // `|x|` is finite and lies in `[2^-30, 20.0)`, so `exponent >= -82` and
+        // `exponent + 1 + fractionBits >= 175 > 0`: `u = 2|x|` is exact in fixed point.
+        let mantissa, exponent = decompose (abs x)
+        let u = mantissa <<< (exponent + 1 + fractionBits)
+
+        let k = u / lnTwo
+        let r = u - k * lnTwo
+        let expU = expSmall r <<< int k
+        let value = divFixed (expU - scale) (expU + scale)
+
+        // Oddness is required by IEEE 754-2019 clause 9.2 for roundTiesToEven.
+        Unrounded.Dyadic ((if Double.IsNegative x then -value else value), -fractionBits)
 
     /// The hyperbolic tangent of `x`, with the semantics of IEEE 754-2019 `tanh` / C17 F.10.2.6 —
     /// which is what CoreCLR's `Math.Tanh` inherits from the platform C library.
@@ -1419,30 +1454,38 @@ module DeterministicMath =
     /// of a midpoint between two doubles. It never lies exactly on one: a midpoint is rational, and
     /// for any non-zero double `x`, `2x` is a non-zero rational so `e^(2x)` — and hence
     /// `(e^(2x) - 1) / (e^(2x) + 1)` — is transcendental by Lindemann–Weierstrass.
-    let tanh (x : float) : float =
-        if Double.IsNaN x then
-            quieted x
-        elif Double.IsInfinity x then
-            if Double.IsNegative x then -1.0 else 1.0
-        elif abs x < smallTanhThreshold then
-            x
-        elif abs x >= largeTanhThreshold then
-            if Double.IsNegative x then -1.0 else 1.0
-        else
+    let tanh (x : float) : float = unroundedToDouble (tanhUnrounded x)
 
-        // `|x|` is finite and lies in `[2^-30, 20.0)`, so `exponent >= -82` and
-        // `exponent + 1 + fractionBits >= 175 > 0`: `u = 2|x|` is exact in fixed point.
-        let mantissa, exponent = decompose (abs x)
-        let u = mantissa <<< (exponent + 1 + fractionBits)
-
-        let k = u / lnTwo
-        let r = u - k * lnTwo
-        let expU = expSmall r <<< int k
-        let value = divFixed (expU - scale) (expU + scale)
-        let magnitude = roundToDouble value -fractionBits
-
-        // Oddness is required by IEEE 754-2019 clause 9.2 for roundTiesToEven.
-        if Double.IsNegative x then -magnitude else magnitude
+    /// The hyperbolic tangent at binary32, with the semantics of C17 `tanhf` (F.10.2.6) — which is what CoreCLR's
+    /// `MathF.Tanh` inherits from the platform C library: the same function as `tanh`, correctly rounded, once, straight
+    /// to binary32. The special cases are `tanh`'s: tanh(±0) is ±0, tanh(±infinity) is ±1, and a NaN comes back
+    /// quieted with its sign and payload.
+    let tanhSingle (x : float32) : float32 =
+        // The argument is widened exactly, and the unrounded value `tanh` rounds to binary64 is rounded to binary32
+        // instead. `tanhUnrounded`'s two shortcuts were chosen for binary64, so each is argued again at this width.
+        //
+        // Below 2^-30 it answers `x` itself. For a float32 `x` there, `0 < |x| - tanh |x| < |x|^3 / 3`. If `x` is
+        // normal, half the gap to the float32 next below `|x|` is at least `|x| 2^-25` (exactly that at a power of
+        // two), and `|x|^3 / 3` is under `|x| 2^-61`; if it is subnormal, half the gap is 2^-150 and `|x|^3 / 3` is
+        // under 2^-378. Either way `x` is the correctly rounded answer. (MPFR puts the first float32 whose answer is not
+        // its argument at 0x1.713746p-12, about 2^-11.5, so the shortcut sits more than eighteen octaves inside.)
+        //
+        // From 20 it answers ±1. There `1 - tanh |x| = 2 / (e^(2|x|) + 1)` is under `2 e^-40`, under 2^-56, far below
+        // 2^-25, half the gap to the float32 next below 1, so ±1 is the correctly rounded answer. (MPFR puts the first
+        // float32 whose answer is 1 at 0x1.205968p+3, about 9.0109.)
+        //
+        // Between, the value is the fixed-point quotient, within a relative 2^-219 of `tanh x` (the accuracy argument
+        // on `tanh`), which is under 2^-195 of a binary32 ulp of the result, an ulp being more than 2^-24 of the value it
+        // belongs to. So it rounds correctly at every float32 whose tanh lies further than that from a binary32
+        // midpoint. It never lies on one, `tanh` of a non-zero rational being transcendental (Lindemann–Weierstrass).
+        // How near one it can come is the table maker's dilemma, which an error budget cannot settle, so it was
+        // searched: MPFR, at 120 bits, put the tanh of every non-negative finite float32 further than 2^-24 ulp from
+        // every binary32 midpoint except at 15 of them, the nearest, 0x1.86fbc4p-10, about 2^-26.7 ulp from one.
+        // `TestDeterministicMath` checks `tanhSingle` on each of the 15 at both signs. A negative argument's tanh is
+        // the negation of its magnitude's.
+        //
+        // `tanhSingle` was also compared with MPFR on every finite float32, both signs, and agreed on every one.
+        unroundedToSingle (tanhUnrounded (widenSingle x))
 
     /// `exp x`, unrounded; see `exp` for the accuracy argument.
     let private expUnrounded (x : float) : Unrounded =
