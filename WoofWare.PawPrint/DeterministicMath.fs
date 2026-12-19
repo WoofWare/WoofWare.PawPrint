@@ -947,10 +947,16 @@ module DeterministicMath =
     /// the host in `TestDeterministicMath` rather than merely chosen here.
     let ceiling (x : float) : float = unroundedToDouble (ceilingUnrounded x)
 
-    /// `ceiling` at binary32. Not yet implemented.
+    /// The smallest integral float32 at or above `x`, with the semantics of IEEE 754's `roundToIntegralTowardPositive`
+    /// — which is what CoreCLR's `MathF.Ceiling` inherits from the `roundss`/`frintp` instruction the JIT emits for it:
+    /// the same operation as `ceiling`, at binary32, and exact. Its signs are `ceiling`'s: the ceiling of an argument
+    /// in (-1, 0) is -0, each zero and each infinity is its own ceiling, and a NaN comes back quieted with its sign and
+    /// payload.
     let ceilingSingle (x : float32) : float32 =
-        failwith
-            $"DeterministicMath.ceilingSingle: not yet implemented (argument bits %08x{BitConverter.SingleToUInt32Bits x})"
+        // The argument is widened exactly, and the exact value `ceiling` rounds to binary64 is rounded to binary32
+        // instead, which is exact too: from 2^23 up a float32 is already integral, and so is its own ceiling, and below
+        // that its ceiling is an integer of magnitude at most 2^23, which is a float32.
+        unroundedToSingle (ceilingUnrounded (widenSingle x))
 
     /// `floor x`, unrounded; see `floor`.
     let private floorUnrounded (x : float) : Unrounded =

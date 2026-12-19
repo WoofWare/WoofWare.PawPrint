@@ -3076,6 +3076,30 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Ceiling" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Ceiling(float)` is declared as `Math.Ceiling(double)` is, `[Intrinsic]` + `InternalCall` with no
+            // IL body (MathF.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to `roundss`/`frintp`, or
+            // to the C library's `ceilf` where SSE4.2 is absent. Every route computes the exact
+            // `roundToIntegralTowardPositive`, so `DeterministicMath.ceilingSingle` names it in-tree for the reason
+            // `Math.Ceiling` above gives. The argument is taken at its own width, as for `MathF.Exp`.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Ceiling: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Ceiling: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.ceilingSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Floor" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // `Math.Ceiling` above, rounding the other way: `[Intrinsic]` +
             // `MethodImplOptions.InternalCall` with no IL body, lowered by the JIT to
