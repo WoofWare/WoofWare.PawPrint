@@ -212,6 +212,17 @@ type CliByteAddressability =
         | CliByteAddressability.SymbolicallyAddressable rejection
         | CliByteAddressability.Rejected rejection -> $"rejected: %s{rejection.Description}"
 
+/// One byte of a stored value, as a byte read finds it.
+[<RequireQualifiedAccess>]
+type internal CliImageByte =
+    /// The byte is this number.
+    | Value of byte
+    /// The byte is no number, and can be named: it is `name`, a position in a native int PawPrint
+    /// models as an identity rather than as an address. `obstruction` is why it is no number.
+    | Named of name : UInt8Source * obstruction : CliByteAddressabilityRejection
+    /// The byte is no number and has no name, for the reason given.
+    | Absent of CliByteAddressabilityRejection
+
 [<RequireQualifiedAccess>]
 module private ByteAddressabilityClassifier =
     let nativeIntSource (source : NativeIntSource) : CliByteAddressability =
@@ -750,16 +761,11 @@ type CliType =
                 Array.blit bytes offset result 0 count
                 result
 
-    /// The per-byte image of `[offset, offset + count)`: for each byte, its value or the
-    /// obstruction that denies it one. The primitive behind <see cref="TryBytesAt" />, kept
-    /// per byte so that a struct can overlay a field's image on another's byte for byte.
-    /// A range outside the value is a caller bug and fails.
-    static member internal ByteImageAt
-        (offset : int)
-        (count : int)
-        (value : CliType)
-        : Result<byte, CliByteAddressabilityRejection>[]
-        =
+    /// The per-byte image of `[offset, offset + count)`: what each byte is. The primitive behind
+    /// <see cref="TryBytesAt" /> and <see cref="TryNamedBytesAt" />, kept per byte so that a
+    /// struct can overlay a field's image on another's byte for byte. A range outside the value
+    /// is a caller bug and fails.
+    static member internal ByteImageAt (offset : int) (count : int) (value : CliType) : CliImageByte[] =
         let checkRange (size : int) : unit =
             CliType.CheckByteRange "CliType.ByteImageAt" offset count size value
 
@@ -767,22 +773,36 @@ type CliType =
         | CliType.ValueType vt -> CliValueType.ByteImageAt offset count vt
         | CliType.ObjectRef None ->
             checkRange NATIVE_INT_SIZE
-            Array.create count (Ok 0uy)
+            Array.create count (CliImageByte.Value 0uy)
         | CliType.ObjectRef (Some _) ->
             checkRange NATIVE_INT_SIZE
-            Array.create count (Error CliByteAddressabilityRejection.ObjectReference)
+            Array.create count (CliImageByte.Absent CliByteAddressabilityRejection.ObjectReference)
         | CliType.RuntimePointer _ ->
             checkRange (CliType.SizeOf(value).Size)
-            Array.create count (Error CliByteAddressabilityRejection.RuntimePointer)
+            Array.create count (CliImageByte.Absent CliByteAddressabilityRejection.RuntimePointer)
         | CliType.Numeric _
         | CliType.Bool _
         | CliType.Char _ ->
             checkRange (CliType.SizeOf(value).Size)
 
             match CliType.ByteAddressability value with
-            | CliByteAddressability.ByteAddressable -> CliType.BytesAt offset count value |> Array.map Ok
-            | CliByteAddressability.SymbolicallyAddressable rejection
-            | CliByteAddressability.Rejected rejection -> Array.create count (Error rejection)
+            | CliByteAddressability.ByteAddressable ->
+                CliType.BytesAt offset count value |> Array.map CliImageByte.Value
+            | CliByteAddressability.Rejected rejection -> Array.create count (CliImageByte.Absent rejection)
+            | CliByteAddressability.SymbolicallyAddressable obstruction ->
+
+            match value with
+            | CliType.Numeric (CliNumericType.UInt8 source) ->
+                Array.create count (CliImageByte.Named (source, obstruction))
+            | CliType.Numeric (CliNumericType.NativeInt source) ->
+                Array.init
+                    count
+                    (fun i -> CliImageByte.Named (UInt8Source.NativeIntByte (source, offset + i), obstruction))
+            | _ ->
+                // `ByteAddressability` says this value is nameable, so every arm it can reach must
+                // be handled above.
+                failwith
+                    $"CliType.ByteImageAt: %O{value} reports nameable bytes but is neither a byte nor a native int (this is an interpreter bug)"
 
     /// The bytes of `[offset, offset + count)`, if every byte in that range has a value.
     ///
@@ -809,8 +829,9 @@ type CliType =
         image
         |> Array.iteri (fun i byte ->
             match byte with
-            | Ok b -> bytes.[i] <- b
-            | Error rejection ->
+            | CliImageByte.Value b -> bytes.[i] <- b
+            | CliImageByte.Named (_, rejection)
+            | CliImageByte.Absent rejection ->
                 if firstObstruction.IsNone then
                     firstObstruction <- Some rejection
         )
@@ -818,6 +839,55 @@ type CliType =
         match firstObstruction with
         | Some rejection -> Error rejection
         | None -> Ok bytes
+
+    /// The bytes of `[offset, offset + count)`, if every byte in that range has a value or a
+    /// name: a byte of a native int PawPrint models as an identity rather than as an address
+    /// comes back naming that native int and its own position in it, and every other byte comes
+    /// back verbatim.
+    ///
+    /// <see cref="TryBytesAt" />, for a caller that can carry a named byte: the two judge each
+    /// byte by the same field and return the same bytes wherever `TryBytesAt` answers, and this
+    /// also answers a range that reaches named bytes. A byte inside a non-null reference, a
+    /// runtime pointer or any other value with no byte image has neither a value nor a name,
+    /// so a range reaching one is refused with the obstruction on the first such byte. A range
+    /// outside the value is a caller bug and fails.
+    static member TryNamedBytesAt
+        (offset : int)
+        (count : int)
+        (value : CliType)
+        : Result<UInt8Source[], CliByteAddressabilityRejection>
+        =
+        let image = CliType.ByteImageAt offset count value
+        let bytes : UInt8Source[] = Array.create count (UInt8Source.Verbatim 0uy)
+        let mutable firstObstruction : CliByteAddressabilityRejection option = None
+
+        image
+        |> Array.iteri (fun i byte ->
+            match byte with
+            | CliImageByte.Value b -> bytes.[i] <- UInt8Source.Verbatim b
+            | CliImageByte.Named (name, _) -> bytes.[i] <- name
+            | CliImageByte.Absent rejection ->
+                if firstObstruction.IsNone then
+                    firstObstruction <- Some rejection
+        )
+
+        match firstObstruction with
+        | Some rejection -> Error rejection
+        | None -> Ok bytes
+
+    /// What `value` is, in a message refusing to read part of it bytewise: why it has no byte
+    /// image as a whole, where `obstruction` is why the bytes asked for have none.
+    static member internal DescribeWithoutByteImage
+        (obstruction : CliByteAddressabilityRejection)
+        (value : CliType)
+        : string
+        =
+        match CliType.ByteAddressability value with
+        | CliByteAddressability.SymbolicallyAddressable whole
+        | CliByteAddressability.Rejected whole -> whole.Description
+        // Every field of such a value has a byte image, so no range of it is refused. Should one
+        // be, the obstruction is still a true account of it.
+        | CliByteAddressability.ByteAddressable -> obstruction.Description
 
     /// The bytes of `[offset, offset + count)`, where a byte covered by a native int PawPrint
     /// models as an identity rather than as an address is *named* rather than materialised.
@@ -1212,7 +1282,16 @@ type CliType =
             failwith
                 $"CliType.TryReinterpret: the template %O{templateType} is %d{size} bytes and the source %O{sourceType} is %d{CliType.SizeOf(source).Size}"
 
-        let image = CliType.ByteImageAt 0 size source
+        // Each byte's value, or why it has none. A byte that can only be named is no number, and
+        // a number is what every consumer of this image wants.
+        let image : Result<byte, CliByteAddressabilityRejection>[] =
+            CliType.ByteImageAt 0 size source
+            |> Array.map (fun byte ->
+                match byte with
+                | CliImageByte.Value b -> Ok b
+                | CliImageByte.Named (_, obstruction)
+                | CliImageByte.Absent obstruction -> Error obstruction
+            )
 
         let bytesAt (offset : int) (count : int) : Result<byte[], int * CliByteAddressabilityRejection> =
             let slice = image.[offset .. offset + count - 1]
@@ -2838,16 +2917,11 @@ and CliValueType =
 
             result
 
-    /// The per-byte image of `[offset, offset + count)`, per `CliType.ByteImageAt`: each byte's
-    /// value, or the obstruction denying it one, wrapped as a field of this type.
-    static member internal ByteImageAt
-        (offset : int)
-        (count : int)
-        (cvt : CliValueType)
-        : Result<byte, CliByteAddressabilityRejection>[]
-        =
+    /// The per-byte image of `[offset, offset + count)`, per `CliType.ByteImageAt`: what each
+    /// byte is, with the obstruction of one that is no number wrapped as a field of this type.
+    static member internal ByteImageAt (offset : int) (count : int) (cvt : CliValueType) : CliImageByte[] =
         match cvt._Storage with
-        | CliValueTypeStorage.RawBytes _ -> CliValueType.BytesAt offset count cvt |> Array.map Ok
+        | CliValueTypeStorage.RawBytes _ -> CliValueType.BytesAt offset count cvt |> Array.map CliImageByte.Value
         | CliValueTypeStorage.Fields storage ->
             let expectedSize = CliValueType.SizeOf(cvt).Size
 
@@ -2865,8 +2939,8 @@ and CliValueType =
             // overlap only in an explicit-layout union, where the last-written one owns the
             // shared bytes: a later field's values displace an earlier obstruction, and an
             // earlier field's values are displaced by a later obstruction, byte by byte.
-            let image : Result<byte, CliByteAddressabilityRejection>[] =
-                Array.init count (fun i -> Ok storage.PreservedBytes.[offset + i])
+            let image : CliImageByte[] =
+                Array.init count (fun i -> CliImageByte.Value storage.PreservedBytes.[offset + i])
 
             storage.Fields
             |> List.filter (fun f -> f.Offset < endExclusive && offset < f.Offset + f.Size)
@@ -2875,19 +2949,20 @@ and CliValueType =
                 let first = max field.Offset offset
                 let endInField = min (field.Offset + field.Size) endExclusive
 
+                let asFieldOfThis (rejection : CliByteAddressabilityRejection) : CliByteAddressabilityRejection =
+                    CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (
+                        cvt._Declared,
+                        field.Id,
+                        rejection
+                    )
+
                 CliType.ByteImageAt (first - field.Offset) (endInField - first) field.Contents
                 |> Array.iteri (fun i byte ->
                     image.[first - offset + i] <-
                         match byte with
-                        | Ok b -> Ok b
-                        | Error rejection ->
-                            Error (
-                                CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (
-                                    cvt._Declared,
-                                    field.Id,
-                                    rejection
-                                )
-                            )
+                        | CliImageByte.Value b -> CliImageByte.Value b
+                        | CliImageByte.Named (name, rejection) -> CliImageByte.Named (name, asFieldOfThis rejection)
+                        | CliImageByte.Absent rejection -> CliImageByte.Absent (asFieldOfThis rejection)
                 )
             )
 

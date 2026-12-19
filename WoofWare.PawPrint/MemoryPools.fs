@@ -364,12 +364,13 @@ module MemoryBlock =
 
             if readable then ValueSome result else ValueNone
 
-    /// Read `count` bytes starting at `offset`. Throws if the range is out of
-    /// bounds or crosses a cell whose typed view is not byte-addressable (a
-    /// tagged-pointer cell, for instance).
-    /// The bytes of `[offset, offset + count)`, where a byte covered by a cell PawPrint models as
-    /// an identity rather than as an address is named rather than materialised. See
+    /// The bytes of `[offset, offset + count)`, where a byte of a native int PawPrint models as an
+    /// identity rather than as an address is named rather than materialised. See
     /// <see cref="UInt8Source" />.
+    ///
+    /// Throws if the range is out of bounds, or reaches a byte with neither a value nor a name: one
+    /// of a pointer or of a non-null reference, say. A cell holding such a value is read wherever
+    /// the range misses those bytes.
     let readNamedBytes (containerDesc : string) (offset : int) (count : int) (block : MemoryBlock) : UInt8Source[] =
         checkRange "MemoryBlock.readBytes" containerDesc block.Size offset count
 
@@ -385,18 +386,17 @@ module MemoryBlock =
 
             match readByteSource containerDesc pos block with
             | MemoryByteSource.Cell (cellOffset, cell) ->
-                match CliType.ByteAddressability cell with
-                | CliByteAddressability.ByteAddressable
-                | CliByteAddressability.SymbolicallyAddressable _ ->
-                    let inCellOffset = pos - cellOffset
-                    let cellSize = CliType.sizeOf cell
-                    let take = min (cellSize - inCellOffset) (count - i)
-                    let bytes = CliType.SymbolicBytesAt inCellOffset take cell
+                let inCellOffset = pos - cellOffset
+                let cellSize = CliType.sizeOf cell
+                let take = min (cellSize - inCellOffset) (count - i)
+
+                match CliType.TryNamedBytesAt inCellOffset take cell with
+                | Ok bytes ->
                     Array.blit bytes 0 result i take
                     i <- i + take
-                | CliByteAddressability.Rejected rejection ->
+                | Error obstruction ->
                     failwith
-                        $"MemoryBlock.readBytes: refusing byte view over %s{rejection.Description} at offset %d{cellOffset} in %s{containerDesc}"
+                        $"MemoryBlock.readBytes: refusing byte view over %s{CliType.DescribeWithoutByteImage obstruction cell} at offset %d{cellOffset} in %s{containerDesc}: bytes [%d{inCellOffset}, %d{inCellOffset + take}) of it have no byte image (%s{obstruction.Description})"
             | MemoryByteSource.Overlay b ->
                 result.[i] <- UInt8Source.Verbatim b
                 i <- i + 1
