@@ -2195,6 +2195,35 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Log" when
+            intrinsicKey.DeclaringTypeFullName = "System.MathF"
+            && intrinsicKey.ParameterShapes = [ "System.Single" ]
+            ->
+            // `MathF.Log(float)` is declared as `Math.Log(double)` is (MathF.CoreCLR.cs in the pinned runtime source),
+            // and lowered to the C library's `logf`. `DeterministicMath.logSingle` rounds the exact logarithm once,
+            // straight to binary32, rather than narrowing the double `Math.Log` would give. The argument is taken at
+            // its own width, as for `MathF.Exp` below.
+            //
+            // The guard on `ParameterShapes` keeps this arm off `MathF.Log(float, float)`, which, like
+            // `Math.Log(double, double)`, has an ordinary IL body that divides two calls to this one.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Log: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Log: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.logSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Log10" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Log` above is, `[Intrinsic]` + `MethodImplOptions.InternalCall`
             // with no IL body (Math.CoreCLR.cs in the pinned runtime source), and lowered by the

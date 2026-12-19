@@ -627,9 +627,36 @@ module DeterministicMath =
     /// is about 2^-78.
     let log (x : float) : float = unroundedToDouble (logUnrounded x)
 
-    /// The natural logarithm at binary32.
+    /// The natural logarithm at binary32, with the semantics of C17 `logf` (F.10.3.7) — which is what CoreCLR's
+    /// `MathF.Log` inherits from the platform C library: the same function as `log`, correctly rounded, once, straight
+    /// to binary32. The special cases are `log`'s: log(1) is +0, log(±0) is -infinity, log(+infinity) is +infinity, log
+    /// of every other negative argument (-infinity included) is the positive quiet NaN, and a NaN comes back quieted
+    /// with its sign and payload.
     let logSingle (x : float32) : float32 =
-        failwith "TODO: DeterministicMath.logSingle is not implemented yet"
+        // The argument is widened exactly, and the unrounded value `log` rounds to binary64 is rounded to binary32
+        // instead. `logUnrounded` takes no shortcut, so only its error bound needs arguing again at this width.
+        //
+        // A positive finite float32 `x` other than 1 is reduced to `m 2^e` with `m` in [sqrt(1/2), sqrt 2) and `e` from
+        // -149 to 128, and the fixed-point value is off from `ln x` by under `(|e| + 1) 2^-247` (`lnOfDyadic`).
+        //
+        // Next to 1 is where that matters. There `e` is zero and only `ln m` contributes, off by under 2^-247, while
+        // the answer is as small as it gets: the float32s nearest 1 are `1 - 2^-24` and `1 + 2^-23`, and
+        // `|ln(1 - h)| > h` while `ln(1 + h) > h - h^2 / 2`, so `|ln x| > 2^-24` for every float32 `x` other than 1.
+        // The error is therefore under a relative 2^-223 of the answer. When `e` is not zero, `|ln x|` is at least
+        // `ln 2 / 2`, over 1/4, and the error under `150 * 2^-247`, under 2^-239, which is a relative 2^-237.
+        //
+        // Every answer other than log(1) is normal at binary32, `|ln x|` lying between 2^-24 and 150 ln 2 < 2^7, so no
+        // underflow or overflow threshold arises, and a binary32 ulp of the answer is more than 2^-24 of it: the value
+        // handed to the rounding is within 2^-199 ulp of `ln x`. It rounds correctly at every float32 whose logarithm
+        // lies further than that from a binary32 midpoint. It never lies on one: a midpoint is rational, and by
+        // Lindemann–Weierstrass the logarithm of a rational other than 1 is not; at 1 the value is exactly zero. How
+        // near one it can come is the table maker's dilemma, which an error budget cannot settle, so it was searched:
+        // MPFR, at 160 bits, put the logarithm of every positive finite float32 further than 2^-24 ulp from every
+        // binary32 midpoint except at 266 of them, the nearest, 0x1.b121a6p+76, about 2^-34 ulp from one.
+        // `TestDeterministicMath` checks `logSingle` on the 18 within 2^-28 ulp, 8 below 1 and 10 above, and on the 8
+        // whose correctly rounded double logarithm is a binary32 midpoint, where narrowing that double would round
+        // twice.
+        unroundedToSingle (logUnrounded (widenSingle x))
 
     /// ln 10 in fixed point, as `3 ln 2 + ln(5/4)` with `ln(5/4) = 2 atanh(1/9)`. `lnTwo` is off
     /// by under 2^-247 and the `atanhOfFixed` series by under 2^-248, so this is off by under 2^-244.
