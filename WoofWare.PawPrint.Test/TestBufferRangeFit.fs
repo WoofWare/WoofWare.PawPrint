@@ -58,6 +58,12 @@ class Program
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_PRead", SetLastError = true)]
     static extern unsafe int PRead(IntPtr fd, byte* buffer, int bufferSize, long offset);
 
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Read", SetLastError = true)]
+    static extern unsafe int Read(IntPtr fd, byte* buffer, int bufferSize);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_FTruncate", SetLastError = true)]
+    static extern int FTruncate(IntPtr fd, long length);
+
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_Write", SetLastError = true)]
     static extern unsafe int Write(IntPtr fd, byte* buffer, int bufferSize);
 
@@ -330,6 +336,44 @@ class Program
             Assert.Catch (fun () -> run "NonSecureRandomEndlessRead.cs" body |> ignore<RunOutcome>)
 
         exn.Message |> shouldContainText "answered 0"
+
+    /// A read's bytes are built only once the buffer is known to hold them, so a
+    /// read of a file as long as a file can be, into a 16-byte buffer, is
+    /// refused without the host building the ~2 GiB the read would move.
+    [<TestCase("PRead(f, small, int.MaxValue, 0)", "SystemNative_PRead")>]
+    [<TestCase("Read(f, small, int.MaxValue)", "SystemNative_Read")>]
+    let ``a large read into a small buffer is refused before its bytes are built``
+        (call : string, entryPoint : string)
+        =
+        let body =
+            $"""
+        byte* path = stackalloc byte[4];
+        path[0] = (byte)'b'; path[1] = (byte)'i'; path[2] = (byte)'g'; path[3] = 0;
+        // PAL_O_CREAT | PAL_O_RDWR, mode 0600.
+        IntPtr f = Open(path, 0x22, 0x180);
+        if (f == new IntPtr(-1)) return 1;
+        // Lengthening leaves a hole, so the file holds no bytes until a read
+        // builds them.
+        if (FTruncate(f, Array.MaxLength) != 0) return 2;
+
+        byte* small = stackalloc byte[16];
+        %s{call};
+        return 0;
+"""
+
+        let before = System.GC.GetAllocatedBytesForCurrentThread ()
+
+        let exn =
+            Assert.Catch (fun () -> run $"LargeReadIntoSmallBuffer%s{entryPoint}.cs" body |> ignore<RunOutcome>)
+
+        let allocated = System.GC.GetAllocatedBytesForCurrentThread () - before
+
+        exn.Message |> shouldContainText entryPoint
+        // One read moves at most Linux's MAX_RW_COUNT, 0x7ffff000.
+        exn.Message |> shouldContainText "would write 2147479552 bytes"
+        exn.Message |> shouldContainText "spans 16 bytes"
+        // Building the read's bytes would allocate about 2 GiB.
+        allocated |> shouldBeSmallerThan (1L <<< 30)
 
     /// A buffer whose coordinate within its storage cannot be derived is let
     /// past rather than refused: only an overrun that has actually been
