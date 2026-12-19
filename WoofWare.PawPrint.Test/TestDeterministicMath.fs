@@ -9860,6 +9860,526 @@ module TestDeterministicMath =
         )
         |> reportFailures
 
+    /// Whether the float32 with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `log10 x` rounded to
+    /// nearest, for a strictly positive finite float32 `x`, decided as `isCorrectlyRoundedLog10` decides it at
+    /// binary64, without computing a logarithm: `10^t` is increasing, so the pattern is the nearest exactly when `x`
+    /// lies strictly between 10 raised to the midpoints it makes with its neighbours below and above, which
+    /// `signedGridValue` and `midpointDyadic` form exactly. `10^t` is `e^(t ln 10)`, by `compareWithExp`'s Taylor series
+    /// of `exp` and `referenceLnTen`'s `sum 1/(k 5^k)`, neither of which `DeterministicMath.log10` uses; `t ln 10` is
+    /// off by under 2^-1380 for any midpoint here (|t| is under 46, and `referenceLnTen` is off by a few thousand
+    /// units of 2^-1400), far inside the 2^-1300 at which `compareWithExp` refuses.
+    ///
+    /// No tie can occur, so the bracketing is strict: `log10 x` is rational only when `x` is an integer power of ten,
+    /// and then it is an integer, a float32 rather than a midpoint. `log10 1` is +0 (C17 F.10.3.8), so a negative zero
+    /// is never right.
+    let private isCorrectlyRoundedLog10Single (x : float32) (isNegative : bool, magnitudeBits : BigInteger) : bool =
+        if not (Single.IsFinite x) || x <= 0.0f then
+            failwith $"isCorrectlyRoundedLog10Single: %.9g{x} is not strictly positive and finite"
+
+        if
+            magnitudeBits.Sign < 0
+            || magnitudeBits >= infinityBits binary32Layout
+            || (isNegative && magnitudeBits.IsZero)
+        then
+            false
+        else
+
+        let here = signedGridValue binary32Layout (isNegative, magnitudeBits)
+
+        // The sign of `x - 10^m`, for `m` the midpoint of `here` and `neighbour`.
+        let compareWithMidpoint (neighbour : bool * BigInteger) : int =
+            let n, e = midpointDyadic (signedGridValue binary32Layout neighbour) here
+            // `e` is at least one below the smallest subnormal's exponent, far above -referenceBits, so the shift is
+            // left and exact.
+            let midpoint = n <<< (e + referenceBits)
+            compareWithExp (float x) (floorDivide (midpoint * referenceLnTen) referenceScale)
+
+        match signedNeighbours binary32Layout (isNegative, magnitudeBits) with
+        | Some below, Some above -> compareWithMidpoint below > 0 && compareWithMidpoint above < 0
+        | _ ->
+            // `signedNeighbours` answers `None` only past an infinity, and `magnitudeBits` is finite.
+            failwith $"isCorrectlyRoundedLog10Single: no neighbours for magnitude bits %O{magnitudeBits}"
+
+    /// PawPrint's `log10Single x`, as a sign and a magnitude bit pattern.
+    let private pawPrintLog10Single (x : float32) : bool * BigInteger =
+        singleSignAndMagnitude (DeterministicMath.log10Single x)
+
+    /// The host's `MathF.Log10 x`, as `pawPrintLog10Single`.
+    let private hostLog10Single (x : float32) : bool * BigInteger = singleSignAndMagnitude (MathF.Log10 x)
+
+    /// The float32 nearest to `10^k`, by the host's parser, which has rounded correctly since .NET Core 3.0. Used only
+    /// to aim generators and edge lists at powers of ten, never as an oracle.
+    let private nearestSinglePowerOfTen (k : int) : float32 =
+        Single.Parse ($"1e%d{k}", Globalization.CultureInfo.InvariantCulture)
+
+    /// The powers of ten whose float32 is positive and finite: 10^-45 rounds to the smallest subnormal, and 10^38 is
+    /// below the largest finite float32.
+    let private singlePowerOfTenExponents : int list = [ -45 .. 38 ]
+
+    /// Where in the positive float32s a `log10Single` argument lies: first the places a power of ten makes, then
+    /// `log2`'s, whose landmarks are the reduction's and so `log10`'s too. The first case that applies is the one.
+    [<RequireQualifiedAccess>]
+    type private Log10SingleRegion =
+        /// 10^0 to 10^10, the powers of ten that are float32s: the answer is an integer.
+        | PowerOfTen
+        /// Within four ulps of the float32 nearest some 10^k, other than the power itself: the answer is just off
+        /// an integer.
+        | NextToPowerOfTen
+        | Log2 of Log2Region
+
+    let private classifyLog10SingleArgument (x : float32) : Log10SingleRegion =
+        let bits = int64 (BitConverter.SingleToInt32Bits x)
+        // The host's `log10` only picks which power of ten to compare against.
+        let k = int (Math.Round (Math.Log10 (float x)))
+
+        let nearest =
+            if List.contains k singlePowerOfTenExponents then
+                Some (int64 (BitConverter.SingleToInt32Bits (nearestSinglePowerOfTen k)))
+            else
+                None
+
+        match nearest with
+        | Some nearest when nearest = bits && k >= 0 && k <= 10 -> Log10SingleRegion.PowerOfTen
+        | Some nearest when abs (bits - nearest) <= 4L -> Log10SingleRegion.NextToPowerOfTen
+        | _ -> Log10SingleRegion.Log2 (classifyLog2Argument Width.Binary32 (float x))
+
+    let private everyLog10SingleRegion : Log10SingleRegion list =
+        [ Log10SingleRegion.PowerOfTen ; Log10SingleRegion.NextToPowerOfTen ]
+        @ (everyLog2Region |> List.map Log10SingleRegion.Log2)
+
+    /// Strictly positive finite float32s, drawn as `genLog2Argument` draws them at binary32, or as a power of ten that
+    /// is a float32, or within four ulps of the float32 nearest some 10^k.
+    let private genLog10SingleArgument : Gen<float32> =
+        let powerOfTen =
+            Gen.choose (0, 10)
+            |> Gen.map (fun k -> float32 (BigInteger.Pow (BigInteger 10, k)))
+
+        let nextToPowerOfTen =
+            gen {
+                let! k = Gen.elements singlePowerOfTenExponents
+                let! offset = Gen.elements [ -4 ; -3 ; -2 ; -1 ; 1 ; 2 ; 3 ; 4 ]
+                let bits = BitConverter.SingleToInt32Bits (nearestSinglePowerOfTen k)
+                // Below the smallest subnormal the step goes upwards instead.
+                let stepped = bits + offset
+                return BitConverter.Int32BitsToSingle (if stepped > 0 then stepped else bits - offset)
+            }
+
+        Gen.frequency
+            [
+                // `genLog2Argument` is itself an even mixture of six kinds of draw.
+                6, genLog2Argument Width.Binary32 |> Gen.map asSingle
+                1, powerOfTen
+                1, nextToPowerOfTen
+            ]
+
+    [<Test>]
+    let ``log10Single is correctly rounded`` () : unit =
+        let property (cover : Log10SingleRegion -> unit) (x : float32) : bool =
+            cover (classifyLog10SingleArgument x)
+            isCorrectlyRoundedLog10Single x (pawPrintLog10Single x)
+
+        let coverage =
+            CoverageSample.check propertyConfig (Arb.fromGen genLog10SingleArgument) property
+
+        requireCoverage coverage (everyLog10SingleRegion |> List.map (fun region -> region, 25))
+
+    [<Test>]
+    let ``log10Single is correctly rounded at powers of two and of ten, next to one, at the reduction's boundary and at the ends of the range``
+        ()
+        : unit
+        =
+        let nearPowersOfTen =
+            singlePowerOfTenExponents
+            |> List.collect (fun k ->
+                let bits = BitConverter.SingleToInt32Bits (nearestSinglePowerOfTen k)
+                [ -2 .. 2 ] |> List.map (fun offset -> bits + offset)
+            )
+            |> List.filter (fun bits -> bits > 0)
+            |> List.map (fun bits -> float (BitConverter.Int32BitsToSingle bits))
+
+        log2BoundaryArguments Width.Binary32 @ nearPowersOfTen
+        |> List.distinct
+        |> List.choose (fun x ->
+            let x = asSingle x
+            let actual = pawPrintLog10Single x
+
+            if isCorrectlyRoundedLog10Single x actual then
+                None
+            else
+                Some
+                    $"log10Single(bits %08x{BitConverter.SingleToUInt32Bits x}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``log10Single is correctly rounded at every float32 within 2^-12 of 1`` () : unit =
+        // Next to 1 the answer is as small as it gets, about 2^-25 at its smallest, and comes from the mantissa's
+        // logarithm alone, so this is where the fixed-point value's error is largest relative to the answer. There are
+        // 2^12 float32s below 1 and 2^11 above it within 2^-12, few enough to check every one.
+        let one = int64 (BitConverter.SingleToUInt32Bits 1.0f)
+
+        [ one - (1L <<< 12) .. one + (1L <<< 11) ]
+        |> List.choose (fun bits ->
+            let x = BitConverter.UInt32BitsToSingle (uint32 bits)
+            let actual = pawPrintLog10Single x
+
+            if isCorrectlyRoundedLog10Single x actual then
+                None
+            else
+                Some
+                    $"log10Single(bits %08x{bits}) gave sign %b{fst actual} and magnitude bits %O{snd actual}, which is not correctly rounded"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the log10Single oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedLog10Single` is what every other log10Single test leans on, so check it is not vacuous: of
+        // a correctly rounded answer, the patterns either side of it in the order of the reals, and its negation, it
+        // accepts exactly the answer.
+        let property (x : float32) : bool =
+            let answer = pawPrintLog10Single x
+            let below, above = signedNeighbours binary32Layout answer
+
+            let wrong =
+                [
+                    yield! Option.toList below
+                    yield! Option.toList above
+                    yield not (fst answer), snd answer
+                ]
+
+            isCorrectlyRoundedLog10Single x answer
+            && wrong |> List.forall (fun wrong -> not (isCorrectlyRoundedLog10Single x wrong))
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genLog10SingleArgument) property)
+
+    [<Test>]
+    let ``log10Single of each power of ten that is a float32 is exactly its exponent, and its neighbours are correctly rounded``
+        ()
+        : unit
+        =
+        // 10^n = 2^n 5^n is a float32 exactly when 5^n fits in 24 bits, which is n <= 10. There the decimal logarithm
+        // is the integer n itself, so the answer is pinned bit for bit, +0 at n = 0 included. 10^11 is checked not to
+        // be a float32, so that the range is exactly the one `DeterministicMath.log10Single`'s comment argues about.
+        // As (n, the correctly rounded float32 bits at the float32 below 10^n, and above it, from MPFR).
+        let neighbours =
+            [
+                0, 0xB2DE_5BD9u, 0x335E_5BD8u
+                1, 0x3F7F_FFFFu, 0x3F80_0000u
+                2, 0x4000_0000u, 0x4000_0000u
+                3, 0x4040_0000u, 0x4040_0000u
+                4, 0x4080_0000u, 0x4080_0000u
+                5, 0x40A0_0000u, 0x40A0_0000u
+                6, 0x40C0_0000u, 0x40C0_0000u
+                7, 0x40E0_0000u, 0x40E0_0000u
+                8, 0x4100_0000u, 0x4100_0000u
+                9, 0x4110_0000u, 0x4110_0000u
+                10, 0x4120_0000u, 0x4120_0000u
+            ]
+
+        let isExactly (power : BigInteger) (x : float32) : bool =
+            let mantissa, exponent = DeterministicMath.decompose (float x)
+
+            if exponent >= 0 then
+                (mantissa <<< exponent) = power
+            else
+                mantissa = (power <<< -exponent)
+
+        let tenToThe11 = BigInteger.Pow (BigInteger 10, 11)
+
+        let notASingle =
+            if isExactly tenToThe11 (float32 tenToThe11) then
+                [
+                    "10^11 converted to a float32 exactly, so the powers of ten that are float32s go further than 10^10"
+                ]
+            else
+                []
+
+        let failures =
+            neighbours
+            |> List.collect (fun (n, belowExpected, aboveExpected) ->
+                let power = BigInteger.Pow (BigInteger 10, n)
+                let x = float32 power
+
+                if not (isExactly power x) then
+                    [ $"10^%d{n} did not convert to a float32 exactly" ]
+                else
+
+                let bits = BitConverter.SingleToUInt32Bits x
+
+                [
+                    bits, BitConverter.SingleToUInt32Bits (float32 n)
+                    bits - 1u, belowExpected
+                    bits + 1u, aboveExpected
+                ]
+                |> List.collect (fun (bits, expected) ->
+                    let x = BitConverter.UInt32BitsToSingle bits
+                    let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.log10Single x)
+
+                    [
+                        if actual <> expected then
+                            $"log10Single(bits %08x{bits}): expected bits %08x{expected}, got %08x{actual}"
+                        if
+                            not (
+                                isCorrectlyRoundedLog10Single
+                                    x
+                                    (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                            )
+                        then
+                            $"the oracle rejects log10Single(bits %08x{bits}) = bits %08x{expected}"
+                    ]
+                )
+            )
+
+        notASingle @ failures |> reportFailures
+
+    [<Test>]
+    let ``log10Single is monotone`` () : unit =
+        // Correct rounding of an increasing function is non-decreasing. Each draw checks the pair of adjacent float32s
+        // most likely to be reordered, and a pair of draws.
+        let property (a : float32, b : float32) : bool =
+            let above = MathF.BitIncrement a
+
+            let adjacent =
+                Single.IsInfinity above
+                || orderedPattern (pawPrintLog10Single a)
+                   <= orderedPattern (pawPrintLog10Single above)
+
+            let smaller, larger = if a <= b then a, b else b, a
+
+            adjacent
+            && orderedPattern (pawPrintLog10Single smaller)
+               <= orderedPattern (pawPrintLog10Single larger)
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll (Arb.fromGen (Gen.zip genLog10SingleArgument genLog10SingleArgument)) property
+        )
+
+    [<Test>]
+    let ``log10Single of every negative argument is the positive quiet NaN`` () : unit =
+        // A domain error for every x < 0, -infinity included; the payload of the NaN it generates is PawPrint's choice,
+        // as for every other generated NaN in this module.
+        let genNegative =
+            Gen.choose64 (1L, 0x7F80_0000L)
+            |> Gen.map (fun magnitude -> BitConverter.UInt32BitsToSingle (0x8000_0000u ||| uint32 magnitude))
+
+        let property (x : float32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.log10Single x) = 0x7FC0_0000u
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNegative) property)
+
+    /// The IEEE 754-2019 / C17 F.10.3.8 `log10` special cases at binary32, and finite values every libm measured rounds
+    /// correctly, as (x, expected bits).
+    let private log10SingleSpecialCases : (float32 * uint32) list =
+        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+        let positiveNaN = 0x7FC00000u
+
+        [
+            // log10(1) is +0: the sign of this zero is specified.
+            1.0f, 0x00000000u
+            // log10(±0) is -infinity, a pole: both zeros alike.
+            0.0f, 0xFF800000u
+            -0.0f, 0xFF800000u
+            infinityf, 0x7F800000u
+            // Every negative argument, -infinity included, is a domain error.
+            -1.0f, positiveNaN
+            -10.0f, positiveNaN
+            -Single.Epsilon, positiveNaN
+            Single.MinValue, positiveNaN
+            -infinityf, positiveNaN
+            // From MPFR: the ends of the range, the smallest normal, the neighbours of 1, 10, 0.1f and 0.01f (whose
+            // logarithms round to -1 and -2 exactly though neither is a power of ten), 2, and the float32 nearest pi.
+            Single.Epsilon, 0xC23369F4u
+            ofBits 0x00800000u, 0xC217B818u
+            Single.MaxValue, 0x421A209Bu
+            ofBits 0x3F7FFFFFu, 0xB2DE5BD9u
+            ofBits 0x3F800001u, 0x335E5BD8u
+            10.0f, 0x3F800000u
+            ofBits 0x3DCCCCCDu, 0xBF800000u
+            ofBits 0x3C23D70Au, 0xC0000000u
+            2.0f, 0x3E9A209Bu
+            ofBits 0x40490FDBu, 0x3EFE8A6Eu
+            // A NaN propagates with its payload and sign intact, quieted if it was signalling. `Single.NaN` is the
+            // *negative* quiet NaN.
+            nanf, 0xFFC00000u
+            ofBits 0x7FC00000u, positiveNaN
+            ofBits 0x7FC00123u, 0x7FC00123u
+            ofBits 0xFFC00123u, 0xFFC00123u
+            ofBits 0x7F800123u, 0x7FC00123u
+            ofBits 0xFF800123u, 0xFFC00123u
+            ofBits 0x7F800001u, 0x7FC00001u
+            ofBits 0x7FBFFFFFu, 0x7FFFFFFFu
+        ]
+
+    [<Test>]
+    let ``log10Single matches the special cases`` () : unit =
+        log10SingleSpecialCases
+        |> List.choose (fun (x, expected) ->
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.log10Single x)
+
+            if actual = expected then
+                None
+            else
+                Some
+                    $"log10Single(bits %08x{BitConverter.SingleToUInt32Bits x}): expected bits %08x{expected}, got %08x{actual}"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``the log10Single special-case table agrees with the oracle wherever the argument is positive and finite``
+        ()
+        : unit
+        =
+        log10SingleSpecialCases
+        |> List.filter (fun (x, _) -> Single.IsFinite x && x > 0.0f)
+        |> List.choose (fun (x, expected) ->
+            if isCorrectlyRoundedLog10Single x (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected)) then
+                None
+            else
+                Some
+                    $"the oracle rejects log10Single(bits %08x{BitConverter.SingleToUInt32Bits x}) = bits %08x{expected}"
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``log10Single returns every NaN quieted, with its sign and payload`` () : unit =
+        let property (bits : uint32) : bool =
+            BitConverter.SingleToUInt32Bits (DeterministicMath.log10Single (BitConverter.UInt32BitsToSingle bits)) = (bits
+                                                                                                                      ||| 0x0040_0000u)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSingleNaNBits) property)
+
+    [<Test>]
+    let ``log10Single agrees with the host libm to within two ulps`` () : unit =
+        // A sanity check rather than a specification: where the two disagree it is PawPrint that is right, as
+        // `log10Single is correctly rounded` asserts. Measured against MPFR on every positive finite float32: glibc
+        // 2.44's `log10f` on x86-64 was correctly rounded on every one, but glibc 2.40's was one ulp out on 29 724 835
+        // of them and two on 62 225, and macOS/Arm's one ulp out on 511, never more.
+        let property (x : float32) : bool =
+            BigInteger.Abs (orderedPattern (pawPrintLog10Single x) - orderedPattern (hostLog10Single x))
+            <= BigInteger 2
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genLog10SingleArgument) property)
+
+    /// The rows of `log10SingleSpecialCases` on which the host is allowed to disagree, with the one other answer it
+    /// may give. Every row here is a NaN's payload or sign; the zeros, infinities and finite answers admit no
+    /// alternative.
+    let private log10SingleHostAlternatives : Map<uint32, uint32> =
+        let negativeNaN = 0xFFC00000u
+
+        [
+            // The payload of a *freshly generated* NaN is the libm's or the hardware's: glibc 2.44 on x86-64 gives the
+            // negative quiet NaN, and glibc 2.40 on x86-64 and macOS/Arm's libm the positive one, which is PawPrint's.
+            BitConverter.SingleToUInt32Bits -1.0f, negativeNaN
+            BitConverter.SingleToUInt32Bits -10.0f, negativeNaN
+            BitConverter.SingleToUInt32Bits -Single.Epsilon, negativeNaN
+            BitConverter.SingleToUInt32Bits Single.MinValue, negativeNaN
+            BitConverter.SingleToUInt32Bits -infinityf, negativeNaN
+            // macOS/Arm's libm hands a *signalling* NaN back unquietened, where IEEE 754 clause 7.2 asks for the quiet
+            // one; glibc quietens it. Both return a quiet NaN unchanged, sign included.
+            0x7F800123u, 0x7F800123u
+            0xFF800123u, 0xFF800123u
+            0x7F800001u, 0x7F800001u
+            0x7FBFFFFFu, 0x7FBFFFFFu
+        ]
+        |> Map.ofList
+
+    [<Test>]
+    let ``the host agrees about the log10Single special cases`` () : unit =
+        log10SingleSpecialCases
+        |> List.map (fun (x, expected) ->
+            BitConverter.SingleToUInt32Bits x, expected, BitConverter.SingleToUInt32Bits (MathF.Log10 x)
+        )
+        |> hostSpecialCaseFailures "MathF.Log10" log10SingleHostAlternatives (sprintf "%08x")
+        |> reportFailures
+
+    [<Test>]
+    let ``log10Single is correctly rounded at every float32 whose log10 lies within 2^-28 ulp of a binary32 midpoint``
+        ()
+        : unit
+        =
+        // MPFR, computing the decimal logarithm at 160 bits, found exactly these 17 positive finite float32s whose log10
+        // lies within 2^-28 binary32 ulp of a midpoint, 7 of them below 1 and 10 above, of the 237 within 2^-24 ulp.
+        // The nearest, 0x1.0acfc8p+67 and ten times it, 0x1.4d83bap+70, are about 2^-32 ulp from one. These are the
+        // float32s where rounding is hardest; a rounding that dropped the bits below a midpoint would miss them. As
+        // (x bits, the correctly rounded float32 bits, from MPFR).
+        [
+            0x0A4D_4CE8u, 0xC200_0527u
+            0x0E10_C607u, 0xC1ED_FCE8u
+            0x0EFE_EE7Au, 0xC1E9_9D23u
+            0x120B_93DCu, 0xC1DA_D957u
+            0x13AE_78D3u, 0xC1D2_D957u
+            0x2B1B_73F9u, 0xC144_201Du
+            0x2F14_9212u, 0xC11D_E885u
+            0x427A_28E9u, 0x3FE5_E87Du
+            0x4307_9CCEu, 0x4008_7799u
+            0x45BD_EDC8u, 0x4072_28D0u
+            0x4DFF_4DDCu, 0x410B_A8B4u
+            0x5D61_0FE9u, 0x4190_0C01u
+            0x604D_F02Cu, 0x419E_3014u
+            0x6105_67E4u, 0x41A1_7EECu
+            0x62A6_C1DDu, 0x41A9_7EECu
+            0x6590_3D25u, 0x41B7_70F4u
+            0x6F59_2C3Cu, 0x41E6_9E9Cu
+        ]
+        |> List.collect (fun (bits, expected) ->
+            let x = BitConverter.UInt32BitsToSingle bits
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.log10Single x)
+
+            [
+                if actual <> expected then
+                    $"log10Single(bits %08x{bits}): expected bits %08x{expected}, got %08x{actual}"
+                if
+                    not (
+                        isCorrectlyRoundedLog10Single
+                            x
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                    )
+                then
+                    $"the oracle rejects log10Single(bits %08x{bits}) = bits %08x{expected}"
+            ]
+        )
+        |> reportFailures
+
+    [<Test>]
+    let ``log10Single is correctly rounded at every float32 whose correctly rounded double log10 is a binary32 midpoint``
+        ()
+        : unit
+        =
+        // MPFR found exactly these 4 positive finite float32s whose correctly rounded binary64 log10 is a binary32
+        // midpoint. Narrowing that double to binary32 rounds a second time, to even, which is the wrong answer at the
+        // one marked: rounding once, straight to binary32, is what gets it right. As (x bits, the correctly rounded
+        // float32 bits, from MPFR, whether narrowing the double gets it wrong).
+        [
+            0x0EFE_EE7Au, 0xC1E9_9D23u, true
+            0x45BD_EDC8u, 0x4072_28D0u, false
+            0x6105_67E4u, 0x41A1_7EECu, false
+            0x62A6_C1DDu, 0x41A9_7EECu, false
+        ]
+        |> List.collect (fun (bits, expected, narrowingIsWrong) ->
+            let x = BitConverter.UInt32BitsToSingle bits
+            let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.log10Single x)
+
+            let narrowed =
+                BitConverter.SingleToUInt32Bits (float32 (DeterministicMath.log10 (float x)))
+
+            [
+                if actual <> expected then
+                    $"log10Single(bits %08x{bits}): expected bits %08x{expected}, got %08x{actual}"
+                if
+                    not (
+                        isCorrectlyRoundedLog10Single
+                            x
+                            (singleSignAndMagnitude (BitConverter.UInt32BitsToSingle expected))
+                    )
+                then
+                    $"the oracle rejects log10Single(bits %08x{bits}) = bits %08x{expected}"
+                if (narrowed <> expected) <> narrowingIsWrong then
+                    $"log10(bits %08x{bits}) narrowed to binary32 gave bits %08x{narrowed}, against the correctly rounded %08x{expected}"
+            ]
+        )
+        |> reportFailures
+
     /// `(sin m, cos m)` with `bits` fractional bits, for a dyadic `m = n * 2^e` in [0, 2] with `e >= -bits`, by
     /// their Taylor series summed term by term. `m` is exact at `bits` places and `m^2` is floored; each term is
     /// the last times `m^2 / ((j + 1)(j + 2))`, at most two thirds, and is truncated twice, so it carries an error

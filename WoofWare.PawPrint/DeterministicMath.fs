@@ -704,6 +704,11 @@ module DeterministicMath =
     /// is under 2^-80.
     let log10 (x : float) : float = unroundedToDouble (log10Unrounded x)
 
+    /// The decimal logarithm at binary32. Not yet implemented.
+    let log10Single (x : float32) : float32 =
+        failwith
+            $"DeterministicMath.log10Single: not yet implemented (argument bits %08x{BitConverter.SingleToUInt32Bits x})"
+
     /// The integer square root of a non-negative `n`: the greatest `r` with `r * r <= n`.
     let internal integerSqrt (n : BigInteger) : BigInteger =
         if n.Sign < 0 then
