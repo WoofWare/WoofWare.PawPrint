@@ -1015,10 +1015,16 @@ module DeterministicMath =
     /// chosen here.
     let floor (x : float) : float = unroundedToDouble (floorUnrounded x)
 
-    /// `floor` at binary32. Not yet implemented.
+    /// The largest integral float32 at or below `x`, with the semantics of IEEE 754's `roundToIntegralTowardNegative`
+    /// — which is what CoreCLR's `MathF.Floor` inherits from the `roundss`/`frintm` instruction the JIT emits for it:
+    /// the same operation as `floor`, at binary32, and exact. Its signs are `floor`'s: the floor of an argument in
+    /// (0, 1) is +0, each zero and each infinity is its own floor, and a NaN comes back quieted with its sign and
+    /// payload.
     let floorSingle (x : float32) : float32 =
-        failwith
-            $"DeterministicMath.floorSingle: not yet implemented (argument bits %08x{BitConverter.SingleToUInt32Bits x})"
+        // The argument is widened exactly, and the exact value `floor` rounds to binary64 is rounded to binary32
+        // instead, which is exact too: from 2^23 up a float32 is already integral, and so is its own floor, and below
+        // that its floor is an integer of magnitude at most 2^23, which is a float32.
+        unroundedToSingle (floorUnrounded (widenSingle x))
 
     /// `truncate x`, unrounded; see `truncate`.
     let private truncateUnrounded (x : float) : Unrounded =

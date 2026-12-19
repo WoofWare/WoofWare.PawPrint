@@ -3133,6 +3133,28 @@ module Intrinsics =
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
             |> advanceCaller
             |> IntrinsicResult.Completed
+        | CorelibAssembly, "MathF", "Floor" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
+            // `MathF.Floor(float)` is `MathF.Ceiling` above rounding the other way: `[Intrinsic]` + `InternalCall` with
+            // no IL body, lowered by the JIT to `roundss`/`frintm`, or to the C library's `floorf` where SSE4.2 is
+            // absent, all computing the exact `roundToIntegralTowardNegative`.
+            match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
+            | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
+              MethodReturnType.Returns (ConcreteSingle state.TypeSystem.ConcreteTypes) -> ()
+            | _ -> failwith $"MathF.Floor: unexpected signature %s{formatMethodKey intrinsicKey}"
+
+            let argument, state = IlMachineState.popEvalStack currentThread state
+
+            let argument =
+                match argument with
+                | EvalStackValue.Float f -> EvalStackFloat.toSingle f
+                | _ -> failwith $"MathF.Floor: unexpected eval stack value: %O{argument}"
+
+            let result = DeterministicMath.floorSingle argument
+
+            state
+            |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
+            |> advanceCaller
+            |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Round" when
             intrinsicKey.DeclaringTypeFullName = "System.Math"
             && intrinsicKey.ParameterShapes = [ "System.Double" ]
