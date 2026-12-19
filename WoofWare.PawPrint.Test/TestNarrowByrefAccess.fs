@@ -520,6 +520,74 @@ module TestNarrowByrefAccess =
             CliType.Numeric (CliNumericType.Float64 0.0)
         ]
 
+    /// Up to six fields `F0`, `F1`, ..., each one, two, four or eight bytes wide as `widthSeeds`
+    /// chooses, holding bytes derived from `seed`.
+    let private numericFields (widthSeeds : int list) (seed : int64) : CliField list =
+        let widths =
+            match widthSeeds |> List.truncate 6 with
+            | [] -> [ 1 ]
+            | seeds -> seeds |> List.map (fun w -> [ 1 ; 2 ; 4 ; 8 ].[abs (w % 4)])
+
+        widths
+        |> List.mapi (fun i width ->
+            let ty, cell =
+                cellOfWidth width (seed * 1000003L + int64<int> (i + 1) * 0x0123456789ABCDEFL)
+
+            field $"F%d{i}" ty cell
+        )
+
+    /// `inner` as the middle field, `Inner`, of a struct with an `int` either side of it.
+    let private between (seed : int64) (inner : CliValueType) : CliValueType =
+        [
+            field "Before" int32Handle (CliType.Numeric (CliNumericType.Int32 (int32<int64> seed)))
+            field "Inner" int64Handle (CliType.ValueType inner)
+            field "After" int32Handle (CliType.Numeric (CliNumericType.Int32 (int32<int64> (seed >>> 32))))
+        ]
+        |> structOf int64Handle
+
+    /// The storage to put on the heap, the projections that name field `fieldId` of `inner` within
+    /// it, and that field's byte offset from the start of the storage. With `nested`, the storage
+    /// is `between seed inner`; otherwise it is `inner` itself.
+    let private fieldWithin
+        (nested : bool)
+        (seed : int64)
+        (inner : CliValueType)
+        (fieldId : FieldId)
+        : CliValueType * ByrefProjection list * int
+        =
+        let offsetInInner, _ = CliValueType.GetFieldLayoutById fieldId inner
+
+        if nested then
+            let outer = between seed inner
+            let innerId = FieldId.named "Inner"
+            let offsetOfInner, _ = CliValueType.GetFieldLayoutById innerId outer
+
+            outer, [ ByrefProjection.Field innerId ; ByrefProjection.Field fieldId ], offsetOfInner + offsetInInner
+        else
+            inner, [ ByrefProjection.Field fieldId ], offsetInInner
+
+    /// Load a `template` through a byref to the field `projections` names in `storage`, which is
+    /// put on the heap: the value loaded, or the exception that refused the load.
+    let private loadThroughField
+        (storage : CliValueType)
+        (projections : ByrefProjection list)
+        (template : CliType)
+        : Choice<CliType, exn>
+        =
+        let state, addr = storageAt storage
+
+        let src : AddressedByref =
+            {
+                Root = ByrefRoot.HeapValue addr
+                Projections = projections
+            }
+
+        try
+            IlMachineState.readManagedByrefBytesAs baseClassTypes state src template
+            |> Choice1Of2
+        with e ->
+            Choice2Of2 e
+
     /// The read half of the rule for a byref that names a *field*, over storage with a byte image,
     /// where an independent oracle exists: the storage's own bytes, sliced by hand. A load through
     /// the address of a field reads as many bytes as the load asks for, starting at the field, and
@@ -537,72 +605,82 @@ module TestNarrowByrefAccess =
             (seed : int64)
             : bool
             =
-            let widths =
-                match widthSeeds |> List.truncate 6 with
-                | [] -> [ 1 ]
-                | seeds -> seeds |> List.map (fun w -> [ 1 ; 2 ; 4 ; 8 ].[abs (w % 4)])
-
-            let inner =
-                widths
-                |> List.mapi (fun i width ->
-                    let ty, cell =
-                        cellOfWidth width (seed * 1000003L + int64<int> (i + 1) * 0x0123456789ABCDEFL)
-
-                    field $"F%d{i}" ty cell
-                )
-                |> structOf int32Handle
-
-            let fieldIndex = abs (fieldIndex % widths.Length)
+            let fields = numericFields widthSeeds seed
+            let inner = fields |> structOf int32Handle
+            let fieldId = fields.[abs (fieldIndex % fields.Length)].Id
             let template = loadTemplates.[abs (templateIndex % loadTemplates.Length)]
-            let fieldId = FieldId.named $"F%d{fieldIndex}"
-            let offsetInInner, _ = CliValueType.GetFieldLayoutById fieldId inner
-
-            let storage, projections, offset =
-                if nested then
-                    let outer =
-                        [
-                            field "Before" int32Handle (CliType.Numeric (CliNumericType.Int32 (int32<int64> seed)))
-                            field "Inner" int64Handle (CliType.ValueType inner)
-                            field
-                                "After"
-                                int32Handle
-                                (CliType.Numeric (CliNumericType.Int32 (int32<int64> (seed >>> 32))))
-                        ]
-                        |> structOf int64Handle
-
-                    let innerId = FieldId.named "Inner"
-                    let offsetOfInner, _ = CliValueType.GetFieldLayoutById innerId outer
-
-                    outer,
-                    [ ByrefProjection.Field innerId ; ByrefProjection.Field fieldId ],
-                    offsetOfInner + offsetInInner
-                else
-                    inner, [ ByrefProjection.Field fieldId ], offsetInInner
-
-            let state, addr = storageAt storage
-
-            let src : AddressedByref =
-                {
-                    Root = ByrefRoot.HeapValue addr
-                    Projections = projections
-                }
+            let storage, projections, offset = fieldWithin nested seed inner fieldId
 
             let image = CliType.ToBytes (CliType.ValueType storage)
             let count = CliType.sizeOf template
 
-            let outcome =
-                try
-                    IlMachineState.readManagedByrefBytesAs baseClassTypes state src template
-                    |> Choice1Of2
-                with e ->
-                    Choice2Of2 e
-
-            match outcome with
+            match loadThroughField storage projections template with
             | Choice1Of2 loaded ->
                 offset + count <= image.Length
                 && CliType.sizeOf loaded = count
                 && CliType.ToBytes loaded = image.[offset .. offset + count - 1]
             | Choice2Of2 _ -> offset + count > image.Length
+
+        Check.QuickThrowOnFailure property
+
+    /// Where the rule above stops: one of the fields is a managed pointer. A pointer has no bytes,
+    /// so the struct holding it has no byte image, and the byte path serves such storage only by
+    /// naming a whole cell of it (`TestPointerStructByteViewCells` states that rule). A load no
+    /// wider than the field it starts at is within that field's own cell, which has bytes, and is
+    /// served from them. A load wider than its field is no cell's extent, so it is refused, whether
+    /// or not it reaches the pointer.
+    ///
+    /// The real runtime serves the wider loads that miss the pointer. What this pins is that
+    /// PawPrint refuses them, and says why, rather than answering from the field alone.
+    ///
+    /// The oracle for a served load is a twin of the storage holding an integer where the pointer
+    /// is: it has a byte image, and every byte outside the pointer is the same in both.
+    [<Test>]
+    let ``a load beside a pointer is served within its own field and refused beyond it`` () : unit =
+        let property
+            (widthSeeds : int list)
+            (pointerIndex : int)
+            (nested : bool)
+            (fieldIndex : int)
+            (templateIndex : int)
+            (seed : int64)
+            : bool
+            =
+            let fields = numericFields widthSeeds seed
+            let pointerIndex = abs (pointerIndex % (fields.Length + 1))
+
+            let structWith (inPointersPlace : CliType) : CliValueType =
+                fields
+                |> List.insertAt pointerIndex (field "P" intPtrHandle inPointersPlace)
+                |> structOf int32Handle
+
+            let inner =
+                structWith (CliType.RuntimePointer (CliRuntimePointer.Managed (somewhere 7)))
+
+            let twin =
+                structWith (CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L)))
+
+            let loadedField = fields.[abs (fieldIndex % fields.Length)]
+            let template = loadTemplates.[abs (templateIndex % loadTemplates.Length)]
+            let storage, projections, offset = fieldWithin nested seed inner loadedField.Id
+            let twinStorage, _, twinOffset = fieldWithin nested seed twin loadedField.Id
+
+            if offset <> twinOffset then
+                failwith
+                    $"the twin is laid out differently: the field is at %d{offset} and at %d{twinOffset} in the twin"
+
+            let image = CliType.ToBytes (CliType.ValueType twinStorage)
+            let count = CliType.sizeOf template
+            let withinItsField = count <= CliType.sizeOf loadedField.Contents
+
+            match loadThroughField storage projections template with
+            | Choice1Of2 loaded ->
+                withinItsField
+                && CliType.sizeOf loaded = count
+                && CliType.ToBytes loaded = image.[offset .. offset + count - 1]
+            | Choice2Of2 e ->
+                not withinItsField
+                && (offset + count > image.Length || e.Message.Contains "refusing byte view")
 
         Check.QuickThrowOnFailure property
 
