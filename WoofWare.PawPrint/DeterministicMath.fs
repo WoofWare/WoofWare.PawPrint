@@ -1456,6 +1456,10 @@ module DeterministicMath =
     /// `(e^(2x) - 1) / (e^(2x) + 1)` — is transcendental by Lindemann–Weierstrass.
     let tanh (x : float) : float = unroundedToDouble (tanhUnrounded x)
 
+    /// The hyperbolic tangent at binary32.
+    let tanhSingle (x : float32) : float32 =
+        failwith "TODO: DeterministicMath.tanhSingle is not implemented yet"
+
     /// `exp x`, unrounded; see `exp` for the accuracy argument.
     let private expUnrounded (x : float) : Unrounded =
         // No case of C17 F.10.3.1 overrides a NaN operand, so as for `cos` no separate signalling test is
