@@ -67,9 +67,8 @@ public static class Entry
         let state = prepared.State
         let frame = state.ThreadState.[prepared.EntryThread].MethodState
 
-        let guest =
-            state.LoadedAssembly frame.ExecutingMethod.DeclaringAssemblyFullName
-            |> Option.get
+        // Not the entry frame's assembly: on .NET 11 that frame is CoreLib's `Environment.CallEntryPoint`.
+        let guest = state.LoadedAssembly state.EntryAssembly.FullName |> Option.get
 
         let entry =
             guest.TryGetTopLevelTypeDef "" "Entry"
