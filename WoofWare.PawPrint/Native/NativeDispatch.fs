@@ -36,7 +36,6 @@ module NativeDispatch =
             NativeString.tryExecute
             NativeSystemNative.tryExecute
             NativeLibc.tryExecute
-            NativeLibcFile.tryExecute
             NativeLibcSignalMask.tryExecute
             NativeCryptoNative.tryExecute
             NativeLowLevelMonitor.tryExecute
@@ -60,7 +59,10 @@ module NativeDispatch =
     // The keyed handlers both runtimes share. As for the handlers tried in order, a key that only
     // one runtime's CoreLib declares is never looked up on the other.
     let private sharedKeyedHandlers : (NativeIdentity * KeyedNativeHandler) list =
-        NativeDebugger.handlers @ NativeMath.handlers @ NativeBuffer.handlers
+        NativeDebugger.handlers
+        @ NativeMath.handlers
+        @ NativeBuffer.handlers
+        @ NativeLibcFile.handlers
 
     let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
         lazy (keyedTable sharedKeyedHandlers)

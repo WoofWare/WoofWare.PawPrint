@@ -21,20 +21,19 @@ module NativeLibcFile =
     /// which is what the Linux model's filesystem is (its `ioctl(FICLONE)` is
     /// EOPNOTSUPP, the same number on Linux), and CoreLib then copies through
     /// `SystemNative_CopyFile`, which on a Linux kernel is the Linux shim's.
-    let private clonefile (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private clonefile (ctx : NativeCallContext) : NativeHandlerResult =
         let operation = "libc clonefile"
         let state = ctx.State
         let instruction = ctx.Instruction
 
-        let returning (value : int) (state : IlMachineState) : NativeHandlerResult option =
+        let returning (value : int) (state : IlMachineState) : NativeHandlerResult =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim value)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
 
         let answered
             (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-            : NativeHandlerResult option
+            : NativeHandlerResult
             =
             match outcome with
             | SyscallAnswer.Failed error, system -> returning -1 (NativeSystemNative.withErrno ctx error system state)
@@ -63,22 +62,16 @@ module NativeLibcFile =
 
             UnixNamespace.cloneFileWithDestination destination paused |> answered
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private clonefileOfDeclaration (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
-        let instruction = ctx.Instruction
+        let signature = ctx.Instruction.ExecutingMethod.Signature
 
-        let entryPoint =
-            match instruction.ExecutingMethod.TryNativeImport with
-            | Some import when import.ModuleName = "libc" -> Some import.EntryPointName
-            | _ -> None
-
-        match
-            entryPoint,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | Some "clonefile",
-          [ ConcretePointer _ ; ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ; ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             clonefile ctx
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "int (T*, T*, int)"
+
+    /// The C library's entry points that a CoreLib P/Invokes from `libc`, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [ NativeIdentity.PInvoke ("libc", "clonefile"), clonefileOfDeclaration ]
