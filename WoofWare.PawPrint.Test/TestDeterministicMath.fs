@@ -18008,24 +18008,30 @@ module TestDeterministicMath =
 
     /// The exact `roundToIntegral` operations of IEEE 754 clause 5.9 that PawPrint computes at binary32.
     [<RequireQualifiedAccess>]
-    type private IntegralRounding = | Ceiling
+    type private IntegralRounding =
+        | Ceiling
+        | Floor
 
     /// The name of `op`'s PawPrint function at binary32, for messages.
     let private integralSingleName (op : IntegralRounding) : string =
         match op with
         | IntegralRounding.Ceiling -> "ceilingSingle"
+        | IntegralRounding.Floor -> "floorSingle"
 
     let private pawPrintIntegralSingle (op : IntegralRounding) (x : float32) : float32 =
         match op with
         | IntegralRounding.Ceiling -> DeterministicMath.ceilingSingle x
+        | IntegralRounding.Floor -> DeterministicMath.floorSingle x
 
     let private hostIntegralSingle (op : IntegralRounding) (x : float32) : float32 =
         match op with
         | IntegralRounding.Ceiling -> MathF.Ceiling x
+        | IntegralRounding.Floor -> MathF.Floor x
 
     let private pawPrintIntegralDouble (op : IntegralRounding) (x : float) : float =
         match op with
         | IntegralRounding.Ceiling -> DeterministicMath.ceiling x
+        | IntegralRounding.Floor -> DeterministicMath.floor x
 
     /// Whether `r` is `op` of the finite `x` by its exact definition, from `isCeilingOf` and its siblings, which read
     /// their arguments as doubles: every float32 is one.
@@ -18033,6 +18039,7 @@ module TestDeterministicMath =
         Single.IsFinite r
         && match op with
            | IntegralRounding.Ceiling -> isCeilingOf (float x) (float r)
+           | IntegralRounding.Floor -> isFloorOf (float x) (float r)
 
     /// A float32 of either sign with magnitude in [1, 2^23), the only range where a float32 has both an integer part
     /// and a fractional one.
@@ -18253,6 +18260,40 @@ module TestDeterministicMath =
                     Single.MaxValue, bits Single.MaxValue
                     Single.MinValue, bits Single.MinValue
                 ]
+            | IntegralRounding.Floor ->
+                [
+                    0.0f, bits 0.0f
+                    -0.0f, bits -0.0f
+                    infinityf, bits infinityf
+                    -infinityf, bits -infinityf
+                    // Anything in (0, 1) rounds down to *positive* zero, and anything in (-1, 0) down to -1.
+                    Single.Epsilon, bits 0.0f
+                    1e-40f, bits 0.0f
+                    0.25f, bits 0.0f
+                    0.5f, bits 0.0f
+                    0.75f, bits 0.0f
+                    -Single.Epsilon, bits -1.0f
+                    -1e-40f, bits -1.0f
+                    -0.25f, bits -1.0f
+                    -0.5f, bits -1.0f
+                    -0.75f, bits -1.0f
+                    1.0f, bits 1.0f
+                    -1.0f, bits -1.0f
+                    1.5f, bits 1.0f
+                    -1.5f, bits -2.0f
+                    2.5f, bits 2.0f
+                    -2.5f, bits -3.0f
+                    123.456f, bits 123.0f
+                    -123.456f, bits -124.0f
+                    justBelowTwoToThe23, bits 8388607.0f
+                    -justBelowTwoToThe23, bits -8388608.0f
+                    8388608.0f, bits 8388608.0f
+                    -8388608.0f, bits -8388608.0f
+                    1e30f, bits 1e30f
+                    -1e30f, bits -1e30f
+                    Single.MaxValue, bits Single.MaxValue
+                    Single.MinValue, bits Single.MinValue
+                ]
 
         rows @ integralSingleNaNRows
 
@@ -18319,3 +18360,31 @@ module TestDeterministicMath =
     [<Test>]
     let ``ceilingSingle matches its special cases, as does the host`` () : unit =
         checkIntegralSingleSpecialCases IntegralRounding.Ceiling
+
+    [<Test>]
+    let ``floorSingle matches its exact definition`` () : unit =
+        checkIntegralSingleDefinition IntegralRounding.Floor
+
+    [<Test>]
+    let ``floorSingle agrees with the host bit-for-bit`` () : unit =
+        checkIntegralSingleAgreesWithHost IntegralRounding.Floor
+
+    [<Test>]
+    let ``floorSingle is floor on the widened argument, narrowed`` () : unit =
+        checkIntegralSingleIsTheDoubleOperation IntegralRounding.Floor
+
+    [<Test>]
+    let ``floorSingle returns every NaN quieted, with its sign and payload`` () : unit =
+        checkIntegralSingleQuietensNaNs IntegralRounding.Floor
+
+    [<Test>]
+    let ``floorSingle is idempotent and monotone`` () : unit =
+        checkIntegralSingleIsIdempotentAndMonotone IntegralRounding.Floor
+
+    [<Test>]
+    let ``floorSingle agrees with the host and the definition on a dense sweep`` () : unit =
+        checkIntegralSingleDenseSweep IntegralRounding.Floor
+
+    [<Test>]
+    let ``floorSingle matches its special cases, as does the host`` () : unit =
+        checkIntegralSingleSpecialCases IntegralRounding.Floor

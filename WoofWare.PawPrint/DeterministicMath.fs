@@ -1015,6 +1015,11 @@ module DeterministicMath =
     /// chosen here.
     let floor (x : float) : float = unroundedToDouble (floorUnrounded x)
 
+    /// `floor` at binary32. Not yet implemented.
+    let floorSingle (x : float32) : float32 =
+        failwith
+            $"DeterministicMath.floorSingle: not yet implemented (argument bits %08x{BitConverter.SingleToUInt32Bits x})"
+
     /// `truncate x`, unrounded; see `truncate`.
     let private truncateUnrounded (x : float) : Unrounded =
         if Double.IsNaN x then
