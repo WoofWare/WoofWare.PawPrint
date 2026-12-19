@@ -30,6 +30,12 @@ module TestNativeRuntimeMachine =
             SimulatedUnixFlavour.Darwin, NativeArchitecture.Arm64, Machine.Arm64, 0x4644us
         ]
 
+    /// The OS a pinned pack of `flavour` is built for.
+    let private operatingSystemOf (flavour : SimulatedUnixFlavour) : NativeOperatingSystem =
+        match flavour with
+        | SimulatedUnixFlavour.Linux -> NativeOperatingSystem.Linux
+        | SimulatedUnixFlavour.Darwin -> NativeOperatingSystem.Apple
+
     let private flavourPacks : TestCaseData list =
         [
             for runtime in EmulatedRuntime.supported do
@@ -59,12 +65,27 @@ module TestNativeRuntimeMachine =
         | None -> failwith $"%s{directory}'s CoreLib carries machine %O{machine}, which names no native runtime"
         | Some found ->
             found.Architecture |> shouldEqual architecture
+            found.OperatingSystem |> shouldEqual (operatingSystemOf flavour)
             found.Native |> shouldEqual native
             found.NativeImage |> shouldEqual machine
 
+    /// The OS `pedecoder.h` gives an override under the guard `defined(macro)`, or, for no macro
+    /// (its `#else`), every other OS.
+    let private operatingSystemOfMacro (path : string) (macro : string option) : NativeOperatingSystem =
+        match macro with
+        | Some "__APPLE__" -> NativeOperatingSystem.Apple
+        | Some "__FreeBSD__" -> NativeOperatingSystem.FreeBSD
+        | Some "__OpenBSD__" -> NativeOperatingSystem.OpenBSD
+        | Some "__linux__" -> NativeOperatingSystem.Linux
+        | Some "__NetBSD__" -> NativeOperatingSystem.NetBSD
+        | Some "__sun" -> NativeOperatingSystem.SunOS
+        | None -> NativeOperatingSystem.WithoutOverride
+        | Some other ->
+            failwith $"%s{path} gives an OS override under defined(%s{other}), which names no NativeOperatingSystem"
+
     /// Every `IMAGE_FILE_MACHINE_NATIVE_OS_OVERRIDE` the pinned runtimes' `pedecoder.h` defines,
-    /// including the `0` of an OS without one.
-    let private osOverrides () : Set<uint16> =
+    /// including the `0` of an OS without one, with the OS it is defined for.
+    let private osOverrides () : Set<uint16 * NativeOperatingSystem> =
         EmulatedRuntime.supported
         |> List.collect (fun runtime ->
             let path =
@@ -76,14 +97,31 @@ module TestNativeRuntimeMachine =
                     "pedecoder.h"
                 )
 
+            let text = File.ReadAllText path
+
+            let definitions =
+                Regex.Matches(text, @"^#define IMAGE_FILE_MACHINE_NATIVE_OS_OVERRIDE ", RegexOptions.Multiline).Count
+
             let found =
                 Regex.Matches (
-                    File.ReadAllText path,
-                    @"^#define IMAGE_FILE_MACHINE_NATIVE_OS_OVERRIDE (0x[0-9A-Fa-f]+|0)\s*$",
+                    text,
+                    @"^#(?:(?:el)?if defined\((\w+)\)|else)[ \t]*\r?\n#define IMAGE_FILE_MACHINE_NATIVE_OS_OVERRIDE (0x[0-9A-Fa-f]+|0)[ \t]*$",
                     RegexOptions.Multiline
                 )
-                |> Seq.map (fun m -> Convert.ToUInt16 (m.Groups.[1].Value, 16))
+                |> Seq.map (fun m ->
+                    let macro =
+                        if m.Groups.[1].Success then
+                            Some m.Groups.[1].Value
+                        else
+                            None
+
+                    Convert.ToUInt16 (m.Groups.[2].Value, 16), operatingSystemOfMacro path macro
+                )
                 |> List.ofSeq
+
+            if found.Length <> definitions then
+                failwith
+                    $"%s{path} defines %d{definitions} OS overrides, but %d{found.Length} of them follow a guard naming their OS"
 
             if found.Length < 2 then
                 failwith $"%s{path} defines %d{found.Length} OS overrides; expected one per OS"
@@ -106,7 +144,7 @@ module TestNativeRuntimeMachine =
             ]
             |> List.collect (fun (architecture, machine) ->
                 overrides
-                |> Seq.map (fun o -> uint16 machine ^^^ o, (architecture, machine))
+                |> Seq.map (fun (o, os) -> uint16 machine ^^^ o, (architecture, os, machine))
                 |> List.ofSeq
             )
             |> Map.ofList
@@ -117,10 +155,10 @@ module TestNativeRuntimeMachine =
             let machine = LanguagePrimitives.EnumOfValue<uint16, Machine> (uint16 raw)
 
             NativeRuntimeMachine.ofCoreLibMachine machine
-            |> Option.map (fun found -> found.Architecture, found.Native, found.NativeImage)
+            |> Option.map (fun found -> found.Architecture, found.OperatingSystem, found.Native, found.NativeImage)
             |> shouldEqual (
                 Map.tryFind (uint16 raw) expected
-                |> Option.map (fun (architecture, native) -> architecture, native, machine)
+                |> Option.map (fun (architecture, os, native) -> architecture, os, native, machine)
             )
 
     /// An IL-only image compiled for `platform`: its COFF machine is the architecture's own, with no

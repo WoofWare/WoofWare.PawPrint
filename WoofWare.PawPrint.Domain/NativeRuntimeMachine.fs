@@ -12,6 +12,22 @@ type NativeArchitecture =
     | Arm64
 
 /// <summary>
+/// The OS a native CoreCLR is compiled for, as the <c>IMAGE_FILE_MACHINE_NATIVE_OS_OVERRIDE</c>
+/// (<c>pedecoder.h</c>) it XORs into the machine of a ReadyToRun image compiled for it.
+/// </summary>
+[<RequireQualifiedAccess>]
+type NativeOperatingSystem =
+    | Apple
+    | FreeBSD
+    | OpenBSD
+    | Linux
+    | NetBSD
+    | SunOS
+    /// Any OS <c>pedecoder.h</c> gives no override, such as Windows: a ReadyToRun image compiled
+    /// for it carries its architecture's own machine.
+    | WithoutOverride
+
+/// <summary>
 /// Which native CoreCLR build executes a run, as the two machine values it is compiled with:
 /// <c>IMAGE_FILE_MACHINE_NATIVE</c>, its architecture's machine, and
 /// <c>IMAGE_FILE_MACHINE_NATIVE_NI</c>, the machine of a ReadyToRun image compiled for it (the
@@ -28,11 +44,15 @@ type NativeRuntimeMachine =
     private
         {
             _Architecture : NativeArchitecture
+            _OperatingSystem : NativeOperatingSystem
             _NativeImage : Machine
         }
 
     /// The architecture the native runtime is compiled for.
     member this.Architecture : NativeArchitecture = this._Architecture
+
+    /// The OS the native runtime is compiled for.
+    member this.OperatingSystem : NativeOperatingSystem = this._OperatingSystem
 
     /// <summary><c>IMAGE_FILE_MACHINE_NATIVE</c>: the architecture's own machine.</summary>
     member this.Native : Machine =
@@ -47,16 +67,25 @@ type NativeRuntimeMachine =
     member this.NativeImage : Machine = this._NativeImage
 
     override this.ToString () : string =
-        $"%A{this._Architecture} (native-image machine 0x%04X{uint16 this._NativeImage})"
+        $"%A{this._Architecture} %A{this._OperatingSystem} (native-image machine 0x%04X{uint16 this._NativeImage})"
 
 [<RequireQualifiedAccess>]
 module NativeRuntimeMachine =
     /// <summary>
     /// Every <c>IMAGE_FILE_MACHINE_NATIVE_OS_OVERRIDE</c> a supported runtime's <c>pedecoder.h</c>
-    /// defines: Apple, FreeBSD, OpenBSD, Linux, NetBSD, SunOS, and the <c>0</c> of every other OS.
+    /// defines, with the OS it is defined for: Apple, FreeBSD, OpenBSD, Linux, NetBSD, SunOS, and
+    /// the <c>0</c> of every other OS.
     /// </summary>
-    let private osOverrides : uint16 list =
-        [ 0x4644us ; 0xADC4us ; 0xADC5us ; 0x7B79us ; 0x1993us ; 0x1992us ; 0us ]
+    let private osOverrides : (uint16 * NativeOperatingSystem) list =
+        [
+            0x4644us, NativeOperatingSystem.Apple
+            0xADC4us, NativeOperatingSystem.FreeBSD
+            0xADC5us, NativeOperatingSystem.OpenBSD
+            0x7B79us, NativeOperatingSystem.Linux
+            0x1993us, NativeOperatingSystem.NetBSD
+            0x1992us, NativeOperatingSystem.SunOS
+            0us, NativeOperatingSystem.WithoutOverride
+        ]
 
     /// <summary>
     /// The native runtime whose CoreLib carries <paramref name="machine"/> in its COFF header, or
@@ -68,14 +97,18 @@ module NativeRuntimeMachine =
     /// </remarks>
     let ofCoreLibMachine (machine : Machine) : NativeRuntimeMachine option =
         let names (architecture : NativeArchitecture) (archMachine : Machine) : NativeRuntimeMachine option =
-            if osOverrides |> List.exists (fun o -> uint16 archMachine ^^^ o = uint16 machine) then
-                Some
-                    {
-                        _Architecture = architecture
-                        _NativeImage = machine
-                    }
-            else
-                None
+            osOverrides
+            |> List.tryPick (fun (o, os) ->
+                if uint16 archMachine ^^^ o = uint16 machine then
+                    Some
+                        {
+                            _Architecture = architecture
+                            _OperatingSystem = os
+                            _NativeImage = machine
+                        }
+                else
+                    None
+            )
 
         // No machine is named by both: `TestNativeRuntimeMachine` checks every 16-bit value.
         names NativeArchitecture.X64 Machine.Amd64

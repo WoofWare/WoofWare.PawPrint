@@ -253,7 +253,7 @@ class Program
                 loggerFactory
                 (HostPath.parse dllPath |> Result.defaultWith failwith)
                 dotnetRuntimes
-                KernelConfig.Default
+                KernelConfig.Default.Environment
                 None
                 []
                 token

@@ -658,19 +658,30 @@ module DebuggerServer =
         | SessionState.Finished (outcome, _) -> RunOutcome.state outcome
         | SessionState.Deadlocked (prepared, _, _) -> prepared.State
 
+    /// A fresh session of the guest, on the kernel `GuestKernel.forRuntimeDirs` gives for the
+    /// CoreLib `dotnetRuntimeDirs` bind now: each session reads the guest and its framework
+    /// afresh, so each chooses its kernel afresh too. Fails, naming the native runtime, if that
+    /// CoreLib's runtime runs on no platform the emulated kernel provides, or, before any guest code
+    /// runs, if the CoreLib startup admits is not the one the kernel was chosen for
+    /// (`GuestKernel.agreesWithRuntime`).
     let private prepareSession
         (loggerFactory : ILoggerFactory)
         (launch : GuestLaunch)
         (dotnetRuntimeDirs : ImmutableArray<string>)
-        (kernelConfig : KernelConfig)
+        (environment : string list)
         (pctSeed : uint64 option)
         (argv : string list)
         : SessionState
         =
+        let kernelConfig =
+            match GuestKernel.forRuntimeDirs loggerFactory environment dotnetRuntimeDirs with
+            | Ok kernelConfig -> kernelConfig
+            | Error message -> failwith message
+
         use fileStream = new FileStream (launch.Image, FileMode.Open, FileAccess.Read)
 
-        match
-            Program.prepare
+        let startup =
+            Program.beginStartup
                 loggerFactory
                 (Some launch.Image)
                 fileStream
@@ -684,7 +695,12 @@ module DebuggerServer =
                         }
                     PctSeed = pctSeed
                 }
-        with
+
+        match GuestKernel.agreesWithRuntime startup.State with
+        | Ok () -> ()
+        | Error message -> failwith message
+
+        match Program.finishStartup loggerFactory startup with
         | Program.ProgramStartResult.Ready prepared -> SessionState.Running (prepared, 0L)
 
     let private eventOfStepOutcome (stepNumber : int64) (outcome : Program.ProgramStepOutcome) : DebugEvent =
@@ -2576,7 +2592,7 @@ module DebuggerServer =
         (loggerFactory : ILoggerFactory)
         (launch : GuestLaunch)
         (dotnetRuntimeDirs : ImmutableArray<string>)
-        (kernelConfig : KernelConfig)
+        (environment : string list)
         (pctSeed : uint64 option)
         (argv : string list)
         (token : string)
@@ -2586,7 +2602,7 @@ module DebuggerServer =
         let logger = loggerFactory.CreateLogger "WoofWare.PawPrint.App.DebuggerServer"
 
         let mutable session =
-            prepareSession loggerFactory launch dotnetRuntimeDirs kernelConfig pctSeed argv
+            prepareSession loggerFactory launch dotnetRuntimeDirs environment pctSeed argv
 
         let sessionLock = obj ()
         let stopStateLock = obj ()
@@ -2940,7 +2956,7 @@ module DebuggerServer =
                                                 loggerFactory
                                                 launch
                                                 dotnetRuntimeDirs
-                                                kernelConfig
+                                                environment
                                                 pctSeed
                                                 argv
 
@@ -2984,7 +3000,7 @@ module DebuggerServer =
         (loggerFactory : ILoggerFactory)
         (launch : GuestLaunch)
         (dotnetRuntimeDirs : ImmutableArray<string>)
-        (kernelConfig : KernelConfig)
+        (environment : string list)
         (pctSeed : uint64 option)
         (argv : string list)
         : int
@@ -2996,7 +3012,7 @@ module DebuggerServer =
                 loggerFactory
                 launch
                 dotnetRuntimeDirs
-                kernelConfig
+                environment
                 pctSeed
                 argv
                 token
