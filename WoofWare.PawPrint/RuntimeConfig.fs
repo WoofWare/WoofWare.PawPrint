@@ -46,7 +46,8 @@ module AppContextProperties =
     /// what any real .NET process starts with either:
     /// a real host populates eight properties of its own — `TRUSTED_PLATFORM_ASSEMBLIES`,
     /// `APP_CONTEXT_BASE_DIRECTORY` and friends — before it so much as looks at
-    /// `configProperties`, and PawPrint populates none of them. Nor is it "what a guest sees
+    /// `configProperties`, and of those PawPrint populates only `APP_CONTEXT_BASE_DIRECTORY`,
+    /// and only when `GuestConfig.AssemblyPath` names a path. Nor is it "what a guest sees
     /// when there is no `runtimeconfig.json`": a real host never gets a guest as far as
     /// managed code in that case. See the "host-populated `AppContext` properties" entry in
     /// docs/divergences.md for both, and for why they are deliberate.
@@ -183,6 +184,39 @@ module AppContextProperties =
         else
             None
 
+    /// The property in which a real host names the application's directory, which
+    /// `AppContext.BaseDirectory` reports.
+    [<Literal>]
+    let internal AppContextBaseDirectoryName = "APP_CONTEXT_BASE_DIRECTORY"
+
+    /// The `APP_CONTEXT_BASE_DIRECTORY` a real host populates for an app it launches from
+    /// `assemblyPath`: the directory that contains it, ending in `/`. `/opt/app/Guest.dll`
+    /// gives `/opt/app/`, and `/Guest.dll` gives `/`.
+    ///
+    /// `Error`, saying why, unless `assemblyPath` names a file by an absolute path with no `.`
+    /// or `..` segment, no repeated separator and no trailing separator. hostfxr passes the
+    /// app's path through `realpath(3)` before hostpolicy takes its directory, so a real host
+    /// only ever reports the directory of a path of that shape; for any other, the answer
+    /// would depend on a filesystem walk that PawPrint does not make.
+    ///
+    /// `Error` too if `assemblyPath` contains a colon. No real host launches an app from such a
+    /// path: CoreCLR reads a colon as a separator in the trusted platform assemblies list, which
+    /// names the app, and refuses to start on the fragments that leaves.
+    let baseDirectoryOf (assemblyPath : string) : Result<string, string> =
+        match WoofWare.PosixKernel.AbsoluteUnixPath.parse assemblyPath with
+        | Error e ->
+            Error
+                $"%A{assemblyPath} is not the absolute, canonical path a real host resolves an app to: %s{WoofWare.PosixKernel.AbsoluteUnixPath.describe e}"
+        | Ok _ when assemblyPath = "/" -> Error "\"/\" names the root directory, not an assembly"
+        | Ok _ when assemblyPath.Contains ':' ->
+            Error
+                $"%A{assemblyPath} contains a colon, which CoreCLR reads as a separator in the trusted platform assemblies list that names the app, so no real host launches an app from it"
+        | Ok _ ->
+            // hostpolicy's `get_directory` keeps what precedes the last run of separators, and
+            // `get_app_dir` appends one. A parsed path other than the root has a single
+            // separator there and none at its end.
+            Ok (assemblyPath.Substring (0, assemblyPath.LastIndexOf '/') + "/")
+
 /// Why a `runtimeconfig.json` did not yield properties.
 type RuntimeConfigError =
     /// The file is one a real host also refuses: malformed JSON, no `runtimeOptions`, a
@@ -275,10 +309,10 @@ module RuntimeConfig =
     /// `parse_opts` renders every value into `m_properties` first, and the collision is only
     /// detected later, when `hostpolicy_context` copies them into the property bag.
     ///
-    /// PawPrint has nothing of its own for these to collide *with* — it populates none of
-    /// them (see docs/divergences.md) — so accepting one would not merely diverge, it would
-    /// hand the guest a forged built-in that it has no way to distinguish from the real
-    /// thing, in a configuration that could never have launched on a real runtime.
+    /// Accepting one would not merely diverge: PawPrint populates none of these but
+    /// `APP_CONTEXT_BASE_DIRECTORY` (see docs/divergences.md), so the guest would see a
+    /// forged built-in that it has no way to distinguish from the real thing, in a
+    /// configuration that could never have launched on a real runtime.
     let private rejectHostOwnedNames (values : Map<string, string>) : Result<Map<string, string>, RuntimeConfigError> =
         let claimed =
             values |> Map.toList |> List.map fst |> List.filter hostOwnedNames.Contains

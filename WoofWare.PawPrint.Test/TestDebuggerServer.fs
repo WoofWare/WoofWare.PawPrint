@@ -251,7 +251,7 @@ class Program
         let app, stopCts =
             DebuggerServer.createApp
                 loggerFactory
-                dllPath
+                (HostPath.parse dllPath |> Result.defaultWith failwith)
                 dotnetRuntimes
                 KernelConfig.Default
                 None

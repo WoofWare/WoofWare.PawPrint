@@ -604,6 +604,8 @@
     <Compile Include="TestActivatorCacheEntryPoints.fs" />
     <Compile Include="TestInstantiationArg0.fs" />
     <Compile Include="TestCommandLineArgs.fs" />
+    <Compile Include="TestAppContextBaseDirectory.fs" />
+    <Compile Include="TestHostPath.fs" />
     <Compile Include="TestCalliSuspensionOutcome.fs" />
     <Compile Include="TestStepEffectStreaming.fs" />
     <Compile Include="TestMultiProgram.fs" />

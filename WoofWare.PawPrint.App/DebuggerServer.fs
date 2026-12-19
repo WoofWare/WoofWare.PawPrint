@@ -660,27 +660,27 @@ module DebuggerServer =
 
     let private prepareSession
         (loggerFactory : ILoggerFactory)
-        (dllPath : string)
+        (launch : GuestLaunch)
         (dotnetRuntimeDirs : ImmutableArray<string>)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
         (argv : string list)
         : SessionState
         =
-        use fileStream = new FileStream (dllPath, FileMode.Open, FileAccess.Read)
+        use fileStream = new FileStream (launch.Image, FileMode.Open, FileAccess.Read)
 
         match
             Program.prepare
                 loggerFactory
-                (Some dllPath)
+                (Some launch.Image)
                 fileStream
                 {
                     Guest =
                         { GuestConfig.Default dotnetRuntimeDirs with
                             Kernel = kernelConfig
                             Argv = argv
-                            AssemblyPath = Some dllPath
-                            AppContext = HostRuntimeConfig.forAssembly dllPath
+                            AssemblyPath = launch.AssemblyPath
+                            AppContext = HostRuntimeConfig.forAssembly launch.Image
                         }
                     PctSeed = pctSeed
                 }
@@ -2574,7 +2574,7 @@ module DebuggerServer =
 
     let internal createApp
         (loggerFactory : ILoggerFactory)
-        (dllPath : string)
+        (launch : GuestLaunch)
         (dotnetRuntimeDirs : ImmutableArray<string>)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
@@ -2586,7 +2586,7 @@ module DebuggerServer =
         let logger = loggerFactory.CreateLogger "WoofWare.PawPrint.App.DebuggerServer"
 
         let mutable session =
-            prepareSession loggerFactory dllPath dotnetRuntimeDirs kernelConfig pctSeed argv
+            prepareSession loggerFactory launch dotnetRuntimeDirs kernelConfig pctSeed argv
 
         let sessionLock = obj ()
         let stopStateLock = obj ()
@@ -2938,7 +2938,7 @@ module DebuggerServer =
                                         session <-
                                             prepareSession
                                                 loggerFactory
-                                                dllPath
+                                                launch
                                                 dotnetRuntimeDirs
                                                 kernelConfig
                                                 pctSeed
@@ -2980,9 +2980,9 @@ module DebuggerServer =
 
         app, stopCts
 
-    let run
+    let internal run
         (loggerFactory : ILoggerFactory)
-        (dllPath : string)
+        (launch : GuestLaunch)
         (dotnetRuntimeDirs : ImmutableArray<string>)
         (kernelConfig : KernelConfig)
         (pctSeed : uint64 option)
@@ -2994,7 +2994,7 @@ module DebuggerServer =
         let app, stopCts =
             createApp
                 loggerFactory
-                dllPath
+                launch
                 dotnetRuntimeDirs
                 kernelConfig
                 pctSeed

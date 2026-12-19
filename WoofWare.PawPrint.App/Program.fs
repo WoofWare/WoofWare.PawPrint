@@ -82,9 +82,14 @@ module AppProgram =
     let reallyMain (argv : string[]) : int =
         let mode = argv |> Array.toList |> parseMode
 
+        // Resolved once, before anything reads the image or names it, as hostfxr does.
+        let launch : Result<GuestLaunch, string> option =
+            dllPathFromMode mode |> Option.map HostPath.parse
+
         let appStaticProperties =
-            match dllPathFromMode mode with
-            | Some dllPath -> [ "guest_dll", Path.GetFullPath dllPath ]
+            match launch with
+            | Some (Ok launch) -> [ "guest_dll", launch.Image ]
+            | Some (Error _)
             | None -> []
 
         let loggingConfig = LoggingConfig.fromEnv "app"
@@ -153,7 +158,7 @@ module AppProgram =
                 Environment = entries
             }
 
-        let runNormal (dllPath : string) (pctSeed : uint64 option) (args : string list) : int =
+        let runNormal (launch : GuestLaunch) (pctSeed : uint64 option) (args : string list) : int =
             // Echo the active seed to stderr (so it doesn't pollute the
             // guest's stdout) before any guest output. Hex is the canonical
             // form for copy/paste reproduction even when the seed was given
@@ -163,9 +168,9 @@ module AppProgram =
             | None -> ()
 
             let dotnetRuntimes =
-                DotnetRuntime.SelectForDll dllPath |> ImmutableArray.CreateRange
+                DotnetRuntime.SelectForDll launch.Image |> ImmutableArray.CreateRange
 
-            use fileStream = new FileStream (dllPath, FileMode.Open, FileAccess.Read)
+            use fileStream = new FileStream (launch.Image, FileMode.Open, FileAccess.Read)
 
             // Host-side sink for guest writes. `SystemNative_Write` appends each guest
             // write to `EmulatedKernel.OutputLog` *and* reports it as a
@@ -329,34 +334,39 @@ module AppProgram =
 
             Program.beginStartup
                 loggerFactory
-                (Some dllPath)
+                (Some launch.Image)
                 fileStream
                 {
                     Guest =
                         { GuestConfig.Default dotnetRuntimes with
                             Kernel = kernelConfig
                             Argv = args
-                            AssemblyPath = Some dllPath
-                            AppContext = HostRuntimeConfig.forAssembly dllPath
+                            AssemblyPath = launch.AssemblyPath
+                            AppContext = HostRuntimeConfig.forAssembly launch.Image
                         }
                     PctSeed = pctSeed
                 }
             |> pumpStartup
 
-        let runDebugger (dllPath : string) (pctSeed : uint64 option) (args : string list) : int =
+        let runDebugger (launch : GuestLaunch) (pctSeed : uint64 option) (args : string list) : int =
             let dotnetRuntimes =
-                DotnetRuntime.SelectForDll dllPath |> ImmutableArray.CreateRange
+                DotnetRuntime.SelectForDll launch.Image |> ImmutableArray.CreateRange
 
             match pctSeed with
             | Some seed -> eprintfn "PCT seed: 0x%016X" seed
             | None -> ()
 
-            DebuggerServer.run loggerFactory dllPath dotnetRuntimes kernelConfig pctSeed args
+            DebuggerServer.run loggerFactory launch dotnetRuntimes kernelConfig pctSeed args
 
-        match mode with
-        | AppMode.RunGuest (dllPath, pctSeed, args) -> runNormal dllPath pctSeed args
-        | AppMode.DebugServer (dllPath, pctSeed, args) -> runDebugger dllPath pctSeed args
-        | AppMode.InvalidArgs message ->
+        match mode, launch with
+        | AppMode.RunGuest (_, pctSeed, args), Some (Ok launch) -> runNormal launch pctSeed args
+        | AppMode.DebugServer (_, pctSeed, args), Some (Ok launch) -> runDebugger launch pctSeed args
+        | (AppMode.RunGuest _ | AppMode.DebugServer _), Some (Error message) ->
+            logger.LogCritical ("{Message}", message)
+            1
+        | (AppMode.RunGuest _ | AppMode.DebugServer _), None ->
+            failwith "logic error: a mode that runs a guest yielded no assembly path"
+        | AppMode.InvalidArgs message, _ ->
             logger.LogCritical ("{Message}\n{Usage}", message, usage)
 
             1

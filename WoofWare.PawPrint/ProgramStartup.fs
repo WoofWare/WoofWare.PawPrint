@@ -138,8 +138,10 @@ module internal ProgramStartup =
     /// reads from that CoreLib.
     ///
     /// Fails loudly, before any guest code runs, if `launch.Argv` or `launch.AssemblyPath`
-    /// contains a NUL (`CommandLineArgsInit.validate`), or if `launch.AppContext` sets
-    /// `APP_PATHS` (`AppContextProperties.appPathsRefusal`).
+    /// contains a NUL (`CommandLineArgsInit.validate`), if `launch.AppContext` sets
+    /// `APP_PATHS` (`AppContextProperties.appPathsRefusal`), if `launch.AssemblyPath` is a
+    /// path `AppContextProperties.baseDirectoryOf` refuses, or if it is a path and
+    /// `launch.AppContext` sets `APP_CONTEXT_BASE_DIRECTORY` too.
     ///
     /// `launch.PctSeed = Some s` selects the PCT scheduling policy seeded with `s`; `None` keeps
     /// the default round-robin policy. Applied before any cctor frame is pushed so the very first
@@ -178,6 +180,28 @@ module internal ProgramStartup =
         | Some reason ->
             failwith
                 $"the launch's AppContext properties (GuestConfig.AppContext, or ProgramLaunch.AppContext under MultiProgram) cannot be seeded: %s{reason}"
+
+        // What hostpolicy populates before it reads any configured property. A host that names
+        // no path is not a launch through hostfxr, so it gets nothing here.
+        let hostPopulated : AppContextProperties =
+            match launch.AssemblyPath with
+            | None -> AppContextProperties.empty
+            | Some assemblyPath ->
+                match AppContextProperties.baseDirectoryOf assemblyPath with
+                | Error reason ->
+                    failwith
+                        $"GuestConfig.AssemblyPath (ProgramLaunch.AssemblyPath under MultiProgram) cannot be launched: PawPrint derives the guest's %s{AppContextProperties.AppContextBaseDirectoryName} from it, as hostpolicy does from the app's path, and %s{reason}. Name the assembly by its absolute path, or name none."
+                | Ok directory ->
+                    if
+                        AppContextProperties.toMap launch.AppContext
+                        |> Map.containsKey AppContextProperties.AppContextBaseDirectoryName
+                    then
+                        failwith
+                            $"GuestConfig.AppContext (ProgramLaunch.AppContext under MultiProgram) sets %s{AppContextProperties.AppContextBaseDirectoryName}, which PawPrint populates from GuestConfig.AssemblyPath, as hostpolicy does; a real host refuses the same collision as LibHostDuplicateProperty. Remove the property, or name no assembly path."
+
+                    AppContextProperties.ofMap (
+                        Map.ofList [ AppContextProperties.AppContextBaseDirectoryName, directory ]
+                    )
 
         let state =
             IlMachineState.initial loggerFactory dotnetRuntimeDirs entry.NativeRuntime dumped
@@ -354,7 +378,9 @@ module internal ProgramStartup =
         // having to remember to say so. Applied here rather than in `HostConfig.Default` so
         // that a host which builds its `HostConfig` some other way — the App, which replaces
         // `AppContext` wholesale with the guest's `runtimeconfig.json` — cannot drop it.
-        let propertiesToSeed = AppContextProperties.withRuntimeBaseline launch.AppContext
+        let propertiesToSeed =
+            AppContextProperties.overlay launch.AppContext hostPopulated
+            |> AppContextProperties.withRuntimeBaseline
 
         /// Build the call that installs the guest's command line, the way
         /// `CorHost2::ExecuteAssembly` does immediately before it runs `Main`.
