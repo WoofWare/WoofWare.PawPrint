@@ -354,7 +354,8 @@ module TestMinipalRandom =
     [<Test>]
     let ``a non-secure fill overruns a buffer with too little room, on either flavour`` () : unit =
         for platform in SimulatedUnixPlatform.macOsArm64 :: linuxPlatforms do
-            let kernel = bootedWithPool (EmulatedKernel.image platform StandardStreamsConfig.piped) 7UL
+            let kernel =
+                bootedWithPool (EmulatedKernel.image platform StandardStreamsConfig.piped) 7UL
 
             for room in [ 0 ; 4 ; 15 ] do
                 MinipalRandom.systemNativeNonSecureRandomBytes "test" thread 16 (Some room) kernel
