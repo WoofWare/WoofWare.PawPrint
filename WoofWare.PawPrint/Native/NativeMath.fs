@@ -51,31 +51,22 @@ module NativeMath =
 
         IlMachineState.writeIndirectPrimitiveStore ctx.BaseClassTypes state cosDestination cosine
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    /// `Math.SinCos(double, double*, double*)`, the FCall behind the public `Math.SinCos(double)`, which passes the
+    /// addresses of two locals.
+    let private mathSinCos (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        // CoreCLR implements it as the platform C library's `sincos` (classlibnative/float/floatdouble.cpp in the
+        // pinned runtime source).
+        let operation = "Math.SinCos(double, double*, double*)"
 
         match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name
+            instruction.ExecutingMethod.Signature.ParameterTypes, instruction.ExecutingMethod.Signature.ReturnType
         with
-        | "System.Private.CoreLib", "System", "Math", "SinCos" ->
-            // `private static extern unsafe void SinCos(double x, double* sin, double* cos)`, which the public
-            // `Math.SinCos(double)` calls with the addresses of two locals, and which CoreCLR implements as the
-            // platform C library's `sincos` (classlibnative/float/floatdouble.cpp in the pinned runtime source).
-            let operation = "Math.SinCos(double, double*, double*)"
-
-            match
-                instruction.ExecutingMethod.Signature.ParameterTypes, instruction.ExecutingMethod.Signature.ReturnType
-            with
-            | [ ConcreteDouble state.TypeSystem.ConcreteTypes
-                ConcretePointer (ConcreteDouble state.TypeSystem.ConcreteTypes)
-                ConcretePointer (ConcreteDouble state.TypeSystem.ConcreteTypes) ],
-              MethodReturnType.Void -> ()
-            | _ -> failwith $"%s{operation}: unexpected signature %O{instruction.ExecutingMethod.Signature}"
-
+        | [ ConcreteDouble state.TypeSystem.ConcreteTypes
+            ConcretePointer (ConcreteDouble state.TypeSystem.ConcreteTypes)
+            ConcretePointer (ConcreteDouble state.TypeSystem.ConcreteTypes) ],
+          MethodReturnType.Void ->
             let x =
                 match instruction.Arguments.[0] with
                 | CliType.Numeric (CliNumericType.Float64 x) -> x
@@ -92,21 +83,23 @@ module NativeMath =
                 (CliType.Numeric (CliNumericType.Float64 sine))
                 (CliType.Numeric (CliNumericType.Float64 cosine))
             |> NativeHandlerResult.completed
-            |> Some
-        | "System.Private.CoreLib", "System", "MathF", "SinCos" ->
-            // `private static extern unsafe void SinCos(float x, float* sin, float* cos)`, as above, and the C library's
-            // `sincosf` (classlibnative/float/floatsingle.cpp).
-            let operation = "MathF.SinCos(float, float*, float*)"
+        | _ -> NativeCall.refuseDeclaration ctx "void (double, double*, double*)"
 
-            match
-                instruction.ExecutingMethod.Signature.ParameterTypes, instruction.ExecutingMethod.Signature.ReturnType
-            with
-            | [ ConcreteSingle state.TypeSystem.ConcreteTypes
-                ConcretePointer (ConcreteSingle state.TypeSystem.ConcreteTypes)
-                ConcretePointer (ConcreteSingle state.TypeSystem.ConcreteTypes) ],
-              MethodReturnType.Void -> ()
-            | _ -> failwith $"%s{operation}: unexpected signature %O{instruction.ExecutingMethod.Signature}"
+    /// `MathF.SinCos(float, float*, float*)`, the FCall behind the public `MathF.SinCos(float)`, which passes the
+    /// addresses of two locals.
+    let private mathFSinCos (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        // CoreCLR implements it as the platform C library's `sincosf` (classlibnative/float/floatsingle.cpp).
+        let operation = "MathF.SinCos(float, float*, float*)"
 
+        match
+            instruction.ExecutingMethod.Signature.ParameterTypes, instruction.ExecutingMethod.Signature.ReturnType
+        with
+        | [ ConcreteSingle state.TypeSystem.ConcreteTypes
+            ConcretePointer (ConcreteSingle state.TypeSystem.ConcreteTypes)
+            ConcretePointer (ConcreteSingle state.TypeSystem.ConcreteTypes) ],
+          MethodReturnType.Void ->
             let x =
                 match instruction.Arguments.[0] with
                 | CliType.Numeric (CliNumericType.Float32 x) -> x
@@ -123,5 +116,11 @@ module NativeMath =
                 (CliType.Numeric (CliNumericType.Float32 sine))
                 (CliType.Numeric (CliNumericType.Float32 cosine))
             |> NativeHandlerResult.completed
-            |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "void (float, float*, float*)"
+
+    /// `System.Math`'s and `System.MathF`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Math", "SinCos")), mathSinCos
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.MathF", "SinCos")), mathFSinCos
+        ]
