@@ -794,9 +794,10 @@ module TestDeterministicMath =
     [<Test>]
     let ``the logarithm path matches the exact rational value for integer exponents`` () : unit =
         // The logarithm path is what every non-integer exponent uses, unless `exactPowerOfRoot`
-        // finds its exact value, and it has no independent oracle there. For integer exponents the exact answer *is* computable
-        // (in BigInteger), so checking the logarithm path against it measures the accuracy
-        // of exactly the machinery the non-integer cases depend on.
+        // finds its exact value. `pow is correctly rounded` holds `pow` to an independent oracle
+        // there, but at an integer exponent up to 1024 `pow` itself takes the exact route, so
+        // only calling the logarithm path directly measures its accuracy against an exact answer,
+        // which for integer exponents is computable in BigInteger.
         //
         // One ulp of slack: the logarithm path is accurate to far better than half an ulp,
         // so it agrees with the correctly rounded value except when the true result lies
@@ -1265,6 +1266,82 @@ module TestDeterministicMath =
         )
         |> reportSomeFailures cases.Length
 
+    /// Every `(n, low, high)` with `n >= 2` such that the odd `X` from `low` to `high` are exactly the odd `X >= 3` whose
+    /// `X^n` is a 54-bit integer, a binary64 midpoint at the scale of the normals. None is past `n = 34`, since
+    /// `3^35 > 2^55`.
+    let private binary64IntegerMidpointRoots : (int * int64 * int64) list =
+        [
+            for n in 2..40 do
+                let low =
+                    integerRootFloor ((BigInteger.One <<< 53) - BigInteger.One) n + BigInteger.One
+                    |> fun low -> BigInteger.Max (low, BigInteger 3)
+
+                let low = if low.IsEven then low + BigInteger.One else low
+                let high = integerRootFloor ((BigInteger.One <<< 54) - BigInteger.One) n
+
+                if low <= high then
+                    yield n, int64 low, int64 high
+        ]
+
+    /// `(x, y, the exact x^y)` with `y = n` an integer from 2 up and `x^y` a binary64 midpoint at the scale of the normals:
+    /// `x = X 2^a` with `X` odd and `X^n` a 54-bit integer, at a uniformly drawn `a` that keeps `x` a double and `x^n`
+    /// between 2^-1022 and 2^1024, and `x` negated half the time, which negates `x^n` for an odd `n`.
+    let private genIntegerExponentMidpoint : Gen<float * float * (BigInteger * int)> =
+        gen {
+            let! n, low, high = Gen.elements binary64IntegerMidpointRoots
+            let! half = Gen.choose64 (low / 2L, (high - 1L) / 2L)
+            let root = 2L * half + 1L
+            let bits = 64 - System.Numerics.BitOperations.LeadingZeroCount (uint64 root)
+            // F#'s `/` truncates towards zero, so these are the ceiling of -1075 / n and the floor of 970 / n.
+            let low = max -1074 (-(1075 / n))
+            let high = min (1024 - bits) (970 / n)
+            let! a = Gen.choose (low, high)
+            let! negative = Gen.elements [ true ; false ]
+            // At most 27 bits, scaled within the range: exact.
+            let x = Math.ScaleB (float root, a)
+            let power = BigInteger.Pow (BigInteger root, n)
+
+            return (if negative then -x else x), float n, ((if negative && n % 2 = 1 then -power else power), n * a)
+        }
+
+    /// Every `(x, y, the exact x^y)` with `y = n` an integer from 2 up and `x^y` a binary64 midpoint at the scale of the
+    /// subnormals, `X^n 2^-1075` for `x = X 2^a` with `X >= 3` odd, `n a = -1075` and `X^n` under 2^53, at either sign of
+    /// `x`. Only `n = 5` and `n = 25` have such an `X`, since `3^43 > 2^53`.
+    let private binary64SubnormalIntegerExponentMidpoints : (float * float * (BigInteger * int)) list =
+        [
+            for n in [ 5 ; 25 ; 43 ; 215 ; 1075 ] do
+                let a = -1075 / n
+                let mutable root = BigInteger 3
+
+                while BigInteger.Pow(root, n).GetBitLength () <= 53L do
+                    let x = Math.ScaleB (float root, a)
+                    let power = BigInteger.Pow (root, n)
+                    yield x, float n, (power, -1075)
+                    // Every n here is odd.
+                    yield -x, float n, (-power, -1075)
+                    root <- root + BigInteger 2
+        ]
+
+    [<Test>]
+    let ``pow rounds every exact midpoint at an integer exponent to even`` () : unit =
+        // The integer exponents up to 1024 take an exact route in `pow`, rounded by the same `roundToDouble` that
+        // `pow matches the exact rational value for integer exponents` compares against; `isCorrectlyRoundedIn` shares
+        // nothing with it.
+        binary64IntegerMidpointRoots
+        |> List.map (fun (n, _, _) -> n)
+        |> shouldEqual [ 2 ; 3 ; 4 ; 5 ; 6 ; 7 ; 8 ; 9 ; 10 ; 11 ; 13 ; 17 ; 19 ; 23 ; 34 ]
+
+        let check (x : float, y : float, exact : BigInteger * int) : unit =
+            let result = DeterministicMath.pow x y
+
+            if not (isCorrectlyRoundedIn binary64Layout exact (doubleSignAndMagnitude result)) then
+                failwith
+                    $"pow(%.17g{x}, %.17g{y}) = %.17g{result} (bits %016x{BitConverter.DoubleToUInt64Bits result}), but the exact value is %O{fst exact} * 2^%d{snd exact}"
+
+        binary64SubnormalIntegerExponentMidpoints.Length |> shouldEqual 1552
+        binary64SubnormalIntegerExponentMidpoints |> List.iter check
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genIntegerExponentMidpoint) check)
+
     /// An odd `r` of a uniformly drawn bit length whose `2^k`-th power is under 2^53: `r = 1` alone from `k = 6` on,
     /// since `3^64 > 2^53`.
     let private genRoot (k : int) : Gen<BigInteger> =
@@ -1300,8 +1377,31 @@ module TestDeterministicMath =
                 }
         }
 
+    /// A case of `binary64ExactMidpoints` at a uniformly drawn scale at which it is still a midpoint, with extra weight on
+    /// the ends of that range.
+    let private genExactMidpointCase : Gen<ExactPowerCase> =
+        gen {
+            let! case = Gen.elements (binary64ExactMidpoints.Force ())
+
+            if case.E <> 0 then
+                // A subnormal midpoint, at the one scale that makes it one.
+                return case
+            else
+
+            let low, high = doubleBaseExponents case.K case.Root
+            // `r^p` has 54 bits; keep `r^p 2^(p e)` between 2^-1022 and 2^1024, where it is a normal midpoint.
+            let low = max low (int (ceil (float (-1022 - 53) / float case.P)))
+            let high = min high (int (floor (float (1024 - 54) / float case.P)))
+            let! e = Gen.frequency [ 3, Gen.choose (low, high) ; 1, Gen.elements [ low ; high ] ]
+
+            return
+                { case with
+                    E = e
+                }
+        }
+
     /// Exact powers of roots across `k` from 1 to 7 and odd `p` up to 41, so past both of `exactPowerOfRoot`'s bounds,
-    /// with a third drawn from `binary64ExactMidpoints` at a uniformly drawn scale at which each is still a midpoint.
+    /// with a third from `genExactMidpointCase`.
     let private genExactPowerCase : Gen<ExactPowerCase> =
         let general =
             gen {
@@ -1311,28 +1411,7 @@ module TestDeterministicMath =
                 return! genScaledExactPower k root p
             }
 
-        let midpoint =
-            gen {
-                let! case = Gen.elements (binary64ExactMidpoints.Force ())
-
-                if case.E <> 0 then
-                    // A subnormal midpoint, at the one scale that makes it one.
-                    return case
-                else
-
-                let low, high = doubleBaseExponents case.K case.Root
-                // `r^p` has 54 bits; keep `r^p 2^(p e)` between 2^-1022 and 2^1024, where it is a normal midpoint.
-                let low = max low (int (ceil (float (-1022 - 53) / float case.P)))
-                let high = min high (int (floor (float (1024 - 54) / float case.P)))
-                let! e = Gen.frequency [ 3, Gen.choose (low, high) ; 1, Gen.elements [ low ; high ] ]
-
-                return
-                    { case with
-                        E = e
-                    }
-            }
-
-        Gen.frequency [ 2, general ; 1, midpoint ]
+        Gen.frequency [ 2, general ; 1, genExactMidpointCase ]
 
     [<RequireQualifiedAccess>]
     type private ExactPowerRegion =
@@ -19689,41 +19768,59 @@ module TestDeterministicMath =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genPowArgument) property)
 
+    /// Whether `isCorrectlyRoundedPow` answers `pow(x, y)` with the even neighbour of its exact value, a binary64
+    /// midpoint, and rejects the odd one; a description of the failure if not.
+    let private powOracleMisjudgesTie (x : float, y : float, (mantissa : BigInteger, exponent : int)) : string option =
+        let isNegative = mantissa.Sign < 0
+        let n = BigInteger.Abs mantissa
+        // The neighbours of the midpoint `n 2^exponent`, as patterns: the even one is the answer.
+        let lower =
+            snd (doubleSignAndMagnitude (abs (DeterministicMath.roundToDouble (n - BigInteger.One) exponent)))
+
+        let upper =
+            snd (doubleSignAndMagnitude (abs (DeterministicMath.roundToDouble (n + BigInteger.One) exponent)))
+
+        let even, odd = if lower.IsEven then lower, upper else upper, lower
+
+        if
+            upper - lower = BigInteger.One
+            && isCorrectlyRoundedPow binary64Layout x y (isNegative, even)
+            && not (isCorrectlyRoundedPow binary64Layout x y (isNegative, odd))
+        then
+            None
+        else
+            Some $"the oracle misjudges pow(%.17g{x}, %.17g{y}), whose exact value is %O{mantissa} * 2^%d{exponent}"
+
     [<Test>]
-    let ``the pow oracle agrees with the exact value at every exact binary64 midpoint`` () : unit =
-        // The oracle decides ties exactly, in integers, wherever one can arise; check that it does so at every binary64
-        // tie `pow` has, answering the even neighbour and rejecting the odd one.
+    let ``the pow oracle agrees with the exact value at binary64 midpoints`` () : unit =
+        // The oracle decides ties exactly, in integers, wherever one can arise. Check that it answers the even neighbour
+        // and rejects the odd one at every enumerated tie: each non-integer one at the one scale `binary64ExactMidpoints`
+        // gives it, each at a power-of-two base, and each among the subnormals at an integer exponent; then at drawn
+        // scales, and at integer exponents, odd and even, at either sign of the base.
         let cases =
             [
                 for case in binary64ExactMidpoints.Force () do
                     yield exactPowerBase case, exactPowerExponent case, exactPowerValue case
                 yield! binary64PowerOfTwoMidpoints
+                yield! binary64SubnormalIntegerExponentMidpoints
             ]
 
-        cases
-        |> List.choose (fun (x, y, (mantissa, exponent)) ->
-            let isNegative = mantissa.Sign < 0
-            let n = BigInteger.Abs mantissa
-            // The neighbours of the midpoint `n 2^exponent`, as patterns: the even one is the answer.
-            let lower =
-                snd (doubleSignAndMagnitude (abs (DeterministicMath.roundToDouble (n - BigInteger.One) exponent)))
+        cases |> List.choose powOracleMisjudgesTie |> reportSomeFailures cases.Length
 
-            let upper =
-                snd (doubleSignAndMagnitude (abs (DeterministicMath.roundToDouble (n + BigInteger.One) exponent)))
+        let drawn =
+            Gen.oneof
+                [
+                    genExactMidpointCase
+                    |> Gen.map (fun case -> exactPowerBase case, exactPowerExponent case, exactPowerValue case)
+                    genIntegerExponentMidpoint
+                ]
 
-            let even, odd = if lower.IsEven then lower, upper else upper, lower
+        let property (case : float * float * (BigInteger * int)) : unit =
+            match powOracleMisjudgesTie case with
+            | None -> ()
+            | Some failure -> failwith failure
 
-            if
-                upper - lower = BigInteger.One
-                && isCorrectlyRoundedPow binary64Layout x y (isNegative, even)
-                && not (isCorrectlyRoundedPow binary64Layout x y (isNegative, odd))
-            then
-                None
-            else
-                Some
-                    $"the oracle misjudges pow(%.17g{x}, %.17g{y}), whose exact value is %O{mantissa} * 2^%d{exponent}"
-        )
-        |> reportSomeFailures cases.Length
+        Check.One (roundingConfig, Prop.forAll (Arb.fromGen drawn) property)
 
     [<Test>]
     let ``the pow oracle's logarithm branch agrees with exact arithmetic`` () : unit =
