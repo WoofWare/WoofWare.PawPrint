@@ -82,11 +82,6 @@ module NativeQCall =
             "MarshalNative_TryGetStructMarshalStub",
             NativeMarshal.tryExecuteQCall "MarshalNative_TryGetStructMarshalStub"
             "MarshalNative_HasLayout", NativeMarshal.tryExecuteQCall "MarshalNative_HasLayout"
-            "ExceptionNative_GetMessageFromNativeResources",
-            NativeException.tryExecuteQCall "ExceptionNative_GetMessageFromNativeResources"
-            "ExceptionNative_GetFrozenStackTrace", NativeException.tryExecuteQCall "ExceptionNative_GetFrozenStackTrace"
-            "ExceptionNative_GetMethodFromStackTrace",
-            NativeException.tryExecuteQCall "ExceptionNative_GetMethodFromStackTrace"
             "RuntimeTypeHandle_ConstructName", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_ConstructName"
             "RuntimeTypeHandle_SatisfiesConstraints",
             NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_SatisfiesConstraints"

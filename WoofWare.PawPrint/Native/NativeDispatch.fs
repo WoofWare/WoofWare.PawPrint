@@ -32,7 +32,6 @@ module NativeDispatch =
             NativeLibc.tryExecute
             NativeLibcSignalMask.tryExecute
             NativeCryptoNative.tryExecute
-            NativeException.tryExecute
             NativeDelegate.tryExecute
         ]
 
@@ -63,6 +62,7 @@ module NativeDispatch =
         @ NativeGcHandle.handlers
         @ NativeRuntimeHelpers.handlers
         @ NativeString.handlers
+        @ NativeException.handlers
 
     let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
         lazy (keyedTable sharedKeyedHandlers)
