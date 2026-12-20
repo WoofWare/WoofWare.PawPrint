@@ -479,12 +479,7 @@ public sealed class GenericHolder<T>
                 TargetType = fixture.RuntimeFieldHandleType
             }
 
-        let result =
-            match fixture.Entry with
-            | NativeEntry.QCall entryPoint -> NativeRuntimeFieldHandle.tryExecuteQCall entryPoint ctx
-            | NativeEntry.InternalCall _ -> NativeRuntimeFieldHandle.tryExecute ctx
-
-        match result with
+        match NativeDispatch.tryExecute ctx with
         | Some result -> thread, result
         | None -> failwith $"NativeRuntimeFieldHandle handler did not match %A{fixture.Entry}"
 

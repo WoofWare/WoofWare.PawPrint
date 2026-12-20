@@ -1033,7 +1033,7 @@ public class GenericHolder<T>
             }
 
         let state =
-            match NativeRuntimeFieldHandle.tryExecute ctx with
+            match NativeDispatch.tryExecute ctx with
             | Some (NativeHandlerResult.Completed (state, _)) -> state
             | Some result -> failwith $"unexpected RuntimeFieldHandle.GetAttributes execution result: %O{result}"
             | None -> failwith "RuntimeFieldHandle.GetAttributes did not match"

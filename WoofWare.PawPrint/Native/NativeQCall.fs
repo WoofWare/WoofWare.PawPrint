@@ -50,10 +50,6 @@ module NativeQCall =
     let private handlers : Map<string, NativeCallContext -> NativeHandlerResult option> =
         [
             "AsyncHelpers_AddContinuationToExInternal", addContinuationToEx
-            "RuntimeFieldHandle_GetRVAFieldInfo",
-            NativeRuntimeFieldHandle.tryExecuteQCall "RuntimeFieldHandle_GetRVAFieldInfo"
-            "RuntimeFieldHandle_GetValue", NativeRuntimeFieldHandle.tryExecuteQCall "RuntimeFieldHandle_GetValue"
-            "RuntimeFieldHandle_SetValue", NativeRuntimeFieldHandle.tryExecuteQCall "RuntimeFieldHandle_SetValue"
             "RuntimeMethodHandle_IsCAVisibleFromDecoratedType",
             NativeRuntimeMethodHandle.tryExecuteQCall "RuntimeMethodHandle_IsCAVisibleFromDecoratedType"
             "RuntimeMethodHandle_GetIsCollectible",
