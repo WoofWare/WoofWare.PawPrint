@@ -1568,35 +1568,6 @@ module TestDeterministicMath =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
 
-    [<Test>]
-    let ``the quarter-turn reduction reconstructs its argument`` () : unit =
-        // `|x| = k pi/2 + r` is the whole content of the reduction, so assert exactly that,
-        // in `BigInteger` arithmetic at the reduction's own precision. `k` is only known
-        // modulo 4 from the outside, but that is enough to pin the residue: recomputing k
-        // from `(|x| - r) / (pi/2)` and checking its bottom two bits catches a reduction
-        // that lands on the wrong quadrant, which is the failure that would otherwise show
-        // up only as a sign or a swap of sine for cosine.
-        let property (x : float) : bool =
-            let quadrant, r = DeterministicMath.reduceModuloQuarterTurn x
-            let mantissa, exponent = DeterministicMath.decompose (abs x)
-            let xFixed = mantissa <<< (exponent + DeterministicMath.piBits)
-
-            // Scale `r` back up; it was truncated on the way down, so allow that back.
-            let rFull = r <<< (DeterministicMath.piBits - DeterministicMath.fractionBits)
-            let piOverTwo = DeterministicMath.pi >>> 1
-            let recoveredK = BigInteger.Divide (xFixed - rFull + (piOverTwo >>> 1), piOverTwo)
-
-            // |r| <= pi/4, plus the one place in the last of `fractionBits` that truncating
-            // it down to the working precision can add.
-            let bound =
-                (DeterministicMath.pi >>> 2)
-                + (BigInteger.One
-                   <<< (DeterministicMath.piBits - DeterministicMath.fractionBits + 1))
-
-            BigInteger.Abs rFull <= bound && int (recoveredK &&& BigInteger 3) = quadrant
-
-        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genFiniteDouble) property)
-
     /// The number of significant bits a reduced argument retains: `r` is below 1, so its bit
     /// length as a fixed-point value at `fractionBits` places is exactly that count.
     let private reducedArgumentBits (x : float) : int =
@@ -6984,6 +6955,277 @@ module TestDeterministicMath =
 
         BigInteger.Abs (machin - (tanReferencePi >>> (tanReferencePiBits - 1300)))
         |> shouldBeSmallerThan (BigInteger 2)
+
+    /// What `tanReferencePi` can be off by, in units of its last place: under 2^-2583 is under 2^17 of 2^-2600.
+    let private tanReferencePiSlack : BigInteger = BigInteger.One <<< 17
+
+    /// `None` when `value`, with `DeterministicMath.piBits` fractional bits, is within half a unit of pi / 2^`halvings`,
+    /// judged against `tanReferencePi`, which neither Machin's formula nor its Taylor series computes; otherwise how far
+    /// off it is, in units.
+    let private piCorrectlyRoundedDiscrepancy (name : string) (value : BigInteger) (halvings : int) : string option =
+        // In units of 2^-(tanReferencePiBits + halvings), pi / 2^halvings is `tanReferencePi`, give or take the slack.
+        let shift = tanReferencePiBits + halvings - DeterministicMath.piBits
+        let distance = BigInteger.Abs ((value <<< shift) - tanReferencePi)
+        let halfUnit = BigInteger.One <<< (shift - 1)
+
+        if distance + tanReferencePiSlack < halfUnit then
+            None
+        else
+            let units = float (distance >>> (shift - 20)) / float (1 <<< 20)
+
+            Some
+                $"%s{name} is %.4f{units} units of 2^-%d{DeterministicMath.piBits} from its value, not within half a unit"
+
+    [<Test>]
+    let ``pi and pi/2 are each correctly rounded to piBits places`` () : unit =
+        // `reduceModuloQuarterTurn` subtracts up to 2^1023 multiples of `piOverTwo`, so the error it leaves scales with
+        // the multiple, and its accuracy argument takes `piOverTwo` within half a unit; `atan`, `asin`, `acos` and
+        // `atan2` read `pi` and multiples of it at these places too.
+        [
+            piCorrectlyRoundedDiscrepancy "pi" DeterministicMath.pi 0
+            piCorrectlyRoundedDiscrepancy "piOverTwo" DeterministicMath.piOverTwo 1
+        ]
+        |> List.choose id
+        |> reportFailures
+
+    [<Test>]
+    let ``pi and pi/2 floored to fractionBits places are the floors of the real ones`` () : unit =
+        // `atan`, `asin`, `acos` and `atan2` take pi/2 and pi floored to fixed point, and count each off by under
+        // 2^-256. That holds when the floor of `pi` at those places is the floor of pi itself, which the reference
+        // settles unless pi lies within its slack of a multiple of 2^-fractionBits.
+        [
+            for halvings in [ 0 ; 1 ] do
+                let implementation =
+                    DeterministicMath.pi
+                    >>> (DeterministicMath.piBits + halvings - DeterministicMath.fractionBits)
+
+                let shift = tanReferencePiBits + halvings - DeterministicMath.fractionBits
+                let below = (tanReferencePi - tanReferencePiSlack) >>> shift
+                let above = (tanReferencePi + tanReferencePiSlack) >>> shift
+
+                if below <> above then
+                    $"pi / 2^%d{halvings} lies too near a multiple of 2^-%d{DeterministicMath.fractionBits} for the reference to floor"
+                elif implementation <> below then
+                    $"pi / 2^%d{halvings} floored to %d{DeterministicMath.fractionBits} places is %O{implementation}, not %O{below}"
+        ]
+        |> reportFailures
+
+    /// Kahan's witness for binary64 range reduction: the double from 1/2 up nearest a non-zero multiple of pi/2.
+    let private kahansWitness : float =
+        DeterministicMath.roundToDouble (BigInteger 6381956970095103L) 797
+
+    /// Finite doubles for the quarter-turn reduction: `genFiniteDouble`'s, and as often again one from the top 64
+    /// binades, where `k`, and with it the error `piOverTwo` contributes, is largest, and the largest double and
+    /// Kahan's witness themselves.
+    let private genReductionArgument : Gen<float> =
+        let genHuge =
+            gen {
+                let! sign = Gen.elements [ 0UL ; 1UL ]
+                let! biasedExponent = Gen.choose (2046 - 63, 2046)
+                let! fraction = Gen.choose64 (0L, 0xF_FFFF_FFFF_FFFFL)
+
+                return
+                    BitConverter.UInt64BitsToDouble (
+                        (sign <<< 63) ||| (uint64 biasedExponent <<< 52) ||| uint64 fraction
+                    )
+            }
+
+        Gen.frequency
+            [
+                4, genFiniteDouble
+                4, genHuge
+                1, Gen.elements [ Double.MaxValue ; -Double.MaxValue ; kahansWitness ; -kahansWitness ]
+            ]
+
+    /// `None` when `reduceModuloQuarterTurn x` gives `(k % 4, r)` with `|x| - k pi/2 - r` within the bound
+    /// `reduceModuloQuarterTurn` states, for `k` the integer nearest `|x| / (pi/2)`: at least `-k 2^-(piBits + 1)`,
+    /// `piOverTwo`'s half unit times `k`, and below that plus 2^-fractionBits, the flooring of `r`. pi/2 is
+    /// `tanReferencePi`'s, not the implementation's, so the bound covers the implementation's error in pi/2 too.
+    let private quarterTurnReductionDiscrepancy (x : float) : string option =
+        let quadrant, r = DeterministicMath.reduceModuloQuarterTurn x
+        let mantissa, exponent = DeterministicMath.decompose (abs x)
+
+        // In units of 2^-(tanReferencePiBits + 1), pi/2 is `tanReferencePi`, off by under the slack.
+        let unitBits = tanReferencePiBits + 1
+        let xUnits = mantissa <<< (exponent + unitBits)
+        let k = (BigInteger 2 * xUnits + tanReferencePi) / (BigInteger 2 * tanReferencePi)
+        let rUnits = r <<< (unitBits - DeterministicMath.fractionBits)
+        let residual = xUnits - k * tanReferencePi - rUnits
+
+        let reductionError =
+            (k <<< (unitBits - DeterministicMath.piBits - 1)) + k * tanReferencePiSlack
+
+        let flooring = BigInteger.One <<< (unitBits - DeterministicMath.fractionBits)
+
+        if int (k &&& BigInteger 3) <> quadrant then
+            Some $"%.17g{x}: the quadrant is %d{quadrant}, but the nearest multiple of pi/2 is %O{k}"
+        elif residual < -reductionError || residual >= flooring + reductionError then
+            let magnitude = BigInteger.Abs residual
+
+            let log2Residual =
+                if magnitude.IsZero then
+                    Double.NegativeInfinity
+                else
+                    float (magnitude.GetBitLength ()) - float unitBits
+
+            let sign = if residual.Sign < 0 then "-" else ""
+
+            Some
+                $"%.17g{x}: |x| - k pi/2 - r is %s{sign}2^%.0f{log2Residual} or so, outside [-k 2^-%d{DeterministicMath.piBits + 1}, 2^-%d{DeterministicMath.fractionBits} + k 2^-%d{DeterministicMath.piBits + 1})"
+        else
+            None
+
+    [<Test>]
+    let ``the quarter-turn reduction reconstructs its argument`` () : unit =
+        // `|x| = k pi/2 + r` is the whole content of the reduction, so assert exactly that, against a pi/2 the
+        // implementation did not compute, within the error its docstring states. A wrong quadrant shows up as the
+        // wrong residue of `k`, and a remainder off by more than its stated error as a residual outside the bound.
+        [ Double.MaxValue ; -Double.MaxValue ; kahansWitness ; -kahansWitness ]
+        |> List.choose quarterTurnReductionDiscrepancy
+        |> reportFailures
+
+        let property (x : float) : bool =
+            match quarterTurnReductionDiscrepancy x with
+            | None -> true
+            | Some failure -> failwith failure
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genReductionArgument) property)
+
+    /// `sum over j < 60 of (-1)^j r^(2j + p) / (2j + q)!` exactly, as a numerator over a positive denominator, for
+    /// `r = rFixed 2^-fractionBits`: `cos r` for `(p, q) = (0, 0)`, `sin r` for `(1, 1)` and `sin r / r` for `(0, 1)`.
+    /// The series alternates, and for `|r| <= 1` its terms decrease, so what it leaves off is under the next term, at
+    /// most `1 / 120!`, under 2^-660.
+    let private exactTrigPartialSum (rFixed : BigInteger) (p : int) (q : int) : BigInteger * BigInteger =
+        let terms = 60
+        let topPower = 2 * (terms - 1) + p
+        let topFactorialIndex = 2 * (terms - 1) + q
+
+        // `n! / m!` for `m <= n`.
+        let fallingFactorial (n : int) (m : int) : BigInteger =
+            Seq.fold (fun (acc : BigInteger) (i : int) -> acc * BigInteger i) BigInteger.One (seq { m + 1 .. n })
+
+        let denominator =
+            (BigInteger.One <<< (DeterministicMath.fractionBits * topPower))
+            * fallingFactorial topFactorialIndex 0
+
+        let numerator =
+            seq { 0 .. terms - 1 }
+            |> Seq.sumBy (fun j ->
+                let power = 2 * j + p
+                let factorialIndex = 2 * j + q
+
+                let magnitude =
+                    (BigInteger.Pow (rFixed, power)
+                     <<< (DeterministicMath.fractionBits * (topPower - power)))
+                    * fallingFactorial topFactorialIndex factorialIndex
+
+                if j % 2 = 0 then magnitude else -magnitude
+            )
+
+        numerator, denominator
+
+    /// The error `trigSeries` states, in units of 2^-fractionBits: under 16 of them.
+    let private trigSeriesBoundUnits : BigInteger = BigInteger 16
+
+    /// `None` when `trigSeries`, seeded as `name` says and given `r^2` floored to fixed point, is within
+    /// `trigSeriesBoundUnits` of the exact series of `rFixed 2^-fractionBits`; otherwise by how much it is off.
+    let private trigSeriesDiscrepancy (name : string) (p : int) (q : int) (rFixed : BigInteger) : string option =
+        let fractionBits = DeterministicMath.fractionBits
+        let scale = BigInteger.One <<< fractionBits
+        let rSquared = (rFixed * rFixed) >>> fractionBits
+        let initialTerm = if p = 1 then rFixed else scale
+        let actual = DeterministicMath.trigSeries initialTerm q rSquared
+        let numerator, denominator = exactTrigPartialSum rFixed p q
+
+        // `actual 2^-fractionBits - numerator / denominator`, times `denominator 2^fractionBits`.
+        let difference = actual * denominator - (numerator <<< fractionBits)
+
+        // The partial sum's own error, under 2^-660, is under `denominator 2^-404` in these units.
+        if BigInteger.Abs difference + (denominator >>> 400) + BigInteger.One < trigSeriesBoundUnits * denominator then
+            None
+        else
+            let units =
+                float ((BigInteger.Abs difference <<< 20) / denominator) / float (1 <<< 20)
+
+            Some $"%s{name} at r = %O{rFixed} * 2^-%d{fractionBits}: off by %.4f{units} units"
+
+    /// Fixed-point arguments the reduction can hand the trig series: anywhere in [-pi/4, pi/4], concentrated as often
+    /// again between 0.55 and 0.75 in magnitude, where the series' error is largest, and as often again on small
+    /// magnitudes of every size down to 2^-128.
+    let private genReducedArgument : Gen<BigInteger> =
+        let scale = BigInteger.One <<< DeterministicMath.fractionBits
+
+        let quarterTurn =
+            DeterministicMath.pi
+            >>> (DeterministicMath.piBits + 2 - DeterministicMath.fractionBits)
+
+        // A uniform draw from [0, bound), from 64-bit pieces.
+        let below (bound : BigInteger) : Gen<BigInteger> =
+            let pieces = int (bound.GetBitLength () / 63L) + 2
+
+            Gen.listOfLength pieces (Gen.choose64 (0L, Int64.MaxValue))
+            |> Gen.map (fun words ->
+                let wide =
+                    words
+                    |> List.fold (fun (acc : BigInteger) (w : int64) -> (acc <<< 63) + BigInteger w) BigInteger.Zero
+
+                wide % bound
+            )
+
+        let middle = below ((scale * BigInteger 20) / BigInteger 100)
+
+        let magnitude =
+            Gen.frequency
+                [
+                    1, below (quarterTurn + BigInteger.One)
+                    1, Gen.map (fun m -> m + (scale * BigInteger 55) / BigInteger 100) middle
+                    1,
+                    Gen.choose (128, DeterministicMath.fractionBits - 1)
+                    |> Gen.bind (fun bits -> below (BigInteger.One <<< bits))
+                ]
+
+        gen {
+            let! m = magnitude
+            let! negative = Gen.elements [ false ; true ]
+            return if negative then -m else m
+        }
+
+    [<Test>]
+    let ``the trig series is within its stated error of the exact series`` () : unit =
+        // `cos` and `sin` evaluate the series at the reduced argument, `(r, 1)` for sin r and `(1, 0)` for cos r, and
+        // `tan` evaluates `(1, 1)`, sin r / r, beside the cosine. Each is checked against the Taylor series summed
+        // exactly in rationals rather than term by term in fixed point.
+        let check (rFixed : BigInteger) : string list =
+            [
+                trigSeriesDiscrepancy "cos" 0 0 rFixed
+                trigSeriesDiscrepancy "sin" 1 1 rFixed
+                trigSeriesDiscrepancy "sin r / r" 0 1 rFixed
+            ]
+            |> List.choose id
+
+        let scale = BigInteger.One <<< DeterministicMath.fractionBits
+
+        let quarterTurn =
+            DeterministicMath.pi
+            >>> (DeterministicMath.piBits + 2 - DeterministicMath.fractionBits)
+
+        // 0.6875 is exact, and the cos series is several units off there; the ends of the interval are where the
+        // terms are largest.
+        [
+            (scale * BigInteger 11) / BigInteger 16
+            quarterTurn
+            -quarterTurn
+            BigInteger.One
+        ]
+        |> List.collect check
+        |> reportFailures
+
+        let property (rFixed : BigInteger) : bool =
+            match check rFixed with
+            | [] -> true
+            | failures -> failwith (String.concat "\n" failures)
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genReducedArgument) property)
 
     /// `atan(a / b)` with `bits` fractional bits, for integers `a >= 0` and `b > 0` and `bits` at most
     /// `tanReferencePiBits - 16`. The argument is brought into [0, 1/2] by `atan t = pi/2 - atan(1/t)` above 1 and
