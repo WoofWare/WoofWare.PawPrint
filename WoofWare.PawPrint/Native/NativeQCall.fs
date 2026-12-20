@@ -76,20 +76,6 @@ module NativeQCall =
             // cast cache is a permanently-empty sentinel, so every such call misses and lands here.
             "IsInstanceOf_NoCacheLookup", NativeCastHelpers.tryExecuteQCall "IsInstanceOf_NoCacheLookup"
             "StackTrace_GetStackFramesInternal", NativeStackTrace.tryExecuteQCall "StackTrace_GetStackFramesInternal"
-            "EventPipeInternal_Enable", NativeEventPipe.tryExecuteQCall "EventPipeInternal_Enable"
-            "EventPipeInternal_Disable", NativeEventPipe.tryExecuteQCall "EventPipeInternal_Disable"
-            "EventPipeInternal_CreateProvider", NativeEventPipe.tryExecuteQCall "EventPipeInternal_CreateProvider"
-            "EventPipeInternal_DefineEvent", NativeEventPipe.tryExecuteQCall "EventPipeInternal_DefineEvent"
-            "EventPipeInternal_GetProvider", NativeEventPipe.tryExecuteQCall "EventPipeInternal_GetProvider"
-            "EventPipeInternal_DeleteProvider", NativeEventPipe.tryExecuteQCall "EventPipeInternal_DeleteProvider"
-            "EventPipeInternal_EventActivityIdControl",
-            NativeEventPipe.tryExecuteQCall "EventPipeInternal_EventActivityIdControl"
-            "EventPipeInternal_WriteEventData", NativeEventPipe.tryExecuteQCall "EventPipeInternal_WriteEventData"
-            "EventPipeInternal_GetSessionInfo", NativeEventPipe.tryExecuteQCall "EventPipeInternal_GetSessionInfo"
-            "EventPipeInternal_GetNextEvent", NativeEventPipe.tryExecuteQCall "EventPipeInternal_GetNextEvent"
-            "EventPipeInternal_SignalSession", NativeEventPipe.tryExecuteQCall "EventPipeInternal_SignalSession"
-            "EventPipeInternal_WaitForSessionSignal",
-            NativeEventPipe.tryExecuteQCall "EventPipeInternal_WaitForSessionSignal"
             // `XplatEventLogger` QCalls, present only in Linux-built CoreLibs
             // (FEATURE_EVENTSOURCE_XPLAT). PawPrint never connects to an
             // external tracing consumer, so the deterministic answers are

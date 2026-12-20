@@ -66,23 +66,13 @@ module NativeEventPipe =
 
     let private justStep (state : IlMachineState) : NativeHandlerResult = NativeHandlerResult.completed state
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private enable (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "EventPipeInternal_Enable",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Char)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Char)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Diagnostics.Tracing",
                                                         "EventPipeSerializationFormat",
                                                         formatGenerics)
@@ -95,22 +85,30 @@ module NativeEventPipe =
             // No tracing session is ever opened in PawPrint, so we always report a zero
             // session ID. EventPipeEventDispatcher treats sessionID == 0 as "enable failed"
             // and stops trying to drive the dispatcher loop.
-            state |> pushUInt64Zero ctx.Thread |> Some
+            state |> pushUInt64Zero ctx.Thread
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "ulong (char*, EventPipeSerializationFormat, uint, EventPipeProviderConfigurationNative*, uint)"
 
-        | "EventPipeInternal_Disable",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64 ],
-          MethodReturnType.Void ->
+    let private disable (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64 ], MethodReturnType.Void ->
             // No session was ever enabled; ignore the supplied sessionID.
-            state |> justStep |> Some
+            state |> justStep
+        | _ -> NativeCall.refuseDeclaration ctx "void (ulong)"
 
-        | "EventPipeInternal_CreateProvider",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
+    let private createProvider (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             ConcreteFunctionPointer _
             ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
@@ -120,13 +118,19 @@ module NativeEventPipe =
             // provider name. We just mint a fresh tagged handle so the BCL sees a non-zero
             // IntPtr and proceeds.
             let id, state = mintEventPipeId state
-            state |> pushProviderHandle id ctx.Thread |> Some
+            state |> pushProviderHandle id ctx.Thread
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "nint (ushort*, delegate* unmanaged<byte*, int, byte, long, long, EVENT_FILTER_DESCRIPTOR*, void*, void>, void*)"
 
-        | "EventPipeInternal_DefineEvent",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+    let private defineEvent (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32
@@ -148,26 +152,31 @@ module NativeEventPipe =
             // accepted but not retained: the metadata blob is the schema EventPipe would use
             // to format payloads, and PawPrint does not emit payloads anywhere.
             let id, state = mintEventPipeId state
-            state |> pushEventHandle id ctx.Thread |> Some
+            state |> pushEventHandle id ctx.Thread
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint, uint, long, uint, uint, void*, uint)"
 
-        | "EventPipeInternal_GetProvider",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16) ],
+    let private getProvider (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             // Real EventPipe returns the handle of an already-registered provider with this
             // name, or IntPtr.Zero if none. PawPrint does not retain provider registrations,
             // so the truthful answer is "no provider matches" — return zero. EventSource
             // treats this as "not yet registered" and falls through to CreateProvider.
-            state |> pushIntPtrZero ctx.Thread |> Some
+            state |> pushIntPtrZero ctx.Thread
+        | _ -> NativeCall.refuseDeclaration ctx "nint (ushort*)"
 
-        | "EventPipeInternal_DeleteProvider",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
-          MethodReturnType.Void ->
+    let private deleteProvider (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ], MethodReturnType.Void ->
             let operation = "EventPipeInternal_DeleteProvider"
 
             // EventPipeEventProvider.Dispose calls DeleteProvider unconditionally, including
@@ -177,13 +186,16 @@ module NativeEventPipe =
             providerHandleOfArgument operation "provHandle" instruction.Arguments.[0]
             |> ignore
 
-            state |> justStep |> Some
+            state |> justStep
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint)"
 
-        | "EventPipeInternal_EventActivityIdControl",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ; ConcretePointer guidPtrHandle ],
+    let private eventActivityIdControl (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ; ConcretePointer guidPtrHandle ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
             (match guidPtrHandle with
              | CorelibType state.TypeSystem.ConcreteTypes ("System", "Guid", guidGenerics) -> guidGenerics.IsEmpty
@@ -219,7 +231,7 @@ module NativeEventPipe =
                         (ManagedPointerSource.requireAddressed activityIdPtr)
                         zeroGuid
 
-                state |> pushInt32 0 ctx.Thread |> Some
+                state |> pushInt32 0 ctx.Thread
             | 2u ->
                 failwith
                     $"%s{operation}: TODO: EP_ACTIVITY_CONTROL_SET_ID requires per-thread activity ID tracking, which PawPrint does not yet implement"
@@ -233,12 +245,15 @@ module NativeEventPipe =
                 failwith
                     $"%s{operation}: TODO: EP_ACTIVITY_CONTROL_CREATE_SET_ID requires deterministic GUID generation and per-thread tracking, which PawPrint does not yet implement"
             | unknown -> failwith $"%s{operation}: unknown EP_ACTIVITY_CONTROL_* code %u{unknown}"
+        | _ -> NativeCall.refuseDeclaration ctx "int (uint, Guid*)"
 
-        | "EventPipeInternal_WriteEventData",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+    let private writeEventData (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32
             ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System", "Guid", activityGuidGenerics))
@@ -254,49 +269,79 @@ module NativeEventPipe =
             |> ignore
 
             // No event delivery; data and activity IDs are intentionally ignored.
-            state |> justStep |> Some
+            state |> justStep
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint, EventData*, uint, Guid*, Guid*)"
 
-        // The four entry points below all carry `[return: MarshalAs(UnmanagedType.Bool)]` on
-        // their managed wrappers. The LibraryImport source generator emits the underlying
-        // QCall as returning int32 and the wrapper applies `cgt.un` to convert; matching on
-        // PrimitiveType.Boolean here would never fire. Push 0 (FALSE) for "no session" — that
-        // is the truthful answer because PawPrint never opens a tracing session.
-        | "EventPipeInternal_GetSessionInfo",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64 ; ConcretePointer _ ],
+    // The four entry points below all carry `[return: MarshalAs(UnmanagedType.Bool)]` on
+    // their managed wrappers. The LibraryImport source generator emits the underlying
+    // QCall as returning int32 and the wrapper applies `cgt.un` to convert; matching on
+    // PrimitiveType.Boolean here would never fire. Push 0 (FALSE) for "no session" — that
+    // is the truthful answer because PawPrint never opens a tracing session.
+    let private getSessionInfo (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64 ; ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // No session was ever opened, so reporting "no session info available" is correct.
             // The pSessionInfo out-pointer is left untouched.
-            state |> pushInt32 0 ctx.Thread |> Some
+            state |> pushInt32 0 ctx.Thread
+        | _ -> NativeCall.refuseDeclaration ctx "int (ulong, EventPipeSessionInfo*)"
 
-        | "EventPipeInternal_GetNextEvent",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64 ; ConcretePointer _ ],
+    let private getNextEvent (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64 ; ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // No session is enabled, so there is never a next event to drain.
-            state |> pushInt32 0 ctx.Thread |> Some
+            state |> pushInt32 0 ctx.Thread
+        | _ -> NativeCall.refuseDeclaration ctx "int (ulong, EventPipeEventInstanceData*)"
 
-        | "EventPipeInternal_SignalSession",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64 ],
+    let private signalSession (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // No session to signal; report failure.
-            state |> pushInt32 0 ctx.Thread |> Some
+            state |> pushInt32 0 ctx.Thread
+        | _ -> NativeCall.refuseDeclaration ctx "int (ulong)"
 
-        | "EventPipeInternal_WaitForSessionSignal",
-          "System.Private.CoreLib",
-          "System.Diagnostics.Tracing",
-          "EventPipeInternal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64
+    let private waitForSessionSignal (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // No session to wait on; report failure immediately rather than blocking.
-            state |> pushInt32 0 ctx.Thread |> Some
+            state |> pushInt32 0 ctx.Thread
+        | _ -> NativeCall.refuseDeclaration ctx "int (ulong, int)"
 
-        | _ -> None
+    /// The QCalls NativeEventPipe implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_Enable"), enable
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_Disable"), disable
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_CreateProvider"), createProvider
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_DefineEvent"), defineEvent
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_GetProvider"), getProvider
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_DeleteProvider"), deleteProvider
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_EventActivityIdControl"),
+            eventActivityIdControl
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_WriteEventData"), writeEventData
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_GetSessionInfo"), getSessionInfo
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_GetNextEvent"), getNextEvent
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_SignalSession"), signalSession
+            NativeIdentity.CoreLib (TabulatedNative.QCall "EventPipeInternal_WaitForSessionSignal"),
+            waitForSessionSignal
+        ]
