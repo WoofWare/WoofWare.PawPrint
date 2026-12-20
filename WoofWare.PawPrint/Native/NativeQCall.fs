@@ -158,8 +158,6 @@ module NativeQCall =
             "LogEventSource", NativeEventSource.tryExecuteQCall "LogEventSource"
             "Array_CreateInstance", NativeArray.tryExecuteQCall "Array_CreateInstance"
             "Enum_GetValuesAndNames", NativeEnum.tryExecuteQCall "Enum_GetValuesAndNames"
-            "MetadataImport_Enum", NativeMetadataImport.tryExecuteQCall "MetadataImport_Enum"
-            "MetadataImport_GetMarshalAs", NativeMetadataImport.tryExecuteQCall "MetadataImport_GetMarshalAs"
             "AppDomain_CreateDynamicAssembly",
             NativeRuntimeAssemblyBuilder.tryExecuteQCall "AppDomain_CreateDynamicAssembly"
             "ModuleBuilder_GetTypeRef", NativeRuntimeModuleBuilder.tryExecuteQCall "ModuleBuilder_GetTypeRef"

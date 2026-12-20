@@ -1256,7 +1256,7 @@ module NativeMetadataImport =
         (out : ManagedPointerSource)
         (value : string)
         (state : IlMachineState)
-        : NativeHandlerResult option
+        : NativeHandlerResult
         =
         // The copy must be null-terminated because `MdUtf8String`'s constructor measures it
         // with `string.strlen` — `SpanHelpers.IndexOfNullByte`, which deliberately over-reads
@@ -1279,32 +1279,15 @@ module NativeMetadataImport =
         let state =
             IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-        NativeHandlerResult.completed state |> Some
+        NativeHandlerResult.completed state
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private enumTokens (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        // The executing-method name is deliberately omitted from the match. CoreLib declares
-        // `MetadataImport.Enum` with `[LibraryImport(RuntimeHelpers.QCall, EntryPoint =
-        // "MetadataImport_Enum")]`, so Roslyn emits a marshalling stub whose synthesised
-        // name (`<Enum>g____PInvoke|N_M`) carries source-generator counters that drift
-        // whenever neighbouring members are reordered. The entry-point name plus the
-        // parameter/return signature shape are stable and disambiguate the QCall on their
-        // own. Same approach as `NativeCustomAttribute.tryExecuteQCall`.
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "MetadataImport_Enum",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
@@ -1388,12 +1371,16 @@ module NativeMetadataImport =
 
             let state = writeInt32AtPointer ctx.BaseClassTypes state lengthOut values.Length
 
-            NativeHandlerResult.completed state |> Some
-        | "MetadataImport_GetMarshalAs",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint, int, int, int*, int*, ObjectHandleOnStack)"
+
+    let private getMarshalAs (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
@@ -1515,26 +1502,19 @@ module NativeMetadataImport =
                     |> writeInt32 marshalCookieLengthOut (stringLength info.Cookie)
                     |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ctx.Thread
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (nint, int, int*, int*, byte**, int*, int*, int*, int*, byte**, int*, byte**, int*, int*)"
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getMetadataImport (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetMetadataImport",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "RuntimeModule", runtimeModuleGenerics) ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "RuntimeModule", runtimeModuleGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) when
             runtimeModuleGenerics.IsEmpty
             ->
@@ -1553,12 +1533,16 @@ module NativeMetadataImport =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetNamespace",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "nint (RuntimeModule)"
+
+    let private getNamespace (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -1576,11 +1560,15 @@ module NativeMetadataImport =
             let namespaceName = typeDefinitionNamespace operation state assemblyFullName mdToken
 
             completeWithUtf8String ctx namespaceOut namespaceName state
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetName",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref byte*)"
+
+    let private getName (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -1629,11 +1617,15 @@ module NativeMetadataImport =
                         $"%s{operation}: expected FieldDef, PropertyDef, ParamDef or Event token, got %O{token} from 0x%08x{mdToken}"
 
             completeWithUtf8String ctx nameOut name state
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetFieldDefProps",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref byte*)"
+
+    let private getFieldDefProps (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -1660,12 +1652,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetFieldOffset",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref int)"
+
+    let private getFieldOffset (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
@@ -1718,12 +1714,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim hresult)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetDefaultValue",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, int, ref int, ref bool)"
+
+    let private getDefaultValue (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64)
             ConcreteByref (ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Char))
@@ -1875,12 +1875,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetCustomAttributeProps",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref long, ref char*, ref int, ref int)"
+
+    let private getCustomAttributeProps (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
             ConcreteByref (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
@@ -1937,12 +1941,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetSigOfMethodDef",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref int, ref ConstArray)"
+
+    let private getSigOfMethodDef (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                                        "ConstArray",
@@ -1993,12 +2001,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetSigOfFieldDef",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref ConstArray)"
+
+    let private getSigOfFieldDef (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                                        "ConstArray",
@@ -2055,12 +2067,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetFieldMarshal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref ConstArray)"
+
+    let private getFieldMarshal (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                                        "ConstArray",
@@ -2132,12 +2148,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetPropertyProps",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref ConstArray)"
+
+    let private getPropertyProps (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes))
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
@@ -2226,11 +2246,15 @@ module NativeMetadataImport =
             // the runtime itself minted, so a rejected token is a PawPrint bug rather than a
             // malformed image.
             completeWithUtf8String ctx nameOut ((metadataReaderOf assembly).GetString property.Name) state
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetEventProps",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref void*, ref int, ref ConstArray)"
+
+    let private getEventProps (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes))
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ],
@@ -2266,11 +2290,15 @@ module NativeMetadataImport =
             let state = writeInt32AtPointer ctx.BaseClassTypes state attributesOut row.Flags
 
             completeWithUtf8String ctx nameOut row.Name state
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetMemberRefProps",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref void*, ref int)"
+
+    let private getMemberRefProps (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                                        "ConstArray",
@@ -2319,12 +2347,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "IsValidToken",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref ConstArray)"
+
+    let private isValidTokenNative (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) ->
             // `MetaDataImport::IsValidToken` (coreclr/vm/managedmdimport.cpp:136), which is
@@ -2349,12 +2381,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack (CliType.ofBool (isValidToken operation assembly token)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetParentToken",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "bool (nint, int)"
+
+    let private getParentToken (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -2489,12 +2525,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetParamDefProps",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref int)"
+
+    let private getParamDefProps (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ],
@@ -2537,12 +2577,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetGenericParamProps",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref int, ref int)"
+
+    let private getGenericParamProps (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -2573,12 +2617,16 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "MetadataImport",
-          "GetClassLayout",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref int)"
+
+    let private getClassLayout (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ],
@@ -2611,5 +2659,49 @@ module NativeMetadataImport =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, ref int, ref int)"
+
+    /// `System.Reflection.MetadataImport`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "MetadataImport_Enum"), enumTokens
+            NativeIdentity.CoreLib (TabulatedNative.QCall "MetadataImport_GetMarshalAs"), getMarshalAs
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetMetadataImport")),
+            getMetadataImport
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetNamespace")),
+            getNamespace
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetName")), getName
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetFieldDefProps")),
+            getFieldDefProps
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetFieldOffset")),
+            getFieldOffset
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetDefaultValue")),
+            getDefaultValue
+            NativeIdentity.CoreLib (
+                TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetCustomAttributeProps")
+            ),
+            getCustomAttributeProps
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetSigOfMethodDef")),
+            getSigOfMethodDef
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetSigOfFieldDef")),
+            getSigOfFieldDef
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetFieldMarshal")),
+            getFieldMarshal
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetPropertyProps")),
+            getPropertyProps
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetEventProps")),
+            getEventProps
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetMemberRefProps")),
+            getMemberRefProps
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "IsValidToken")),
+            isValidTokenNative
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetParentToken")),
+            getParentToken
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetParamDefProps")),
+            getParamDefProps
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetGenericParamProps")),
+            getGenericParamProps
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.MetadataImport", "GetClassLayout")),
+            getClassLayout
+        ]
