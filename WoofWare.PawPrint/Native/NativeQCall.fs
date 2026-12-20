@@ -71,10 +71,6 @@ module NativeQCall =
             "Enum_GetValuesAndNames", NativeEnum.tryExecuteQCall "Enum_GetValuesAndNames"
             "AppDomain_CreateDynamicAssembly",
             NativeRuntimeAssemblyBuilder.tryExecuteQCall "AppDomain_CreateDynamicAssembly"
-            "AssemblyNative_InitializeAssemblyLoadContext",
-            NativeAssemblyLoadContext.tryExecuteQCall "AssemblyNative_InitializeAssemblyLoadContext"
-            "AssemblyNative_GetLoadContextForAssembly",
-            NativeAssemblyLoadContext.tryExecuteQCall "AssemblyNative_GetLoadContextForAssembly"
             "AssemblyNative_IsApplyUpdateSupported",
             NativeMetadataUpdater.tryExecuteQCall "AssemblyNative_IsApplyUpdateSupported"
             // The primitive underneath every `BindingFlags.IgnoreCase` reflection
