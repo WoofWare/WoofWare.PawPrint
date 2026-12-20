@@ -64,8 +64,11 @@ module NativeDispatch =
         @ NativeException.handlers
         @ NativeGc.handlers
 
+    // .NET 10's `Monitor` enters and leaves through InternalCall fast paths, which .NET 11
+    // replaced with the managed thin lock in `ObjectHeader`, whose fat lock is
+    // `NativeObjectHeader`'s.
     let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
-        lazy (keyedTable sharedKeyedHandlers)
+        lazy (keyedTable (NativeMonitor.handlers @ sharedKeyedHandlers))
 
     let private net11KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
         lazy (keyedTable sharedKeyedHandlers)
@@ -81,10 +84,7 @@ module NativeDispatch =
     /// identity, tried in order.
     let private handlersFor (runtime : EmulatedRuntime) : (NativeCallContext -> NativeHandlerResult option) list =
         match runtime with
-        // .NET 10's `Monitor` enters and leaves through InternalCall fast paths, which .NET 11
-        // replaced with the managed thin lock in `ObjectHeader`, whose fat lock is
-        // `NativeObjectHeader`'s.
-        | EmulatedRuntime.Net10 -> NativeMonitor.tryExecute :: sharedNativeHandlers
+        | EmulatedRuntime.Net10 -> sharedNativeHandlers
         | EmulatedRuntime.Net11 -> NativeObjectHeader.tryExecute :: sharedNativeHandlers
 
     /// Run the native method `ctx` is executing with the handler `keyed` binds its `NativeIdentity`
