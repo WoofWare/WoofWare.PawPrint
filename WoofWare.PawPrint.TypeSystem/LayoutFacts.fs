@@ -433,14 +433,24 @@ module LayoutFacts =
         // type CoreCLR so loaded, a type parameter forwarding the `substituted` type is `__Canon`
         // there, and loads nothing; a spelling naming that type outright still loads it. The exact
         // instantiation and the one over `__Canon` lay out alike, or CoreCLR refuses the field.
+        //
+        // `spelling`'s type arguments are `argDepth` types deep, and those nested in them deeper
+        // still, each counting toward the nesting bound.
         let rec loadArguments
             (state : TypeSystemState)
             (seen : ImmutableDictionary<ConcreteTypeHandle, Status>)
             (substituted : ImmutableHashSet<ConcreteTypeHandle>)
+            (argDepth : int)
             (spelling : TypeDefn)
             : TypeSystemState * Result<ImmutableDictionary<ConcreteTypeHandle, Status>, TypeBindingFailure>
             =
             match TypeDefn.stripCustomModifiers spelling with
+            | TypeDefn.GenericInstantiation _ when argDepth >= MaxNesting ->
+                state,
+                Error (
+                    unmodelled
+                        $"a field of %O{concrete} nests type arguments %d{MaxNesting} types deep; PawPrint does not follow a nesting that deep"
+                )
             | TypeDefn.GenericInstantiation (_, args) as spelling when instantiatesValueType spelling ->
                 (state, seen, args)
                 |||> StateResult.fold (fun state seen arg ->
@@ -448,7 +458,7 @@ module LayoutFacts =
                         state, Ok seen
                     else
 
-                    match loadArguments state seen substituted arg with
+                    match loadArguments state seen substituted (argDepth + 1) arg with
                     | state, Error failure -> state, Error failure
                     | state, Ok seen ->
 
@@ -472,7 +482,7 @@ module LayoutFacts =
                         state
                         seen
                         substituted
-                        (depth + 1)
+                        argDepth
                         Reached.TypeArgument
                         argHandle
                     |> fun (state, result) -> state, Result.map fst result
@@ -505,7 +515,7 @@ module LayoutFacts =
                     else
                         substituted
 
-                match loadArguments state seen substituted field.Signature with
+                match loadArguments state seen substituted (depth + 1) field.Signature with
                 | state, Error failure -> state, Error failure
                 | state, Ok seen ->
 
