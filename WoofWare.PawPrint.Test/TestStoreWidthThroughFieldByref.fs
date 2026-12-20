@@ -836,6 +836,91 @@ module TestStoreWidthThroughFieldByref =
                         failwith
                             $"only %d{count} of 1000 cases store through %O{writer} over a %O{shape} pointer, same type %b{sameType}"
 
+    /// What became of a store that real .NET performs.
+    [<RequireQualifiedAccess>]
+    type private Outcome =
+        | Served
+        | Refused
+
+    /// The store of `case`, made after a pointer has been stored in the field it names. A pointer
+    /// has no bytes, so PawPrint may refuse the store; if it serves it, the storage is what real
+    /// .NET leaves, every field of its declared type.
+    let private checkStoreOverAPointerIsExactOrRefused (shape : PointerShape) (case : Case) : Outcome =
+        let state, roots = allocate case
+        let dest = destination case roots
+
+        let pointer =
+            pointerTo
+                shape
+                {
+                    Root = roots.[rootIndex case]
+                    Projections = []
+                }
+
+        let state = IlMachineState.writeManagedByrefWithBase bct state dest pointer
+
+        let stored = storedBytes case
+        let expected = containerImage case
+        Array.blit stored 0 expected (storeAddress case) stored.Length
+
+        let written =
+            try
+                Some (write case state dest)
+            with _ ->
+                None
+
+        match written with
+        | None -> Outcome.Refused
+        | Some state ->
+            assertStorageIs case roots state expected
+            Outcome.Served
+
+    /// A store wider or narrower than the field its byref names, over a pointer the field held.
+    /// Half the cases store zero bytes, the one run of bytes that storage with no byte image can
+    /// be cleared by.
+    [<Test>]
+    let ``a store of another width over a pointer the field held is exact or refused`` () : unit =
+        let caseGen : Gen<PointerShape * bool * Case> =
+            gen {
+                let! shape = Gen.elements [ PointerShape.Bare ; PointerShape.Wrapped ]
+                let! zero = Gen.elements [ true ; false ]
+
+                let! case =
+                    caseGen
+                    |> Gen.filter (fun case ->
+                        fst (namedField case) = 8 && (storedBytes case).Length <> 8 && staysInside case
+                    )
+
+                let case =
+                    if zero then
+                        { case with
+                            StoredSeed = Array.zeroCreate case.StoredSeed.Length
+                        }
+                    else
+                        case
+
+                return shape, zero, case
+            }
+
+        let coverage =
+            CoverageSample.check
+                (Config.QuickThrowOnFailure.WithMaxTest 2000)
+                (Arb.fromGen caseGen)
+                (fun (cover : RootKind * bool * bool -> unit) (shape : PointerShape, zero : bool, case : Case) ->
+                    checkStoreOverAPointerIsExactOrRefused shape case |> ignore<Outcome>
+                    cover (case.RootKind, zero, (storedBytes case).Length > 8)
+                )
+
+        // Counted over a fixed sample; the floor catches only a generator that has lost a pairing.
+        for rootKind in [ RootKind.Boxed ; RootKind.Argument ; RootKind.ArrayElement ] do
+            for zero in [ true ; false ] do
+                for wider in [ true ; false ] do
+                    let count = coverage.Count (rootKind, zero, wider)
+
+                    if count < 10 then
+                        failwith
+                            $"only %d{count} of 2000 cases store in %O{rootKind}, zero bytes %b{zero}, wider than the field %b{wider}"
+
     /// A local, an argument or a static does not say what it declares: it holds the cell of the last
     /// store as wide as it. So a store of bytes over a pointer held there cannot be given the
     /// slot's type, and is refused rather than left in the pointer's shape.
