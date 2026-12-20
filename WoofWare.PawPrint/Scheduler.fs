@@ -446,11 +446,8 @@ module Scheduler =
     /// thread's status — so there is nothing to dequeue. We:
     ///
     ///  1. Pop the optimistic `Int32 1` slot pushed by `executeJoinCore`
-    ///     at park time and push `Int32 0` in its place. The QCall
-    ///     (`ThreadNative_Join`) returns `int32`; the InternalCall
-    ///     (`Thread.Join(int)`) returns `bool`, but `CliType.ofBool`
-    ///     normalises both to `EvalStackValue.Int32` on the eval stack,
-    ///     so a single rewrite handles both call paths uniformly.
+    ///     at park time and push `Int32 0` in its place, as the `int32`
+    ///     the `ThreadNative_Join` QCall returns.
     ///  2. Flip the status back to `Runnable`. The new status carries no
     ///     deadline field, so the deadline is implicitly forgotten —
     ///     exactly the invariant the variant encodes.
