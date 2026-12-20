@@ -50,22 +50,6 @@ module NativeQCall =
     let private handlers : Map<string, NativeCallContext -> NativeHandlerResult option> =
         [
             "AsyncHelpers_AddContinuationToExInternal", addContinuationToEx
-            "RuntimeMethodHandle_IsCAVisibleFromDecoratedType",
-            NativeRuntimeMethodHandle.tryExecuteQCall "RuntimeMethodHandle_IsCAVisibleFromDecoratedType"
-            "RuntimeMethodHandle_GetIsCollectible",
-            NativeRuntimeMethodHandle.tryExecuteQCall "RuntimeMethodHandle_GetIsCollectible"
-            "RuntimeMethodHandle_GetFunctionPointer",
-            NativeRuntimeMethodHandle.tryExecuteQCall "RuntimeMethodHandle_GetFunctionPointer"
-            "RuntimeMethodHandle_ConstructInstantiation",
-            NativeRuntimeMethodHandle.tryExecuteQCall "RuntimeMethodHandle_ConstructInstantiation"
-            "RuntimeMethodHandle_GetMethodInstantiation",
-            NativeRuntimeMethodHandle.tryExecuteQCall "RuntimeMethodHandle_GetMethodInstantiation"
-            "RuntimeMethodHandle_GetStubIfNeededSlow",
-            NativeRuntimeMethodHandle.tryExecuteQCall "RuntimeMethodHandle_GetStubIfNeededSlow"
-            "RuntimeMethodHandle_GetTypicalMethodDefinition",
-            NativeRuntimeMethodHandle.tryExecuteQCall "RuntimeMethodHandle_GetTypicalMethodDefinition"
-            "RuntimeMethodHandle_StripMethodInstantiation",
-            NativeRuntimeMethodHandle.tryExecuteQCall "RuntimeMethodHandle_StripMethodInstantiation"
             "RuntimeMethodHandle_InvokeMethod",
             NativeReflectionInvocation.tryExecuteQCall "RuntimeMethodHandle_InvokeMethod"
             "ReflectionInvocation_GetBoxInfo",
