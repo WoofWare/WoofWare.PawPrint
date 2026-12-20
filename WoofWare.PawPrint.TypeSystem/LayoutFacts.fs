@@ -177,7 +177,7 @@ module LayoutFacts =
     /// that chain are loaded first; one that does not bind is the failure.
     let private categoryOf
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (concrete : ConcreteType<ConcreteTypeHandle>)
@@ -272,7 +272,7 @@ module LayoutFacts =
     /// field of the enum is judged as. An enum CoreCLR refuses to load is the failure.
     let private enumElement
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (handle : ConcreteTypeHandle)
@@ -290,7 +290,7 @@ module LayoutFacts =
     /// is inside.
     let rec private factsIn
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (seen : ImmutableDictionary<ConcreteTypeHandle, Status>)
@@ -423,7 +423,7 @@ module LayoutFacts =
 
     and private fieldElementIn
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (seen : ImmutableDictionary<ConcreteTypeHandle, Status>)
@@ -489,7 +489,7 @@ module LayoutFacts =
     /// returned with what loaded before it.
     let ofValueType
         (loggerFactory : ILoggerFactory)
-        (dotnetRuntimeDirs : string seq)
+        (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (handle : ConcreteTypeHandle)
