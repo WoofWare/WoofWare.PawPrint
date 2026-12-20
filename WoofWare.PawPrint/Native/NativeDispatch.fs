@@ -15,7 +15,6 @@ module NativeDispatch =
     // one runtime's list only where the other runtime's CoreLib declares none of its names.
     let private sharedNativeHandlers : (NativeCallContext -> NativeHandlerResult option) list =
         [
-            NativeMarshal.tryExecute
             NativeQCall.tryExecute
             // QCall migration note: some name-based native handlers below still model
             // CoreCLR QCalls on newer runtimes. Move each to NativeQCall as its import
@@ -63,6 +62,7 @@ module NativeDispatch =
         @ NativeString.handlers
         @ NativeException.handlers
         @ NativeGc.handlers
+        @ NativeMarshal.handlers
 
     // .NET 10's `Monitor` enters and leaves through InternalCall fast paths (`NativeMonitor`), which
     // .NET 11 replaced with the managed thin lock in `ObjectHeader`, whose fat lock is
