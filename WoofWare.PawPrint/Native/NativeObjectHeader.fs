@@ -29,23 +29,13 @@ module NativeObjectHeader =
         | other -> failwith $"%s{operation}: expected an object reference in %s{argName}, got %O{other}"
 
     /// `ObjectHeader.GetLockHandleIfExists(object)`, the FCall `ObjectHeader_GetLockHandleIfExists`.
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getLockHandleIfExists (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System.Threading",
-          "ObjectHeader",
-          "GetLockHandleIfExists",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             let operation = "ObjectHeader.GetLockHandleIfExists"
 
@@ -62,28 +52,18 @@ module NativeObjectHeader =
                 | Some (MonitorLock.Inflating _)
                 | None -> IlMachineState.pushToEvalStack nativeNull ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "nint (object)"
 
     /// `ObjectHeader.GetOrCreateLockObject(ObjectHandleOnStack obj, ObjectHandleOnStack lockObj)`,
     /// the QCall `ObjectHeader_GetOrCreateLockObject`.
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getOrCreateLockObject (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "ObjectHeader_GetOrCreateLockObject",
-          "System.Private.CoreLib",
-          "System.Threading",
-          "ObjectHeader",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         objGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -103,7 +83,7 @@ module NativeObjectHeader =
 
             // CoreCLR writes the object's `Lock` into `lockObj`: the one it was offered if that
             // became the sync block's, and otherwise the one already there.
-            let answer (handle : GcHandleAddress) (state : IlMachineState) : NativeHandlerResult option =
+            let answer (handle : GcHandleAddress) (state : IlMachineState) : NativeHandlerResult =
                 let target =
                     GcHandleRegistry.target handle state.GcHandles
                     |> Option.defaultWith (fun () ->
@@ -117,7 +97,7 @@ module NativeObjectHeader =
                         (ManagedPointerSource.requireAddressed lockCell)
                         (CliType.ObjectRef (Some target))
 
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
 
             // The handler runs in two phases when the thin lock is held, joined by the call of
             // CoreLib's `Lock.InitializeForMonitor`, as `SyncBlock::TryUpgradeThinLockToFullLock`
@@ -157,7 +137,7 @@ module NativeObjectHeader =
                     // Another thread holds the sync block's spin lock while its
                     // `InitializeForMonitor` runs; CoreCLR spins, giving the processor away,
                     // until it is released.
-                    NativeHandlerResult.yieldedRetainingFrame state |> Some
+                    NativeHandlerResult.yieldedRetainingFrame state
                 | None ->
 
                 let handle, gcHandles =
@@ -262,14 +242,22 @@ module NativeObjectHeader =
                         state
 
                 match commitment with
-                | IlMachineStateExecution.CallCommitment.Committed ->
-                    NativeHandlerResult.pushedManagedCallee state |> Some
+                | IlMachineStateExecution.CallCommitment.Committed -> NativeHandlerResult.pushedManagedCallee state
                 | IlMachineStateExecution.CallCommitment.Raised ->
                     failwith
                         $"TODO: %s{operation}: calling Lock.InitializeForMonitor raised before it ran; CoreCLR would rethrow that from the QCall, which is not modelled"
                 | IlMachineStateExecution.CallCommitment.Aborted fatal ->
-                    NativeHandlerResult.aborted ctx.Thread fatal state |> Some
+                    NativeHandlerResult.aborted ctx.Thread fatal state
             | other ->
                 failwith
                     $"%s{operation}: expected no values on the native frame's eval stack, or the two re-entry markers, got %A{other}"
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack, ObjectHandleOnStack)"
+
+    /// `System.Threading.ObjectHeader`'s natives, keyed by the native each implements. Only .NET 11's
+    /// CoreLib declares them.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Threading.ObjectHeader", "GetLockHandleIfExists")),
+            getLockHandleIfExists
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ObjectHeader_GetOrCreateLockObject"), getOrCreateLockObject
+        ]
