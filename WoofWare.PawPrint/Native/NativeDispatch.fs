@@ -62,6 +62,7 @@ module NativeDispatch =
         @ NativeMetadataImport.handlers
         @ NativeRuntimeMethodHandle.handlers
         @ NativeRuntimeAssembly.handlers
+        @ NativeRuntimeTypeBuilder.handlers
         @ NativeRuntimeType.handlers
 
     // .NET 10's `Monitor` enters and leaves through InternalCall fast paths (`NativeMonitor`), which

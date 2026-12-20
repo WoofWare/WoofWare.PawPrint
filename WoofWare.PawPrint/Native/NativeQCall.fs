@@ -113,25 +113,6 @@ module NativeQCall =
             NativeRuntimeModuleBuilder.tryExecuteQCall "ModuleBuilder_GetMemberRefOfMethodInfo"
             "ModuleBuilder_GetMemberRefOfFieldInfo",
             NativeRuntimeModuleBuilder.tryExecuteQCall "ModuleBuilder_GetMemberRefOfFieldInfo"
-            "TypeBuilder_DefineType", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_DefineType"
-            "TypeBuilder_DefineMethod", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_DefineMethod"
-            "TypeBuilder_SetMethodImpl", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_SetMethodImpl"
-            "TypeBuilder_SetParamInfo", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_SetParamInfo"
-            "TypeBuilder_DefineMethodImpl", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_DefineMethodImpl"
-            "TypeBuilder_DefineMethodSpec", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_DefineMethodSpec"
-            "TypeBuilder_DefineGenericParam", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_DefineGenericParam"
-            "TypeBuilder_TermCreateClass", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_TermCreateClass"
-            "TypeBuilder_SetParentType", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_SetParentType"
-            "TypeBuilder_DefineCustomAttribute",
-            NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_DefineCustomAttribute"
-            "TypeBuilder_SetMethodIL", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_SetMethodIL"
-            "TypeBuilder_SetConstantValue", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_SetConstantValue"
-            "TypeBuilder_DefineField", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_DefineField"
-            "TypeBuilder_DefineProperty", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_DefineProperty"
-            "TypeBuilder_DefineEvent", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_DefineEvent"
-            "TypeBuilder_DefineMethodSemantics",
-            NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_DefineMethodSemantics"
-            "TypeBuilder_AddInterfaceImpl", NativeRuntimeTypeBuilder.tryExecuteQCall "TypeBuilder_AddInterfaceImpl"
             "AssemblyNative_InitializeAssemblyLoadContext",
             NativeAssemblyLoadContext.tryExecuteQCall "AssemblyNative_InitializeAssemblyLoadContext"
             "AssemblyNative_GetLoadContextForAssembly",
