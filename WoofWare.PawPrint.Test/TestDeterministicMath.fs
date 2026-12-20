@@ -14,6 +14,13 @@ module TestDeterministicMath =
 
     let private propertyConfig : Config = Config.QuickThrowOnFailure.WithMaxTest 500
 
+    /// The float32 with exactly these bits, a signalling NaN included.
+    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+    let private singleOfBitsUnfolded (bits : uint32) : float32 =
+        // Called with a constant, `UInt32BitsToSingle` is folded by the JIT in an optimised build, which quietens a
+        // signalling NaN; behind a call it cannot inline, it is only a register move.
+        BitConverter.UInt32BitsToSingle bits
+
     /// A finite double drawn uniformly over the whole biased-exponent range, so that
     /// subnormals, tiny normals and near-overflow values all appear. FsCheck's own float
     /// generator concentrates on small "nice" values, which would leave the extreme ends
@@ -12593,17 +12600,17 @@ module TestDeterministicMath =
             ofBits 0x7FF0000000000123UL, -infinity, 0x7FF8000000000123UL
             infinity, ofBits 0xFFF0000000000123UL, 0xFFF8000000000123UL
             ofBits 0x7FF0000000000001UL, -1.0, 0x7FF8000000000001UL
-            // When both are NaNs, the first, `y`, is the one that propagates, whichever is signalling.
+            // When both are NaNs, the first signalling one propagates, and if neither is signalling the first, `y`.
             ofBits 0x7FF8000000000123UL, ofBits 0xFFF8000000000456UL, 0x7FF8000000000123UL
             ofBits 0xFFF8000000000456UL, ofBits 0x7FF8000000000123UL, 0xFFF8000000000456UL
             ofBits 0x7FF0000000000123UL, ofBits 0x7FF8000000000456UL, 0x7FF8000000000123UL
-            ofBits 0x7FF8000000000123UL, ofBits 0xFFF0000000000456UL, 0x7FF8000000000123UL
+            ofBits 0x7FF8000000000123UL, ofBits 0xFFF0000000000456UL, 0xFFF8000000000456UL
             ofBits 0xFFF0000000000123UL, ofBits 0x7FF0000000000456UL, 0xFFF8000000000123UL
         ]
 
     /// The same cases at binary32, as (y, x, expected bits).
     let private atan2SingleSpecialCases : (float32 * float32 * uint32) list =
-        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+        let ofBits (bits : uint32) : float32 = singleOfBitsUnfolded bits
         let pi = 0x40490FDBu
         let halfPi = 0x3FC90FDBu
         let quarterPi = 0x3F490FDBu
@@ -12657,9 +12664,21 @@ module TestDeterministicMath =
             ofBits 0x7FC00123u, ofBits 0xFFC00456u, 0x7FC00123u
             ofBits 0xFFC00456u, ofBits 0x7FC00123u, 0xFFC00456u
             ofBits 0x7F800123u, ofBits 0x7FC00456u, 0x7FC00123u
-            ofBits 0x7FC00123u, ofBits 0xFF800456u, 0x7FC00123u
+            ofBits 0x7FC00123u, ofBits 0xFF800456u, 0xFFC00456u
             ofBits 0xFF800123u, ofBits 0x7F800456u, 0xFFC00123u
         ]
+
+    [<Test>]
+    let ``the signalling NaNs of the atan2Single special-case table reach atan2Single signalling`` () : unit =
+        // A table built from constants through a call the JIT can inline loses them in an optimised build, and with
+        // them every row telling a signalling NaN from a quiet one.
+        let isSignalling (f : float32) : bool =
+            Single.IsNaN f && BitConverter.SingleToUInt32Bits f &&& 0x0040_0000u = 0u
+
+        atan2SingleSpecialCases
+        |> List.filter (fun (y, x, _) -> isSignalling y || isSignalling x)
+        |> List.length
+        |> shouldEqual 7
 
     [<Test>]
     let ``atan2 matches the C99 special cases`` () : unit =
@@ -12754,29 +12773,34 @@ module TestDeterministicMath =
         )
 
     /// Where a host libm may answer a row of `atan2SpecialCases` other than as PawPrint does, as ((y bits, x bits),
-    /// permitted host bits): where both arguments are NaNs, with the second, `x`, quieted. Measured, glibc's `atan2` on
-    /// x86-64, 2.40 and 2.44 alike, always gives `x`; macOS/Arm's gives a signalling `x` when `y` is quiet, and `y`
-    /// otherwise. IEEE 754-2019 clause 6.2.3 leaves the choice open.
+    /// permitted host bits): where both arguments are NaNs and PawPrint gives `y`, the second, `x`, quieted. Measured,
+    /// glibc's `atan2` on x86-64, 2.40 and 2.44 alike, always gives `x`; macOS/Arm's gives what PawPrint does. IEEE
+    /// 754-2019 clause 6.2.3 leaves the choice open.
     let private atan2HostAlternatives : Map<uint64 * uint64, uint64> =
         atan2SpecialCases
-        |> List.filter (fun (y, x, _) -> Double.IsNaN y && Double.IsNaN x)
-        |> List.map (fun (y, x, _) ->
-            (BitConverter.DoubleToUInt64Bits y, BitConverter.DoubleToUInt64Bits x),
-            BitConverter.DoubleToUInt64Bits x ||| 0x0008_0000_0000_0000UL
+        |> List.choose (fun (y, x, expected) ->
+            let quietedX = BitConverter.DoubleToUInt64Bits x ||| 0x0008_0000_0000_0000UL
+
+            if Double.IsNaN y && Double.IsNaN x && expected <> quietedX then
+                Some ((BitConverter.DoubleToUInt64Bits y, BitConverter.DoubleToUInt64Bits x), quietedX)
+            else
+                None
         )
         |> Map.ofList
 
-    /// `atan2HostAlternatives` for `atan2SingleSpecialCases`. Where both arguments are NaNs, `x`, quieted: glibc 2.40's
-    /// `atan2f` on x86-64 always gives it, macOS/Arm's when only `x` is signalling, and glibc 2.44's never. And where
-    /// the angle is ±pi, pi rounded down a ulp, `0x40490FDA`, with the sign of `y`, which macOS/Arm's `atan2f` gives at
-    /// every such row, as its `atanf` rounds pi/2 down. All measured.
+    /// `atan2HostAlternatives` for `atan2SingleSpecialCases`. Where both arguments are NaNs, the one PawPrint does not
+    /// give, quieted: glibc's `atan2f` on x86-64 always gives `x` in 2.40 and always `y` in 2.44, and macOS/Arm's gives
+    /// what PawPrint does. And where the angle is ±pi, pi rounded down a ulp, `0x40490FDA`, with the sign of `y`, which
+    /// macOS/Arm's `atan2f` gives at every such row, as its `atanf` rounds pi/2 down. All measured.
     let private atan2SingleHostAlternatives : Map<uint32 * uint32, uint32> =
         atan2SingleSpecialCases
         |> List.choose (fun (y, x, expected) ->
             let key = BitConverter.SingleToUInt32Bits y, BitConverter.SingleToUInt32Bits x
 
             if Single.IsNaN y && Single.IsNaN x then
-                Some (key, BitConverter.SingleToUInt32Bits x ||| 0x0040_0000u)
+                let quietedX = BitConverter.SingleToUInt32Bits x ||| 0x0040_0000u
+                let quietedY = BitConverter.SingleToUInt32Bits y ||| 0x0040_0000u
+                Some (key, (if expected = quietedX then quietedY else quietedX))
             elif expected &&& 0x7FFF_FFFFu = 0x40490FDBu then
                 Some (key, expected - 1u)
             else
@@ -12807,7 +12831,10 @@ module TestDeterministicMath =
         doubles @ singles |> reportFailures
 
     [<Test>]
-    let ``atan2 returns its first NaN argument quieted, with its sign and payload, at both widths`` () : unit =
+    let ``atan2 returns its first signalling NaN argument, else its first NaN argument, quieted, with its sign and payload, at both widths``
+        ()
+        : unit
+        =
         // Each argument is a NaN half the time, and otherwise any bit pattern, so that NaNs meet numbers, zeros,
         // infinities and each other.
         let anyDouble =
@@ -12819,10 +12846,17 @@ module TestDeterministicMath =
             let x = BitConverter.UInt64BitsToDouble xBits
             let actual = BitConverter.DoubleToUInt64Bits (DeterministicMath.atan2 y x)
 
-            if Double.IsNaN y then
+            let isSignalling (v : float) (bits : uint64) : bool =
+                Double.IsNaN v && bits &&& 0x0008_0000_0000_0000UL = 0UL
+
+            if isSignalling y yBits then
                 actual = (yBits ||| 0x0008_0000_0000_0000UL)
-            elif Double.IsNaN x then
+            elif isSignalling x xBits then
                 actual = (xBits ||| 0x0008_0000_0000_0000UL)
+            elif Double.IsNaN y then
+                actual = yBits
+            elif Double.IsNaN x then
+                actual = xBits
             else
                 true
 
@@ -12836,9 +12870,19 @@ module TestDeterministicMath =
             let x = BitConverter.UInt32BitsToSingle xBits
             let actual = BitConverter.SingleToUInt32Bits (DeterministicMath.atan2Single y x)
 
-            if Single.IsNaN y then actual = (yBits ||| 0x0040_0000u)
-            elif Single.IsNaN x then actual = (xBits ||| 0x0040_0000u)
-            else true
+            let isSignalling (v : float32) (bits : uint32) : bool =
+                Single.IsNaN v && bits &&& 0x0040_0000u = 0u
+
+            if isSignalling y yBits then
+                actual = (yBits ||| 0x0040_0000u)
+            elif isSignalling x xBits then
+                actual = (xBits ||| 0x0040_0000u)
+            elif Single.IsNaN y then
+                actual = yBits
+            elif Single.IsNaN x then
+                actual = xBits
+            else
+                true
 
         let singleArgument = Gen.oneof [ genSingleNaNBits ; anySingle ]
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen (Gen.zip singleArgument singleArgument)) singleProperty)
@@ -20634,13 +20678,6 @@ module TestDeterministicMath =
             BitConverter.SingleToUInt32Bits (DeterministicMath.powSingle (-(abs x)) y) = 0x7FC0_0000u
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNonInteger) property)
-
-    /// The float32 with exactly these bits, a signalling NaN included.
-    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
-    let private singleOfBitsUnfolded (bits : uint32) : float32 =
-        // Called with a constant, `UInt32BitsToSingle` is folded by the JIT in an optimised build, which quietens a
-        // signalling NaN; behind a call it cannot inline, it is only a register move.
-        BitConverter.UInt32BitsToSingle bits
 
     /// The IEEE 754-2019 / C17 F.10.4.4 `pow` special cases at binary32, and the ends of binary32's range, as (x, y,
     /// expected bits). Every row without a NaN in it is one every libm measured returns.

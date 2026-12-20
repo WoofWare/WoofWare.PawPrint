@@ -2360,12 +2360,16 @@ module DeterministicMath =
 
     /// `atan2(y, x)`, unrounded; see `atan2` for the accuracy argument.
     let private atan2Unrounded (y : float) (x : float) : Unrounded =
-        // No case of C17 F.10.1.4 overrides a NaN argument, so as for `cos` no separate signalling test is needed:
-        // `quieted` is the identity on a NaN that is already quiet. When both are NaNs the first, `y`, propagates.
-        if Double.IsNaN y then
+        // No case of C17 F.10.1.4 overrides a NaN argument, so a lone NaN comes back quieted, and `quieted` is the
+        // identity on one that is already quiet. When both are NaNs, the choice is `pow`'s and `fusedMultiplyAdd`'s.
+        if isSignallingNaN y then
             Unrounded.NaN (quieted y)
-        elif Double.IsNaN x then
+        elif isSignallingNaN x then
             Unrounded.NaN (quieted x)
+        elif Double.IsNaN y then
+            Unrounded.NaN y
+        elif Double.IsNaN x then
+            Unrounded.NaN x
         else
 
         let yIsNegative = Double.IsNegative y
@@ -2466,14 +2470,15 @@ module DeterministicMath =
     /// atan2(±0, x) is ±0 for `x` positive or +0 and ±pi for `x` negative or -0; atan2(y, ±0) is ±pi/2 for `y` non-zero;
     /// atan2(±y, +infinity) is ±0 and atan2(±y, -infinity) is ±pi for finite `y` > 0; atan2(±infinity, x) is ±pi/2 for
     /// finite `x`, ±pi/4 for `x` = +infinity and ±3pi/4 for `x` = -infinity; every multiple of pi correctly rounded.
-    /// A NaN argument comes back quieted with its sign and payload, and when both are NaNs the first, `y`, does.
-    /// IEEE 754-2019 clause 6.2.3 leaves that choice open and libms differ on it: measured, glibc's `atan2`, 2.40 and
-    /// 2.44 alike, gives `x`; glibc 2.44's `atan2f` gives `y` and glibc 2.40's `x`; macOS/Arm's gives whichever is
-    /// signalling, and `y` if both or neither are. Nothing else is special-cased at either width: a tiny angle is
-    /// rounded like any other, and may underflow to a zero with the sign of `y`, and a huge ratio gives ±pi/2, because
-    /// that is what their values round to. A tiny angle is usually `y / x` rounded, but not always: atan2(3 * 2^-1074,
-    /// 2) is 2^-1074, where the quotient ties to 2^-1073 (see below). The result is exactly odd in `y` at both widths,
-    /// since its magnitude is computed from `|y|` and `x` alone and rounding to nearest is symmetric.
+    /// A NaN argument comes back quieted with its sign and payload. When both are NaNs, the first signalling one does,
+    /// and if neither is signalling the first, `y`, as `pow` and `fusedMultiplyAdd` choose. IEEE 754-2019 clause 6.2.3
+    /// leaves that choice open and libms differ on it: measured, macOS/Arm's makes this choice at both widths; glibc's
+    /// `atan2`, 2.40 and 2.44 alike, gives `x`; glibc 2.44's `atan2f` gives `y` and glibc 2.40's `x`. Nothing else is
+    /// special-cased at either width: a tiny angle is rounded like any other, and may underflow to a zero with the sign
+    /// of `y`, and a huge ratio gives ±pi/2, because that is what their values round to. A tiny angle is usually
+    /// `y / x` rounded, but not always: atan2(3 * 2^-1074, 2) is 2^-1074, where the quotient ties to 2^-1073 (see
+    /// below). The result is exactly odd in `y` at both widths, since its magnitude is computed from `|y|` and `x`
+    /// alone and rounding to nearest is symmetric.
     ///
     /// Accuracy, at either width. With `x` positive and `|y|` below `|x| / 8`, the angle is `atan t` for `t = |y / x|`,
     /// as `t T` with `T = atanSeries(t^2)`: `t` is the quotient `q` of the significands, floored to at least 258 bits,
@@ -2520,7 +2525,14 @@ module DeterministicMath =
     /// binary32. Narrowing the double `atan2` gives instead would be one ulp wrong at many pairs, such as
     /// (`0x1.e8d342p+23`, `0x1.039fd8p+22`), whose angle correctly rounded to binary64 is a binary32 midpoint.
     let atan2Single (y : float32) (x : float32) : float32 =
-        unroundedToSingle (atan2Unrounded (widenSingle y) (widenSingle x))
+        // `widenSingle` turns a signalling float32 NaN into a quiet double one, as CoreCLR's `conv.r8` does, so a
+        // signalling argument is chosen here, before widening, and `atan2Unrounded` sees only quiet NaNs.
+        if isSignallingNaNSingle y then
+            quietedSingle y
+        elif isSignallingNaNSingle x then
+            quietedSingle x
+        else
+            unroundedToSingle (atan2Unrounded (widenSingle y) (widenSingle x))
 
     /// `(N, D)` for `|x| = m 2^e` with `m` positive and `e` negative, as `decompose` gives a double `x` with
     /// `0 < |x| < 1`: the positive integers `N = m^2` and `D = 2^(-2e) - N`, so that `x^2 = N 2^(2e)` and
