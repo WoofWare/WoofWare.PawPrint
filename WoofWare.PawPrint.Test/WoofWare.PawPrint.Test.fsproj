@@ -421,6 +421,8 @@
     <Compile Include="TestCpuPlacement.fs" />
     <Compile Include="TestOsThreadId.fs" />
     <Compile Include="TestPointerCompareExchange.fs" />
+    <Compile Include="TestAtomicAccessAtRawMemory.fs" />
+    <Compile Include="TestFabricatedInterlockedOnWrappedEnumAtRawMemory.fs" />
     <Compile Include="TestObjectHeaderWord.fs" />
     <Compile Include="TestObjectHeaderInflation.fs" />
     <Compile Include="TestSignalTermination.fs" />
