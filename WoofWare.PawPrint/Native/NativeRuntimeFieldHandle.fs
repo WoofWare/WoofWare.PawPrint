@@ -38,23 +38,13 @@ module NativeRuntimeFieldHandle =
 
         System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken definitionHandle
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getUtf8NameInternal (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeFieldHandle",
-          "GetUtf8NameInternal",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics) ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics) ],
           MethodReturnType.Returns (ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)) when generics.IsEmpty ->
             // CoreCLR's RuntimeFieldHandle::GetUtf8NameInternal (runtimehandles.cpp:2167)
             // is an FCall that dereferences a FieldDesc* and reads the field's UTF-8 name
@@ -80,12 +70,16 @@ module NativeRuntimeFieldHandle =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer namePtr) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeFieldHandle",
-          "GetAttributes",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void* (RuntimeFieldHandleInternal)"
+
+    let private getAttributes (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                                                 "FieldAttributes",
                                                                                 retGenerics)) when
@@ -107,12 +101,16 @@ module NativeRuntimeFieldHandle =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeFieldHandle",
-          "GetToken",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "FieldAttributes (RuntimeFieldHandleInternal)"
+
+    let private getToken (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `RtFieldInfo.MetadataToken` (RtFieldInfo.cs:62) is this call and nothing else, and
             // it is what `CustomAttribute.GetCustomAttributes` keys the CustomAttribute table on
@@ -131,12 +129,16 @@ module NativeRuntimeFieldHandle =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeFieldHandle",
-          "GetApproxDeclaringMethodTable",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private getApproxDeclaringMethodTable (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics) ],
           MethodReturnType.Returns (ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                                                  "MethodTable",
                                                                                                  methodTableGenerics))) when
@@ -170,12 +172,16 @@ module NativeRuntimeFieldHandle =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeFieldHandle",
-          "GetStaticFieldForGenericType",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics)
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "MethodTable* (RuntimeFieldHandleInternal)"
+
+    let private getStaticFieldForGenericType (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics)
             ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics)) ],
@@ -222,12 +228,16 @@ module NativeRuntimeFieldHandle =
             let state =
                 IlMachineState.pushToEvalStack instruction.Arguments.[0] ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeFieldHandle",
-          "AcquiresContextFromThis",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "RuntimeFieldHandleInternal (RuntimeFieldHandleInternal, MethodTable*)"
+
+    let private acquiresContextFromThis (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) when
             generics.IsEmpty
             ->
@@ -276,12 +286,16 @@ module NativeRuntimeFieldHandle =
             let state =
                 IlMachineState.pushToEvalStack (CliType.ofBool acquiresContextFromThis) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeFieldHandle",
-          "IsFastPathSupported",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "RtFieldInfo", generics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "bool (RuntimeFieldHandleInternal)"
+
+    let private isFastPathSupported (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "RtFieldInfo", generics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) when
             generics.IsEmpty
             ->
@@ -304,8 +318,8 @@ module NativeRuntimeFieldHandle =
             // PawPrint ever byte-addresses heap objects; nothing else here would have to move.
             let state = IlMachineState.pushToEvalStack (CliType.ofBool false) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "bool (RtFieldInfo)"
 
     /// The declaring type the QCalls below reason about: the one the field-handle registry
     /// recorded when the guest asked for the handle, rather than the `m_declaringType` view the
@@ -690,23 +704,13 @@ module NativeRuntimeFieldHandle =
             failwith
                 $"BUG: %s{operation}: boxing the cell of a field of type %O{fieldTypeHandle} produced %O{other}, expected an object reference"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getValue (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "RuntimeFieldHandle_GetValue",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeFieldHandle",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         instanceGenerics)
@@ -747,7 +751,6 @@ module NativeRuntimeFieldHandle =
             // (FieldAccessor.cs:24, 195); only a caller of the internal wrapper gets here.
             if declaringTypeIsNullable ctx operation declaringTypeHandle state then
                 NativeHandlerResult.raiseException ctx.BaseClassTypes.NotSupportedException state
-                |> Some
             else
 
             let isClassInitializedPtr =
@@ -759,7 +762,7 @@ module NativeRuntimeFieldHandle =
             match
                 ensureDeclaringClassInitialised ctx operation declaringTypeHandle incomingIsClassInitialized state
             with
-            | Choice2Of2 result -> Some result
+            | Choice2Of2 result -> result
             | Choice1Of2 state ->
 
             let classIsInitialised = declaringClassIsInitialised declaringTypeHandle state
@@ -842,12 +845,19 @@ module NativeRuntimeFieldHandle =
                     classIsInitialised
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeFieldHandle_SetValue",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeFieldHandle",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (nint, ObjectHandleOnStack, QCallTypeHandle, QCallTypeHandle, int*, ObjectHandleOnStack)"
+
+    let private setValue (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         instanceGenerics)
@@ -888,7 +898,6 @@ module NativeRuntimeFieldHandle =
             // (FieldAccessor.cs:24, 311); only a caller of the internal wrapper gets here.
             if declaringTypeIsNullable ctx operation declaringTypeHandle state then
                 NativeHandlerResult.raiseException ctx.BaseClassTypes.NotSupportedException state
-                |> Some
             else
 
             let isClassInitializedPtr =
@@ -900,7 +909,7 @@ module NativeRuntimeFieldHandle =
             match
                 ensureDeclaringClassInitialised ctx operation declaringTypeHandle incomingIsClassInitialized state
             with
-            | Choice2Of2 result -> Some result
+            | Choice2Of2 result -> result
             | Choice1Of2 state ->
 
             let classIsInitialised = declaringClassIsInitialised declaringTypeHandle state
@@ -918,7 +927,6 @@ module NativeRuntimeFieldHandle =
                 // CoreCLR attaches a message naming the field and its class; the default one is
                 // used here, so guests should test the exception type rather than its text.
                 NativeHandlerResult.raiseException ctx.BaseClassTypes.FieldAccessException state
-                |> Some
             else
 
             let fieldTypeHandle =
@@ -999,12 +1007,19 @@ module NativeRuntimeFieldHandle =
                     classIsInitialised
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeFieldHandle_GetRVAFieldInfo",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeFieldHandle",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics)
+            NativeHandlerResult.completed state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (nint, ObjectHandleOnStack, ObjectHandleOnStack, QCallTypeHandle, QCallTypeHandle, int*)"
+
+    let private getRVAFieldInfo (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", generics)
             ConcretePointer (ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes))
             ConcretePointer (ConcreteUInt32 state.TypeSystem.ConcreteTypes) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
@@ -1061,5 +1076,27 @@ module NativeRuntimeFieldHandle =
                                 (EvalStackValue.Int32 (Int32Source.Verbatim 1))
                                 ctx.Thread
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (RuntimeFieldHandleInternal, void**, uint*)"
+
+    /// `System.RuntimeFieldHandle`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeFieldHandle", "GetUtf8NameInternal")),
+            getUtf8NameInternal
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeFieldHandle", "GetAttributes")), getAttributes
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeFieldHandle", "GetToken")), getToken
+            NativeIdentity.CoreLib (
+                TabulatedNative.FCall ("System.RuntimeFieldHandle", "GetApproxDeclaringMethodTable")
+            ),
+            getApproxDeclaringMethodTable
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeFieldHandle", "GetStaticFieldForGenericType")),
+            getStaticFieldForGenericType
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeFieldHandle", "AcquiresContextFromThis")),
+            acquiresContextFromThis
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeFieldHandle", "IsFastPathSupported")),
+            isFastPathSupported
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeFieldHandle_GetValue"), getValue
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeFieldHandle_SetValue"), setValue
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeFieldHandle_GetRVAFieldInfo"), getRVAFieldInfo
+        ]

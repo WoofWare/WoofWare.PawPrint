@@ -780,7 +780,7 @@ FieldInfo.GetFieldFromHandle (handle, typeof (List<object>).TypeHandle);
 
 The shapes CoreCLR does not share agree between the runtimes: a value-type instantiation's handle offered a different value-type instantiation (`List<int>`'s for `List<long>`) or the open definition, and a base type's field offered the derived type, all throw `ArgumentException` on both. `sourcesPure/FieldHandleAcquiresContextFromThis.cs` pins those, together with the `isInherited` computation for instance, static, closed-generic and inherited fields reached through their handles.
 
-**Where this lives in code**: `NativeRuntimeFieldHandle.tryExecute`'s `AcquiresContextFromThis` arm; the identity it reports on is `FieldHandle.DeclaringType`.
+**Where this lives in code**: `NativeRuntimeFieldHandle`'s `AcquiresContextFromThis` handler; the identity it reports on is `FieldHandle.DeclaringType`.
 
 ## A delegate invocation or `calli` that fails before entering its target names no frame for it
 
