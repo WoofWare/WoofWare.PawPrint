@@ -119,23 +119,18 @@ module NativeGcFrameRegistration =
     /// as close as PawPrint gets to "the runtime faulted". A *non-null*
     /// forged pointer is accepted and no-opped: CoreCLR has no defined behaviour for it either,
     /// and with no chain to link it onto there is nothing here for it to corrupt.
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private registerOrUnregisterForGcReporting
+        (methodName : string)
+        (ctx : NativeCallContext)
+        : NativeHandlerResult
+        =
         let state = ctx.State
         let instruction = ctx.Instruction
 
         match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
+            instruction.ExecutingMethod.Signature.ParameterTypes, instruction.ExecutingMethod.Signature.ReturnType
         with
-        | "System.Private.CoreLib",
-          "System.Runtime",
-          "GCFrameRegistration",
-          (("RegisterForGCReporting" | "UnregisterForGCReporting") as methodName),
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime",
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime",
                                                                          "GCFrameRegistration",
                                                                          registrationGenerics)) ],
           MethodReturnType.Void when registrationGenerics.IsEmpty ->
@@ -185,12 +180,25 @@ module NativeGcFrameRegistration =
                 failwith
                     $"%s{operation}: pRegistration was null. Every CoreLib caller passes the address of a live local, so this is a forged pointer; CoreCLR's own behaviour here is an assert that compiles out of a release build, leaving it to fault writing through the pointer."
             | _ ->
-                // The registration itself has nothing to do; see `tryExecute`'s doc comment.
+                // The registration itself has nothing to do; see `registerOrUnregisterForGcReporting`'s doc comment.
                 // No registration is recorded anywhere: PawPrint has no collector to consult a
                 // table of registered blocks, so it would be write-only, and building one means
                 // reading the struct back through a pointer into a guest stack frame. Such a
                 // table is what to add if a collector ever lands; it is also where an "every
                 // `Register` is balanced by an `Unregister`" invariant check would live (today,
                 // unbalanced registration is unobservable by construction).
-                NativeHandlerResult.completed state |> Some
-        | _ -> None
+                NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (GCFrameRegistration*)"
+
+    /// `System.Runtime.GCFrameRegistration`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (
+                TabulatedNative.FCall ("System.Runtime.GCFrameRegistration", "RegisterForGCReporting")
+            ),
+            registerOrUnregisterForGcReporting "RegisterForGCReporting"
+            NativeIdentity.CoreLib (
+                TabulatedNative.FCall ("System.Runtime.GCFrameRegistration", "UnregisterForGCReporting")
+            ),
+            registerOrUnregisterForGcReporting "UnregisterForGCReporting"
+        ]
