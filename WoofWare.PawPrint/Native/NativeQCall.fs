@@ -67,8 +67,6 @@ module NativeQCall =
             "EventSource_GetClrConfig", NativeEventSource.tryExecuteQCall "EventSource_GetClrConfig"
             "IsEventSourceLoggingEnabled", NativeEventSource.tryExecuteQCall "IsEventSourceLoggingEnabled"
             "LogEventSource", NativeEventSource.tryExecuteQCall "LogEventSource"
-            "AppDomain_CreateDynamicAssembly",
-            NativeRuntimeAssemblyBuilder.tryExecuteQCall "AppDomain_CreateDynamicAssembly"
             // The CoreLib source is a Kernel32 LibraryImport, but the runtime
             // assembly we execute presents this PAL entry point through QCall
             // import metadata.

@@ -68,23 +68,13 @@ module NativeRuntimeAssemblyBuilder =
         | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.AssemblyBinderPtr binder)) -> binder, state
         | other -> failwith $"%s{operation}: expected the load context's binder, got %O{other}"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private createDynamicAssembly (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "AppDomain_CreateDynamicAssembly",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeAssemblyBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         contextGenerics)
             ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
@@ -162,7 +152,6 @@ module NativeRuntimeAssemblyBuilder =
                     ctx.BaseClassTypes.ArgumentException
                     (Some "AssemblyName.Name cannot be null or an empty string.")
                     state
-                |> Some
             else
 
             // Checked after the name, as `Assembly::CreateDynamic` does.
@@ -247,5 +236,13 @@ module NativeRuntimeAssemblyBuilder =
                 (ManagedPointerSource.requireAddressed retAssembly)
                 (CliType.ObjectRef (Some runtimeAssembly))
             |> NativeHandlerResult.completed
-            |> Some
-        | _ -> None
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (ObjectHandleOnStack, NativeAssemblyNameParts*, AssemblyHashAlgorithm, AssemblyBuilderAccess, ObjectHandleOnStack)"
+
+    /// The QCalls NativeRuntimeAssemblyBuilder implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AppDomain_CreateDynamicAssembly"), createDynamicAssembly
+        ]
