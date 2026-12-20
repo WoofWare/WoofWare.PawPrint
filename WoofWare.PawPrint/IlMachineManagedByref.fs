@@ -1832,6 +1832,20 @@ module IlMachineManagedByref =
                     ViewTemplate = viewTemplate
                 }
 
+    /// Whether `src` itself says that what it points at is a value of `target`'s type: its
+    /// projection chain carries a `ReinterpretAs`, and the type the chain's end is viewed as is one
+    /// whose values can stand in for `target`'s with no bytewise reinterpretation.
+    let isViewedAs
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (src : AddressedByref)
+        (target : CliType)
+        : bool
+        =
+        match peelByteView (Some baseClassTypes) state src.Projections with
+        | ValueSome view -> isCellCoercionCompatible (view.ViewTemplate ()) target
+        | ValueNone -> false
+
     /// `peelByteView`, for callers that need only where the chain lands and not what it is viewed
     /// as.
     let private peelTrailingByteView

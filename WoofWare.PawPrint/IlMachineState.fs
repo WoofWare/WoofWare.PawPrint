@@ -177,6 +177,8 @@ module IlMachineState =
 
     let readManagedByref = IlMachineManagedByref.readManagedByref
 
+    let isViewedAs = IlMachineManagedByref.isViewedAs
+
     let readManagedByrefAs = IlMachineManagedByref.readManagedByrefAs
 
     let readManagedByrefField = IlMachineManagedByref.readManagedByrefField
