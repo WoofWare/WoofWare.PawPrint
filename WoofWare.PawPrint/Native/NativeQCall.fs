@@ -50,10 +50,6 @@ module NativeQCall =
     let private handlers : Map<string, NativeCallContext -> NativeHandlerResult option> =
         [
             "AsyncHelpers_AddContinuationToExInternal", addContinuationToEx
-            "RuntimeModule_GetTypes", NativeRuntimeModule.tryExecuteQCall "RuntimeModule_GetTypes"
-            "RuntimeModule_GetScopeName", NativeRuntimeModule.tryExecuteQCall "RuntimeModule_GetScopeName"
-            "RuntimeModule_GetFullyQualifiedName",
-            NativeRuntimeModule.tryExecuteQCall "RuntimeModule_GetFullyQualifiedName"
             // The other half of `ValueType.GetHashCode`: reached exactly when
             // `MethodTable_CanCompareBitsOrUseFastGetHashCode` says no, and reports which single
             // field to hash instead of the whole image.

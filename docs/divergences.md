@@ -185,7 +185,7 @@ Console.WriteLine(typeof(Program).Module.Name);
 
 The module names are covered by the PawPrint-only `sourcesImpure/ModuleFullyQualifiedNameUnknown.cs`, and the Reflection.Emit answer by `sourcesImpure/ModuleBuilderNameInMemory.cs`.
 
-**Where this lives in code**: `NativeRuntimeAssembly`'s `AssemblyNative_GetLocation` handler, and `NativeRuntimeModule.tryExecuteQCall`, the `RuntimeModule_GetFullyQualifiedName` case.
+**Where this lives in code**: `NativeRuntimeAssembly`'s `AssemblyNative_GetLocation` handler, and `NativeRuntimeModule`'s `RuntimeModule_GetFullyQualifiedName` handler.
 
 ## `Assembly.CodeBase` throws, and `AssemblyName.CodeBase` is null
 
