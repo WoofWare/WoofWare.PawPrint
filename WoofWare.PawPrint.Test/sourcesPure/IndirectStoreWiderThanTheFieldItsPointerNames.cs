@@ -772,6 +772,83 @@ public unsafe class Program
         return 0;
     }
 
+    private sealed class HoldsADoubleOnTheHeap
+    {
+        public HoldsADouble H;
+    }
+
+    private static HoldsADouble StaticDouble;
+
+    private const long NaNBits = unchecked((long)0x7ff8000000000000L);
+
+    private static bool EqualToItself(double d)
+    {
+        double other = d;
+        return d == other;
+    }
+
+    // A native int stored over a pointer that `Unsafe.Write` left in a `double` field. The field
+    // is a `double` again: a NaN in it is unequal to itself, where the same bits held as an
+    // integer would compare equal.
+    private static int NativeIntOverAPointerInADoubleField()
+    {
+        int x = 5;
+
+        HoldsADouble h;
+        h.D = 0;
+        Unsafe.Write<nint>(&h.D, (nint)(&x));
+        *(nint*)&h.D = unchecked((nint)NaNBits);
+        if (EqualToItself(h.D)) return 1;
+        if (BitConverter.DoubleToInt64Bits(h.D) != NaNBits) return 2;
+
+        Unsafe.Write<nint>(&h.D, (nint)(&x));
+        Unsafe.WriteUnaligned<nint>(&h.D, unchecked((nint)NaNBits));
+        if (EqualToItself(h.D)) return 3;
+
+        Unsafe.Write<nint>(&h.D, (nint)(&x));
+        *(long*)&h.D = NaNBits;
+        if (EqualToItself(h.D)) return 4;
+
+        HoldsADoubleOnTheHeap c = new HoldsADoubleOnTheHeap();
+        fixed (double* pd = &c.H.D)
+        {
+            Unsafe.Write<nint>(pd, (nint)(&x));
+            *(nint*)pd = unchecked((nint)NaNBits);
+        }
+
+        if (EqualToItself(c.H.D)) return 5;
+
+        fixed (double* pd = &StaticDouble.D)
+        {
+            Unsafe.Write<nint>(pd, (nint)(&x));
+            *(nint*)pd = unchecked((nint)NaNBits);
+        }
+
+        if (EqualToItself(StaticDouble.D)) return 6;
+        return 0;
+    }
+
+    private struct HoldsALong
+    {
+        public long L;
+    }
+
+    // The same over a pointer in a `long` field, which is a `long` again and adds as one.
+    private static int NativeIntOverAPointerInALongField()
+    {
+        int x = 5;
+        HoldsALong h;
+        h.L = 0;
+        Unsafe.Write<nint>(&h.L, (nint)(&x));
+        *(nint*)&h.L = (nint)(-1);
+        if (h.L + 1 != 0) return 1;
+
+        Unsafe.Write<nint>(&h.L, (nint)(&x));
+        Unsafe.WriteUnaligned<nint>(&h.L, (nint)(-2));
+        if (h.L + 2 != 0) return 2;
+        return 0;
+    }
+
     public static int Main(string[] args)
     {
         if (FieldOfALocal(0) != 0) return 1;
@@ -815,6 +892,8 @@ public unsafe class Program
         if (ClearingFreshMemory() != 0) return 39;
         if (ClearingBesideAPointer() != 0) return 40;
         if (StoreOverAPointerInANativeIntField() != 0) return 41;
+        if (NativeIntOverAPointerInADoubleField() != 0) return 42;
+        if (NativeIntOverAPointerInALongField() != 0) return 43;
         return 0;
     }
 }
