@@ -57,15 +57,6 @@ module NativeQCall =
             "EventSource_GetClrConfig", NativeEventSource.tryExecuteQCall "EventSource_GetClrConfig"
             "IsEventSourceLoggingEnabled", NativeEventSource.tryExecuteQCall "IsEventSourceLoggingEnabled"
             "LogEventSource", NativeEventSource.tryExecuteQCall "LogEventSource"
-            // The CoreLib source is a Kernel32 LibraryImport, but the runtime
-            // assembly we execute presents this PAL entry point through QCall
-            // import metadata.
-            "GetEnvironmentVariableW", NativeKernel32.tryExecuteQCall "GetEnvironmentVariableW"
-            // `Environment.GetEnvironmentVariables` is the only caller, and it
-            // takes the block and releases it in a `finally`, so the pair is
-            // always reached together.
-            "GetEnvironmentStringsW", NativeKernel32.tryExecuteQCall "GetEnvironmentStringsW"
-            "FreeEnvironmentStringsW", NativeKernel32.tryExecuteQCall "FreeEnvironmentStringsW"
             // CoreCLR-on-Unix rebinds `Libraries.Kernel32` to `RuntimeHelpers.QCall`,
             // so the Win32-shaped Semaphore P/Invokes plus `CloseHandle` reach
             // the runtime as QCalls under their Win32 wide-string names.
