@@ -1481,8 +1481,8 @@ byte[] a = GC.AllocateUninitializedArray<byte>(2048);
 // PawPrint: a[0] is 0.
 ```
 
-**Where this lives in code**: `NativeGc.tryExecuteQCall` handles `GCInterface_AllocateNewArray`
-and documents the flag handling; `sourcesPure/GcAllocateArray.cs` covers the API while
+**Where this lives in code**: `NativeGc`'s `GCInterface_AllocateNewArray` handler, which
+documents the flag handling; `sourcesPure/GcAllocateArray.cs` covers the API while
 deliberately never reading an uninitialized element before writing it.
 
 ## An unwritten byte of `localloc` or `malloc` memory reads as `0xCD`

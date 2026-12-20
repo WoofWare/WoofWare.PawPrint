@@ -15,7 +15,6 @@ module NativeDispatch =
     // one runtime's list only where the other runtime's CoreLib declares none of its names.
     let private sharedNativeHandlers : (NativeCallContext -> NativeHandlerResult option) list =
         [
-            NativeGc.tryExecute
             NativeMarshal.tryExecute
             NativeQCall.tryExecute
             // QCall migration note: some name-based native handlers below still model
@@ -63,6 +62,7 @@ module NativeDispatch =
         @ NativeRuntimeHelpers.handlers
         @ NativeString.handlers
         @ NativeException.handlers
+        @ NativeGc.handlers
 
     let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
         lazy (keyedTable sharedKeyedHandlers)
