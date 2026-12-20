@@ -2738,7 +2738,17 @@ module IlMachineManagedByref =
 
         go rootValue projs newValue
 
+    /// What a run of zero bytes does to an array element that has no byte image.
+    [<RequireQualifiedAccess>]
+    type private ZeroBytesOverNoByteImage =
+        /// Each cell the run covers becomes the zero of what it holds: the null reference, the null
+        /// pointer. This takes what a cell holds for its type.
+        | ClearWhatTheCellHolds
+        /// The store is refused, as a store of any other bytes over such an element is.
+        | Refuse
+
     let private writeArrayBytes
+        (zeroBytes : ZeroBytesOverNoByteImage)
         (state : IlMachineState)
         (arr : ManagedHeapAddress)
         (index : int)
@@ -2792,8 +2802,13 @@ module IlMachineManagedByref =
 
             // A run of zero bytes is the one byte-level write that is meaningful against
             // storage with no byte rendering.
+            let clears : bool =
+                match zeroBytes with
+                | ZeroBytesOverNoByteImage.ClearWhatTheCellHolds -> cellBytes |> Array.forall (fun b -> b = 0uy)
+                | ZeroBytesOverNoByteImage.Refuse -> false
+
             let updated =
-                if cellBytes |> Array.forall (fun b -> b = 0uy) then
+                if clears then
                     // The slot count the BCL derives is `byteLength / sizeof(IntPtr)`, which
                     // covers the element exactly only because a GC-containing value type ends on
                     // a pointer boundary. `CliValueType.SizeOfFieldStorage` guarantees that, so
@@ -3210,6 +3225,7 @@ module IlMachineManagedByref =
     /// caller arrives here with a PE range (every PE write is refused as read-only well
     /// before this point).
     let private tryWriteThroughContainer
+        (zeroBytes : ZeroBytesOverNoByteImage)
         (state : IlMachineState)
         (projs : ByrefProjection list)
         (root : ByrefRoot)
@@ -3228,7 +3244,8 @@ module IlMachineManagedByref =
                 rootOffset + int64<int> rootRelativeOffset |> byteViewOffsetWithinInt32 projs
 
             match container with
-            | ByteStorageIdentity.Array arr -> Some (writeArrayBytes state arr 0 offset (CliType.ToBytes newValue))
+            | ByteStorageIdentity.Array arr ->
+                Some (writeArrayBytes zeroBytes state arr 0 offset (CliType.ToBytes newValue))
             | ByteStorageIdentity.HeapObject addr ->
                 Some (writeHeapValueBytes state addr offset (CliType.ToBytes newValue))
             | ByteStorageIdentity.String str -> Some (writeStringBytes state str 0 offset (CliType.ToBytes newValue))
@@ -3621,7 +3638,7 @@ module IlMachineManagedByref =
         | {
               Root = ByrefRoot.ArrayElement (arr, index)
               Projections = []
-          } -> writeArrayBytes state arr index 0 bytes
+          } -> writeArrayBytes ZeroBytesOverNoByteImage.ClearWhatTheCellHolds state arr index 0 bytes
         | {
               Root = outerRoot
               Projections = outerProjs
@@ -3751,7 +3768,8 @@ module IlMachineManagedByref =
                 // Same reasoning as the StackMemoryByte case above, but
                 // routed through the global NativeMemoryPool.
                 writeNativeMemoryAt state block (rootRelativeByteOffset outerProjs rootByteOffset byteOffset) newValue
-            | ByrefRoot.ArrayElement (arr, index), [] -> writeArrayBytes state arr index byteOffset bytes
+            | ByrefRoot.ArrayElement (arr, index), [] ->
+                writeArrayBytes ZeroBytesOverNoByteImage.ClearWhatTheCellHolds state arr index byteOffset bytes
             | ByrefRoot.StringCharAt (str, charIndex), [] -> writeStringBytes state str charIndex byteOffset bytes
             | ByrefRoot.HeapValue addr, [] -> writeHeapValueBytes state addr byteOffset bytes
             | _, prefixProjs ->
@@ -3813,7 +3831,16 @@ module IlMachineManagedByref =
                     | Some updatedRoot -> writeRootValue state outerRoot updatedRoot
                 | Error (rootRelativeOffset, rootCellSize) ->
 
-                match tryWriteThroughContainer state outerProjs outerRoot rootRelativeOffset newValue with
+                // A chain of `Field` steps says no type to take a cell's zero from, here as where
+                // the store fits the root: a `double` field that holds a pointer would be cleared
+                // to a null pointer, and stay one.
+                let zeroBytes =
+                    if isFieldNavigationAlone then
+                        ZeroBytesOverNoByteImage.Refuse
+                    else
+                        ZeroBytesOverNoByteImage.ClearWhatTheCellHolds
+
+                match tryWriteThroughContainer zeroBytes state outerProjs outerRoot rootRelativeOffset newValue with
                 | Some state -> state
                 | None ->
                     failwith
