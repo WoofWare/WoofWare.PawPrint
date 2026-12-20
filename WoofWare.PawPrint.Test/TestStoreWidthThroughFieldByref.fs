@@ -980,26 +980,47 @@ module TestStoreWidthThroughFieldByref =
 
         served |> shouldEqual []
 
-    /// A native int is what `stind.i` stores in a pointer field, and the field holds it.
+    /// A native int is what `stind.i` stores in a pointer field, and the field holds it, whether
+    /// it is a pointer, which has no byte image, or a number, which has one.
     [<Test>]
     let ``a native int stored over a field declared a pointer is held there`` () : unit =
         for shape in [ PointerShape.Bare ; PointerShape.Wrapped ] do
-            for writer in [ Writer.Stobj ; Writer.Stind ] do
-                let state, dest = oneFieldInAnArgument pointerType (fun state -> nullPointer, state)
+            for writer in [ Writer.Stobj ; Writer.Stind ; Writer.WriteUnaligned ] do
+                // The byte writer is given bytes, and a pointer has none.
+                let sources =
+                    match writer with
+                    | Writer.WriteUnaligned -> [ false ]
+                    | Writer.Stobj
+                    | Writer.Stind -> [ true ; false ]
 
-                let target : AddressedByref =
-                    {
-                        Root = dest.Root
-                        Projections = []
-                    }
+                for isAPointer in sources do
+                    let state, dest = oneFieldInAnArgument pointerType (fun state -> nullPointer, state)
 
-                let state = storeThrough writer state dest (pointerTo shape target)
+                    let source : NativeIntSource =
+                        if isAPointer then
+                            NativeIntSource.ManagedPointer
+                                {
+                                    Root = dest.Root
+                                    Projections = []
+                                }
+                        else
+                            NativeIntSource.Verbatim 5L
 
-                match
-                    IlMachineState.readManagedByref bct state dest
-                    |> CliType.unwrapPrimitiveLikeDeep
-                with
-                | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.ManagedPointer held)) ->
-                    held |> shouldEqual target
-                | CliType.RuntimePointer _ -> ()
-                | other -> failwith $"a pointer stored through %O{writer} as %O{shape} left %O{other}"
+                    let bare = CliType.Numeric (CliNumericType.NativeInt source)
+
+                    let stored =
+                        match shape with
+                        | PointerShape.Bare -> bare
+                        | PointerShape.Wrapped ->
+                            [ field "_value" intPtrHandle bare ]
+                            |> synthesise intPtrHandle
+                            |> CliType.ValueType
+
+                    let state = storeThrough writer state dest stored
+
+                    match
+                        IlMachineState.readManagedByref bct state dest
+                        |> CliType.unwrapPrimitiveLikeDeep
+                    with
+                    | CliType.Numeric (CliNumericType.NativeInt held) when held = source -> ()
+                    | other -> failwith $"%O{stored} stored through %O{writer} left %O{other}"
