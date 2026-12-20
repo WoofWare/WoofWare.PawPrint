@@ -921,6 +921,88 @@ module TestStoreWidthThroughFieldByref =
                         failwith
                             $"only %d{count} of 2000 cases store in %O{rootKind}, zero bytes %b{zero}, wider than the field %b{wider}"
 
+    /// `stobj` of a struct wider than an array element, through a bare byref to the element, after
+    /// a pointer has been stored in a field of it. The store runs on into the next element, and
+    /// the array serves it. Half the cases store zero bytes.
+    [<Test>]
+    let ``a store wider than an array element over a pointer a field of it held is exact or refused`` () : unit =
+        let caseGen : Gen<PointerShape * bool * Case> =
+            gen {
+                let! shape = Gen.elements [ PointerShape.Bare ; PointerShape.Wrapped ]
+                let! zero = Gen.elements [ true ; false ]
+                let! stored = Gen.elements [ Stored.Inner ; Stored.Foreign ]
+
+                let! case =
+                    caseGen
+                    |> Gen.map (fun case ->
+                        { case with
+                            RootKind = RootKind.ArrayElement
+                            Seeds = List.replicate 3 case.Seeds.Head
+                            InnerField = None
+                            Writer = Writer.Stobj
+                            Stored = stored
+                            StoredSeed =
+                                if zero then
+                                    Array.zeroCreate case.StoredSeed.Length
+                                else
+                                    case.StoredSeed
+                        }
+                    )
+                    |> Gen.filter (fun case ->
+                        let _, size = outerLayout case
+                        let width = (storedBytes case).Length
+                        fst (namedField case) = 8 && width > size && width <= 2 * size
+                    )
+
+                return shape, zero, case
+            }
+
+        let check (shape : PointerShape) (case : Case) : Outcome =
+            let state, roots = allocate case
+            let _, size = outerLayout case
+
+            let element : AddressedByref =
+                {
+                    Root = roots.[rootIndex case]
+                    Projections = []
+                }
+
+            let state =
+                IlMachineState.writeManagedByrefWithBase bct state (destination case roots) (pointerTo shape element)
+
+            let stored = storedBytes case
+            let expected = containerImage case
+            Array.blit stored 0 expected (rootIndex case * size) stored.Length
+
+            let written =
+                try
+                    Some (write case state element)
+                with _ ->
+                    None
+
+            match written with
+            | None -> Outcome.Refused
+            | Some state ->
+                assertStorageIs case roots state expected
+                Outcome.Served
+
+        let coverage =
+            CoverageSample.check
+                (Config.QuickThrowOnFailure.WithMaxTest 1000)
+                (Arb.fromGen caseGen)
+                (fun (cover : PointerShape * bool -> unit) (shape : PointerShape, zero : bool, case : Case) ->
+                    check shape case |> ignore<Outcome>
+                    cover (shape, zero)
+                )
+
+        // Counted over a fixed sample; the floor catches only a generator that has lost a pairing.
+        for shape in [ PointerShape.Bare ; PointerShape.Wrapped ] do
+            for zero in [ true ; false ] do
+                let count = coverage.Count (shape, zero)
+
+                if count < 10 then
+                    failwith $"only %d{count} of 1000 cases store over a %O{shape} pointer, zero bytes %b{zero}"
+
     /// A local, an argument or a static does not say what it declares: it holds the cell of the last
     /// store as wide as it. So a store of bytes over a pointer held there cannot be given the
     /// slot's type, and is refused rather than left in the pointer's shape.
