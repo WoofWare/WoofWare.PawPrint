@@ -19131,40 +19131,49 @@ module TestDeterministicMath =
     [<Test>]
     let ``truncateSingle matches its special cases, as does the host`` () : unit =
         checkIntegralSingleSpecialCases IntegralRounding.Truncate
+    /// A finite double `v` other than zero as `(n, e)` with `|v| = n * 2^e` and `n` odd, read from its bits by
+    /// `gridValue`, so that it shares nothing with `DeterministicMath.decompose`.
+    let private oddPartOfBits (v : float) : BigInteger * int =
+        let n, e = gridValue binary64Layout (snd (doubleSignAndMagnitude v))
+        let zeros = int (BigInteger.TrailingZeroCount n)
+        n >>> zeros, e + zeros
 
-    /// The sign of `|x|^y - m`, for a finite non-zero float32 `x`, a finite non-zero float32 `y`, and a strictly
-    /// positive dyadic `m = n * 2^e`, decided without `DeterministicMath`'s logarithm, exponential or root.
+    /// The sign of `|x|^y - m`, for a finite non-zero double `x`, a finite non-zero double `y`, and a strictly positive
+    /// dyadic `m = n * 2^e`, decided without `DeterministicMath`'s logarithm, exponential, root or decomposition. A
+    /// float32 argument comes widened, which is exact.
     ///
-    /// Wherever `|x|^y` is a dyadic rational that could equal a binary32 midpoint, the comparison is exact, in
-    /// integers. Where `|x| = 2^a` and `a y` is an integer, `|x|^y` is `2^(a y)`. Where `y = p / 2^k` with `0 <= k <= 4`
-    /// and `|p| <= 512`, `|x|^y` and `m` compare as `|x|^p` and `m^(2^k)` do, both raised to the positive `2^k`. That
-    /// covers every exact midpoint: with `|x| = X 2^a` and `X` odd, `|x|^(p / 2^k)` is dyadic only when `X` is a
-    /// `2^k`-th power `r^(2^k)` and, for `r >= 3`, `p > 0`; a midpoint's odd part has at most 25 bits, so then
-    /// `r^(2^k) < 2^24` forces `k <= 3` and `r^p < 2^25` forces `p <= 15`; and for `r = 1`, `|x|` is a power of two.
+    /// Wherever `|x|^y` is a dyadic rational that could equal a midpoint of binary64 or binary32, the comparison is exact,
+    /// in integers. Where `|x| = 2^a` and `a y` is an integer, `|x|^y` is `2^(a y)`. Where `y = p / 2^k` with
+    /// `0 <= k <= 4` and `|p| <= 512`, `|x|^y` and `m` compare as `|x|^p` and `m^(2^k)` do, both raised to the positive
+    /// `2^k`. That covers every exact midpoint of either width. With `|x| = X 2^a` and `X` odd, `|x|^(p / 2^k)` is dyadic
+    /// only when `X` is a `2^k`-th power `r^(2^k)` and, for `r >= 3`, `p > 0`; its odd part is then `r^p`. At binary64 a
+    /// midpoint's odd part has at most 54 bits and `X` at most 53, so `r^p < 2^54` forces `p <= 33`, and `r^(2^k) < 2^53`
+    /// forces `k <= 5`, where `k = 5` leaves only `r = 3`, no odd power of which has 54 bits (`3^33 < 2^53` and
+    /// `3^35 > 2^55`). At binary32 the widths are 25 and 24 bits, forcing `p <= 15` and `k <= 3`. For `r = 1`, `|x|` is a
+    /// power of two.
     ///
-    /// Otherwise by logarithms: `y ln|x|` against `ln m`, both from `referenceLnOfDyadic`, which is off by under
-    /// 2^-1370 for these arguments; `|y|` is under 2^128, so the product is off by under 2^-1242. Fails rather than
-    /// guessing when the two are within 2^-1100 of each other, which by the above would take an `|x|^y` that is not a
-    /// midpoint coming that near one.
-    let private comparePowSingleWith (x : float32) (y : float32) (n : BigInteger, e : int) : int =
+    /// Otherwise by logarithms: `y ln|x|` against `ln m`, both from `referenceLnOfDyadic`, which is off by under 2^-1370
+    /// for these arguments, so that their difference is off by under `(|y| + 1) 2^-1370`. Fails rather than guessing when
+    /// the two are within 2^-1100 of each other, or within `2^-1228 |y|` for `|y|` past 2^128, which by the above would
+    /// take an `|x|^y` that is not a midpoint coming that near one.
+    let private comparePowWith (x : float) (y : float) (n : BigInteger, e : int) : int =
         if
-            not (Single.IsFinite x)
-            || x = 0.0f
-            || not (Single.IsFinite y)
-            || y = 0.0f
+            not (Double.IsFinite x)
+            || x = 0.0
+            || not (Double.IsFinite y)
+            || y = 0.0
             || n.Sign <= 0
         then
             failwith
-                $"comparePowSingleWith: x bits %08x{BitConverter.SingleToUInt32Bits x}, y bits %08x{BitConverter.SingleToUInt32Bits y}, m = %O{n} * 2^%d{e} is out of its domain"
+                $"comparePowWith: x = %.17g{x} (bits %016x{BitConverter.DoubleToUInt64Bits x}), y = %.17g{y} (bits %016x{BitConverter.DoubleToUInt64Bits y}), m = %O{n} * 2^%d{e} is out of its domain"
 
-        let xMantissa, xExponent = DeterministicMath.decompose (float (abs x))
-        let xZeros = int (BigInteger.TrailingZeroCount xMantissa)
-        let xOdd, xBinaryExponent = xMantissa >>> xZeros, xExponent + xZeros
+        let xOdd, xBinaryExponent = oddPartOfBits x
 
-        // y = p / 2^k, p odd, k possibly negative for an even integer.
-        let yMantissa, yExponent = DeterministicMath.decompose (float y)
-        let yZeros = int (BigInteger.TrailingZeroCount (BigInteger.Abs yMantissa))
-        let p, k = yMantissa >>> yZeros, -(yExponent + yZeros)
+        // y = p / 2^k, p odd, k possibly negative for an even integer; |y| < 2^yMagnitude.
+        let yOdd, yBinaryExponent = oddPartOfBits y
+        let p = if y < 0.0 then -yOdd else yOdd
+        let k = -yBinaryExponent
+        let yMagnitude = int (yOdd.GetBitLength ()) + yBinaryExponent
 
         let powerOfTwoProduct =
             // a y = a p / 2^k, an integer when 2^k divides a (k <= 0 always does).
@@ -19209,22 +19218,21 @@ module TestDeterministicMath =
 
         let lnX = lnOf (xOdd, xBinaryExponent)
         let lnM = lnOf (n, e)
-        // y ln|x| - ln m, scaled by 2^(referenceBits + max 0 (-yExponent)) so that it is an integer.
-        let difference, threshold =
-            if yExponent >= 0 then
-                ((yMantissa * lnX) <<< yExponent) - lnM, BigInteger.One <<< (referenceBits - 1100)
-            else
-                yMantissa * lnX - (lnM <<< -yExponent), BigInteger.One <<< (referenceBits - 1100 - yExponent)
+        // y ln|x| - ln m, scaled by 2^(referenceBits + k), with k >= 0 here, so that it is an integer.
+        let difference = p * lnX - (lnM <<< k)
+
+        let threshold =
+            BigInteger.One <<< (referenceBits + k - 1100 + max 0 (yMagnitude - 128))
 
         if BigInteger.Abs difference <= threshold then
             failwith
-                $"comparePowSingleWith: x bits %08x{BitConverter.SingleToUInt32Bits x}, y bits %08x{BitConverter.SingleToUInt32Bits y}: x^y is within 2^-1100 of ln(%O{n} * 2^%d{e}); the reference cannot decide"
+                $"comparePowWith: x = %.17g{x} (bits %016x{BitConverter.DoubleToUInt64Bits x}), y = %.17g{y} (bits %016x{BitConverter.DoubleToUInt64Bits y}): x^y is within the reference's threshold of %O{n} * 2^%d{e}; the reference cannot decide"
 
         difference.Sign
 
-    /// Whether `y` is an integer, and whether an odd one, for a finite float32 `y`.
-    let private singleIntegerParity (y : float32) : bool * bool =
-        let mantissa, exponent = DeterministicMath.decompose (float y)
+    /// Whether `y` is an integer, and whether an odd one, for a finite double `y`.
+    let private integerParity (y : float) : bool * bool =
+        let mantissa, exponent = gridValue binary64Layout (snd (doubleSignAndMagnitude y))
 
         if exponent >= 1 then
             true, false
@@ -19233,57 +19241,58 @@ module TestDeterministicMath =
             let isInteger = (mantissa &&& ((BigInteger.One <<< shift) - BigInteger.One)).IsZero
             isInteger, isInteger && not (mantissa >>> shift).IsEven
 
-    /// Whether the float32 with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `x^y` rounded to nearest,
-    /// ties to even, for finite non-zero float32s `x` and `y` with `y` an integer if `x` is negative. The sign must be
-    /// negative exactly when `x` is and `y` is odd, which is IEEE 754's rule for zeros as well. The magnitude is the
-    /// nearest exactly when `|x|^y` lies between the midpoints the pattern makes with its neighbours, and on one of
-    /// them only if the pattern is even, which `comparePowSingleWith` decides.
-    let private isCorrectlyRoundedPowSingle
-        (x : float32)
-        (y : float32)
+    /// `integerParity` of a finite float32 `y`.
+    let private singleIntegerParity (y : float32) : bool * bool = integerParity (float y)
+
+    /// Whether the value of `layout` with sign `isNegative` and magnitude bit pattern `magnitudeBits` is `x^y` rounded to
+    /// nearest, ties to even, for finite non-zero doubles `x` and `y` (or float32s, widened) with `y` an integer if `x` is
+    /// negative. The sign must be negative exactly when `x` is and `y` is odd, which is IEEE 754's rule for zeros as well.
+    /// The magnitude is the nearest exactly when `|x|^y` lies between the midpoints the pattern makes with its neighbours,
+    /// and on one of them only if the pattern is even, which `comparePowWith` decides.
+    let private isCorrectlyRoundedPow
+        (layout : BinaryLayout)
+        (x : float)
+        (y : float)
         (isNegative : bool, magnitudeBits : BigInteger)
         : bool
         =
-        let isInteger, isOdd = singleIntegerParity y
+        let isInteger, isOdd = integerParity y
 
-        if x < 0.0f && not isInteger then
+        if x < 0.0 && not isInteger then
             failwith
-                $"isCorrectlyRoundedPowSingle: x bits %08x{BitConverter.SingleToUInt32Bits x}, y bits %08x{BitConverter.SingleToUInt32Bits y} is a domain error"
+                $"isCorrectlyRoundedPow: x = %.17g{x} (bits %016x{BitConverter.DoubleToUInt64Bits x}), y = %.17g{y} (bits %016x{BitConverter.DoubleToUInt64Bits y}) is a domain error"
 
-        let top = infinityBits binary32Layout
+        let top = infinityBits layout
 
         if
-            isNegative <> (x < 0.0f && isOdd)
+            isNegative <> (x < 0.0 && isOdd)
             || magnitudeBits.Sign < 0
             || magnitudeBits > top
         then
             false
         else
 
-        let here = gridValue binary32Layout magnitudeBits
+        let here = gridValue layout magnitudeBits
 
         let aboveLowerMidpoint =
             magnitudeBits.IsZero
             || (let c =
-                    comparePowSingleWith
-                        x
-                        y
-                        (midpointDyadic (gridValue binary32Layout (magnitudeBits - BigInteger.One)) here)
+                    comparePowWith x y (midpointDyadic (gridValue layout (magnitudeBits - BigInteger.One)) here)
 
                 c > 0 || (c = 0 && magnitudeBits.IsEven))
 
         let belowUpperMidpoint =
             magnitudeBits = top
             || (let c =
-                    comparePowSingleWith
-                        x
-                        y
-                        (midpointDyadic here (gridValue binary32Layout (magnitudeBits + BigInteger.One)))
+                    comparePowWith x y (midpointDyadic here (gridValue layout (magnitudeBits + BigInteger.One)))
 
                 c < 0 || (c = 0 && magnitudeBits.IsEven))
 
         aboveLowerMidpoint && belowUpperMidpoint
 
+    /// `isCorrectlyRoundedPow` at binary32, for float32 arguments.
+    let private isCorrectlyRoundedPowSingle (x : float32) (y : float32) (answer : bool * BigInteger) : bool =
+        isCorrectlyRoundedPow binary32Layout (float x) (float y) answer
     /// PawPrint's `powSingle x y`, as a sign and a magnitude bit pattern.
     let private pawPrintPowSingle (x : float32) (y : float32) : bool * BigInteger =
         singleSignAndMagnitude (DeterministicMath.powSingle x y)
