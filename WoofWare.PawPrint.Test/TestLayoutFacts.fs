@@ -1504,15 +1504,19 @@ module TestLayoutFacts =
         | None -> failwith "the thread ended without a result"
 
     /// A field whose type nests type arguments deeper than the walk follows is refused for its
-    /// depth: `HoldsDeep<n>` holds a `Wrap<T>` nested `n` deep around an `int`. CoreCLR loads each
+    /// depth: `HoldsDeep<n>` holds a `Wrap<T>` nested `n` deep around an `int`, and
+    /// `HoldsHoldsDeep<n>` holds a `HoldsDeep<n>`, so that the field is reached through a field
+    /// held by value, which on .NET 10 is first scanned for the shape CoreCLR crashes on. CoreCLR loads each
     /// type argument before the instantiation naming it, so the nesting is of types it loads. The
     /// walk runs on the test's own stack, so a walk that recurses through the whole signature before
     /// it is refused ends the test host.
     [<Test>]
     let ``A field nesting type arguments past the bound is refused for its depth`` () : unit =
-        let depths = [ 100 ; 400 ]
+        let depths = [ 100 ; 400 ; 4000 ]
 
-        let image =
+        // Emitting and reading a signature this deep recurses further than a test thread's stack
+        // allows; the walk itself runs on the test's own stack.
+        let build () =
             let builder =
                 PersistedAssemblyBuilder (AssemblyName "DeepFields", typeof<obj>.Assembly)
 
@@ -1531,17 +1535,23 @@ module TestLayoutFacts =
                     ||> List.fold (fun inner _ -> wrap.MakeGenericType inner)
 
                 tb.DefineField ("X", fieldType, FieldAttributes.Public) |> ignore
+
+                let holder =
+                    md.DefineType ($"HoldsHoldsDeep%d{depth}", sequential, typeof<ValueType>)
+
+                holder.DefineField ("X", tb, FieldAttributes.Public) |> ignore
                 tb.CreateType () |> ignore
+                holder.CreateType () |> ignore
 
             use stream = new MemoryStream ()
             builder.Save stream
-            stream.ToArray ()
+            Assembly.read loggerFactory (Some "DeepFields.dll") (new MemoryStream (stream.ToArray ()))
 
-        let dumped =
-            Assembly.read loggerFactory (Some "DeepFields.dll") (new MemoryStream (image))
+        let dumped = onLargeStack build
 
-        for depth in depths do
-            let name = $"HoldsDeep%d{depth}"
+        for name in
+            depths
+            |> List.collect (fun depth -> [ $"HoldsDeep%d{depth}" ; $"HoldsHoldsDeep%d{depth}" ]) do
 
             let typeInfo =
                 dumped.TypeDefs.Values |> Seq.filter (fun t -> t.Name = name) |> Seq.exactlyOne
