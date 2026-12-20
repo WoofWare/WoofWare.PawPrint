@@ -335,7 +335,7 @@ public static class Entry
             }
 
         let state =
-            match NativeRuntimeAssembly.tryExecuteQCall "AssemblyNative_GetResource" ctx with
+            match NativeDispatch.tryExecute ctx with
             | Some (NativeHandlerResult.Completed (state, _)) -> state
             | Some result -> failwith $"unexpected AssemblyNative_GetResource execution result: %O{result}"
             | None -> failwith "AssemblyNative_GetResource QCall did not match"

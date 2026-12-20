@@ -88,25 +88,13 @@ module NativeRuntimeTypeQCall =
 
             NativeHandlerResult.completed state
 
-    let tryExecute (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private constructName (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "RuntimeTypeHandle_ConstructName",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "ConstructName",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System", "TypeNameFormatFlags", flagsGenerics)
@@ -141,13 +129,16 @@ module NativeRuntimeTypeQCall =
                     (ManagedPointerSource.requireAddressed retString)
                     (CliType.ObjectRef (Some nameAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | "TypeHandle_GetCorElementType",
-          "System.Private.CoreLib",
-          "System.Runtime.CompilerServices",
-          "TypeHandle",
-          _,
-          [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, TypeNameFormatFlags, StringHandleOnStack)"
+
+    let private getCorElementType (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "TypeHandle.GetCorElementType"
 
@@ -164,13 +155,16 @@ module NativeRuntimeTypeQCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 elementType)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "TypeHandle_CanCastTo_NoCacheLookup",
-          "System.Private.CoreLib",
-          "System.Runtime.CompilerServices",
-          "TypeHandle",
-          _,
-          [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (void*)"
+
+    let private canCastTo_NoCacheLookup (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
             ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes) ],
           returnType ->
             // The managed wrapper short-circuits identity, the "ref-type → TypeDesc" rejection,
@@ -214,13 +208,16 @@ module NativeRuntimeTypeQCall =
                 let ret = if isAssignable then 1 else 0
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 ret)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "MethodTable_CanCompareBitsOrUseFastGetHashCode",
-          "System.Private.CoreLib",
-          "System",
-          "ValueType",
-          _,
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "BOOL (void*, void*)"
+
+    let private canCompareBitsOrUseFastGetHashCodeNative (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics)) ],
           returnType when methodTableGenerics.IsEmpty ->
@@ -245,13 +242,16 @@ module NativeRuntimeTypeQCall =
 
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 ret)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_RegisterCollectibleTypeDependency",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "RegisterCollectibleTypeDependency",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (MethodTable*)"
+
+    let private registerCollectibleTypeDependency (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -280,18 +280,19 @@ module NativeRuntimeTypeQCall =
                 failwith
                     $"%s{operation}: the loader allocator reports collectible, so the assembly must now be checked and the dependency recorded (runtimehandles.cpp:1257-1266)"
 
-            NativeHandlerResult.completed state |> Some
-        // The method name is deliberately not matched: CoreLib declares `_IsVisible` with
-        // `[LibraryImport(..., EntryPoint = "RuntimeTypeHandle_IsVisible")]`, so the method executing is
-        // the generated stub (`<_IsVisible>g____PInvoke|82_0`), whose counters drift between SDKs. The
-        // entry point, declaring type and signature disambiguate it. The stub returns the raw `Int32`
-        // and does the `!= 0` itself.
-        | "RuntimeTypeHandle_IsVisible",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          _,
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, QCallAssembly)"
+
+    // CoreLib declares `_IsVisible` with `[LibraryImport(..., EntryPoint = "RuntimeTypeHandle_IsVisible")]`,
+    // so the method executing is the generated stub, which returns the raw `Int32` and does the `!= 0`
+    // itself.
+    let private isVisible (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
@@ -321,17 +322,20 @@ module NativeRuntimeTypeQCall =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        // `[LibraryImport(..., EntryPoint = "RuntimeTypeHandle_VerifyInterfaceIsImplemented")]`, called by
-        // the instance method `RuntimeTypeHandle.VerifyInterfaceIsImplemented(RuntimeTypeHandle)` with
-        // `GetNativeHandle()` of both, which throws in managed code for a default handle, so neither
-        // argument is null here.
-        | "RuntimeTypeHandle_VerifyInterfaceIsImplemented",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          _,
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallTypeHandle)"
+
+    // `[LibraryImport(..., EntryPoint = "RuntimeTypeHandle_VerifyInterfaceIsImplemented")]`, called by
+    // the instance method `RuntimeTypeHandle.VerifyInterfaceIsImplemented(RuntimeTypeHandle)` with
+    // `GetNativeHandle()` of both, which throws in managed code for a default handle, so neither
+    // argument is null here.
+    let private verifyInterfaceIsImplemented (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         receiverGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -361,15 +365,14 @@ module NativeRuntimeTypeQCall =
                     receiver
                     interfaceType
 
-            let raise (message : string) : NativeHandlerResult option =
+            let raise (message : string) : NativeHandlerResult =
                 NativeHandlerResult.raiseExceptionWithMessage ctx.BaseClassTypes.ArgumentException (Some message) state
-                |> Some
 
             // CoreCLR's `COMPlusThrow(kArgumentException, W("<resource>"))` names a CoreLib resource,
             // which `EEResourceException` looks up in managed code under the guest's culture. These
             // are `Strings.resx`'s English texts (#2296).
             match verdict with
-            | IlMachineRuntimeMetadata.InterfaceVerification.Implemented -> NativeHandlerResult.completed state |> Some
+            | IlMachineRuntimeMetadata.InterfaceVerification.Implemented -> NativeHandlerResult.completed state
             // Arg_InvalidHandle
             | IlMachineRuntimeMetadata.InterfaceVerification.ReceiverIsTypeVariable -> raise "Invalid handle."
             // Arg_NotFoundIFace
@@ -382,12 +385,15 @@ module NativeRuntimeTypeQCall =
                 raise "Type passed must be an interface."
             // Arg_NotFoundIFace
             | IlMachineRuntimeMetadata.InterfaceVerification.NotImplemented -> raise "Interface not found."
-        | "RuntimeTypeHandle_IsCollectible",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "IsCollectible",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, QCallTypeHandle)"
+
+    let private isCollectible (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", boolGenerics)) when
@@ -420,13 +426,16 @@ module NativeRuntimeTypeQCall =
 
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 ret)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_MakeByRef",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "MakeByRef",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "BOOL (QCallTypeHandle)"
+
+    let private makeByRef (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -488,7 +497,6 @@ module NativeRuntimeTypeQCall =
                         RuntimeExceptionField.TypeLoadResourceId 0x17af
                     ]
                     state
-                |> Some
             else
                 // The type-handle registry keys on the whole target, and `composite` spells a
                 // byref over a closed element as the closed byref, so this is the same
@@ -508,13 +516,16 @@ module NativeRuntimeTypeQCall =
                         (ManagedPointerSource.requireAddressed retType)
                         (CliType.ObjectRef (Some byrefAddr))
 
-                NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_MakeSZArray",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "MakeSZArray",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, ObjectHandleOnStack)"
+
+    let private makeSZArray (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -539,13 +550,16 @@ module NativeRuntimeTypeQCall =
             // `ClassLoader::LoadArrayTypeThrowing(elem)`. This is also where
             // `Type.GetType("Foo[]")` and a `typeof(Foo[])` attribute argument end up, via
             // `TypeNameResolver`.
-            makeArray ctx operation ArrayTypeKind.SzArray typeHandleTarget retType |> Some
-        | "RuntimeTypeHandle_MakeArray",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "MakeArray",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            makeArray ctx operation ArrayTypeKind.SzArray typeHandleTarget retType
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, ObjectHandleOnStack)"
+
+    let private makeArrayNative (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
@@ -577,13 +591,15 @@ module NativeRuntimeTypeQCall =
             // type-key load as MakeSZArray, with one more refusal of its own, a rank above
             // MAX_RANK. Every rank comes here, 1 included: `MakeArrayType(1)` is `T[*]`, not `T[]`.
             makeArray ctx operation (ArrayTypeKind.MultiDim rank) typeHandleTarget retType
-            |> Some
-        | "RuntimeTypeHandle_MakePointer",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "MakePointer",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, int, ObjectHandleOnStack)"
+
+    let private makePointer (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -635,7 +651,6 @@ module NativeRuntimeTypeQCall =
                         RuntimeExceptionField.TypeLoadResourceId 0x17b0
                     ]
                     state
-                |> Some
             else
                 // As for MakeByRef, `composite` spells a pointer over a closed element as the closed
                 // pointer, so this is the same `RuntimeType` object `typeof(int*)` and a reflected
@@ -654,13 +669,16 @@ module NativeRuntimeTypeQCall =
                         (ManagedPointerSource.requireAddressed retType)
                         (CliType.ObjectRef (Some pointerAddr))
 
-                NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_Instantiate",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "Instantiate",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, ObjectHandleOnStack)"
+
+    let private instantiate (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr)
@@ -711,7 +729,6 @@ module NativeRuntimeTypeQCall =
                     ctx.BaseClassTypes.TypeLoadException
                     (invalidInstantiationExceptionFields operation state typeHandleTarget)
                     state
-                |> Some
             | None ->
 
             // Validate the parameter list's constraints before instantiating: the special-constraint
@@ -747,7 +764,6 @@ module NativeRuntimeTypeQCall =
                         (render (RuntimeTypeHandleTarget.GenericParameter (typeInfo.Identity, position)))
 
                 NativeHandlerResult.raiseExceptionWithMessage ctx.BaseClassTypes.TypeLoadException (Some message) state
-                |> Some
             | None ->
 
             let instantiated, state =
@@ -769,13 +785,16 @@ module NativeRuntimeTypeQCall =
                     (ManagedPointerSource.requireAddressed retType)
                     (CliType.ObjectRef (Some runtimeTypeAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_SatisfiesConstraints",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "SatisfiesConstraints",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, nint*, int, ObjectHandleOnStack)"
+
+    let private satisfiesConstraints (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         paramGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -924,13 +943,18 @@ module NativeRuntimeTypeQCall =
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 result)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | "RuntimeTypeHandle_GetInstantiation",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetInstantiation",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "BOOL (QCallTypeHandle, QCallTypeHandle, RuntimeMethodHandleInternal, QCallTypeHandle)"
+
+    let private getInstantiation (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1022,13 +1046,16 @@ module NativeRuntimeTypeQCall =
                     retTypes
                     genericArgumentTargets
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_GetGenericTypeDefinition",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetGenericTypeDefinition",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, ObjectHandleOnStack, BOOL)"
+
+    let private getGenericTypeDefinition (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1117,13 +1144,16 @@ module NativeRuntimeTypeQCall =
                     (ManagedPointerSource.requireAddressed retType)
                     (CliType.ObjectRef (Some runtimeTypeAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_GetConstraints",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetConstraints",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, ObjectHandleOnStack)"
+
+    let private getConstraints (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1166,13 +1196,16 @@ module NativeRuntimeTypeQCall =
             let state =
                 copyRuntimeTypeHandles ctx.LoggerFactory ctx.BaseClassTypes state false retTypes constraintTargets
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_CreateInstanceForAnotherGenericParameter",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "CreateInstanceForAnotherGenericParameter",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, ObjectHandleOnStack)"
+
+    let private createInstanceForAnotherGenericParameter (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr)
@@ -1221,7 +1254,7 @@ module NativeRuntimeTypeQCall =
                         (ManagedPointerSource.requireAddressed outHandle)
                         (CliType.ObjectRef (Some addr))
 
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
             | [] ->
                 let typeHandleTarget =
                     NativeCall.qCallTypeHandleToRuntimeTypeHandleTarget
@@ -1261,14 +1294,12 @@ module NativeRuntimeTypeQCall =
                         state
 
                 match typeInit with
-                | WhatWeDid.SuspendedForClassInit -> NativeHandlerResult.suspendedForClassInit state |> Some
-                | WhatWeDid.BlockedOnClassInit blockedBy ->
-                    NativeHandlerResult.blockedOnClassInit blockedBy state |> Some
+                | WhatWeDid.SuspendedForClassInit -> NativeHandlerResult.suspendedForClassInit state
+                | WhatWeDid.BlockedOnClassInit blockedBy -> NativeHandlerResult.blockedOnClassInit blockedBy state
                 | WhatWeDid.ThrowingTypeInitializationException ->
-                    NativeHandlerResult.throwingTypeInitializationException state |> Some
-                | WhatWeDid.Aborted fatal -> NativeHandlerResult.aborted ctx.Thread fatal state |> Some
-                | WhatWeDid.UnhandledException exn ->
-                    NativeHandlerResult.unhandledException ctx.Thread exn state |> Some
+                    NativeHandlerResult.throwingTypeInitializationException state
+                | WhatWeDid.Aborted fatal -> NativeHandlerResult.aborted ctx.Thread fatal state
+                | WhatWeDid.UnhandledException exn -> NativeHandlerResult.unhandledException ctx.Thread exn state
                 | WhatWeDid.SuspendedForManagedCall ->
                     failwith "logic error: ensureTypeInitialised cannot suspend for an arbitrary managed call"
                 | WhatWeDid.VoluntaryYield _ ->
@@ -1357,16 +1388,19 @@ module NativeRuntimeTypeQCall =
                         ExceptionEscape.Propagate
                         state
 
-                NativeHandlerResult.pushedManagedCallee state |> Some
+                NativeHandlerResult.pushedManagedCallee state
             | other ->
                 failwith
                     $"%s{operation}: expected at most one re-entry marker on the eval stack, got %d{other.Length} value(s): %A{other}"
-        | "RuntimeTypeHandle_GetDeclaringTypeHandle",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetDeclaringTypeHandle",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, nint*, int, ObjectHandleOnStack)"
+
+    let private getDeclaringTypeHandle (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             let operation = "RuntimeTypeHandle.GetDeclaringTypeHandle"
 
@@ -1457,13 +1491,16 @@ module NativeRuntimeTypeQCall =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt returnSource) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_GetDeclaringTypeHandleForGenericVariable",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetDeclaringTypeHandleForGenericVariable",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
+
+    let private getDeclaringTypeHandleForGenericVariable (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             let operation = "RuntimeTypeHandle.GetDeclaringTypeHandleForGenericVariable"
 
@@ -1499,7 +1536,7 @@ module NativeRuntimeTypeQCall =
                     // to the canonical (open) type that declares the method. For non-
                     // generic declaring types we must fall back to a Closed handle: an
                     // OpenGenericTypeDefinition target would incorrectly report
-                    // IsGenericType=true. This mirrors `declaringRuntimeType` above.
+                    // IsGenericType=true. This mirrors `declaringTypeHandleTargetForTypeInfo`.
                     let assembly =
                         state.LoadedAssembly declaringType.AssemblyFullName
                         |> Option.defaultWith (fun () ->
@@ -1542,13 +1579,16 @@ module NativeRuntimeTypeQCall =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_GetDeclaringMethodForGenericParameter",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetDeclaringMethodForGenericParameter",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
+
+    let private getDeclaringMethodForGenericParameter (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1584,7 +1624,7 @@ module NativeRuntimeTypeQCall =
             | RuntimeTypeHandleTarget.GenericParameter _ ->
                 // Type-level generic parameter: CoreCLR's `defToken` is mdtTypeDef,
                 // so the early-exit branch leaves `result` null. Mirror that.
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
             | RuntimeTypeHandleTarget.MethodGenericParameter (declaringType, declaringMethod, _) ->
                 // `pGenericVariable->LoadOwnerMethod()->AllocateStubMethodInfo()`: a fresh stub
                 // for the method that declares the variable, which is the generic method
@@ -1640,19 +1680,22 @@ module NativeRuntimeTypeQCall =
                         (ManagedPointerSource.requireAddressed result)
                         (CliType.ObjectRef (Some stubAddress))
 
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
             | RuntimeTypeHandleTarget.Closed _
             | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
             | RuntimeTypeHandleTarget.Composite _
             | RuntimeTypeHandleTarget.FunctionPointer _ ->
                 failwith
                     $"%s{operation}: BCL contract violation: QCall reached for non-generic-variable target %O{typeHandleTarget}; the managed wrapper guards with Debug.Assert(IsGenericVariable(type))"
-        | "ModuleHandle_ResolveType",
-          "System.Private.CoreLib",
-          "System",
-          "ModuleHandle",
-          "ResolveType",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, ObjectHandleOnStack)"
+
+    let private resolveType (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallModule",
                                                         qCallModuleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
@@ -1734,10 +1777,9 @@ module NativeRuntimeTypeQCall =
             // makes that structural rather than a coincidence of two tests over the same data.
             if not (NativeMetadataImport.isValidToken operation assembly typeToken) then
                 NativeHandlerResult.raiseException ctx.BaseClassTypes.BadImageFormatException state
-                |> Some
             else
 
-            let answer (state : IlMachineState, target : RuntimeTypeHandleTarget) : NativeHandlerResult option =
+            let answer (state : IlMachineState, target : RuntimeTypeHandleTarget) : NativeHandlerResult =
                 let runtimeTypeAddr, state =
                     IlMachineState.getOrAllocateType ctx.LoggerFactory ctx.BaseClassTypes target state
 
@@ -1748,7 +1790,7 @@ module NativeRuntimeTypeQCall =
                         (ManagedPointerSource.requireAddressed retType)
                         (CliType.ObjectRef (Some runtimeTypeAddr))
 
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
 
             // The C# wrapper validates the token kind (TypeDef/TypeSpec/TypeRef, and not the
             // global TypeDef token) before reaching this QCall, so any other kind here is a
@@ -1808,7 +1850,6 @@ module NativeRuntimeTypeQCall =
                         ctx.BaseClassTypes.BadImageFormatException
                         (Some BadImageFormatMessages.ofHResult)
                         state
-                    |> Some
                 else
 
                 IlMachineState.runtimeTypeHandleTargetForTypeToken
@@ -1824,12 +1865,15 @@ module NativeRuntimeTypeQCall =
             | other ->
                 failwith
                     $"%s{operation}: unexpected metadata token kind %O{other} from token 0x%08x{typeToken}; the managed wrapper should only forward TypeDef/TypeSpec/TypeRef"
-        | "ModuleHandle_ResolveMethod",
-          "System.Private.CoreLib",
-          "System",
-          "ModuleHandle",
-          "ResolveMethod",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallModule, int, nint*, int, nint*, int, ObjectHandleOnStack)"
+
+    let private resolveMethod (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallModule",
                                                         qCallModuleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
@@ -1929,17 +1973,15 @@ module NativeRuntimeTypeQCall =
             // `BadImageFormatException` for a generic parameter the caller's context does not supply,
             // and `RuntimeModule.ResolveMethod` wraps it in `ArgumentException`. Measured, the inner
             // exception carries the message its HResult gives.
-            let raiseMissingContext (state : IlMachineState) : NativeHandlerResult option =
+            let raiseMissingContext (state : IlMachineState) : NativeHandlerResult =
                 NativeHandlerResult.raiseExceptionWithMessage
                     ctx.BaseClassTypes.BadImageFormatException
                     (Some BadImageFormatMessages.ofHResult)
                     state
-                |> Some
 
-            let complete (state : IlMachineState) (handleValue : CliValueType) : NativeHandlerResult option =
+            let complete (state : IlMachineState) (handleValue : CliValueType) : NativeHandlerResult =
                 IlMachineState.pushToEvalStack (CliType.ValueType handleValue) ctx.Thread state
                 |> NativeHandlerResult.completed
-                |> Some
 
             // The method MemberRef row `h` names, resolved in the caller's substitution context, with
             // the arguments of its declaring type as the row's parent spells them, concretized; or
@@ -2322,7 +2364,6 @@ module NativeRuntimeTypeQCall =
                         ctx.BaseClassTypes.VerificationException
                         (Some message)
                         state
-                    |> Some
                 | None ->
 
                 let state, concretizedResult =
@@ -2354,15 +2395,18 @@ module NativeRuntimeTypeQCall =
             | other ->
                 failwith
                     $"%s{operation}: unexpected metadata token kind %O{other} from token 0x%08x{methodToken}; the managed wrapper should only forward MethodDef/MemberReference/MethodSpec"
-        // `[LibraryImport(..., EntryPoint = "RuntimeTypeHandle_GetNumVirtualsAndStaticVirtuals")]`, called by
-        // the internal `RuntimeTypeHandle.GetNumVirtualsAndStaticVirtuals(RuntimeType)` with
-        // `new QCallTypeHandle(ref type)`, after a `Debug.Assert` that the type is not null.
-        | "RuntimeTypeHandle_GetNumVirtualsAndStaticVirtuals",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetNumVirtualsAndStaticVirtuals",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "RuntimeMethodHandleInternal (QCallModule, int, nint*, int, nint*, int)"
+
+    // `[LibraryImport(..., EntryPoint = "RuntimeTypeHandle_GetNumVirtualsAndStaticVirtuals")]`, called by
+    // the internal `RuntimeTypeHandle.GetNumVirtualsAndStaticVirtuals(RuntimeType)` with
+    // `new QCallTypeHandle(ref type)`, after a `Debug.Assert` that the type is not null.
+    let private getNumVirtualsAndStaticVirtuals (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
@@ -2389,18 +2433,20 @@ module NativeRuntimeTypeQCall =
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 count)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        // `[LibraryImport(..., EntryPoint = "RuntimeTypeHandle_GetInterfaceMethodImplementation")]`, called by
-        // the instance method `RuntimeTypeHandle.GetInterfaceMethodImplementation(RuntimeTypeHandle,
-        // RuntimeMethodHandleInternal)` with `GetNativeHandle()` of the receiver and of the interface, and an
-        // interface method's handle as `GetMethodAt` minted it. `RuntimeType.GetInterfaceMap` is its only
-        // caller, after `VerifyInterfaceIsImplemented` has accepted the pair.
-        | "RuntimeTypeHandle_GetInterfaceMethodImplementation",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          _,
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallTypeHandle)"
+
+    // `[LibraryImport(..., EntryPoint = "RuntimeTypeHandle_GetInterfaceMethodImplementation")]`, called by
+    // the instance method `RuntimeTypeHandle.GetInterfaceMethodImplementation(RuntimeTypeHandle,
+    // RuntimeMethodHandleInternal)` with `GetNativeHandle()` of the receiver and of the interface, and an
+    // interface method's handle as `GetMethodAt` minted it. `RuntimeType.GetInterfaceMap` is its only
+    // caller, after `VerifyInterfaceIsImplemented` has accepted the pair.
+    let private getInterfaceMethodImplementation (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         receiverGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -2464,11 +2510,10 @@ module NativeRuntimeTypeQCall =
 
             let state = state.WithTypeSystem typeSystem
 
-            let push (state : IlMachineState) (handle : CliValueType) : NativeHandlerResult option =
+            let push (state : IlMachineState) (handle : CliValueType) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack (CliType.ValueType handle) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match BindingStop.bound result with
             | InterfaceMapTarget.Method (target, declaringType) ->
@@ -2501,13 +2546,18 @@ module NativeRuntimeTypeQCall =
             // call path's does.
             | InterfaceMapTarget.Ambiguous _ ->
                 NativeHandlerResult.raiseException ctx.BaseClassTypes.AmbiguousImplementationException state
-                |> Some
-        | "RuntimeTypeHandle_GetMethodAt",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          _,
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "RuntimeMethodHandleInternal (QCallTypeHandle, QCallTypeHandle, RuntimeMethodHandleInternal)"
+
+    let private getMethodAt (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics))
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
@@ -2542,7 +2592,6 @@ module NativeRuntimeTypeQCall =
             | VirtualSlotLayout.MethodAtSlot.OutOfRange ->
                 // `COMPlusThrow(kArgumentException, W("Arg_ArgumentOutOfRangeException"))`.
                 NativeHandlerResult.raiseException ctx.BaseClassTypes.ArgumentException state
-                |> Some
             | VirtualSlotLayout.MethodAtSlot.Method occupant ->
 
             let state, declaringTarget =
@@ -2575,13 +2624,15 @@ module NativeRuntimeTypeQCall =
                 (EvalStackValue.NativeInt (NativeIntSource.MethodHandlePtr id))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | "RuntimeTypeHandle_GetFields",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          _,
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "nint (MethodTable*, int)"
+
+    let private getFields (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics))
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr)
@@ -2691,13 +2742,16 @@ module NativeRuntimeTypeQCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 result)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_GetInterfaces",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          _,
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "BOOL (MethodTable*, nint*, int*)"
+
+    let private getInterfaces (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics))
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -2730,7 +2784,7 @@ module NativeRuntimeTypeQCall =
 
             if List.isEmpty interfaceTargets then
                 // Mirror CoreCLR: skip the allocation and leave the caller's `[]` local intact.
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
             else
                 let state, _, runtimeTypeElementHandle =
                     concretizeNonGenericCorelibType ctx.LoggerFactory ctx.BaseClassTypes state "System" "RuntimeType"
@@ -2766,13 +2820,16 @@ module NativeRuntimeTypeQCall =
                         (ManagedPointerSource.requireAddressed retArray)
                         (CliType.ObjectRef (Some arrayAddr))
 
-                NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_InternalAllocNoChecks",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "InternalAllocNoChecks",
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (MethodTable*, ObjectHandleOnStack)"
+
+    let private internalAllocNoChecks (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics))
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -2849,13 +2906,16 @@ module NativeRuntimeTypeQCall =
                     (ManagedPointerSource.requireAddressed result)
                     (CliType.ObjectRef (Some addr))
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_InternalAlloc",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "InternalAlloc",
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (MethodTable*, ObjectHandleOnStack)"
+
+    let private internalAlloc (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics))
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -2979,12 +3039,12 @@ module NativeRuntimeTypeQCall =
             let state, typeInit = initialiseWithAncestors typeHandle state
 
             match typeInit with
-            | WhatWeDid.SuspendedForClassInit -> NativeHandlerResult.suspendedForClassInit state |> Some
-            | WhatWeDid.BlockedOnClassInit blockedBy -> NativeHandlerResult.blockedOnClassInit blockedBy state |> Some
+            | WhatWeDid.SuspendedForClassInit -> NativeHandlerResult.suspendedForClassInit state
+            | WhatWeDid.BlockedOnClassInit blockedBy -> NativeHandlerResult.blockedOnClassInit blockedBy state
             | WhatWeDid.ThrowingTypeInitializationException ->
-                NativeHandlerResult.throwingTypeInitializationException state |> Some
-            | WhatWeDid.Aborted fatal -> NativeHandlerResult.aborted ctx.Thread fatal state |> Some
-            | WhatWeDid.UnhandledException exn -> NativeHandlerResult.unhandledException ctx.Thread exn state |> Some
+                NativeHandlerResult.throwingTypeInitializationException state
+            | WhatWeDid.Aborted fatal -> NativeHandlerResult.aborted ctx.Thread fatal state
+            | WhatWeDid.UnhandledException exn -> NativeHandlerResult.unhandledException ctx.Thread exn state
             | WhatWeDid.SuspendedForManagedCall ->
                 failwith
                     $"logic error: %s{operation}: ensureTypeInitialised cannot suspend for an arbitrary managed call"
@@ -3005,13 +3065,16 @@ module NativeRuntimeTypeQCall =
                     (ManagedPointerSource.requireAddressed result)
                     (CliType.ObjectRef (Some addr))
 
-            NativeHandlerResult.completed state |> Some
-        | "RuntimeTypeHandle_GetActivationInfo",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetActivationInfo",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (MethodTable*, ObjectHandleOnStack)"
+
+    let private getActivationInfo (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         objectHandleGenerics)
             ConcretePointer (ConcreteFunctionPointer _)
@@ -3124,7 +3187,7 @@ module NativeRuntimeTypeQCall =
 
                 // Nothing is written on the throwing path, matching CoreCLR: the shim's locals
                 // stay at the zero the managed wrapper gave them.
-                NativeHandlerResult.raiseException exnType state |> Some
+                NativeHandlerResult.raiseException exnType state
             | ActivationInfo.Nullable ->
                 // CoreCLR returns a null allocator for Nullable<T> and ActivatorCache
                 // substitutes its own null-returning stub, which is how
@@ -3132,13 +3195,11 @@ module NativeRuntimeTypeQCall =
                 // needed" is reported as public.
                 writeAll nullPointer nullPointer nullPointer nullPointer true state
                 |> NativeHandlerResult.completed
-                |> Some
             | ActivationInfo.ValueTypeWithoutConstructor methodTable ->
                 // A boxed `default(T)` needs no constructor call at all, so both ctor pointers
                 // are null and ActivatorCache installs its no-op stubs.
                 writeAll allocatorPointer (methodTablePointer methodTable) nullPointer nullPointer true state
                 |> NativeHandlerResult.completed
-                |> Some
             | ActivationInfo.WithConstructor (methodTable, ctor, isPublic, isValueType) ->
                 let declaringType =
                     AllConcreteTypes.lookup methodTable state.TypeSystem.ConcreteTypes
@@ -3179,5 +3240,55 @@ module NativeRuntimeTypeQCall =
                     isPublic
                     state
                 |> NativeHandlerResult.completed
-                |> Some
-        | _ -> None
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (ObjectHandleOnStack, delegate*<void*, object>*, void**, delegate*<object, void>*, delegate*<ref byte, void>*, BOOL*)"
+
+    /// The `RuntimeTypeHandle`, `TypeHandle`, `MethodTable` and `ModuleHandle` QCalls, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_ConstructName"), constructName
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeHandle_GetCorElementType"), getCorElementType
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeHandle_CanCastTo_NoCacheLookup"), canCastTo_NoCacheLookup
+            NativeIdentity.CoreLib (TabulatedNative.QCall "MethodTable_CanCompareBitsOrUseFastGetHashCode"),
+            canCompareBitsOrUseFastGetHashCodeNative
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_RegisterCollectibleTypeDependency"),
+            registerCollectibleTypeDependency
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_IsVisible"), isVisible
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_VerifyInterfaceIsImplemented"),
+            verifyInterfaceIsImplemented
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_IsCollectible"), isCollectible
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_MakeByRef"), makeByRef
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_MakeSZArray"), makeSZArray
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_MakeArray"), makeArrayNative
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_MakePointer"), makePointer
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_Instantiate"), instantiate
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_SatisfiesConstraints"),
+            satisfiesConstraints
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetInstantiation"), getInstantiation
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetGenericTypeDefinition"),
+            getGenericTypeDefinition
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetConstraints"), getConstraints
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_CreateInstanceForAnotherGenericParameter"),
+            createInstanceForAnotherGenericParameter
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetDeclaringTypeHandle"),
+            getDeclaringTypeHandle
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetDeclaringTypeHandleForGenericVariable"),
+            getDeclaringTypeHandleForGenericVariable
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetDeclaringMethodForGenericParameter"),
+            getDeclaringMethodForGenericParameter
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ModuleHandle_ResolveType"), resolveType
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ModuleHandle_ResolveMethod"), resolveMethod
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetNumVirtualsAndStaticVirtuals"),
+            getNumVirtualsAndStaticVirtuals
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetInterfaceMethodImplementation"),
+            getInterfaceMethodImplementation
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetMethodAt"), getMethodAt
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetFields"), getFields
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetInterfaces"), getInterfaces
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_InternalAllocNoChecks"),
+            internalAllocNoChecks
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_InternalAlloc"), internalAlloc
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeTypeHandle_GetActivationInfo"), getActivationInfo
+        ]

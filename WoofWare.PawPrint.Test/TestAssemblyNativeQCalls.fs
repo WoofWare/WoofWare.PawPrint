@@ -729,15 +729,15 @@ public static class StreamVersionLibrary
                 TargetType = declaringTypeInfo
             }
 
-        // Deliberately through `NativeQCall.tryExecute` rather than straight at the owning
-        // module's `tryExecuteQCall`. That is the path the interpreter takes, and it derives
-        // the entry point from the method's own import metadata, so these tests also fail if
-        // a handler exists but was never registered in the dispatch table — which is
-        // otherwise an entirely silent mistake.
-        match NativeQCall.tryExecute ctx with
+        // Deliberately through `NativeDispatch.tryExecute` rather than straight at the owning
+        // handler. That is the path the interpreter takes, and it derives the native's identity
+        // from the method's own import metadata, so these tests also fail if a handler exists but
+        // was never registered in the dispatch table — which is otherwise an entirely silent
+        // mistake.
+        match NativeDispatch.tryExecute ctx with
         | Some (NativeHandlerResult.Completed (state, _)) -> state
         | Some result -> failwith $"unexpected %s{entryPoint} execution result: %O{result}"
-        | None -> failwith $"%s{entryPoint} QCall did not match, or is not registered in NativeQCall"
+        | None -> failwith $"%s{entryPoint} QCall did not match, or is not registered in NativeDispatch"
 
     /// Runs `AssemblyNative_GetFlags` for `assemblyFullName` and pops its return value.
     /// Unlike the rest of this family the answer comes back on the eval stack rather than

@@ -284,29 +284,13 @@ module NativeCustomAttribute =
             failwith
                 $"TODO: %s{operation}: named argument has TAGGED_OBJECT (0x51) type; its value carries its own FieldOrPropType in front of the value, so it depends on the SZARRAY and TYPE cases first"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private createCustomAttributeInstance (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        // `instruction.ExecutingMethod.Name` is deliberately omitted from the match.
-        // For `CustomAttribute_CreateCustomAttributeInstance` the actual PInvoke stub
-        // carries a Roslyn-generated mangled name (`<CreateCustomAttributeInstance>g____PInvoke|30_0`),
-        // whereas other QCalls (e.g. `RuntimeMethodHandle::IsCAVisibleFromDecoratedType`)
-        // are unwrapped P/Invoke methods with the natural name. The entry-point name and
-        // the parameter/return signature together already disambiguate this QCall.
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "CustomAttribute_CreateCustomAttributeInstance",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "CustomAttribute",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         typeHandleGenerics)
@@ -367,7 +351,7 @@ module NativeCustomAttribute =
                         (ManagedPointerSource.requireAddressed resultHandle)
                         (CliType.ObjectRef (Some addr))
 
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
             | stack when stack.IsEmpty || isSentinel (List.last stack) ->
                 // `None` before the sentinel is pushed; `Some` the answers above it, in blob order.
                 let answered : ManagedHeapAddress list option =
@@ -697,7 +681,7 @@ module NativeCustomAttribute =
                             ExceptionEscape.Propagate
                             state
 
-                    NativeHandlerResult.pushedManagedCallee state |> Some
+                    NativeHandlerResult.pushedManagedCallee state
                 | None ->
                     failwith
                         $"logic error: %s{operation}: the decoder awaits a resolution, but all %d{namesToResolve.Length} name(s) it listed are answered"
@@ -742,14 +726,12 @@ module NativeCustomAttribute =
                         state
 
                 match typeInit with
-                | WhatWeDid.SuspendedForClassInit -> NativeHandlerResult.suspendedForClassInit state |> Some
-                | WhatWeDid.BlockedOnClassInit blockedBy ->
-                    NativeHandlerResult.blockedOnClassInit blockedBy state |> Some
+                | WhatWeDid.SuspendedForClassInit -> NativeHandlerResult.suspendedForClassInit state
+                | WhatWeDid.BlockedOnClassInit blockedBy -> NativeHandlerResult.blockedOnClassInit blockedBy state
                 | WhatWeDid.ThrowingTypeInitializationException ->
-                    NativeHandlerResult.throwingTypeInitializationException state |> Some
-                | WhatWeDid.Aborted fatal -> NativeHandlerResult.aborted ctx.Thread fatal state |> Some
-                | WhatWeDid.UnhandledException exn ->
-                    NativeHandlerResult.unhandledException ctx.Thread exn state |> Some
+                    NativeHandlerResult.throwingTypeInitializationException state
+                | WhatWeDid.Aborted fatal -> NativeHandlerResult.aborted ctx.Thread fatal state
+                | WhatWeDid.UnhandledException exn -> NativeHandlerResult.unhandledException ctx.Thread exn state
                 | WhatWeDid.SuspendedForManagedCall ->
                     failwith "logic error: ensureTypeInitialised cannot suspend for an arbitrary managed call"
                 | WhatWeDid.VoluntaryYield _ ->
@@ -860,15 +842,22 @@ module NativeCustomAttribute =
                         ExceptionEscape.Propagate
                         state
 
-                NativeHandlerResult.pushedManagedCallee state |> Some
+                NativeHandlerResult.pushedManagedCallee state
             | other ->
                 failwith
                     $"%s{operation}: expected an empty eval stack, a re-entry sentinel beneath resolved types, or the allocated instance as a re-entry marker, got %d{other.Length} value(s): %A{other}"
-        | "CustomAttribute_CreatePropertyOrFieldData",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "CustomAttribute",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (QCallModule, ObjectHandleOnStack, ObjectHandleOnStack, nint*, nint, int*, ObjectHandleOnStack)"
+
+    let private createPropertyOrFieldData (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1113,12 +1102,19 @@ module NativeCustomAttribute =
                         )
                     ))
 
-            NativeHandlerResult.completed state |> Some
-        | "CustomAttribute_ParseAttributeUsageAttribute",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "CustomAttribute",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (QCallModule, nint*, nint, StringHandleOnStack, int*, ObjectHandleOnStack, ObjectHandleOnStack)"
+
+    let private parseAttributeUsageAttribute (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
@@ -1189,5 +1185,15 @@ module NativeCustomAttribute =
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 result)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, int*, int*, int*)"
+
+    /// The QCalls NativeCustomAttribute implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "CustomAttribute_CreateCustomAttributeInstance"),
+            createCustomAttributeInstance
+            NativeIdentity.CoreLib (TabulatedNative.QCall "CustomAttribute_CreatePropertyOrFieldData"),
+            createPropertyOrFieldData
+            NativeIdentity.CoreLib (TabulatedNative.QCall "CustomAttribute_ParseAttributeUsageAttribute"),
+            parseAttributeUsageAttribute
+        ]

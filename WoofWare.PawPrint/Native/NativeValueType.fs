@@ -222,26 +222,16 @@ module NativeValueType =
 
         step fields state
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    // The other half of `ValueType.GetHashCode`: reached exactly when
+    // `MethodTable_CanCompareBitsOrUseFastGetHashCode` says no, and reports which single field
+    // to hash instead of the whole image.
+    let private getHashCodeStrategy (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        // The method name is deliberately not matched: the `[LibraryImport]` stub Roslyn generates
-        // carries a mangled local-function name (`<GetHashCodeStrategy>g____PInvoke|5_0`). Entry
-        // point, declaring type and signature already disambiguate it.
-        | "ValueType_GetHashCodeStrategy",
-          "System.Private.CoreLib",
-          "System",
-          "ValueType",
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics))
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -376,5 +366,14 @@ module NativeValueType =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "ValueTypeHashCodeStrategy (MethodTable*, ObjectHandleOnStack, uint*, uint*, MethodTable**)"
+
+    /// The QCalls NativeValueType implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ValueType_GetHashCodeStrategy"), getHashCodeStrategy
+        ]

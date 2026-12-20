@@ -4,23 +4,13 @@ namespace WoofWare.PawPrint
 /// context to the binder that resolves assembly references on its behalf.
 [<RequireQualifiedAccess>]
 module NativeAssemblyLoadContext =
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private initializeAssemblyLoadContext (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "AssemblyNative_InitializeAssemblyLoadContext",
-          "System.Private.CoreLib",
-          "System.Runtime.Loader",
-          "AssemblyLoadContext",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
@@ -70,12 +60,15 @@ module NativeAssemblyLoadContext =
                 (EvalStackValue.NativeInt (NativeIntSource.AssemblyBinderPtr binder))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | "AssemblyNative_GetLoadContextForAssembly",
-          "System.Private.CoreLib",
-          "System.Runtime.Loader",
-          "AssemblyLoadContext",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint, int, int)"
+
+    let private getLoadContextForAssembly (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) when
@@ -107,5 +100,13 @@ module NativeAssemblyLoadContext =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt loadContext) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "nint (QCallAssembly)"
+
+    /// The QCalls NativeAssemblyLoadContext implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_InitializeAssemblyLoadContext"),
+            initializeAssemblyLoadContext
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetLoadContextForAssembly"),
+            getLoadContextForAssembly
+        ]

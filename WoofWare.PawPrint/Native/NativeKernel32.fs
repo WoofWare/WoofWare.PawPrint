@@ -187,21 +187,16 @@ module NativeKernel32 =
         |> IlMachineState.pushToEvalStack (NativeCall.cliUInt32 value) thread
         |> NativeHandlerResult.completed
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    // The CoreLib source is a Kernel32 LibraryImport, but the runtime
+    // assembly we execute presents this PAL entry point through QCall
+    // import metadata.
+    let private getEnvironmentVariableW (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "GetEnvironmentVariableW",
-          "System.Private.CoreLib",
-          "Kernel32",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Char)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
@@ -239,11 +234,18 @@ module NativeKernel32 =
             state
             |> withKernel32LastSystemError ctx.Thread plan.LastError
             |> pushUInt32 plan.ReturnLength ctx.Thread
-            |> Some
-        | "GetEnvironmentStringsW",
-          "System.Private.CoreLib",
-          "Kernel32",
-          [],
+        | _ -> NativeCall.refuseDeclaration ctx "uint (ushort*, char*, uint)"
+
+    // `Environment.GetEnvironmentVariables` is the only caller, and it
+    // takes the block and releases it in a `finally`, so the pair is
+    // always reached together.
+    let private getEnvironmentStringsW (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [],
           MethodReturnType.Returns (ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Char)) ->
             let ptr, state =
                 NativeCall.allocateNativeHeapBlob
@@ -262,11 +264,15 @@ module NativeKernel32 =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptr) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | "FreeEnvironmentStringsW",
-          "System.Private.CoreLib",
-          "Kernel32",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Char) ],
+        | _ -> NativeCall.refuseDeclaration ctx "char* ()"
+
+    let private freeEnvironmentStringsW (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Char) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", boolGenerics)) when
             boolGenerics.IsEmpty
             ->
@@ -297,5 +303,12 @@ module NativeKernel32 =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "BOOL (char*)"
+
+    /// The QCalls NativeKernel32 implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "GetEnvironmentVariableW"), getEnvironmentVariableW
+            NativeIdentity.CoreLib (TabulatedNative.QCall "GetEnvironmentStringsW"), getEnvironmentStringsW
+            NativeIdentity.CoreLib (TabulatedNative.QCall "FreeEnvironmentStringsW"), freeEnvironmentStringsW
+        ]

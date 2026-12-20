@@ -9,5 +9,6 @@ module NativeRuntimeType =
         NativeRuntimeTypeHelpers.getOrAllocateRuntimeAssembly
 
     let getOrAllocateRuntimeModule = NativeRuntimeTypeHelpers.getOrAllocateRuntimeModule
-    let tryExecuteQCall = NativeRuntimeTypeQCall.tryExecute
-    let tryExecute = NativeRuntimeTypeFCall.tryExecute
+
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        NativeRuntimeTypeFCall.handlers @ NativeRuntimeTypeQCall.handlers

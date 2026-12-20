@@ -158,30 +158,20 @@ module NativeCastHelpers =
         else
             state, false
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    // Both `BOOL`s marshal to a plain `int32` here rather than `Interop.BOOL`, per the
+    // stub as it appears in the CoreLib we execute.
+    //
+    // The *object*-castability sibling of `TypeHandle_CanCastTo_NoCacheLookup`. Reachable
+    // from ordinary guest code via `Type.IsInstanceOfType`, `Array.SetValue` and the casting
+    // arm of `Array.Copy`, all of which call `CastHelpers` from managed BCL source; PawPrint's
+    // cast cache is a permanently-empty sentinel, so every such call misses and lands here.
+    let private isInstanceOfNoCacheLookup (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        // The method name is deliberately not matched: the `[LibraryImport]` stub Roslyn
-        // generates for this QCall carries a mangled local-function name
-        // (`<IsInstanceOf_NoCacheLookup>g____PInvoke|4_0`). Entry point + declaring type +
-        // signature already disambiguate it.
-        //
-        // Both `BOOL`s marshal to a plain `int32` here rather than `Interop.BOOL`, per the
-        // stub as it appears in the CoreLib we execute.
-        | "IsInstanceOf_NoCacheLookup",
-          "System.Private.CoreLib",
-          "System.Runtime.CompilerServices",
-          "CastHelpers",
-          [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
@@ -233,7 +223,7 @@ module NativeCastHelpers =
                         ctx.Thread
                         state
 
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
             else
 
             // `COMPlusThrowInvalidCastException(&obj, toTypeHnd)` (`src/coreclr/vm/excep.cpp`),
@@ -258,5 +248,11 @@ module NativeCastHelpers =
                     (Some $"Unable to cast object of type '%s{fromName}' to type '%s{toName}'.")
                     state
 
-            Some state
-        | _ -> None
+            state
+        | _ -> NativeCall.refuseDeclaration ctx "int (void*, int, ObjectHandleOnStack)"
+
+    /// The QCalls NativeCastHelpers implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "IsInstanceOf_NoCacheLookup"), isInstanceOfNoCacheLookup
+        ]

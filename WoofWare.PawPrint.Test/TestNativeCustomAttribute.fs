@@ -599,7 +599,7 @@ public sealed class TypeAttribute : System.Attribute
                 TargetType = fixture.CustomAttributeType
             }
 
-        match NativeCustomAttribute.tryExecuteQCall "CustomAttribute_CreateCustomAttributeInstance" ctx with
+        match NativeDispatch.tryExecute ctx with
         | Some result -> result
         | None -> failwith "NativeCustomAttribute handler did not match"
 
@@ -1083,7 +1083,7 @@ public sealed class TypeAttribute : System.Attribute
                 TargetType = fixture.CustomAttributeType
             }
 
-        match NativeCustomAttribute.tryExecuteQCall "CustomAttribute_CreatePropertyOrFieldData" ctx with
+        match NativeDispatch.tryExecute ctx with
         | Some (NativeHandlerResult.Completed (state, _)) -> state
         | Some other -> failwithf "expected Completed, got %A" other
         | None -> failwith "NativeCustomAttribute handler did not match CreatePropertyOrFieldData"

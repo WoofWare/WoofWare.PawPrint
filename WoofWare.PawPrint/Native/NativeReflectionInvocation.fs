@@ -462,25 +462,13 @@ module internal NativeReflectionInvocation =
                 // does.
                 ()
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private invokeMethod (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "RuntimeMethodHandle_InvokeMethod",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeMethodHandle",
-          "InvokeMethod",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         targetGenerics)
             ConcretePointer (ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes))
@@ -523,7 +511,7 @@ module internal NativeReflectionInvocation =
             // once it is initialised, issue the call. Reached directly on first entry, and
             // again on each re-entry while a `.cctor` this invocation triggered is still
             // running.
-            let issueCall (target : InvokeTarget) (state : IlMachineState) : NativeHandlerResult option =
+            let issueCall (target : InvokeTarget) (state : IlMachineState) : NativeHandlerResult =
                 // CoreCLR's `pMeth->EnsureActive()`. This can suspend to run a `.cctor`, which is
                 // guest code: the `sourcesPure/ReflectionInvokeMethod.cs` class-init case really does
                 // take that path. Re-entry therefore arrives with the snapshot marker on the stack
@@ -598,14 +586,12 @@ module internal NativeReflectionInvocation =
                         state
 
                 match typeInit with
-                | WhatWeDid.SuspendedForClassInit -> NativeHandlerResult.suspendedForClassInit state |> Some
-                | WhatWeDid.BlockedOnClassInit blockedBy ->
-                    NativeHandlerResult.blockedOnClassInit blockedBy state |> Some
+                | WhatWeDid.SuspendedForClassInit -> NativeHandlerResult.suspendedForClassInit state
+                | WhatWeDid.BlockedOnClassInit blockedBy -> NativeHandlerResult.blockedOnClassInit blockedBy state
                 | WhatWeDid.ThrowingTypeInitializationException ->
-                    NativeHandlerResult.throwingTypeInitializationException state |> Some
-                | WhatWeDid.Aborted fatal -> NativeHandlerResult.aborted ctx.Thread fatal state |> Some
-                | WhatWeDid.UnhandledException exn ->
-                    NativeHandlerResult.unhandledException ctx.Thread exn state |> Some
+                    NativeHandlerResult.throwingTypeInitializationException state
+                | WhatWeDid.Aborted fatal -> NativeHandlerResult.aborted ctx.Thread fatal state
+                | WhatWeDid.UnhandledException exn -> NativeHandlerResult.unhandledException ctx.Thread exn state
                 | WhatWeDid.SuspendedForManagedCall ->
                     failwith
                         $"logic error: %s{operation}: ensureTypeInitialised cannot suspend for an arbitrary managed call"
@@ -795,9 +781,8 @@ module internal NativeReflectionInvocation =
 
                 match commitment with
                 | IlMachineStateExecution.CallCommitment.Aborted fatal ->
-                    NativeHandlerResult.aborted ctx.Thread fatal state |> Some
-                | IlMachineStateExecution.CallCommitment.Committed ->
-                    NativeHandlerResult.pushedManagedCallee state |> Some
+                    NativeHandlerResult.aborted ctx.Thread fatal state
+                | IlMachineStateExecution.CallCommitment.Committed -> NativeHandlerResult.pushedManagedCallee state
                 | IlMachineStateExecution.CallCommitment.Raised ->
                     // Leaves this frame re-enterable with the marker pushed but no callee frame
                     // beneath it, which the resumption branch would misread as "the target
@@ -913,13 +898,19 @@ module internal NativeReflectionInvocation =
                         (ManagedPointerSource.requireAddressed resultPtr)
                         returned
 
-                NativeHandlerResult.completed state |> Some
-        | "ReflectionInvocation_GetBoxInfo",
-          "System.Private.CoreLib",
-          "",
-          "BoxCache",
-          "GetBoxInfo",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                NativeHandlerResult.completed state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (ObjectHandleOnStack, void**, ObjectHandleOnStack, BOOL, ObjectHandleOnStack)"
+
+    let private getBoxInfo (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         typeHandleGenerics)
             ConcretePointer (ConcreteFunctionPointer _)
@@ -974,7 +965,7 @@ module internal NativeReflectionInvocation =
                     | BoxRejection.Void -> ctx.BaseClassTypes.ArgumentException
                     | BoxRejection.ByRefLike -> ctx.BaseClassTypes.NotSupportedException
 
-                NativeHandlerResult.raiseException exnType state |> Some
+                NativeHandlerResult.raiseException exnType state
             | BoxInfo.Describes description ->
                 let write ptr value state =
                     IlMachineState.writeManagedByrefWithBase
@@ -1008,13 +999,15 @@ module internal NativeReflectionInvocation =
                 // see PrimitiveType.UInt32 and `MethodTableProjection.uint32Field`.
                 |> write outValueSize (CliType.Numeric (CliNumericType.Int32 (int32 description.ValueSize)))
                 |> NativeHandlerResult.completed
-                |> Some
-        | "ReflectionSerialization_GetCreateUninitializedObjectInfo",
-          "System.Private.CoreLib",
-          "",
-          "CreateUninitializedCache",
-          "GetCreateUninitializedInfo",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, delegate*<void*, object>*, void**, int*, uint*)"
+
+    let private getCreateUninitializedObjectInfo (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         typeHandleGenerics)
             ConcretePointer (ConcreteFunctionPointer _)
@@ -1056,7 +1049,6 @@ module internal NativeReflectionInvocation =
                 NativeHandlerResult.raiseException
                     (UninitializedObjectRejection.exceptionType ctx.BaseClassTypes rejection)
                     state
-                |> Some
             | UninitializedObjectInfo.Describes description ->
 
             // An initialiser that has to run is pushed as a frame above this one, and when it
@@ -1082,7 +1074,7 @@ module internal NativeReflectionInvocation =
                     | None -> runClassInitialisers remaining (fst initialised)
 
             match runClassInitialisers description.ClassInitialisers state with
-            | Choice2Of2 earlyReturn -> Some earlyReturn
+            | Choice2Of2 earlyReturn -> earlyReturn
             | Choice1Of2 state ->
 
             let write ptr value state =
@@ -1109,13 +1101,15 @@ module internal NativeReflectionInvocation =
                     CliRuntimePointer.MethodTablePtr (RuntimeTypeHandleTarget.Closed description.MethodTable)
                 ))
             |> NativeHandlerResult.completed
-            |> Some
-        | "MethodBase_GetCurrentMethod",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "MethodBase",
-          "GetCurrentMethod",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, delegate*<void*, object>*, void**)"
+
+    let private getCurrentMethod (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "StackCrawlMarkHandle",
                                                         stackMarkGenerics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System",
@@ -1160,7 +1154,6 @@ module internal NativeReflectionInvocation =
                 state
                 |> IlMachineState.pushToEvalStack (CliType.ValueType handle) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | Some SynthesisedMethod.MulticastDelegateInvokeStub ->
                 failwith
                     $"%s{operation}: the walk answered PawPrint's multicast invoke stub %s{callerMethod.Name}, which it steps over. This is an interpreter bug."
@@ -1193,5 +1186,14 @@ module internal NativeReflectionInvocation =
             }
             |> IlMachineState.pushToEvalStack (CliType.ValueType handle) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "RuntimeMethodHandleInternal (StackCrawlMarkHandle)"
+
+    /// The QCalls NativeReflectionInvocation implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeMethodHandle_InvokeMethod"), invokeMethod
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ReflectionInvocation_GetBoxInfo"), getBoxInfo
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ReflectionSerialization_GetCreateUninitializedObjectInfo"),
+            getCreateUninitializedObjectInfo
+            NativeIdentity.CoreLib (TabulatedNative.QCall "MethodBase_GetCurrentMethod"), getCurrentMethod
+        ]

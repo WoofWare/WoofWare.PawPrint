@@ -2,21 +2,13 @@ namespace WoofWare.PawPrint
 
 [<RequireQualifiedAccess>]
 module NativeClrConfig =
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getConfigBoolValue (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "ClrConfig_GetConfigBoolValue",
-          "System.Private.CoreLib",
-          "CLRConfig",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ],
           // CoreLib declares `[return: MarshalAs(UnmanagedType.Bool)] bool`; the QCall
           // PInvoke stub presents this to us as a 4-byte Int32 (Win32 BOOL).
@@ -56,5 +48,9 @@ module NativeClrConfig =
             state
             |> IlMachineState.pushToEvalStack int32Zero ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "int (ushort*, int*)"
+
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ClrConfig_GetConfigBoolValue"), getConfigBoolValue
+        ]

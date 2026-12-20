@@ -185,7 +185,7 @@ Console.WriteLine(typeof(Program).Module.Name);
 
 The module names are covered by the PawPrint-only `sourcesImpure/ModuleFullyQualifiedNameUnknown.cs`, and the Reflection.Emit answer by `sourcesImpure/ModuleBuilderNameInMemory.cs`.
 
-**Where this lives in code**: `NativeRuntimeAssembly.tryExecuteQCall`, the `AssemblyNative_GetLocation` case, and `NativeRuntimeModule.tryExecuteQCall`, the `RuntimeModule_GetFullyQualifiedName` case.
+**Where this lives in code**: `NativeRuntimeAssembly`'s `AssemblyNative_GetLocation` handler, and `NativeRuntimeModule`'s `RuntimeModule_GetFullyQualifiedName` handler.
 
 ## `Assembly.CodeBase` throws, and `AssemblyName.CodeBase` is null
 
@@ -223,7 +223,7 @@ Console.WriteLine(typeof(Program).Assembly.CodeBase);
 
 **Testing note**: Cannot be a `sourcesPure` comparison test, for the same reason as the entry above. Covered by the PawPrint-only tests `GetCodeBase reports no code base, and still writes the string` and `GetCodeBase reports no code base for a framework assembly too` in `TestAssemblyNativeQCalls.fs`, which pin the `FALSE` return, the written canonical empty string, and both an ordinary and a framework assembly.
 
-**Where this lives in code**: `NativeRuntimeAssembly.tryExecuteQCall`, the `AssemblyNative_GetCodeBase` case.
+**Where this lives in code**: `NativeRuntimeAssembly`'s `AssemblyNative_GetCodeBase` handler.
 
 ## `AppDomain.GetAssemblies()` reports a different set, in a different order
 
@@ -296,8 +296,8 @@ itself is pinned PawPrint-only, by `GetLoadedAssemblies reports the load context
 a sorted implementation cannot pass, and by the load-order arm of `LoadedAssemblies agrees with a
 naive reference implementation` in `TestLoadedAssemblies.fs`.
 
-**Where this lives in code**: `NativeRuntimeAssembly.tryExecuteQCall`, the
-`AssemblyNative_GetLoadedAssemblies` case, over `LoadedAssemblies.DefinitionNamesInLoadOrder`.
+**Where this lives in code**: `NativeRuntimeAssembly`'s
+`AssemblyNative_GetLoadedAssemblies` handler, over `LoadedAssemblies.DefinitionNamesInLoadOrder`.
 
 ## `AppDomain.AssemblyLoad` is raised later for an image than on CoreCLR, and not for a dynamic assembly
 
@@ -1252,7 +1252,7 @@ D2) has the detail.
 sees `at Program.Main() in /src/Program.cs:line 12` on CoreCLR and `at Program.Main()` on PawPrint.
 The guests that read traces therefore compare substrings, never whole traces.
 
-**Where this lives in code**: `NativeStackTrace.tryExecuteQCall`, the `rgiMethodToken` array.
+**Where this lives in code**: `NativeStackTrace`'s `StackTrace_GetStackFramesInternal` handler, the `rgiMethodToken` array.
 
 ## A captured stack frame has no native offset
 
@@ -1286,7 +1286,7 @@ no mapping reports `0`, but a frame with no managed code information at all fall
 placeholder as a position in the first instruction. Not academic: the innermost frame of every
 current-thread capture is the P/Invoke stub of this very QCall.
 
-**Where this lives in code**: `NativeStackTrace.tryExecuteQCall`, the `rgiOffset` and `rgiILOffset`
+**Where this lives in code**: `NativeStackTrace`'s `StackTrace_GetStackFramesInternal` handler, the `rgiOffset` and `rgiILOffset`
 arrays.
 
 ## A trace has a frame for every call that optimised code inlines or tail-calls

@@ -132,23 +132,13 @@ module NativeRuntimeTypeBuilder =
         | Some target -> target
         | None -> failwith $"%s{operation}: %s{what} 0x%08x{token} names no row of the module's scope"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private defineType (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "TypeBuilder_DefineType",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "TypeAttributes", attributesGenerics)
@@ -206,7 +196,6 @@ module NativeRuntimeTypeBuilder =
                     ctx.BaseClassTypes.ArgumentException
                     (Some "Duplicate type name within an assembly.")
                     state
-                |> Some
             | TypeDefDefinition.Defined (typeDef, extended) ->
                 // `AddAvailableClassDontHaveLock` makes the type findable by name; the image read
                 // back from the scope holds it, and the type system refuses to load it until it is
@@ -218,12 +207,15 @@ module NativeRuntimeTypeBuilder =
                     (CliType.Numeric (CliNumericType.Int32 ((typeDefTable <<< 24) ||| typeDef.Rid)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
-        | "TypeBuilder_DefineMethod",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallModule, ushort*, int, TypeAttributes, int, int*)"
+
+    let private defineMethod (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
@@ -284,12 +276,15 @@ module NativeRuntimeTypeBuilder =
                 (CliType.Numeric (CliNumericType.Int32 ((methodDefTable <<< 24) ||| method.Rid)))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | "TypeBuilder_DefineField",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallModule, int, ushort*, byte*, int, MethodAttributes)"
+
+    let private defineField (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
@@ -350,12 +345,15 @@ module NativeRuntimeTypeBuilder =
                 (CliType.Numeric (CliNumericType.Int32 (0x04000000 ||| field.Rid)))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | "TypeBuilder_DefineProperty",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallModule, int, ushort*, byte*, int, FieldAttributes)"
+
+    let private defineProperty (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "PropertyAttributes", attributesGenerics)
@@ -420,12 +418,15 @@ module NativeRuntimeTypeBuilder =
                 (CliType.Numeric (CliNumericType.Int32 ((propertyTable <<< 24) ||| property.Rid)))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | "TypeBuilder_DefineEvent",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallModule, int, ushort*, PropertyAttributes, byte*, int)"
+
+    let private defineEvent (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "EventAttributes", attributesGenerics)
@@ -495,12 +496,15 @@ module NativeRuntimeTypeBuilder =
                 (CliType.Numeric (CliNumericType.Int32 ((eventTable <<< 24) ||| ev.Rid)))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | "TypeBuilder_DefineMethodSemantics",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallModule, int, ushort*, EventAttributes, int)"
+
+    let private defineMethodSemantics (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                         "MethodSemanticsAttributes",
@@ -574,12 +578,16 @@ module NativeRuntimeTypeBuilder =
 
             let state, _ = state.WithEmitScope ctx.LoggerFactory moduleName extended
 
-            NativeHandlerResult.completed state |> Some
-        | "TypeBuilder_SetMethodImpl",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallModule, int, MethodSemanticsAttributes, int)"
+
+    let private setMethodImpl (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "MethodImplAttributes", attributesGenerics) ],
           MethodReturnType.Void when moduleGenerics.IsEmpty && attributesGenerics.IsEmpty ->
@@ -628,12 +636,16 @@ module NativeRuntimeTypeBuilder =
             let extended = EmitScopeDefinitions.setMethodImplFlags method attributes held
             let state, _ = state.WithEmitScope ctx.LoggerFactory moduleName extended
 
-            NativeHandlerResult.completed state |> Some
-        | "TypeBuilder_SetParamInfo",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallModule, int, MethodImplAttributes)"
+
+    let private setParamInfo (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "ParameterAttributes", attributesGenerics)
@@ -687,12 +699,15 @@ module NativeRuntimeTypeBuilder =
                     (CliType.Numeric (CliNumericType.Int32 ((paramTable <<< 24) ||| param.Rid)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
-        | "TypeBuilder_DefineMethodImpl",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallModule, int, int, ParameterAttributes, ushort*)"
+
+    let private defineMethodImpl (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
@@ -745,12 +760,16 @@ module NativeRuntimeTypeBuilder =
 
             let state, _ = state.WithEmitScope ctx.LoggerFactory moduleName extended
 
-            NativeHandlerResult.completed state |> Some
-        | "TypeBuilder_DefineMethodSpec",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallModule, int, int, int)"
+
+    let private defineMethodSpec (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
@@ -808,12 +827,15 @@ module NativeRuntimeTypeBuilder =
                 (CliType.Numeric (CliNumericType.Int32 (0x2B000000 ||| methodSpec.Rid)))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | "TypeBuilder_DefineCustomAttribute",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallModule, int, byte*, int)"
+
+    let private defineCustomAttribute (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
@@ -901,10 +923,9 @@ module NativeRuntimeTypeBuilder =
                 |> NativeHandlerResult.raiseExceptionWithMessage
                     ctx.BaseClassTypes.ArgumentException
                     (Some "Invalid custom attribute provided.")
-                |> Some
             | CustomAttributeDefinition.FlagSet extended ->
                 let state, _ = state.WithEmitScope ctx.LoggerFactory moduleName extended
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
             | CustomAttributeDefinition.Defined (rid, extended) ->
                 let state, assembly = state.WithEmitScope ctx.LoggerFactory moduleName extended
 
@@ -932,12 +953,16 @@ module NativeRuntimeTypeBuilder =
                     | Ok _ -> ()
                 | _ -> ()
 
-                NativeHandlerResult.completed state |> Some
-        | "TypeBuilder_SetConstantValue",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+                NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallModule, int, int, byte*, int)"
+
+    let private setConstantValue (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes) ],
@@ -1023,12 +1048,16 @@ module NativeRuntimeTypeBuilder =
                     $"TODO: %s{operation}: the property 0x%08x{token} has a Getter or Setter accessor, which CoreCLR's _SetPropertyProps detaches from it, leaving each such MethodSemantics row with a nil association, before it writes the constant; PawPrint does not model the detached rows"
             | ConstantDefinition.Defined extended ->
                 let state, _ = state.WithEmitScope ctx.LoggerFactory moduleName extended
-                NativeHandlerResult.completed state |> Some
-        | "TypeBuilder_SetParentType",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+                NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallModule, int, int, void*)"
+
+    let private setParentType (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Void when moduleGenerics.IsEmpty ->
@@ -1072,12 +1101,16 @@ module NativeRuntimeTypeBuilder =
             let extended = EmitScope.setTypeDefExtends owner parent held
             let state, _ = state.WithEmitScope ctx.LoggerFactory moduleName extended
 
-            NativeHandlerResult.completed state |> Some
-        | "TypeBuilder_SetMethodIL",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallModule, int, int)"
+
+    let private setMethodIL (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
@@ -1219,12 +1252,19 @@ module NativeRuntimeTypeBuilder =
 
             let state, _ = state.WithEmitScope ctx.LoggerFactory moduleName extended
 
-            NativeHandlerResult.completed state |> Some
-        | "TypeBuilder_AddInterfaceImpl",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+            NativeHandlerResult.completed state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (QCallModule, int, int, byte*, int, byte*, int, int, ExceptionHandler*, int, int*, int)"
+
+    let private addInterfaceImpl (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Void when moduleGenerics.IsEmpty ->
@@ -1263,12 +1303,16 @@ module NativeRuntimeTypeBuilder =
             let extended = EmitScopeDefinitions.addInterfaceImpl cls target held
             let state, _ = state.WithEmitScope ctx.LoggerFactory moduleName extended
 
-            NativeHandlerResult.completed state |> Some
-        | "TypeBuilder_DefineGenericParam",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallModule, int, int)"
+
+    let private defineGenericParam (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
@@ -1350,12 +1394,15 @@ module NativeRuntimeTypeBuilder =
                 (CliType.Numeric (CliNumericType.Int32 (0x2A000000 ||| rid.Rid)))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | "TypeBuilder_TermCreateClass",
-          "System.Private.CoreLib",
-          "System.Reflection.Emit",
-          "RuntimeTypeBuilder",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallModule, ushort*, int, GenericParameterAttributes, int, int*)"
+
+    let private termCreateClass (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices", "QCallModule", moduleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
@@ -1455,5 +1502,27 @@ module NativeRuntimeTypeBuilder =
                     (ManagedPointerSource.requireAddressed retType)
                     (CliType.ObjectRef (Some runtimeType))
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallModule, int, ObjectHandleOnStack)"
+
+    /// The QCalls NativeRuntimeTypeBuilder implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_DefineType"), defineType
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_DefineMethod"), defineMethod
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_DefineField"), defineField
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_DefineProperty"), defineProperty
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_DefineEvent"), defineEvent
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_DefineMethodSemantics"), defineMethodSemantics
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_SetMethodImpl"), setMethodImpl
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_SetParamInfo"), setParamInfo
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_DefineMethodImpl"), defineMethodImpl
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_DefineMethodSpec"), defineMethodSpec
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_DefineCustomAttribute"), defineCustomAttribute
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_SetConstantValue"), setConstantValue
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_SetParentType"), setParentType
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_SetMethodIL"), setMethodIL
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_AddInterfaceImpl"), addInterfaceImpl
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_DefineGenericParam"), defineGenericParam
+            NativeIdentity.CoreLib (TabulatedNative.QCall "TypeBuilder_TermCreateClass"), termCreateClass
+        ]

@@ -722,7 +722,7 @@ public static class GenericMethodHolder
             }
 
         let state =
-            match NativeRuntimeMethodHandle.tryExecute ctx with
+            match NativeDispatch.tryExecute ctx with
             | Some (NativeHandlerResult.Completed (state, _)) -> state
             | Some result -> failwith $"unexpected RuntimeMethodHandle.%s{methodName} execution result: %O{result}"
             | None -> failwith $"RuntimeMethodHandle.%s{methodName} did not match"

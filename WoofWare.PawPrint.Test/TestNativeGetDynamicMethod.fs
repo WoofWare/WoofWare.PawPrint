@@ -315,10 +315,10 @@ public abstract class Shape
         let bytes = Array.append (System.Text.Encoding.UTF8.GetBytes value) [| 0uy |]
         bytePointer baseClassTypes bytes state
 
-    /// Runs `entryPoint` against the entry thread, through `NativeQCall.tryExecute` rather than
-    /// straight at `NativeModuleHandle.tryExecuteQCall`: that is the path the interpreter takes,
-    /// and it derives the entry point from the method's own import metadata, so this also fails if
-    /// the handler exists but was never registered in the dispatch table.
+    /// Runs `entryPoint` against the entry thread, through `NativeDispatch.tryExecute` rather than
+    /// straight at its handler: that is the path the interpreter takes, and it derives the native's
+    /// identity from the method's own import metadata, so this also fails if the handler exists but
+    /// was never registered in the dispatch table.
     let private invokeQCall
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
         (prepared : Program.PreparedProgram)
@@ -350,10 +350,10 @@ public abstract class Shape
                 TargetType = declaringTypeInfo
             }
 
-        match NativeQCall.tryExecute ctx with
+        match NativeDispatch.tryExecute ctx with
         | Some (NativeHandlerResult.Completed (state, _)) -> state
         | Some result -> failwith $"unexpected %s{entryPoint} execution result: %O{result}"
-        | None -> failwith $"%s{entryPoint} QCall did not match, or is not registered in NativeQCall"
+        | None -> failwith $"%s{entryPoint} QCall did not match, or is not registered in NativeDispatch"
 
     /// Runs the `RuntimeMethodHandle.IsDynamicMethod` FCall over a `RuntimeMethodHandleInternal`.
     ///

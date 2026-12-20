@@ -119,7 +119,7 @@ public static class Entry
                 TargetType = waitHandleType
             }
 
-        match NativeWaitHandle.tryExecuteQCall "WaitHandle_WaitOneCore" ctx with
+        match NativeDispatch.tryExecute ctx with
         | Some (NativeHandlerResult.Completed (state, _)) -> id, state.ThreadState.[prepared.EntryThread].Status
         | Some other -> failwith $"unexpected WaitHandle_WaitOneCore execution result: %O{other}"
         | None -> failwith "WaitHandle_WaitOneCore QCall did not match"

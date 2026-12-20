@@ -197,23 +197,13 @@ module NativeStackTrace =
             else
                 frames
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getStackFramesInternal (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "StackTrace_GetStackFramesInternal",
-          "System.Private.CoreLib",
-          "System.Diagnostics",
-          "StackTrace",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         helperGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
@@ -303,7 +293,7 @@ module NativeStackTrace =
                 // the helper's fields stay as its constructor left them: null. An exception that
                 // has never been thrown takes this path, and `StackTrace` handles it — `GetFrames`
                 // answers `Array.Empty` and `GetFrame` answers null.
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
             | _ :: _ ->
 
             let state, int32Handle = concretizeCorelibType ctx state ctx.BaseClassTypes.Int32
@@ -405,7 +395,6 @@ module NativeStackTrace =
                     foreignArray
                     state
                 |> NativeHandlerResult.completed
-                |> Some
             else
                 // Explicitly null rather than merely left alone, which is what CoreCLR writes here
                 // (debugdebugger.cpp:416-418). It matters if a helper is ever reused: a previous
@@ -419,5 +408,10 @@ module NativeStackTrace =
                     (CliType.ObjectRef None)
                     state
                 |> NativeHandlerResult.completed
-                |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack, int, ObjectHandleOnStack)"
+
+    /// The QCalls NativeStackTrace implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "StackTrace_GetStackFramesInternal"), getStackFramesInternal
+        ]

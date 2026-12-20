@@ -127,7 +127,7 @@ module TestPureCases =
     let parkedOnNet11 : Map<string, string> =
         [
             "ProcessStartRootedSeeded.cs",
-            """On .NET 11, `Process.Start` creates its redirections' pipes in managed code and then calls `SystemNative_ForkAndExecProcess`, whose .NET 11 argument list PawPrint does not recognise, so it stops there (measured): "Unimplemented native method (PInvokeImpl libSystem.Native!SystemNative_ForkAndExecProcess)". That shim makes no `access` check before it forks: a rooted path naming nothing executable forks a child, whose failed `execve` sends its errno back over a pipe. Un-park when PawPrint models that child. Verified to exit 0 on real .NET 11 RC1, which skips the guest's direct calls of .NET 10's shim."""
+            """On .NET 11, `Process.Start` creates its redirections' pipes in managed code and then calls `SystemNative_ForkAndExecProcess`, whose .NET 11 argument list PawPrint does not implement, so it stops there (measured): "SystemNative_ForkAndExecProcess: .NET 11's System.Diagnostics.Process declares it as int (byte*, byte**, byte**, byte*, int, uint, uint, uint*, int, int*, int, int, int, int*, int, int, int, int), which PawPrint does not implement; it implements only .NET 10's declaration". That shim makes no `access` check before it forks: a rooted path naming nothing executable forks a child, whose failed `execve` sends its errno back over a pipe. Un-park when PawPrint models that child. Verified to exit 0 on real .NET 11 RC1, which skips the guest's direct calls of .NET 10's shim."""
         ]
         |> Map.ofList
 

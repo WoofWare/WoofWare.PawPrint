@@ -343,23 +343,13 @@ module NativeRuntimeAssembly =
             assemblyFullName
         | other -> failwith $"%s{operation}: expected AssemblyHandle in RuntimeAssembly.m_assembly, got %O{other}"
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getTokenInternal (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          ("GetToken" | "GetTokenInternal"),
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "RuntimeAssembly", runtimeAssemblyGenerics) ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "RuntimeAssembly", runtimeAssemblyGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
             runtimeAssemblyGenerics.IsEmpty
             ->
@@ -375,12 +365,16 @@ module NativeRuntimeAssembly =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 mdAssemblyToken)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          "GetIsCollectible",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (RuntimeAssembly)"
+
+    let private getIsCollectible (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) ->
             // .NET 11's FCall in place of .NET 10's `AssemblyNative_GetIsCollectible` QCall, and
             // the same question: CoreCLR is `FC_RETURN_BOOL(pAssembly->IsCollectible())`
@@ -403,12 +397,16 @@ module NativeRuntimeAssembly =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          "GetIsDynamic",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "bool (nint)"
+
+    let private getIsDynamic (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) ->
             let operation = "RuntimeAssembly.GetIsDynamic"
             let state = IlMachineState.loadArgument ctx.Thread 0 state
@@ -429,12 +427,16 @@ module NativeRuntimeAssembly =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          "GetManifestModule",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "RuntimeAssembly", runtimeAssemblyGenerics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "bool (nint)"
+
+    let private getManifestModule (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection", "RuntimeAssembly", runtimeAssemblyGenerics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                                                 "RuntimeModule",
                                                                                 runtimeModuleGenerics)) when
@@ -461,8 +463,8 @@ module NativeRuntimeAssembly =
             let state =
                 IlMachineState.pushToEvalStack (CliType.ObjectRef (Some runtimeModuleAddr)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "RuntimeModule (RuntimeAssembly)"
 
     /// <summary>
     /// How the QCall's caller encoded the type names it passed.
@@ -488,7 +490,7 @@ module NativeRuntimeAssembly =
         (encoding : TypeNameEncoding)
         (ignoreCase : bool)
         (ctx : NativeCallContext)
-        : NativeHandlerResult option
+        : NativeHandlerResult
         =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -892,7 +894,7 @@ module NativeRuntimeAssembly =
             | ForwarderMiss.AnswerNull ->
                 // Caller's local was preinitialized to null (Type? type = null);
                 // leaving retType untouched preserves that.
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
             | ForwarderMiss.AssemblyUnavailable reference ->
                 // `FileName` stays null where the real runtime names the assembly: the display
                 // name the binder reports for a forwarder's target has not been measured, and
@@ -910,7 +912,6 @@ module NativeRuntimeAssembly =
                     ctx.BaseClassTypes.FileNotFoundException
                     (Some $"Could not load file or assembly '%s{reference.FullName}'.")
                     state
-                |> Some
             | ForwarderMiss.BaseTypeAbsent typeMiss ->
                 // Wording measured off .NET 10, which reports the *base* type's name and the
                 // assembly that was supposed to declare it. `TypeName` is that same name there
@@ -930,7 +931,6 @@ module NativeRuntimeAssembly =
                         $"Could not load type '%s{declaringType}+%s{spelled}' from assembly '%s{searchedIn}'."
 
                 NativeHandlerResult.raiseExceptionWithMessage ctx.BaseClassTypes.TypeLoadException (Some message) state
-                |> Some
         | Choice2Of2 typeInfo ->
             let runtimeTypeAddr, state =
                 if typeInfo.Generics.IsEmpty then
@@ -957,7 +957,7 @@ module NativeRuntimeAssembly =
                     (ManagedPointerSource.requireAddressed retType)
                     (CliType.ObjectRef (Some runtimeTypeAddr))
 
-            NativeHandlerResult.completed state |> Some
+            NativeHandlerResult.completed state
 
     /// The columns of one AssemblyRef row, as `BaseAssemblySpec::Init` reads them through
     /// `GetAssemblyRefProps`.
@@ -999,7 +999,7 @@ module NativeRuntimeAssembly =
     /// whatever that managed code makes of the row. This does the same, one managed call per row,
     /// re-entered after each.
     /// </summary>
-    let private executeGetReferencedAssemblies (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private executeGetReferencedAssemblies (ctx : NativeCallContext) : NativeHandlerResult =
         let operation = "AssemblyNative_GetReferencedAssemblies"
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -1037,14 +1037,13 @@ module NativeRuntimeAssembly =
                 "System.Reflection"
                 "NativeAssemblyNameParts"
 
-        let complete (array : ManagedHeapAddress) (state : IlMachineState) : NativeHandlerResult option =
+        let complete (array : ManagedHeapAddress) (state : IlMachineState) : NativeHandlerResult =
             IlMachineState.writeManagedByrefWithBase
                 ctx.BaseClassTypes
                 state
                 (ManagedPointerSource.requireAddressed retReferencedAssemblies)
                 (CliType.ObjectRef (Some array))
             |> NativeHandlerResult.completed
-            |> Some
 
         let readReference (slot : ManagedPointerSource) (state : IlMachineState) : ManagedHeapAddress option =
             match
@@ -1254,7 +1253,7 @@ module NativeRuntimeAssembly =
                         ExceptionEscape.Propagate
                         state
 
-                NativeHandlerResult.pushedManagedCallee state |> Some
+                NativeHandlerResult.pushedManagedCallee state
             | EmulatedRuntime.Net11 ->
                 // `UnmanagedCallersOnlyCaller(METHOD__ASSEMBLY_NAME__CREATE_ASSEMBLY_SPEC)`: the
                 // static `[UnmanagedCallersOnly] CreateAssemblyName(AssemblyName*,
@@ -1315,13 +1314,12 @@ module NativeRuntimeAssembly =
                         state
 
                 match commitment with
-                | IlMachineStateExecution.CallCommitment.Committed ->
-                    NativeHandlerResult.pushedManagedCallee state |> Some
+                | IlMachineStateExecution.CallCommitment.Committed -> NativeHandlerResult.pushedManagedCallee state
                 | IlMachineStateExecution.CallCommitment.Raised ->
                     failwith
                         $"TODO: %s{operation}: calling AssemblyName.CreateAssemblyName raised before it ran; CoreCLR would rethrow that from the QCall, which is not modelled"
                 | IlMachineStateExecution.CallCommitment.Aborted fatal ->
-                    NativeHandlerResult.aborted ctx.Thread fatal state |> Some
+                    NativeHandlerResult.aborted ctx.Thread fatal state
 
         // Store the element just made, and make the next or finish. A constructor that throws
         // leaves `retReferencedAssemblies` unwritten, as on CoreCLR.
@@ -1361,7 +1359,6 @@ module NativeRuntimeAssembly =
                 // `retReferencedAssemblies` unwritten. Only `new CultureInfo` of a culture the row
                 // names and the runtime does not know can throw here.
                 NativeHandlerResult.ThrowExisting (popMarkers 4 state, exn, StepEffect.NoEffect)
-                |> Some
             | None ->
 
             match readReference result state with
@@ -1516,23 +1513,13 @@ module NativeRuntimeAssembly =
             failwith
                 $"defaultContextHasResolvingSubscriber: AssemblyLoadContext._resolving holds %O{other}, not an object reference"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getReferencedAssemblies (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "AssemblyNative_GetReferencedAssemblies",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1540,11 +1527,15 @@ module NativeRuntimeAssembly =
                                                         objectHandleGenerics) ],
           MethodReturnType.Void when qCallAssemblyGenerics.IsEmpty && objectHandleGenerics.IsEmpty ->
             executeGetReferencedAssemblies ctx
-        | "AssemblyNative_GetResource",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallAssembly, ObjectHandleOnStack)"
+
+    let private getResource (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
@@ -1610,12 +1601,16 @@ module NativeRuntimeAssembly =
                     failwith
                         $"TODO: %s{operation} does not support assembly-forwarded manifest resource %s{actualResourceName} in %s{assemblyFullName} forwarded to %s{assemblyReference.FullName}"
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetCodeBase",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "byte* (QCallAssembly, ushort*, uint*)"
+
+    let private getCodeBase (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1678,15 +1673,19 @@ module NativeRuntimeAssembly =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 0)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        // Declared on `Assembly` itself rather than `RuntimeAssembly` — the `LibraryImport`
-        // lives in `Assembly.CoreCLR.cs`, next to `GetEntryAssemblyInternal` which is its only
-        // caller.
-        | "AssemblyNative_GetEntryAssembly",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "Assembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallAssembly, StringHandleOnStack)"
+
+    // Declared on `Assembly` itself rather than `RuntimeAssembly` — the `LibraryImport`
+    // lives in `Assembly.CoreCLR.cs`, next to `GetEntryAssemblyInternal` which is its only
+    // caller.
+    let private getEntryAssembly (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         objectHandleGenerics) ],
           MethodReturnType.Void when objectHandleGenerics.IsEmpty ->
@@ -1723,16 +1722,20 @@ module NativeRuntimeAssembly =
                     (ManagedPointerSource.requireAddressed retAssembly)
                     (CliType.ObjectRef (Some runtimeAssemblyAddr))
 
-            NativeHandlerResult.completed state |> Some
-        // Declared on `System.Runtime.Loader.AssemblyLoadContext` rather than on an assembly type:
-        // it asks about the load context as a whole. `AppDomain.GetAssemblies()` is the only route
-        // a guest has to it today: the one other managed caller, `AssemblyLoadContext.Assemblies`,
-        // filters each result through `GetLoadContext`, whose QCall is not implemented.
-        | "AssemblyNative_GetLoadedAssemblies",
-          "System.Private.CoreLib",
-          "System.Runtime.Loader",
-          "AssemblyLoadContext",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack)"
+
+    // Declared on `System.Runtime.Loader.AssemblyLoadContext` rather than on an assembly type:
+    // it asks about the load context as a whole. `AppDomain.GetAssemblies()` is the only route
+    // a guest has to it today: the one other managed caller, `AssemblyLoadContext.Assemblies`,
+    // filters each result through `GetLoadContext`, whose QCall is not implemented.
+    let private getLoadedAssemblies (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         objectHandleGenerics) ],
           MethodReturnType.Void when objectHandleGenerics.IsEmpty ->
@@ -1822,14 +1825,18 @@ module NativeRuntimeAssembly =
                     (ManagedPointerSource.requireAddressed retAssemblies)
                     (CliType.ObjectRef (Some arrayAddr))
 
-            NativeHandlerResult.completed state |> Some
-        // Also declared on `Assembly` rather than on `RuntimeAssembly`: which assembly the answer
-        // names is what the stack crawl decides, so there is no assembly to hang the QCall off.
-        | "AssemblyNative_GetExecutingAssembly",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "Assembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack)"
+
+    // Also declared on `Assembly` rather than on `RuntimeAssembly`: which assembly the answer
+    // names is what the stack crawl decides, so there is no assembly to hang the QCall off.
+    let private getExecutingAssembly (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "StackCrawlMarkHandle",
                                                         stackMarkGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1866,12 +1873,16 @@ module NativeRuntimeAssembly =
                     (ManagedPointerSource.requireAddressed retAssembly)
                     (CliType.ObjectRef (Some runtimeAssemblyAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetLocation",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (StackCrawlMarkHandle, ObjectHandleOnStack)"
+
+    let private getLocation (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1921,12 +1932,16 @@ module NativeRuntimeAssembly =
                     (ManagedPointerSource.requireAddressed retString)
                     (CliType.ObjectRef (Some emptyAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetFlags",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallAssembly, StringHandleOnStack)"
+
+    let private getFlags (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
@@ -1979,12 +1994,16 @@ module NativeRuntimeAssembly =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 flags)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetIsCollectible",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "AssemblyNameFlags (QCallAssembly)"
+
+    let private assemblyNativeGetIsCollectible (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", boolGenerics)) when
@@ -2017,12 +2036,16 @@ module NativeRuntimeAssembly =
 
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 ret)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetHashAlgorithm",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "BOOL (QCallAssembly)"
+
+    let private getHashAlgorithm (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Configuration.Assemblies",
@@ -2060,12 +2083,16 @@ module NativeRuntimeAssembly =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetLocale",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "AssemblyHashAlgorithm (QCallAssembly)"
+
+    let private getLocale (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -2120,12 +2147,16 @@ module NativeRuntimeAssembly =
                     (ManagedPointerSource.requireAddressed retString)
                     (CliType.ObjectRef (Some localeAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetPublicKey",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallAssembly, StringHandleOnStack)"
+
+    let private getPublicKey (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -2170,12 +2201,16 @@ module NativeRuntimeAssembly =
                     (ManagedPointerSource.requireAddressed retPublicKey)
                     (CliType.ObjectRef (Some arrayAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetSimpleName",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallAssembly, ObjectHandleOnStack)"
+
+    let private getSimpleName (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -2233,12 +2268,16 @@ module NativeRuntimeAssembly =
                     (ManagedPointerSource.requireAddressed retSimpleName)
                     (CliType.ObjectRef (Some nameAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetFullName",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallAssembly, StringHandleOnStack)"
+
+    let private getFullName (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -2304,12 +2343,16 @@ module NativeRuntimeAssembly =
                     (ManagedPointerSource.requireAddressed retString)
                     (CliType.ObjectRef (Some nameAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetVersion",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallAssembly, StringHandleOnStack)"
+
+    let private getVersion (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
@@ -2384,12 +2427,16 @@ module NativeRuntimeAssembly =
                 |> writeComponent 3 "buildNum" version.Build
                 |> writeComponent 4 "revNum" version.Revision
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetModules",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallAssembly, int*, int*, int*, int*)"
+
+    let private getModules (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
@@ -2504,12 +2551,16 @@ module NativeRuntimeAssembly =
                     (ManagedPointerSource.requireAddressed retModules)
                     (CliType.ObjectRef (Some arrayAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_GetExportedTypes",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallAssembly, int, int, ObjectHandleOnStack)"
+
+    let private getExportedTypes (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -2589,12 +2640,16 @@ module NativeRuntimeAssembly =
                     retTypes
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "AssemblyNative_InternalLoad",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallAssembly, ObjectHandleOnStack)"
+
+    let private internalLoad (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                                          "NativeAssemblyNameParts",
                                                                          partsGenerics))
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -2653,7 +2708,6 @@ module NativeRuntimeAssembly =
                     ctx.BaseClassTypes.ArgumentException
                     (Some "String cannot have zero length.")
                     state
-                |> Some
             | namePtr ->
 
             let simpleName =
@@ -2711,7 +2765,7 @@ module NativeRuntimeAssembly =
             let retAssembly =
                 NativeCall.objectHandleOnStackTarget operation state "retAssembly" instruction.Arguments.[5]
 
-            let answer (definitionName : string) (state : IlMachineState) : NativeHandlerResult option =
+            let answer (definitionName : string) (state : IlMachineState) : NativeHandlerResult =
                 let runtimeAssemblyAddr, state =
                     NativeRuntimeType.getOrAllocateRuntimeAssembly
                         ctx.LoggerFactory
@@ -2726,7 +2780,7 @@ module NativeRuntimeAssembly =
                         (ManagedPointerSource.requireAddressed retAssembly)
                         (CliType.ObjectRef (Some runtimeAssemblyAddr))
 
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
 
             // "Check to see if this fits our rather loose idea of a reference to CoreLib. If so,
             // don't use fusion to bind it - do it ourselves": `AppDomain::IsCached` and
@@ -2833,7 +2887,7 @@ module NativeRuntimeAssembly =
                 if not throwOnFileNotFound then
                     // The caller's local was preinitialised to null (`RuntimeAssembly? retAssembly
                     // = null`); leaving `retAssembly` untouched preserves that.
-                    NativeHandlerResult.completed state |> Some
+                    NativeHandlerResult.completed state
                 else
 
                 // The spec's own display name, not the bound assembly's (there is none): the
@@ -2870,12 +2924,18 @@ module NativeRuntimeAssembly =
                         RuntimeExceptionField.HResult 0x80070002
                     ]
                     state
-                |> Some
-        | "AssemblyNative_GetTypeCore",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (NativeAssemblyNameParts*, ObjectHandleOnStack, StackCrawlMarkHandle, int, ObjectHandleOnStack, ObjectHandleOnStack)"
+
+    let private getTypeCore (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
@@ -2886,11 +2946,15 @@ module NativeRuntimeAssembly =
                                                         objectHandleGenerics) ],
           MethodReturnType.Void when qCallAssemblyGenerics.IsEmpty && objectHandleGenerics.IsEmpty ->
             executeGetTypeCore "AssemblyNative_GetTypeCore" TypeNameEncoding.Utf8 false ctx
-        | "AssemblyNative_GetTypeCoreIgnoreCase",
-          "System.Private.CoreLib",
-          "System.Reflection",
-          "RuntimeAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallAssembly, byte*, nint*, int, ObjectHandleOnStack)"
+
+    let private getTypeCoreIgnoreCase (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallAssembly",
                                                         qCallAssemblyGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
@@ -2901,4 +2965,39 @@ module NativeRuntimeAssembly =
                                                         objectHandleGenerics) ],
           MethodReturnType.Void when qCallAssemblyGenerics.IsEmpty && objectHandleGenerics.IsEmpty ->
             executeGetTypeCore "AssemblyNative_GetTypeCoreIgnoreCase" TypeNameEncoding.Utf16 true ctx
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallAssembly, ushort*, nint*, int, ObjectHandleOnStack)"
+
+    /// `System.Reflection.RuntimeAssembly`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.RuntimeAssembly", "GetTokenInternal")),
+            getTokenInternal
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.RuntimeAssembly", "GetIsCollectible")),
+            getIsCollectible
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.RuntimeAssembly", "GetIsDynamic")),
+            getIsDynamic
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Reflection.RuntimeAssembly", "GetManifestModule")),
+            getManifestModule
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetReferencedAssemblies"),
+            getReferencedAssemblies
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetResource"), getResource
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetCodeBase"), getCodeBase
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetEntryAssembly"), getEntryAssembly
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetLoadedAssemblies"), getLoadedAssemblies
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetExecutingAssembly"), getExecutingAssembly
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetLocation"), getLocation
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetFlags"), getFlags
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetIsCollectible"),
+            assemblyNativeGetIsCollectible
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetHashAlgorithm"), getHashAlgorithm
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetLocale"), getLocale
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetPublicKey"), getPublicKey
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetSimpleName"), getSimpleName
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetFullName"), getFullName
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetVersion"), getVersion
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetModules"), getModules
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetExportedTypes"), getExportedTypes
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_InternalLoad"), internalLoad
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetTypeCore"), getTypeCore
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AssemblyNative_GetTypeCoreIgnoreCase"), getTypeCoreIgnoreCase
+        ]

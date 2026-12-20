@@ -6,28 +6,13 @@ open System.Reflection
 module NativeDispatch =
     // The native/extern boundary is the only runtime-specific surface PawPrint supplies (the managed
     // BCL is loaded from the guest's own assemblies), so a handler list IS "the native code for a
-    // runtime". These are the handlers both runtimes share; `handlersFor` composes each runtime's
-    // set from them.
+    // runtime".
     //
-    // A handler for a QCall or an InternalCall that the loaded CoreLib does not declare is never
-    // reached, since only CoreLib can declare one; so a name only one runtime's CoreLib declares is
-    // an arm of a shared handler, not a reason for a handler list of its own. A handler belongs to
-    // one runtime's list only where the other runtime's CoreLib declares none of its names.
+    // The handlers matched by name rather than keyed by `NativeIdentity`: those for natives that no
+    // supported framework declares, which a guest reaches only through its own `DllImport` (libc's
+    // `kill`, say). A native that a supported framework declares is keyed instead.
     let private sharedNativeHandlers : (NativeCallContext -> NativeHandlerResult option) list =
-        [
-            NativeQCall.tryExecute
-            // QCall migration note: some name-based native handlers below still model
-            // CoreCLR QCalls on newer runtimes. Move each to NativeQCall as its import
-            // metadata is needed, then delete the corresponding name-based fallback.
-            NativeMetadataImport.tryExecute
-            NativeRuntimeMethodHandle.tryExecute
-            NativeRuntimeType.tryExecute
-            NativeRuntimeAssembly.tryExecute
-            NativeSystemNative.tryExecute
-            NativeLibc.tryExecute
-            NativeLibcSignalMask.tryExecute
-            NativeCryptoNative.tryExecute
-        ]
+        [ NativeLibc.tryExecute ; NativeLibcSignalMask.tryExecute ]
 
     /// `entries` as a table keyed by identity. Throws, naming the identity, if two entries share one.
     let keyedTable<'handler> (entries : (NativeIdentity * 'handler) list) : Map<NativeIdentity, 'handler> =
@@ -41,8 +26,12 @@ module NativeDispatch =
             )
             Map.empty
 
-    // The keyed handlers both runtimes share. As for the handlers tried in order, a key that only
-    // one runtime's CoreLib declares is never looked up on the other.
+    // The keyed handlers both runtimes share. A QCall or InternalCall key that only one runtime's
+    // CoreLib declares is never looked up on the other, since only CoreLib can declare one, so it is
+    // an entry of this shared list, not a reason for a table of its own. A P/Invoke key can be
+    // looked up on either runtime, by a guest's own `DllImport`, so its handler checks the runtime
+    // where the two runtimes' libraries differ. A handler belongs to one runtime's table only where
+    // the other runtime's framework declares none of its keys.
     let private sharedKeyedHandlers : (NativeIdentity * KeyedNativeHandler) list =
         NativeDebugger.handlers
         @ NativeMath.handlers
@@ -63,6 +52,33 @@ module NativeDispatch =
         @ NativeSignature.handlers
         @ NativeThreading.handlers
         @ NativeRuntimeFieldHandle.handlers
+        @ NativeMetadataImport.handlers
+        @ NativeRuntimeMethodHandle.handlers
+        @ NativeRuntimeAssembly.handlers
+        @ NativeRuntimeTypeBuilder.handlers
+        @ NativeRuntimeType.handlers
+        @ NativeRuntimeModuleBuilder.handlers
+        @ NativeEventPipe.handlers
+        @ NativeReflectionInvocation.handlers
+        @ NativeModuleHandle.handlers
+        @ NativeCustomAttribute.handlers
+        @ NativeRuntimeModule.handlers
+        @ NativeArray.handlers
+        @ NativeClrConfig.handlers
+        @ NativeEnum.handlers
+        @ NativeAssemblyLoadContext.handlers
+        @ NativeMetadataUpdater.handlers
+        @ NativeMdUtf8String.handlers
+        @ NativeStackTrace.handlers
+        @ NativeRuntimeAssemblyBuilder.handlers
+        @ NativeCastHelpers.handlers
+        @ NativeValueType.handlers
+        @ NativeEventSource.handlers
+        @ NativeKernel32.handlers
+        @ NativeWaitHandle.handlers
+        @ NativeAsyncHelpers.handlers
+        @ NativeSystemNative.handlers
+        @ NativeCryptoNative.handlers
 
     // .NET 10's `Monitor` enters and leaves through InternalCall fast paths (`NativeMonitor`), which
     // .NET 11 replaced with the managed thin lock in `ObjectHeader`, whose fat lock is
@@ -80,8 +96,8 @@ module NativeDispatch =
         | EmulatedRuntime.Net10 -> net10KeyedHandlers.Force ()
         | EmulatedRuntime.Net11 -> net11KeyedHandlers.Force ()
 
-    /// The native handlers implementing `runtime`'s host contract that are not yet keyed by
-    /// identity, tried in order.
+    /// The native handlers implementing `runtime`'s host contract that are matched by name rather
+    /// than keyed by identity, tried in order.
     let private handlersFor (runtime : EmulatedRuntime) : (NativeCallContext -> NativeHandlerResult option) list =
         match runtime with
         | EmulatedRuntime.Net10
@@ -107,7 +123,7 @@ module NativeDispatch =
             match identity with
             | Ok identity -> Map.tryFind identity keyed
             // The fallback handlers match by name, so a method the identity cannot name is left
-            // to them until they are gone.
+            // to them.
             | Error _ -> None
 
         match keyedHandler with
@@ -116,8 +132,8 @@ module NativeDispatch =
 
     /// Run the native method `ctx` is executing, using the handlers of the runtime whose CoreLib
     /// the run loaded (`ctx.BaseClassTypes.Corelib`): the one keyed by the method's
-    /// `NativeIdentity` if there is one, and otherwise the first that implements it of those not yet
-    /// keyed. `None` if no handler implements it.
+    /// `NativeIdentity` if there is one, and otherwise the first that implements it of those
+    /// matched by name. `None` if no handler implements it.
     ///
     /// A call a handler makes into `WoofWare.PosixKernel` that the library's model does not
     /// cover throws `UnmodelledException`; a handler that has more to say about it catches it

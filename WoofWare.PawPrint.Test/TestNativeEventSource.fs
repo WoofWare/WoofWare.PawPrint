@@ -11,11 +11,9 @@ open WoofWare.PosixKernel
 /// Direct-call tests for the `XplatEventLogger` QCall handlers in
 /// `NativeEventSource`. The handlers are reached from Linux-built CoreLib
 /// only (FEATURE_EVENTSOURCE_XPLAT-gated), so we can't rely on the host
-/// CoreLib exposing `XplatEventLogger` at all — instead we drive the
-/// dispatcher synthetically: a real concretized method has its
-/// `Signature` overridden to the shape the matcher expects, and we hand a
-/// record-updated `TypeInfo` to `NativeCallContext` so the namespace/name
-/// arms fire.
+/// CoreLib exposing `XplatEventLogger` at all. These tests run on the pinned
+/// Linux pack, whose CoreLib defines it, and drive the dispatcher with its
+/// own imports.
 ///
 /// What this pins down:
 ///   * `ClrConfigEnvironment.tryParseDword` matches CoreCLR's hex-default DWORD
@@ -23,9 +21,9 @@ open WoofWare.PosixKernel
 ///   * `ClrConfigEnvironment.tryGetValue` honours the `DOTNET_*` → `COMPlus_*`
 ///     priority and discards empty values, mirroring
 ///     `clrconfig.cpp`:`EnvGetString`.
-///   * The `IsEventSourceLoggingEnabled` arm of `tryExecuteQCall` returns
+///   * The `IsEventSourceLoggingEnabled` handler returns
 ///     Int32 0/1 according to the env-honouring rules.
-///   * The `LogEventSource` arm fails loud (so a guest with
+///   * The `LogEventSource` handler fails loud (so a guest with
 ///     `DOTNET_EnableEventLog=1` that actually emits an EventSource event
 ///     surfaces a clear diagnostic, rather than silently losing the
 ///     event).
@@ -51,6 +49,10 @@ public static class Entry
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
         : Program.PreparedProgram
         =
+        // Only the linux-x64 CoreLib defines `XplatEventLogger`; outside the Nix devshell the
+        // pinned pack below is the host's framework, and these tests are ignored.
+        FrameworkUnderTest.requireLinuxFrameworkDirectory () |> ignore<string>
+
         let image =
             Roslyn.compileAssemblyWithResources
                 "NativeEventSourceTest"
@@ -83,33 +85,36 @@ public static class Entry
         match Program.prepare loggerFactory (Some "NativeEventSourceTest.cs") peImage host with
         | Program.ProgramStartResult.Ready prepared -> prepared
 
-    /// Resolve and concretize `Thread.YieldInternal` — used purely as a
-    /// donor `MethodInfo<ConcreteTypeHandle, _, _>`. Its `Signature` is
-    /// overridden to whatever shape each test needs; only the surrounding
-    /// MethodInfo fields (DeclaringType, Body, etc.) are reused. The
-    /// dispatcher reads neither, so the donor identity does not leak.
-    let private donorConcretizedMethod
+    /// `System.Diagnostics.Tracing.XplatEventLogger`, which CoreLib defines only where
+    /// `FEATURE_EVENTSOURCE_XPLAT` is defined: in the Linux pack these tests run on.
+    let private xplatLoggerType
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        : TypeInfo<GenericParamFromMetadata, TypeDefn>
+        =
+        baseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Diagnostics.Tracing" "XplatEventLogger"
+        |> Option.defaultWith (fun () -> failwith "System.Diagnostics.Tracing.XplatEventLogger not found in CoreLib")
+
+    /// Resolve and concretize the method of `XplatEventLogger` that imports the QCall
+    /// `entryPoint`, so that the dispatcher resolves the QCall's own `NativeIdentity`.
+    let private xplatLoggerImport
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)
+        (entryPoint : string)
         : IlMachineState * MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>
         =
-        let threadType =
-            baseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Threading" "Thread"
-            |> Option.defaultWith (fun () -> failwith "System.Threading.Thread not found in CoreLib")
-
         let rawMethod =
-            threadType.Methods
+            (xplatLoggerType baseClassTypes).Methods
             |> List.filter (fun method ->
                 match method.TryNativeImport with
-                | Some import ->
-                    import.ModuleName = "QCall"
-                    && import.EntryPointName = "ThreadNative_YieldThread"
+                | Some import -> import.ModuleName = "QCall" && import.EntryPointName = entryPoint
                 | None -> false
             )
             |> function
                 | [ method ] -> method
-                | _ -> failwith "donor method ThreadNative_YieldThread not found on System.Threading.Thread"
+                | methods ->
+                    failwith
+                        $"expected one method of XplatEventLogger importing the QCall %s{entryPoint}, found %d{methods.Length}"
 
         let state, methodResult =
             ExecutionConcretization.concretizeMethodWithTypeGenerics
@@ -125,19 +130,6 @@ public static class Entry
         let method, _declaringType = BindingResult.value methodResult
 
         state, method
-
-    /// Build the synthetic `XplatEventLogger` target type. We start from a
-    /// real CoreLib type (so all the metadata-derived fields are
-    /// well-formed) and override only `Namespace` and `Name` to make the
-    /// dispatcher's namespace/name arms fire.
-    let private xplatTargetType
-        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
-        : TypeInfo<GenericParamFromMetadata, TypeDefn>
-        =
-        { baseClassTypes.UInt16 with
-            Namespace = "System.Diagnostics.Tracing"
-            Name = "XplatEventLogger"
-        }
 
     let private buildContext
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
@@ -159,7 +151,7 @@ public static class Entry
             State = state
             Instruction = instruction
             TargetAssembly = prepared.BaseClassTypes.Corelib
-            TargetType = xplatTargetType prepared.BaseClassTypes
+            TargetType = xplatLoggerType prepared.BaseClassTypes
         }
 
     let private prepareProgram (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory) : Program.PreparedProgram =
@@ -324,35 +316,19 @@ public static class Entry
 
     // ---------- Dispatcher tests ----------
 
-    /// Override the donor method's signature to `() -> int32`, then drive
-    /// the dispatcher and read back the value pushed onto the eval stack.
+    /// Drive the dispatcher on `XplatEventLogger`'s `IsEventSourceLoggingEnabled` import and read
+    /// back the value pushed onto the eval stack.
     let private dispatchIsEnabled
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
         (prepared : Program.PreparedProgram)
-        (state : IlMachineState)
-        (donor : MethodInfo<ConcreteTypeHandle, ConcreteTypeHandle, ConcreteTypeHandle>)
         : EvalStackValue
         =
-        let int32Handle =
-            AllConcreteTypes.getRequiredNonGenericHandle state.TypeSystem.ConcreteTypes prepared.BaseClassTypes.Int32
-
-        let signature =
-            { donor.Signature with
-                ParameterTypes = []
-                ReturnType = MethodReturnType.Returns int32Handle
-            }
-
-        let method =
-            donor
-            |> MethodInfo.mapCore (fun core ->
-                { core with
-                    Signature = signature
-                }
-            )
+        let state, method =
+            xplatLoggerImport loggerFactory prepared.BaseClassTypes prepared.State "IsEventSourceLoggingEnabled"
 
         let ctx = buildContext loggerFactory prepared state method
 
-        match NativeEventSource.tryExecuteQCall "IsEventSourceLoggingEnabled" ctx with
+        match NativeDispatch.tryExecute ctx with
         | Some (NativeHandlerResult.Completed (stateAfter, effect)) ->
             effect |> shouldEqual StepEffect.NoEffect
             let v, _ = IlMachineState.popEvalStack prepared.EntryThread stateAfter
@@ -365,10 +341,7 @@ public static class Entry
         use _loggerFactoryResource = loggerFactory
         let prepared = prepareProgram loggerFactory
 
-        let state, donor =
-            donorConcretizedMethod loggerFactory prepared.BaseClassTypes prepared.State
-
-        dispatchIsEnabled loggerFactory prepared state donor
+        dispatchIsEnabled loggerFactory prepared
         |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
 
     [<Test>]
@@ -377,11 +350,7 @@ public static class Entry
         use _loggerFactoryResource = loggerFactory
         let prepared = prepareProgramWith [ "DOTNET_EnableEventLog", "1" ] loggerFactory
 
-        let state, donor =
-            donorConcretizedMethod loggerFactory prepared.BaseClassTypes prepared.State
-
-
-        dispatchIsEnabled loggerFactory prepared state donor
+        dispatchIsEnabled loggerFactory prepared
         |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 1))
 
     [<Test>]
@@ -390,11 +359,7 @@ public static class Entry
         use _loggerFactoryResource = loggerFactory
         let prepared = prepareProgramWith [ "DOTNET_EnableEventLog", "0" ] loggerFactory
 
-        let state, donor =
-            donorConcretizedMethod loggerFactory prepared.BaseClassTypes prepared.State
-
-
-        dispatchIsEnabled loggerFactory prepared state donor
+        dispatchIsEnabled loggerFactory prepared
         |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
 
     [<Test>]
@@ -403,11 +368,7 @@ public static class Entry
         use _loggerFactoryResource = loggerFactory
         let prepared = prepareProgramWith [ "DOTNET_EnableEventLog", "10" ] loggerFactory
 
-        let state, donor =
-            donorConcretizedMethod loggerFactory prepared.BaseClassTypes prepared.State
-
-
-        dispatchIsEnabled loggerFactory prepared state donor
+        dispatchIsEnabled loggerFactory prepared
         |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 1))
 
     [<Test>]
@@ -416,11 +377,9 @@ public static class Entry
         use _loggerFactoryResource = loggerFactory
         let prepared = prepareProgramWith [ "COMPlus_EnableEventLog", "1" ] loggerFactory
 
-        let state, donor =
-            donorConcretizedMethod loggerFactory prepared.BaseClassTypes prepared.State
         // No DOTNET_ key — only the legacy COMPlus_ knob is set.
 
-        dispatchIsEnabled loggerFactory prepared state donor
+        dispatchIsEnabled loggerFactory prepared
         |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 1))
 
     [<Test>]
@@ -434,11 +393,7 @@ public static class Entry
         use _loggerFactoryResource = loggerFactory
         let prepared = prepareProgramWith [ "DOTNET_EnableEventLog", "-1" ] loggerFactory
 
-        let state, donor =
-            donorConcretizedMethod loggerFactory prepared.BaseClassTypes prepared.State
-
-
-        dispatchIsEnabled loggerFactory prepared state donor
+        dispatchIsEnabled loggerFactory prepared
         |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 1))
 
     [<Test>]
@@ -453,11 +408,7 @@ public static class Entry
         let prepared =
             prepareProgramWith [ "DOTNET_EnableEventLog", "1garbage" ] loggerFactory
 
-        let state, donor =
-            donorConcretizedMethod loggerFactory prepared.BaseClassTypes prepared.State
-
-
-        dispatchIsEnabled loggerFactory prepared state donor
+        dispatchIsEnabled loggerFactory prepared
         |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 1))
 
     [<Test>]
@@ -477,11 +428,7 @@ public static class Entry
         let prepared =
             prepareProgramWith [ "DOTNET_EnableEventLog", "-100000001" ] loggerFactory
 
-        let state, donor =
-            donorConcretizedMethod loggerFactory prepared.BaseClassTypes prepared.State
-
-
-        dispatchIsEnabled loggerFactory prepared state donor
+        dispatchIsEnabled loggerFactory prepared
         |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 1))
 
     [<Test>]
@@ -492,58 +439,27 @@ public static class Entry
         let prepared =
             prepareProgramWith [ "DOTNET_EnableEventLog", "garbage" ] loggerFactory
 
-        let state, donor =
-            donorConcretizedMethod loggerFactory prepared.BaseClassTypes prepared.State
-
-
-        dispatchIsEnabled loggerFactory prepared state donor
+        dispatchIsEnabled loggerFactory prepared
         |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
 
     [<Test>]
     let ``LogEventSource: dispatch fires loud failwith (the gate that protects against silent event loss)`` () : unit =
         // Flip `DOTNET_EnableEventLog=1`, drive the dispatcher into the
-        // `LogEventSource` arm, and observe that PawPrint raises rather
-        // than silently no-opping. The synthetic context exercises the
-        // dispatcher arm that a Linux guest reaches when
+        // `LogEventSource` handler, and observe that PawPrint raises rather
+        // than silently no-opping. This is the handler a Linux guest reaches when
         // `DOTNET_EnableEventLog=1` causes `InitializePersistentListener`
         // to build the LTTng-forwarding listener.
         let _, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
         let prepared = prepareProgramWith [ "DOTNET_EnableEventLog", "1" ] loggerFactory
 
-        let state, donor =
-            donorConcretizedMethod loggerFactory prepared.BaseClassTypes prepared.State
-
-
-        let int32Handle =
-            AllConcreteTypes.getRequiredNonGenericHandle state.TypeSystem.ConcreteTypes prepared.BaseClassTypes.Int32
-
-        let uint16Handle =
-            AllConcreteTypes.getRequiredNonGenericHandle state.TypeSystem.ConcreteTypes prepared.BaseClassTypes.UInt16
-
-        let charPtrHandle = ConcreteTypeHandle.Pointer uint16Handle
-
-        let signature =
-            { donor.Signature with
-                ParameterTypes = [ int32Handle ; charPtrHandle ; charPtrHandle ; charPtrHandle ]
-                ReturnType = MethodReturnType.Void
-            }
-
-        let method =
-            donor
-            |> MethodInfo.mapCore (fun core ->
-                { core with
-                    Signature = signature
-                }
-            )
+        let state, method =
+            xplatLoggerImport loggerFactory prepared.BaseClassTypes prepared.State "LogEventSource"
 
         let ctx = buildContext loggerFactory prepared state method
 
         let ex =
-            Assert.Throws (fun () ->
-                NativeEventSource.tryExecuteQCall "LogEventSource" ctx
-                |> ignore<NativeHandlerResult option>
-            )
+            Assert.Throws (fun () -> NativeDispatch.tryExecute ctx |> ignore<NativeHandlerResult option>)
 
         ex.Message |> shouldContainText "LogEventSource"
         ex.Message |> shouldContainText "DOTNET_EnableEventLog=0"

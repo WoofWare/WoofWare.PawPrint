@@ -113,8 +113,7 @@ Choices within it:
       conflicts with this PR. A key bound twice in the map is refused when the map is built. A keyed handler runs
       every method of its identity, refusing one it cannot run rather than returning `None`: a handler that
       could decline would make which handler runs depend on the fallback list again. A method whose identity
-      is refused (`UnnamedNative`) goes to the fallback list, which matches by name as it does today; step 3
-      refuses it.
+      is refused (`UnnamedNative`) goes to the fallback list, which matches by name as it does today.
    2. *Move one `Native*` module per PR.* The module exposes its handlers keyed by `NativeIdentity`, its arms stop
       matching assembly, type and name, and its entry leaves the fallback list. Such a PR conflicts only with a native
       added to the same module meanwhile. A native added to a module that has not moved goes into that module as
@@ -127,12 +126,30 @@ Choices within it:
       `Debugger.get_IsAttached` that both supported CoreLibs replaced with a QCall. `TestNativeDispatch` holds
       every key to a native that some supported runtime's linux-x64 or osx-arm64 pack declares. The check is
       over every runtime at once, because a key only one runtime declares may sit in both runtimes' tables.
-   3. *Delete the fallback* once its list is empty, so that one dispatch mechanism remains.
+   3. *Leave the fallback only what no framework declares.* Once every module that implements a framework-declared
+      native has moved, the fallback list holds `NativeLibc` and `NativeLibcSignalMask`, which implement `libc`
+      functions (`kill`, `pthread_sigmask` and the like) that only guests import, through their own `DllImport`.
+      They stay there, matched by name.
 
-   The fallback list only ever loses entries, and nothing new needs to go into it, so the two mechanisms coexist for
-   a bounded time. Until step 3 lands, which natives PawPrint implements is still not fully listable.
-3. **The survey**, once stage 2's fallback is gone: a way to print the natives the framework declares that the map
-   lacks. Whether that is an IlDump command or an explicit test is decided then. It is not a checked-in file: every native implemented would
+      An identity can name them: `NativeIdentity.PInvoke` names a guest's import by library and entry point as it
+      names the framework's. What a key needs, and they lack, is a declaration to hold it to: `TestNativeDispatch`
+      fails a key no supported framework declares, and the survey compares the keys with the framework's
+      declarations. The native libraries a guest may import are an open domain, with no finite set of
+      declarations to compare against, so the survey is of the natives the framework declares. Three options were
+      weighed:
+      - a second keyed table for guest-facing natives, held disjoint from every framework declaration;
+      - keys held to a guest in the test corpus that declares each one, which needs the test to compile or scan
+        the guest sources;
+      - leaving them in the fallback.
+
+      The third was chosen: neither of the others makes anything listable that the survey is for, and each adds a
+      mechanism of its own.
+
+   Framework-declared natives only ever leave the fallback list, and none goes into it, so the half-migrated state
+   lasts a bounded time; after it, the two mechanisms are divided by whether a supported framework declares the
+   native. Until step 3 lands, which framework-declared natives PawPrint implements is still not fully listable.
+3. **The survey**, once stage 2's fallback holds no framework-declared native: a way to print the natives the
+   framework declares that the map lacks. Whether that is an IlDump command or an explicit test is decided then. It is not a checked-in file: every native implemented would
    change it, and concurrent branches would conflict on it.
 
 Not planned: a handler that implements a native for some inputs and refuses others (`failwith "TODO..."`, 20 of

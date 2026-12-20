@@ -264,7 +264,7 @@
     <Compile Include="Native\NativeCastHelpers.fs" />
     <Compile Include="Native\NativeStackTrace.fs" />
     <Compile Include="Native\NativeString.fs" />
-    <Compile Include="Native\NativeQCall.fs" />
+    <Compile Include="Native\NativeAsyncHelpers.fs" />
     <Compile Include="Native\NativeSystemNative.fs" />
     <Compile Include="Native\NativeLibcFile.fs" />
     <Compile Include="Native\NativeLibcSignalMask.fs" />

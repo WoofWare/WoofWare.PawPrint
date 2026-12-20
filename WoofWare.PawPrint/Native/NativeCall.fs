@@ -20,11 +20,6 @@ type KeyedNativeHandler = NativeCallContext -> NativeHandlerResult
 
 [<RequireQualifiedAccess>]
 module NativeCall =
-    let tryQCallEntryPoint (ctx : NativeCallContext) : string option =
-        match ctx.Instruction.ExecutingMethod.TryNativeImport with
-        | Some import when import.ModuleName = "QCall" -> Some import.EntryPointName
-        | _ -> None
-
     let qCallAssemblyToAssemblyFullName (operation : string) (state : IlMachineState) (arg : CliType) : string =
         match arg with
         | CliType.ValueType vt ->
