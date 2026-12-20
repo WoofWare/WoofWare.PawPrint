@@ -1,13 +1,14 @@
 namespace WoofWare.PawPrint
 
+/// The natives declared on `System.Runtime.CompilerServices.AsyncHelpers`.
 [<RequireQualifiedAccess>]
-module NativeQCall =
+module NativeAsyncHelpers =
     /// `AsyncHelpers_AddContinuationToExInternal(diagnosticIP, ex)`, which CoreLib's dispatcher calls
     /// for each continuation with a `DiagnosticIP` that an exception unwinds through
     /// (`UnwindToPossibleHandler`): the runtime appends the frame `diagnosticIP` names to the
     /// exception's stack trace (debugdebugger.cpp). A continuation PawPrint made names its frame's
     /// method and await (`FunctionPointerTarget.SuspensionPoint`).
-    let private addContinuationToEx (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private appendContinuationFrame (ctx : NativeCallContext) : NativeHandlerResult =
         let operation = "AsyncHelpers_AddContinuationToExInternal"
         let arguments = ctx.Instruction.Arguments
 
@@ -45,13 +46,22 @@ module NativeQCall =
             ilOffset
             exceptionAddr
         |> NativeHandlerResult.completed
-        |> Some
 
-    let private handlers : Map<string, NativeCallContext -> NativeHandlerResult option> =
-        [ "AsyncHelpers_AddContinuationToExInternal", addContinuationToEx ]
-        |> Map.ofList
+    let private addContinuationToExInternal (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
-        match NativeCall.tryQCallEntryPoint ctx with
-        | None -> None
-        | Some entryPoint -> handlers |> Map.tryFind entryPoint |> Option.bind (fun handler -> handler ctx)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
+            CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                                                        "ObjectHandleOnStack",
+                                                        exceptionHandleGenerics) ],
+          MethodReturnType.Void when exceptionHandleGenerics.IsEmpty -> appendContinuationFrame ctx
+        | _ -> NativeCall.refuseDeclaration ctx "void (void*, ObjectHandleOnStack)"
+
+    /// The QCalls NativeAsyncHelpers implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "AsyncHelpers_AddContinuationToExInternal"),
+            addContinuationToExInternal
+        ]
