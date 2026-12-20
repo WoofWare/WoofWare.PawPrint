@@ -502,10 +502,10 @@ public static class Entry
 
     /// Runs the QCall against the entry thread with the given helper and exception arguments.
     ///
-    /// Deliberately through `NativeQCall.tryExecute` rather than straight at
-    /// `NativeStackTrace.tryExecuteQCall`: that is the interpreter's own path, and it derives the
-    /// entry point from the method's import metadata, so this also fails if the handler exists but
-    /// was never registered in the dispatch table.
+    /// Deliberately through `NativeDispatch.tryExecute` rather than straight at the handler: that
+    /// is the interpreter's own path, and it derives the native's identity from the method's import
+    /// metadata, so this also fails if the handler exists but was never registered in the dispatch
+    /// table.
     let private invoke
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
         (prepared : Program.PreparedProgram)
@@ -552,10 +552,11 @@ public static class Entry
                 TargetType = declaringType
             }
 
-        match NativeQCall.tryExecute ctx with
+        match NativeDispatch.tryExecute ctx with
         | Some (NativeHandlerResult.Completed (state, _)) -> state
         | Some result -> failwith $"unexpected StackTrace_GetStackFramesInternal result: %O{result}"
-        | None -> failwith "StackTrace_GetStackFramesInternal QCall did not match, or is not registered in NativeQCall"
+        | None ->
+            failwith "StackTrace_GetStackFramesInternal QCall did not match, or is not registered in NativeDispatch"
 
     let private readField (state : IlMachineState) (addr : ManagedHeapAddress) (name : string) : CliType =
         let obj = ManagedHeap.get addr state.ManagedHeap

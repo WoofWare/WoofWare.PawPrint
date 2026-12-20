@@ -1252,7 +1252,7 @@ D2) has the detail.
 sees `at Program.Main() in /src/Program.cs:line 12` on CoreCLR and `at Program.Main()` on PawPrint.
 The guests that read traces therefore compare substrings, never whole traces.
 
-**Where this lives in code**: `NativeStackTrace.tryExecuteQCall`, the `rgiMethodToken` array.
+**Where this lives in code**: `NativeStackTrace`'s `StackTrace_GetStackFramesInternal` handler, the `rgiMethodToken` array.
 
 ## A captured stack frame has no native offset
 
@@ -1286,7 +1286,7 @@ no mapping reports `0`, but a frame with no managed code information at all fall
 placeholder as a position in the first instruction. Not academic: the innermost frame of every
 current-thread capture is the P/Invoke stub of this very QCall.
 
-**Where this lives in code**: `NativeStackTrace.tryExecuteQCall`, the `rgiOffset` and `rgiILOffset`
+**Where this lives in code**: `NativeStackTrace`'s `StackTrace_GetStackFramesInternal` handler, the `rgiOffset` and `rgiILOffset`
 arrays.
 
 ## A trace has a frame for every call that optimised code inlines or tail-calls

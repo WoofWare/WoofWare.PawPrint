@@ -59,7 +59,6 @@ module NativeQCall =
             // arm of `Array.Copy`, all of which call `CastHelpers` from managed BCL source; PawPrint's
             // cast cache is a permanently-empty sentinel, so every such call misses and lands here.
             "IsInstanceOf_NoCacheLookup", NativeCastHelpers.tryExecuteQCall "IsInstanceOf_NoCacheLookup"
-            "StackTrace_GetStackFramesInternal", NativeStackTrace.tryExecuteQCall "StackTrace_GetStackFramesInternal"
             // `XplatEventLogger` QCalls, present only in Linux-built CoreLibs
             // (FEATURE_EVENTSOURCE_XPLAT). PawPrint never connects to an
             // external tracing consumer, so the deterministic answers are
