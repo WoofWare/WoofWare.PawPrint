@@ -882,3 +882,124 @@ module TestStoreWidthThroughFieldByref =
             )
 
         ex.Message |> shouldContainText "refusing byte view"
+
+    /// A struct of one field, declared `fieldType` and holding `contents`, in an argument slot, with
+    /// a byref to the field.
+    let private oneFieldInAnArgument
+        (fieldType : ConcreteTypeHandle)
+        (contents : IlMachineState -> CliType * IlMachineState)
+        : IlMachineState * AddressedByref
+        =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let state =
+            let initialState =
+                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
+
+            { initialState with
+                TypeSystem =
+                    { initialState.TypeSystem with
+                        ConcreteTypes = concreteTypes
+                    }
+            }
+
+        let contents, state = contents state
+
+        let value =
+            [ field "F" fieldType contents ]
+            |> synthesise outerDeclared
+            |> CliType.ValueType
+
+        let state, thread = methodFrame (ImmutableArray.Create value) state
+
+        state,
+        {
+            Root = ByrefRoot.Argument (thread, state.ThreadState.[thread].ActiveMethodState, 0us)
+            Projections = [ ByrefProjection.Field (FieldId.named "F") ]
+        }
+
+    let private storeThrough
+        (writer : Writer)
+        (state : IlMachineState)
+        (dest : AddressedByref)
+        (value : CliType)
+        : IlMachineState
+        =
+        match writer with
+        | Writer.Stobj -> IlMachineState.writeManagedByrefWithBase bct state dest value
+        | Writer.Stind -> IlMachineState.writeIndirectPrimitiveStore bct state dest value
+        | Writer.WriteUnaligned -> IlMachineState.writeManagedByrefBytesOrTypedCell bct state dest value
+
+    let private nullPointer : CliType =
+        CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null)
+
+    let private pointerType : ConcreteTypeHandle =
+        ConcreteTypeHandle.Pointer (kindHandle Kind.Int32)
+
+    /// A field declared a pointer or an object reference has no byte image, so the bytes of a
+    /// value of another type cannot be stored in it and leave it what it is declared. Each such
+    /// store is refused, whichever writer it comes through.
+    [<Test>]
+    let ``a store of bytes over a field declared a pointer or an object reference is refused`` () : unit =
+        let fields : (string * ConcreteTypeHandle * (IlMachineState -> CliType * IlMachineState)) list =
+            [
+                "a pointer", pointerType, (fun state -> nullPointer, state)
+                "a null object reference", handleOf bct.Object, (fun state -> CliType.ObjectRef None, state)
+                "an object reference",
+                handleOf bct.Object,
+                (fun state ->
+                    let boxed =
+                        [ field "F" (kindHandle Kind.Int32) (cellOf Kind.Int32 (Array.zeroCreate 4)) ]
+
+                    let addr, state =
+                        IlMachineState.allocateManagedObject outerDeclared (synthesise outerDeclared boxed) state
+
+                    CliType.ObjectRef (Some addr), state
+                )
+            ]
+
+        let served =
+            [
+                for what, fieldType, contents in fields do
+                    for kind in [ Kind.Int64 ; Kind.Double ] do
+                        for writer in [ Writer.Stobj ; Writer.Stind ; Writer.WriteUnaligned ] do
+                            let state, dest = oneFieldInAnArgument fieldType contents
+                            let stored = cellOf kind (GuestBytes.GetBytes 0x7ff8000000000000L)
+
+                            match
+                                try
+                                    storeThrough writer state dest stored |> Some
+                                with _ ->
+                                    None
+                            with
+                            | None -> ()
+                            | Some state ->
+                                let now = IlMachineState.readManagedByref bct state dest
+                                yield $"%O{kind} through %O{writer} over %s{what} left %O{now}"
+            ]
+
+        served |> shouldEqual []
+
+    /// A native int is what `stind.i` stores in a pointer field, and the field holds it.
+    [<Test>]
+    let ``a native int stored over a field declared a pointer is held there`` () : unit =
+        for shape in [ PointerShape.Bare ; PointerShape.Wrapped ] do
+            for writer in [ Writer.Stobj ; Writer.Stind ] do
+                let state, dest = oneFieldInAnArgument pointerType (fun state -> nullPointer, state)
+
+                let target : AddressedByref =
+                    {
+                        Root = dest.Root
+                        Projections = []
+                    }
+
+                let state = storeThrough writer state dest (pointerTo shape target)
+
+                match
+                    IlMachineState.readManagedByref bct state dest
+                    |> CliType.unwrapPrimitiveLikeDeep
+                with
+                | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.ManagedPointer held)) ->
+                    held |> shouldEqual target
+                | CliType.RuntimePointer _ -> ()
+                | other -> failwith $"a pointer stored through %O{writer} as %O{shape} left %O{other}"
