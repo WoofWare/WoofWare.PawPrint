@@ -141,23 +141,13 @@ module NativeArray =
             else
                 Ok (ConcreteTypeHandle.Array (typeHandle, rank), typeHandle)
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private createInstance (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "Array_CreateInstance",
-          "System.Private.CoreLib",
-          "System",
-          "Array",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
@@ -207,7 +197,6 @@ module NativeArray =
                     ctx.BaseClassTypes.NotSupportedException
                     (Some message)
                     state
-                |> Some
             | Ok (arrayType, elementType) ->
 
             let int32ConcreteType = requiredInt32ConcreteType operation ctx.BaseClassTypes state
@@ -229,7 +218,7 @@ module NativeArray =
                 | Ok totalLength -> Ok totalLength
 
             match totalLength with
-            | Error (exnType, message) -> NativeHandlerResult.raiseExceptionWithMessage exnType message state |> Some
+            | Error (exnType, message) -> NativeHandlerResult.raiseExceptionWithMessage exnType message state
             | Ok totalLength ->
 
             match lowerBounds with
@@ -272,5 +261,11 @@ module NativeArray =
                     (ManagedPointerSource.requireAddressed retArray)
                     (CliType.ObjectRef (Some arrayAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, int, int*, int*, int, ObjectHandleOnStack)"
+
+    /// The QCalls NativeArray implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Array_CreateInstance"), createInstance
+        ]

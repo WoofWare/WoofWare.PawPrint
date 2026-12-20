@@ -67,7 +67,6 @@ module NativeQCall =
             "EventSource_GetClrConfig", NativeEventSource.tryExecuteQCall "EventSource_GetClrConfig"
             "IsEventSourceLoggingEnabled", NativeEventSource.tryExecuteQCall "IsEventSourceLoggingEnabled"
             "LogEventSource", NativeEventSource.tryExecuteQCall "LogEventSource"
-            "Array_CreateInstance", NativeArray.tryExecuteQCall "Array_CreateInstance"
             "Enum_GetValuesAndNames", NativeEnum.tryExecuteQCall "Enum_GetValuesAndNames"
             "AppDomain_CreateDynamicAssembly",
             NativeRuntimeAssemblyBuilder.tryExecuteQCall "AppDomain_CreateDynamicAssembly"
