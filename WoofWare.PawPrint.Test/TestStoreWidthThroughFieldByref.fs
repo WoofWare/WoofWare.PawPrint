@@ -710,6 +710,52 @@ module TestStoreWidthThroughFieldByref =
             if ex.Message.Contains "interpreter bug" then
                 failwith $"a store past the end of its storage was refused as an interpreter bug: %s{ex.Message}"
 
+    /// How a pointer is held in the field before the store.
+    [<RequireQualifiedAccess>]
+    type private PointerShape =
+        /// The native int alone, as `stind.i` stores it.
+        | Bare
+        /// `System.IntPtr` around the native int, as `stobj` of an `nint` stores it.
+        | Wrapped
+
+    /// A pointer to `target` as a native int, which has no byte image.
+    let private pointerTo (shape : PointerShape) (target : AddressedByref) : CliType =
+        let bare =
+            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.ManagedPointer target))
+
+        match shape with
+        | PointerShape.Bare -> bare
+        | PointerShape.Wrapped ->
+            [ field "_value" intPtrHandle bare ]
+            |> synthesise intPtrHandle
+            |> CliType.ValueType
+
+    /// A case whose store is exactly as wide as a pointer and as the field its byref names.
+    let private pointerWideCaseGen : Gen<Case> =
+        caseGen
+        |> Gen.filter (fun case -> fst (namedField case) = 8 && (storedBytes case).Length = 8)
+
+    /// The store of `case`, made after a pointer has been stored in the field it names.
+    let private checkStoreOverAPointer (shape : PointerShape) (case : Case) : unit =
+        let state, roots = allocate case
+        let dest = destination case roots
+
+        let pointer =
+            pointerTo
+                shape
+                {
+                    Root = roots.[rootIndex case]
+                    Projections = []
+                }
+
+        let state = IlMachineState.writeManagedByrefWithBase bct state dest pointer
+
+        let stored = storedBytes case
+        let expected = containerImage case
+        Array.blit stored 0 expected (storeAddress case) stored.Length
+
+        assertStorageIs case roots (write case state dest) expected
+
     /// How the width and type of the value stored stand to those of the field the byref names.
     [<RequireQualifiedAccess>]
     type private Relation =
@@ -768,3 +814,71 @@ module TestStoreWidthThroughFieldByref =
 
                 if count < 10 then
                     failwith $"only %d{count} of 2000 cases are %O{relation} through %O{writer}"
+
+    [<Test>]
+    let ``a store of a field's own width over a pointer the field held leaves the field its type`` () : unit =
+        let coverage =
+            CoverageSample.check
+                (Config.QuickThrowOnFailure.WithMaxTest 1000)
+                (Arb.fromGen (Gen.zip (Gen.elements [ PointerShape.Bare ; PointerShape.Wrapped ]) pointerWideCaseGen))
+                (fun (cover : PointerShape * Writer * bool -> unit) (shape : PointerShape, case : Case) ->
+                    cover (shape, case.Writer, case.Stored = snd (namedField case))
+                    checkStoreOverAPointer shape case
+                )
+
+        // Counted over a fixed sample; the floor catches only a generator that has lost a pairing.
+        for shape in [ PointerShape.Bare ; PointerShape.Wrapped ] do
+            for writer in [ Writer.Stobj ; Writer.Stind ; Writer.WriteUnaligned ] do
+                for sameType in [ true ; false ] do
+                    let count = coverage.Count (shape, writer, sameType)
+
+                    if count < 10 then
+                        failwith
+                            $"only %d{count} of 1000 cases store through %O{writer} over a %O{shape} pointer, same type %b{sameType}"
+
+    /// A local, an argument or a static does not say what it declares: it holds the cell of the last
+    /// store as wide as it. So a store of bytes over a pointer held there cannot be given the
+    /// slot's type, and is refused rather than left in the pointer's shape.
+    [<TestCase(false)>]
+    [<TestCase(true)>]
+    let ``a store of bytes through a bare byref to a slot holding a wrapped pointer is refused``
+        (throughTheStindWriter : bool)
+        : unit
+        =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let state =
+            let initialState =
+                IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
+
+            { initialState with
+                TypeSystem =
+                    { initialState.TypeSystem with
+                        ConcreteTypes = concreteTypes
+                    }
+            }
+
+        let state, thread =
+            methodFrame (ImmutableArray.Create (cellOf Kind.IntPtr (Array.zeroCreate 8))) state
+
+        let slot : AddressedByref =
+            {
+                Root = ByrefRoot.Argument (thread, state.ThreadState.[thread].ActiveMethodState, 0us)
+                Projections = []
+            }
+
+        let state =
+            IlMachineState.writeManagedByrefWithBase bct state slot (pointerTo PointerShape.Wrapped slot)
+
+        let stored =
+            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 5L))
+
+        let ex =
+            Assert.Throws<Exception> (fun () ->
+                if throughTheStindWriter then
+                    IlMachineState.writeIndirectPrimitiveStore bct state slot stored |> ignore
+                else
+                    IlMachineState.writeManagedByrefBytesOrTypedCell bct state slot stored |> ignore
+            )
+
+        ex.Message |> shouldContainText "refusing byte view"
