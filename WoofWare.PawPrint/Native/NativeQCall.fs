@@ -50,11 +50,6 @@ module NativeQCall =
     let private handlers : Map<string, NativeCallContext -> NativeHandlerResult option> =
         [
             "AsyncHelpers_AddContinuationToExInternal", addContinuationToEx
-            // The *object*-castability sibling of `TypeHandle_CanCastTo_NoCacheLookup`. Reachable
-            // from ordinary guest code via `Type.IsInstanceOfType`, `Array.SetValue` and the casting
-            // arm of `Array.Copy`, all of which call `CastHelpers` from managed BCL source; PawPrint's
-            // cast cache is a permanently-empty sentinel, so every such call misses and lands here.
-            "IsInstanceOf_NoCacheLookup", NativeCastHelpers.tryExecuteQCall "IsInstanceOf_NoCacheLookup"
             // `XplatEventLogger` QCalls, present only in Linux-built CoreLibs
             // (FEATURE_EVENTSOURCE_XPLAT). PawPrint never connects to an
             // external tracing consumer, so the deterministic answers are
