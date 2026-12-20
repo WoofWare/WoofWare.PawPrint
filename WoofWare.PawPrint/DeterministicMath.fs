@@ -1350,15 +1350,18 @@ module DeterministicMath =
     /// 1024 by whatever margin the reduced argument is then wanted to.
     let internal piBits : int = 1500
 
+    /// The fractional bits pi is summed to beyond `piBits`, so that it can be rounded to `piBits` places rather
+    /// than carry the series' own error there.
+    let private piGuardBits : int = 64
+
     /// `atan(1/n)` in fixed point with `bits` fractional bits, by its alternating series
-    /// `1/n - 1/(3n^3) + 1/(5n^5) - ...`. Callers use n >= 5, so successive terms shrink by
-    /// a factor of at least 25 and the loop runs about `bits / 4.6` times.
+    /// `1/n - 1/(3n^3) + 1/(5n^5) - ...`, for `n` of at least 2.
     ///
-    /// Each division truncates towards zero, so the running `term` carries an error under
-    /// `n^2 / (n^2 - 1)` units and each contribution adds under two more; over the few
-    /// hundred terms that bounds the loss at under ten bits at the bottom (five, measured
-    /// against a 600-digit decimal evaluation), which the margin in `piBits` absorbs many
-    /// times over.
+    /// Off by under `K / 2 + 1` units, for `K` the number of terms summed, those `k` with `n^(2k + 1)` at most
+    /// 2^`bits`. Flooring a floor by an integer is flooring once, so the running term is exactly the floor of
+    /// 2^`bits` / `n^(2k + 1)`, and each contribution the floor of 2^`bits` / ((2k + 1) `n^(2k + 1)`), under a unit
+    /// below its exact value; the contributions alternate in sign, so the errors of either sign number at most
+    /// `K / 2` rounded up; and the loop stops at the first term below a unit, leaving a tail under a unit.
     let private atanReciprocal (bits : int) (n : int) : BigInteger =
         let nSquared = BigInteger (n * n)
         let mutable term = (BigInteger.One <<< bits) / BigInteger n
@@ -1373,27 +1376,72 @@ module DeterministicMath =
 
         acc
 
-    /// pi, in fixed point with `piBits` fractional bits, by Machin's formula
-    /// `pi = 16 atan(1/5) - 4 atan(1/239)`. Computed rather than transcribed so that there
-    /// is no hand-copied constant to get wrong; `TestDeterministicMath` checks the first
-    /// sixty decimal digits against the published expansion.
-    let internal pi : BigInteger =
-        (BigInteger 16 * atanReciprocal piBits 5)
-        - (BigInteger 4 * atanReciprocal piBits 239)
+    /// pi in fixed point with `piBits + piGuardBits` fractional bits, by Machin's formula
+    /// `pi = 16 atan(1/5) - 4 atan(1/239)`, off by under `piWideSlack` units. Computed rather than transcribed so
+    /// that there is no hand-copied constant to get wrong.
+    let private piWide : BigInteger =
+        let bits = piBits + piGuardBits
 
-    /// pi/2, the period of the quadrant reduction below.
-    let internal piOverTwo : BigInteger = pi >>> 1
+        (BigInteger 16 * atanReciprocal bits 5)
+        - (BigInteger 4 * atanReciprocal bits 239)
+
+    /// What `piWide` can be off by, in units of its last place.
+    let private piWideSlack : BigInteger =
+        // At 1564 places `atanReciprocal` sums 337 terms for 1/5 (5^673 is under 2^1564, 5^675 over) and 99 for
+        // 1/239 (239^197 under, 239^199 over), so the first is off by under 170 units and the second by under 51,
+        // and `16 * 170 + 4 * 51` is under 2^12.
+        BigInteger.One <<< 12
+
+    /// pi / 2^`halvings` with `piBits` fractional bits, correctly rounded. Fails unless every value within
+    /// `piWideSlack` of `piWide`, as pi is, rounds to the same integer, so that the rounding is decided.
+    let private roundPi (halvings : int) : BigInteger =
+        let shift = piGuardBits + halvings
+
+        let roundAt (value : BigInteger) : BigInteger =
+            (value + (BigInteger.One <<< (shift - 1))) >>> shift
+
+        let rounded = roundAt piWide
+
+        if
+            roundAt (piWide - piWideSlack) <> rounded
+            || roundAt (piWide + piWideSlack) <> rounded
+        then
+            failwith
+                $"DeterministicMath: pi / 2^%i{halvings} lies within 2^-%i{piBits + piGuardBits - 12} of a rounding boundary at %i{piBits} places, so %i{piGuardBits} guard bits cannot decide its rounding"
+
+        rounded
+
+    /// pi in fixed point with `piBits` fractional bits, correctly rounded: within half a unit,
+    /// 2^-(`piBits` + 1). `TestDeterministicMath` checks it against a pi computed by another formula and
+    /// series, and its first sixty decimal digits against the published expansion.
+    let internal pi : BigInteger = roundPi 0
+
+    /// pi/2, the period of the quadrant reduction below, in fixed point with `piBits` fractional bits, correctly
+    /// rounded: within half a unit, 2^-(`piBits` + 1). Rounded from `piWide` rather than halved from `pi`, which
+    /// would add a floor's half unit to `pi`'s.
+    let internal piOverTwo : BigInteger = roundPi 1
 
     /// 2/pi, used to find how many quarter-turns an argument contains. Dividing once here
     /// turns the per-call reduction into a multiplication. The exponent is `2 piBits + 1`
     /// rather than `2 piBits` because `pi` is itself scaled by 2^`piBits`: the quotient of
     /// 2^(2 piBits + 1) by `pi` is 2^`piBits` times 2/pi, which is what the callers want.
+    /// Off by under 1.2 units of 2^-`piBits`: the floor costs under one, and `pi`'s half unit
+    /// moves the quotient by under `(2 / pi^2) / 2`, a tenth of one.
     let private twoOverPi : BigInteger = (BigInteger.One <<< ((2 * piBits) + 1)) / pi
 
     /// `sin` or `cos` of a fixed-point argument, by the shared alternating series
-    /// `t0 - t0 r^2/((k+1)(k+2)) + ...`; seeding it with `(r, 1)` gives sin and with
-    /// `(1, 0)` gives cos. Callers keep |r| below about pi/4, so the factorial denominators
-    /// dominate immediately and the loop runs about 30 times.
+    /// `t0 - t0 r^2/((k+1)(k+2)) + ...`; seeding it with `(r, 1)` gives sin r, with
+    /// `(1, 0)` cos r, and with `(1, 1)` sin r / r. Callers keep |r| below about pi/4, so the
+    /// factorial denominators dominate immediately and the loop runs about 30 times.
+    ///
+    /// For `rSquared` the floor of `r^2` at `fractionBits` places and |r| at most 0.7854, just over
+    /// pi/4, the sum is off from the exact series by under 16 units, 2^-252. Every truncation is toward
+    /// zero and `rSquared` is floored, so each term falls short of the exact term in magnitude, never
+    /// passing it, and the shortfalls alternate in sign as the terms do; a term after the last one summed
+    /// falls short by all of itself. A term's shortfall is the last one's times `r^2 / ((k + 1)(k + 2))`,
+    /// plus under `1 / ((k + 1)(k + 2))` of the last term's value from flooring `r^2`, plus the two
+    /// truncations' `1 + 1 / ((k + 1)(k + 2))` units; and it is never more than the exact term itself.
+    /// Summed over the terms of either parity that is under 16 units.
     let internal trigSeries (initialTerm : BigInteger) (initialIndex : int) (rSquared : BigInteger) : BigInteger =
         let mutable term = initialTerm
         let mutable acc = BigInteger.Zero
@@ -1412,8 +1460,11 @@ module DeterministicMath =
     let internal reducedArgumentFloor : int = 128
 
     /// Reduce a finite `x` modulo pi/2. Returns `(quadrant, r)` where `quadrant` is
-    /// `k % 4` for the nearest integer `k` of quarter-turns in |x|, and `r = |x| - k pi/2`
-    /// is a fixed-point value with `fractionBits` fractional bits satisfying |r| <= pi/4.
+    /// `k % 4` for the nearest integer `k` of quarter-turns in |x|, and `r` approximates
+    /// `|x| - k pi/2` as a fixed-point value with `fractionBits` fractional bits satisfying
+    /// |r| <= pi/4. `r` is the remainder against a `piOverTwo` within half a unit of pi/2,
+    /// floored: `|x| - k pi/2 - r` lies in `[-e, 2^-fractionBits + e)` for `e = k 2^-(piBits + 1)`,
+    /// which is under 2^-477 for any double.
     ///
     /// Sign is not part of the result: both `sin` and `cos` are determined on all of the
     /// reals by their behaviour on |x| together with a parity rule, so folding the sign in
@@ -1427,10 +1478,11 @@ module DeterministicMath =
     let internal reduceModuloQuarterTurn (x : float) : int * BigInteger =
         let mantissa, exponent = decompose (abs x)
 
-        // |x| (2/pi), with `piBits` fractional bits. The error is under |x| 2^-piBits,
-        // i.e. under 2^-476 for any double, which decides `k` correctly unless |x| (2/pi)
-        // is within that of a half-integer — and a `k` off by one is harmless anyway, since
-        // it only widens |r| past pi/4 by the same negligible amount.
+        // |x| (2/pi), with `piBits` fractional bits. The error is under 1.2 |x| 2^-piBits from
+        // `twoOverPi`, and a unit of 2^-piBits from the shift, under 2^-475 for any double,
+        // which decides `k` correctly unless |x| (2/pi) is within that of a half-integer — and
+        // a `k` off by one is harmless anyway, since it only widens |r| past pi/4 by pi/2 times
+        // that negligible amount.
         let scaledByTwoOverPi = mantissa * twoOverPi
 
         let quarterTurns =
@@ -1445,7 +1497,8 @@ module DeterministicMath =
         // left and `|x|` is represented exactly.
         let xFixed = mantissa <<< (exponent + piBits)
 
-        // The error here is under `k` 2^-piBits, again under 2^-476.
+        // `piOverTwo` is within half a unit of pi/2, so the error here is under `k` 2^-(piBits + 1);
+        // `k` is at most 2^1024 / (pi/2), under 2^1023.4, so that is under 2^-477.
         let reduced = xFixed - (k * piOverTwo)
 
         // |r| <= pi/4 is what makes the series in `cos` converge, and the arithmetic above
@@ -1454,7 +1507,7 @@ module DeterministicMath =
         // returns a large `r` makes the alternating series grow for as many terms as it
         // takes the factorial to overtake `r^2`, which for a badly wrong `r` is longer than
         // anyone will wait. A loud failure beats a hang.
-        // The slack is 2^-64: far above the 2^-475 by which a `k` off by one can
+        // The slack is 2^-64: far above the 2^-474 by which a `k` off by one can
         // overshoot pi/4, and far below the pi/4 itself, so this catches only real breakage.
         let quarterTurnCeiling = (pi >>> 2) + (BigInteger.One <<< (piBits - 64))
 
@@ -1527,18 +1580,20 @@ module DeterministicMath =
     /// The cosine of `x` in radians, with the semantics of IEEE 754 / C99 `cos` — which is
     /// what CoreCLR's `Math.Cos` inherits from the platform C library.
     ///
-    /// Accuracy: the argument is reduced modulo pi/2 against a `piBits`-place pi, leaving a
-    /// reduced argument whose absolute error is under 2^-475, and the series that follows
-    /// is evaluated to `fractionBits` places. For the two quadrants answering ±cos(r) the
-    /// result is at least cos(pi/4) in magnitude, so its relative error is under 2^-255. For
-    /// the two answering ±sin(r) the result is proportional to `r` itself, so the relative
-    /// error is set by how much cancellation the reduction suffered — 256 bits less the
-    /// number of leading zeros in `r`.
+    /// Accuracy: the argument is reduced modulo pi/2 against a `piBits`-place pi/2, and the
+    /// remainder floored to `fractionBits` places, so the reduced argument `r` is off by under
+    /// 2^-256 + 2^-477 (`reduceModuloQuarterTurn`); the series that follows is off by under 2^-252
+    /// (`trigSeries`). For the two quadrants answering ±cos(r) the result is at least cos(pi/4) in
+    /// magnitude, and `r`'s error moves it by at most sin(pi/4) times that, so its relative error is
+    /// under 2^-251. For the two answering ±sin(r) the result is proportional to `r` itself: it is
+    /// off by under 17 units of 2^-256, and |sin r| is at least 0.9 |r|, so the relative error is
+    /// under 2^-251 / |r|, set by how much cancellation the reduction suffered.
     ///
     /// The reduced argument therefore has to stay clear of zero, and it does: the doubles
     /// nearest an odd multiple of pi/2 leave |r| near 2^-61 (Kahan's worst case for binary64
     /// reduction, 6381956970095103 * 2^797, is the standard witness and `TestDeterministicMath`
-    /// measures it), which leaves about 195 significant bits. `reducedArgumentFloor` asserts
+    /// measures it), which leaves `r` about 195 significant bits and the result a relative error
+    /// under 2^-190. `reducedArgumentFloor` asserts
     /// a bound two-and-a-half times weaker than that rather than trusting the claim: if it
     /// ever fires, the fix is to carry the reduced argument at more than `fractionBits`
     /// places, not to relax the bound.
@@ -1560,9 +1615,9 @@ module DeterministicMath =
         // more than 2^-30 from every non-zero multiple of pi/2 (16367173 * 2^72 is the nearest, about
         // 2^-29.21 away, which `TestDeterministicMath` finds exactly, binade by binade), so in the
         // quadrants answering ±sin(r), `r` keeps at least 225 significant bits and the cosine is above
-        // 2^-31 in magnitude. So the unrounded value is within 2^-248 of the cosine at every float32
-        // (the series' truncation, under 2^-249, and `r`'s, under 2^-255, set that), which is under
-        // 2^-193 of a binary32 ulp of the result, an ulp being more than 2^-24 of the value it belongs
+        // 2^-31 in magnitude. So the unrounded value is within 2^-251 of the cosine at every float32
+        // (the series' truncation, under 2^-252, and `r`'s, under 2^-256 + 2^-477, set that), which is
+        // under 2^-196 of a binary32 ulp of the result, an ulp being more than 2^-24 of the value it belongs
         // to. So it rounds correctly at every float32 whose cosine lies further than that from a
         // binary32 midpoint. It never lies on one, the cosine of a non-zero rational being
         // transcendental (Lindemann–Weierstrass), and cos(0) is 1.
@@ -1570,7 +1625,7 @@ module DeterministicMath =
         // How near one it can come is the table maker's dilemma, which an error budget cannot settle,
         // so it was searched: MPFR, at 120 bits, put the cosine of every non-negative finite float32
         // further than 2^-26 ulp from every binary32 midpoint except at 41 of them, the nearest about
-        // 2^-32 ulp from one. Outside those 41, 2^-26 ulp is far more than the 2^-193 the value can be
+        // 2^-32 ulp from one. Outside those 41, 2^-26 ulp is far more than the 2^-196 the value can be
         // off by, so it rounds correctly; `TestDeterministicMath` checks `cosSingle` on each of the 41
         // at both signs. A negative argument's cosine is its magnitude's, the reduction taking |x|.
         unroundedToSingle (cosUnrounded (widenSingle x))
@@ -1651,8 +1706,8 @@ module DeterministicMath =
         // multiple of pi/2 (16367173 * 2^72 is the nearest, about 2^-29.21 away, which
         // `TestDeterministicMath` finds exactly, binade by binade), so `r` keeps at least 225
         // significant bits, where a double can leave it as few as 195. So the unrounded value is
-        // within 2^-120 relative of the sine at every float32 (the series' truncation, under 2^-249,
-        // against the smallest sine it is asked for, about 2^-128, sets that), which is under 2^-96 of
+        // within 2^-123 relative of the sine at every float32 (the series' truncation, under 2^-252,
+        // against the smallest sine it is asked for, about 2^-128, sets that), which is under 2^-99 of
         // a binary32 ulp of the result, an ulp being more than 2^-24 of the value it belongs to. So it
         // rounds correctly at every float32 whose sine lies further than that from a binary32
         // midpoint. It never lies on one, the sine of a non-zero rational being transcendental
@@ -1661,7 +1716,7 @@ module DeterministicMath =
         // How near one it can come is the table maker's dilemma, which an error budget cannot settle,
         // so it was searched: MPFR, at 120 bits, put the sine of every positive normal float32 further
         // than 2^-26 ulp from every binary32 midpoint except at 41 of them, the nearest about 2^-31
-        // ulp from one. Outside those 41, 2^-26 ulp is far more than the 2^-96 the value can be off
+        // ulp from one. Outside those 41, 2^-26 ulp is far more than the 2^-99 the value can be off
         // by, so it rounds correctly; `TestDeterministicMath` checks `sinSingle` on each of the 41 at
         // both signs. A negative argument's sine is the negation of its magnitude's, and a subnormal
         // argument's lies within 2^-200 ulp of the argument itself, so far from any midpoint.
@@ -2153,20 +2208,19 @@ module DeterministicMath =
     /// clause 9.2 requires under roundTiesToEven.
     ///
     /// Accuracy, at either width. Below 1/2, `tan x = x S / C` with `S = sin x / x` and `C = cos x`, `x` exact:
-    /// `x^2` is floored to fixed point, off by under 2^-256, which moves `S` and `C` by under 2^-257; each series
-    /// sums at most thirty terms, each truncated twice, and an error carried into the next term is multiplied by
-    /// the argument's square over `(k + 1)(k + 2)`, under a third; so `S` and `C` are off by under 2^-249, on values of at least 0.9 and 0.7 for any argument up to pi/4; and their quotient,
-    /// at least 1, is truncated, off by under 2^-256. The result is `x` times that quotient, exactly, so it is within
-    /// a relative 2^-246 of `tan x` whatever the magnitude of `x`, subnormals included.
+    /// `x^2` is floored to fixed point, and `S` and `C` are each off by under 2^-252 (`trigSeries`), on values of at
+    /// least 0.9 and 0.7 for any argument up to pi/4; and their quotient, at least 1, is truncated, off by under
+    /// 2^-256. The result is `x` times that quotient, exactly, so it is within a relative 2^-250 of `tan x` whatever
+    /// the magnitude of `x`, subnormals included.
     ///
-    /// From 1/2, `|x| = k pi/2 + r*` is reduced to `r` with `|r - r*|` under 2^-256 + 2^-475, under 2^-255
+    /// From 1/2, `|x| = k pi/2 + r*` is reduced to `r` with `|r - r*|` under 2^-256 + 2^-477, under 2^-255
     /// (`reduceModuloQuarterTurn`), and `tan x` is `tan r*` or `-cot r*` as `k` is even or odd. Evaluating either at
     /// `r` instead of `r*` moves it by a relative `|r - r*| / |sin r cos r|`, which for `|r| <= pi/4` is at most
     /// `(pi/2) |r - r*| / |r|`. When `k` is zero, `|r| = |x| >= 1/2`. Otherwise `|r*|` is the distance from `|x|` to
     /// the nearest non-zero multiple of pi/2, which over every double is least, about 2^-60.9, at Kahan's witness
     /// 6381956970095103 * 2^797 (`TestDeterministicMath` finds it, exactly, binade by binade, rather than taking it
     /// from the literature); so `|r| > 2^-61` and the relative error is under
-    /// 2^-193. The series and the final quotient add under 2^-246 more, as below 1/2: the quotient `S / C` formed
+    /// 2^-193. The series and the final quotient add under 2^-250 more, as below 1/2: the quotient `S / C` formed
     /// for even `k` is at least 0.9, and `C / (r S)` for odd `k` at least 1, so truncating either costs under 2^-255
     /// relative.
     /// `requireReducedArgumentFloor` asserts a weaker bound than that one, at least 128 significant bits, rather
