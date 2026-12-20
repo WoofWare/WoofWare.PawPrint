@@ -709,6 +709,10 @@ module LayoutFacts =
             | None -> state, Ok (seen, loaded)
             | Some (concrete, _) ->
 
+            if depth >= MaxNesting then
+                state, Error (tooDeep concrete)
+            else
+
             (state, (seen, loaded), concrete.Generics)
             |||> StateResult.fold (fun state (seen, loaded) arg ->
                 if loaded.Contains arg then
