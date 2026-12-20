@@ -14,6 +14,13 @@ module TestDeterministicMath =
 
     let private propertyConfig : Config = Config.QuickThrowOnFailure.WithMaxTest 500
 
+    /// The float32 with exactly these bits, a signalling NaN included.
+    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
+    let private singleOfBitsUnfolded (bits : uint32) : float32 =
+        // Called with a constant, `UInt32BitsToSingle` is folded by the JIT in an optimised build, which quietens a
+        // signalling NaN; behind a call it cannot inline, it is only a register move.
+        BitConverter.UInt32BitsToSingle bits
+
     /// A finite double drawn uniformly over the whole biased-exponent range, so that
     /// subnormals, tiny normals and near-overflow values all appear. FsCheck's own float
     /// generator concentrates on small "nice" values, which would leave the extreme ends
@@ -12603,7 +12610,7 @@ module TestDeterministicMath =
 
     /// The same cases at binary32, as (y, x, expected bits).
     let private atan2SingleSpecialCases : (float32 * float32 * uint32) list =
-        let ofBits (bits : uint32) : float32 = BitConverter.UInt32BitsToSingle bits
+        let ofBits (bits : uint32) : float32 = singleOfBitsUnfolded bits
         let pi = 0x40490FDBu
         let halfPi = 0x3FC90FDBu
         let quarterPi = 0x3F490FDBu
@@ -12660,6 +12667,18 @@ module TestDeterministicMath =
             ofBits 0x7FC00123u, ofBits 0xFF800456u, 0x7FC00123u
             ofBits 0xFF800123u, ofBits 0x7F800456u, 0xFFC00123u
         ]
+
+    [<Test>]
+    let ``the signalling NaNs of the atan2Single special-case table reach atan2Single signalling`` () : unit =
+        // A table built from constants through a call the JIT can inline loses them in an optimised build, and with
+        // them every row telling a signalling NaN from a quiet one.
+        let isSignalling (f : float32) : bool =
+            Single.IsNaN f && BitConverter.SingleToUInt32Bits f &&& 0x0040_0000u = 0u
+
+        atan2SingleSpecialCases
+        |> List.filter (fun (y, x, _) -> isSignalling y || isSignalling x)
+        |> List.length
+        |> shouldEqual 7
 
     [<Test>]
     let ``atan2 matches the C99 special cases`` () : unit =
@@ -20634,13 +20653,6 @@ module TestDeterministicMath =
             BitConverter.SingleToUInt32Bits (DeterministicMath.powSingle (-(abs x)) y) = 0x7FC0_0000u
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNonInteger) property)
-
-    /// The float32 with exactly these bits, a signalling NaN included.
-    [<System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)>]
-    let private singleOfBitsUnfolded (bits : uint32) : float32 =
-        // Called with a constant, `UInt32BitsToSingle` is folded by the JIT in an optimised build, which quietens a
-        // signalling NaN; behind a call it cannot inline, it is only a register move.
-        BitConverter.UInt32BitsToSingle bits
 
     /// The IEEE 754-2019 / C17 F.10.4.4 `pow` special cases at binary32, and the ends of binary32's range, as (x, y,
     /// expected bits). Every row without a NaN in it is one every libm measured returns.
