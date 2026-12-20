@@ -216,7 +216,7 @@ public static class Entry
         // `NativeThreading.fs`, has no managed-visible side effect at all: the
         // handler must hand back the exact same state it was given, having
         // neither pushed anything to the eval stack nor mutated anything else.
-        match NativeThreading.tryExecuteQCall "ThreadNative_SpinWait" ctx with
+        match NativeDispatch.tryExecute ctx with
         | Some (NativeHandlerResult.Completed (stateAfter, effect)) ->
             effect |> shouldEqual StepEffect.NoEffect
             System.Object.ReferenceEquals (stateAfter, state) |> shouldEqual true
@@ -251,7 +251,7 @@ public static class Entry
             }
 
         let stateAfter =
-            match NativeThreading.tryExecute ctx with
+            match NativeDispatch.tryExecute ctx with
             | Some (NativeHandlerResult.Completed (state, effect)) ->
                 effect |> shouldEqual StepEffect.NoEffect
                 state
@@ -299,7 +299,7 @@ public static class Entry
             }
 
         let stateAfter =
-            match NativeThreading.tryExecute ctx with
+            match NativeDispatch.tryExecute ctx with
             | Some (NativeHandlerResult.Completed (state, _)) -> state
             | Some other -> failwith $"unexpected get_OptimalMaxSpinWaitsPerSpinIteration execution result: %O{other}"
             | None -> failwith "get_OptimalMaxSpinWaitsPerSpinIteration InternalCall did not match"

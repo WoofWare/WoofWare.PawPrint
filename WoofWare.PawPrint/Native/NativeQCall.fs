@@ -138,19 +138,6 @@ module NativeQCall =
             // all of which call `CastHelpers` from managed BCL source; PawPrint's cast cache is
             // a permanently-empty sentinel, so every such call misses and lands here.
             "IsInstanceOf_NoCacheLookup", NativeCastHelpers.tryExecuteQCall "IsInstanceOf_NoCacheLookup"
-            "ThreadNative_GetCurrentThread", NativeThreading.tryExecuteQCall "ThreadNative_GetCurrentThread"
-            "ThreadNative_Initialize", NativeThreading.tryExecuteQCall "ThreadNative_Initialize"
-            "ThreadNative_Join", NativeThreading.tryExecuteQCall "ThreadNative_Join"
-            "ThreadNative_SetIsBackground", NativeThreading.tryExecuteQCall "ThreadNative_SetIsBackground"
-            "ThreadNative_GetIsBackground", NativeThreading.tryExecuteQCall "ThreadNative_GetIsBackground"
-            "ThreadNative_GetThreadState", NativeThreading.tryExecuteQCall "ThreadNative_GetThreadState"
-            "ThreadNative_InformThreadNameChange", NativeThreading.tryExecuteQCall "ThreadNative_InformThreadNameChange"
-            "ThreadNative_SetWaitSleepJoinState", NativeThreading.tryExecuteQCall "ThreadNative_SetWaitSleepJoinState"
-            "ThreadNative_ClearWaitSleepJoinState",
-            NativeThreading.tryExecuteQCall "ThreadNative_ClearWaitSleepJoinState"
-            "ThreadNative_YieldThread", NativeThreading.tryExecuteQCall "ThreadNative_YieldThread"
-            "ThreadNative_Sleep", NativeThreading.tryExecuteQCall "ThreadNative_Sleep"
-            "ThreadNative_SpinWait", NativeThreading.tryExecuteQCall "ThreadNative_SpinWait"
             "StackTrace_GetStackFramesInternal", NativeStackTrace.tryExecuteQCall "StackTrace_GetStackFramesInternal"
             "EventPipeInternal_Enable", NativeEventPipe.tryExecuteQCall "EventPipeInternal_Enable"
             "EventPipeInternal_Disable", NativeEventPipe.tryExecuteQCall "EventPipeInternal_Disable"

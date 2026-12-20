@@ -121,7 +121,7 @@ public static class Entry
             }
 
         let stateAfter =
-            match NativeThreading.tryExecuteQCall "ThreadNative_YieldThread" ctx with
+            match NativeDispatch.tryExecute ctx with
             | Some (NativeHandlerResult.Yielded (state, reportsSwitch, effect)) ->
                 // The handler must not emit any externally-observable effect — Thread.Yield is
                 // a scheduler hint, not an I/O operation. The dispatcher will translate

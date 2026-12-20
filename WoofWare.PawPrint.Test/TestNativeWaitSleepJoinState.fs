@@ -125,7 +125,7 @@ public static class Entry
                 TargetType = threadType
             }
 
-        match NativeThreading.tryExecuteQCall entryPoint ctx with
+        match NativeDispatch.tryExecute ctx with
         | Some (NativeHandlerResult.Completed (state, effect)) ->
             effect |> shouldEqual StepEffect.NoEffect
             state

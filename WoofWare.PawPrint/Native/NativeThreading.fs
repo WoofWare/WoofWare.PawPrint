@@ -55,9 +55,9 @@ module NativeThreading =
                     $"%s{operation}: no heap object at {threadAddr} (interpreter bug: stale or invalid Thread reference)."
         )
 
-    /// Core of the Thread.Join semantics shared between the pre-.NET 10 InternalCall and the
-    /// .NET 10 ThreadNative_Join QCall. Returns the post-call state (with any necessary scheduler
-    /// block applied) and the bool result the caller should push as Join's return value.
+    /// Core of the Thread.Join semantics of the `ThreadNative_Join` QCall. Returns the post-call
+    /// state (with any necessary scheduler block applied) and the bool result the caller should
+    /// push, as `Int32 1` or `Int32 0`, as Join's return value.
     ///
     /// `timeout` follows Thread.Join semantics: `-1` (Timeout.Infinite)
     /// blocks until the target terminates; `0` is a non-blocking poll;
@@ -69,17 +69,13 @@ module NativeThreading =
     ///
     /// Finite-timeout handling mirrors the optimistic-push-then-rewrite
     /// pattern used by `Monitor.Wait` / `LowLevelMonitor.TimedWait` /
-    /// `WaitHandle.WaitOne`: the caller pushes `true`/`Int32 1`
-    /// immediately after `executeJoinCore` returns, before the next
-    /// scheduler step. If the target terminates first,
-    /// `Scheduler.onThreadTerminated` flips the joiner back to Runnable
-    /// and the pushed `true` is consumed as Join's return value. If the
-    /// deadline fires first, `Scheduler.fireJoinTimeout` rewrites the
-    /// slot to `Int32 0` so Join returns `false`. Both code paths
-    /// (QCall: pushes `CliType.Numeric (Int32 1/0)`; InternalCall:
-    /// pushes `CliType.ofBool true/false`) project to
-    /// `EvalStackValue.Int32 (Int32Source.Verbatim 1)/0`, so a single Int32-rewrite suffices
-    /// in `fireJoinTimeout`.
+    /// `WaitHandle.WaitOne`: the caller pushes `Int32 1` immediately
+    /// after `executeJoinCore` returns, before the next scheduler step.
+    /// If the target terminates first, `Scheduler.onThreadTerminated`
+    /// flips the joiner back to Runnable and the pushed `Int32 1` is
+    /// consumed as Join's return value. If the deadline fires first,
+    /// `Scheduler.fireJoinTimeout` rewrites the slot to `Int32 0` so
+    /// Join returns `false`.
     let private executeJoinCore
         (ctx : NativeCallContext)
         (state : IlMachineState)
@@ -176,8 +172,7 @@ module NativeThreading =
 
     /// Sets up the managed thread ID, priority, and native handle sentinel on the Thread object,
     /// and pre-allocates a `NotStarted` interpreter `ThreadState` bound to the Thread heap
-    /// address. Backs the Initialize InternalCall in pre-.NET 10 BCLs and the
-    /// ThreadNative_Initialize QCall in .NET 10+.
+    /// address. Backs the ThreadNative_Initialize QCall.
     ///
     /// Pre-allocating the `ThreadState` here (rather than at `StartInternal` time) is what
     /// lets the `IsBackground` QCalls — which the thread-pool worker setup invokes between
@@ -221,25 +216,13 @@ module NativeThreading =
 
         IlMachineState.allocateUnstartedThread threadAddr state
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getCurrentThread (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "ThreadNative_GetCurrentThread",
-          "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          "GetCurrentThread",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         objectHandleGenerics) ],
           MethodReturnType.Void when objectHandleGenerics.IsEmpty ->
@@ -262,13 +245,16 @@ module NativeThreading =
                     (ManagedPointerSource.requireAddressed threadOut)
                     (CliType.ObjectRef (Some addr))
 
-            NativeHandlerResult.completed state |> Some
-        | "ThreadNative_Initialize",
-          "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          "Initialize",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack)"
+
+    let private initialize (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         objectHandleGenerics) ],
           MethodReturnType.Void when objectHandleGenerics.IsEmpty ->
@@ -296,13 +282,16 @@ module NativeThreading =
                 | other -> failwith $"%s{operation}: expected ObjectRef in ObjectHandleOnStack, got %O{other}"
 
             let state, _newThreadId = initializeThreadObject threadAddr state
-            NativeHandlerResult.completed state |> Some
-        | "ThreadNative_Join",
-          "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          _,
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack)"
+
+    let private join (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         objectHandleGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
@@ -347,13 +336,16 @@ module NativeThreading =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 resultInt)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "ThreadNative_SetIsBackground",
-          "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          "SetIsBackground",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics)
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (ObjectHandleOnStack, int)"
+
+    let private setIsBackground (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", boolGenerics) ],
           MethodReturnType.Void when threadHandleGenerics.IsEmpty && boolGenerics.IsEmpty ->
             // .NET 10 QCall backing `Thread.IsBackground = value`. Once `Main` has returned,
@@ -411,13 +403,16 @@ module NativeThreading =
                     ThreadState = state.ThreadState |> Map.add targetThreadId updatedThreadState
                 }
 
-            NativeHandlerResult.completed state |> Some
-        | "ThreadNative_GetIsBackground",
-          "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          "GetIsBackground",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ThreadHandle, BOOL)"
+
+    let private getIsBackground (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", boolGenerics)) when
             threadHandleGenerics.IsEmpty && boolGenerics.IsEmpty
             ->
@@ -455,13 +450,16 @@ module NativeThreading =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 resultInt)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "ThreadNative_GetThreadState",
-          "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          "GetThreadState",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "BOOL (ThreadHandle)"
+
+    let private getThreadState (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
             threadHandleGenerics.IsEmpty
             ->
@@ -495,13 +493,16 @@ module NativeThreading =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 (int result))) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | ("ThreadNative_SetWaitSleepJoinState" | "ThreadNative_ClearWaitSleepJoinState") as entryPoint,
-          "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          ("SetWaitSleepJoinState" | "ClearWaitSleepJoinState"),
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (ThreadHandle)"
+
+    let private ofWaitSleepJoinState (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics) ],
           MethodReturnType.Void when threadHandleGenerics.IsEmpty ->
             // .NET 11's managed `WaitSubsystem` brackets every wait, sleep and join with this pair
             // (`ThreadWaitInfo.Wait`), which sets and clears `TS_WaitSleepJoin` on the target:
@@ -536,19 +537,16 @@ module NativeThreading =
                             }
                 }
 
-            NativeHandlerResult.completed state |> Some
-        | "ThreadNative_InformThreadNameChange",
-          "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          // The C# source uses LibraryImport with StringMarshalling.Utf16 on a non-blittable
-          // `string?` parameter, so Roslyn emits a marshalling stub whose synthesised name
-          // (`<InformThreadNameChange>g____PInvoke|N_M`) carries source-generator counters
-          // not stable across runtime versions. Discard the IL method name and validate the
-          // signature shape on the parameter-types pattern below; the QCall entry-point
-          // tuple element is already an exact match. Same approach as Environment_FailFast.
-          _,
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics)
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ThreadHandle)"
+
+    let private informThreadNameChange (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Void when threadHandleGenerics.IsEmpty ->
@@ -622,20 +620,16 @@ module NativeThreading =
                     ThreadState = state.ThreadState |> Map.add targetThreadId updatedThreadState
                 }
 
-            NativeHandlerResult.completed state |> Some
-        | "ThreadNative_YieldThread",
-          "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          // LibraryImport's source generator synthesises the stub name as
-          // `<YieldInternal>g____PInvoke|N_M` with SDK-version-unstable counters,
-          // so we discard the IL method name and rely on the entry-point and
-          // signature shape (zero parameters, Interop.BOOL return) for matching.
-          // Same precedent as `ThreadNative_InformThreadNameChange` and
-          // `Environment_FailFast`.
-          _,
-          [],
-          MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", boolGenerics)) when
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ThreadHandle, ushort*, int)"
+
+    let private yieldThread (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", boolGenerics)) when
             boolGenerics.IsEmpty
             ->
             // .NET 10 QCall backing `Thread.Yield()`:
@@ -673,14 +667,16 @@ module NativeThreading =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 0)) ctx.Thread state
 
-            NativeHandlerResult.yielded true state |> Some
-        | "ThreadNative_Sleep",
-          "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          "SleepInternal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Void ->
+            NativeHandlerResult.yielded true state
+        | _ -> NativeCall.refuseDeclaration ctx "BOOL ()"
+
+    let private sleep (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ], MethodReturnType.Void ->
             // .NET 10 CoreCLR routes `Thread.Sleep(int)` to `SleepInternal(int)`
             // (a `[LibraryImport]` partial in `Thread.CoreCLR.cs`), which the
             // runtime resolves as the `ThreadNative_Sleep` QCall
@@ -723,7 +719,7 @@ module NativeThreading =
                 // is `false`: unlike `Thread.Yield()`, `Thread.Sleep(int)` returns `void`,
                 // so there is no eval-stack slot for the scheduler to rewrite with the
                 // outcome, and the guest cannot observe whether the switch happened.
-                NativeHandlerResult.yielded false state |> Some
+                NativeHandlerResult.yielded false state
             else
 
             let state =
@@ -739,26 +735,18 @@ module NativeThreading =
 
                     Scheduler.blockOnSleep ctx.Thread (Some deadline) state
 
-            NativeHandlerResult.completed state |> Some
-        | "ThreadNative_SpinWait",
-          "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          // Two distinct managed methods share this one QCall entry point:
-          // `SpinWaitInternal` (the `[SuppressGCTransition]` fast path used
-          // for `iterations < SpinWaitCoopThreshold`) and
-          // `LongSpinWaitInternal` (the ordinary GC-transitioning P/Invoke
-          // used above that threshold, reached via the `LongSpinWait`
-          // no-inline wrapper). Both declare
-          // `[LibraryImport(RuntimeHelpers.QCall, EntryPoint =
-          // "ThreadNative_SpinWait")]` in `Thread.CoreCLR.cs`, so which
-          // managed name we'd see here depends on which of the two the
-          // caller's iteration count selected. Match on the entry point and
-          // signature shape instead of the name, same approach as
-          // `ThreadNative_YieldThread` and `ThreadNative_InformThreadNameChange`.
-          _,
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Void ->
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (int)"
+
+    let private spinWait (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ], MethodReturnType.Void ->
+            // Both `SpinWaitInternal` and `LongSpinWaitInternal` declare this entry point.
+            //
             // .NET 10 QCall backing `Thread.SpinWait(int)`. CoreCLR's native
             // side (`comsynchronizable.cpp`) is:
             //   if (iterations <= 0) return;
@@ -846,194 +834,150 @@ module NativeThreading =
             | CliType.Numeric (CliNumericType.Int32 _) -> ()
             | other -> failwith $"%s{operation}: expected int32 iterations, got %O{other}"
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (int)"
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private start (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          "GetCurrentThreadNative",
-          [],
-          MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Threading",
-                                                                                "Thread",
-                                                                                threadGenerics)) when
-            threadGenerics.IsEmpty
-            ->
-            let addr, state =
-                IlMachineState.getOrAllocateManagedThreadObject ctx.LoggerFactory ctx.BaseClassTypes ctx.Thread state
+        let returnType = signature.ReturnType
 
-            let state =
-                IlMachineState.pushToEvalStack (CliType.ObjectRef (Some addr)) ctx.Thread state
+        // .NET 10: StartInternal (ThreadHandle t, int stackSize, int priority, Interop.BOOL isThreadPool, char* pThreadName) -> void
+        // .NET 11 adds `ObjectHandleOnStack exception` and returns Interop.BOOL: FALSE, with the
+        // exception for a `ThreadStartException` in the handle, when the OS thread could not be
+        // created. Creating one never fails here, so it returns TRUE and leaves the handle alone.
+        // Stack size, priority, thread-pool membership and the native thread name are not
+        // modelled; only the Thread heap object is recovered from the handle.
+        //
+        // The worker's bottom frame is the managed `Thread.StartCallback`, which is what
+        // CoreCLR enters on the new OS thread. Everything a started thread can observe about
+        // its own start therefore comes from CoreLib rather than from here: the `_startHelper`
+        // reset, `ExecutionContext.RunInternal` over the context `Start()` captured, the
+        // culture parked on an unstarted thread, and the ThreadStart/ParameterizedThreadStart
+        // dispatch. The delegate itself is invoked by an ordinary `callvirt` from
+        // `StartHelper.RunWorker`, so its target's class initialiser and the
+        // `[UnmanagedCallersOnly]` refusal are applied there, on the worker, exactly as for
+        // any other call.
+        let reportsSuccess =
+            match signature.ParameterTypes, returnType with
+            | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics)
+                ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+                ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+                CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", isThreadPoolGenerics)
+                ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Char) ],
+              MethodReturnType.Void when threadHandleGenerics.IsEmpty && isThreadPoolGenerics.IsEmpty -> false
+            | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Threading", "ThreadHandle", threadHandleGenerics)
+                ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+                ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+                CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", isThreadPoolGenerics)
+                ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Char)
+                CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                                                            "ObjectHandleOnStack",
+                                                            exceptionGenerics) ],
+              MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", boolGenerics)) when
+                threadHandleGenerics.IsEmpty
+                && isThreadPoolGenerics.IsEmpty
+                && exceptionGenerics.IsEmpty
+                && boolGenerics.IsEmpty
+                ->
+                true
+            | _ ->
+                NativeCall.refuseDeclaration
+                    ctx
+                    "void (ThreadHandle, int, int, BOOL, char*) or BOOL (ThreadHandle, int, int, BOOL, char*, ObjectHandleOnStack)"
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib", "System.Threading", "Thread", "Initialize", [], MethodReturnType.Void ->
-            // Pre-.NET 10 InternalCall backing `new Thread(...)` constructor. .NET 10 routes the
-            // same logic through the ThreadNative_Initialize QCall above.
-            let state = IlMachineState.loadArgument ctx.Thread 0 state
-            let thisRef, state = IlMachineState.popEvalStack ctx.Thread state
+        let threadAddr =
+            threadAddrFromThreadHandle state "Thread.StartInternal" instruction.Arguments.[0]
 
-            let threadAddr =
-                match thisRef with
-                | EvalStackValue.ObjectRef addr -> addr
-                | other -> failwith $"Thread.Initialize: expected ObjectRef for 'this', got %O{other}"
+        // The Thread heap object is always bound to a `NotStarted` interpreter
+        // ThreadId from `Thread.Initialize`; recover that slot here and fill in
+        // its bottom frame below. Double-Start detection rides on the slot's
+        // status: anything other than `NotStarted` means `Start` has already
+        // succeeded (Runnable / blocked / Terminated). The real runtime's
+        // `ThreadNative_Start` raises `ThreadStateException` for that, and
+        // `startUnstartedThread` surfaces the same condition via its status
+        // assert. When exception synthesis lands, replace that loud failure
+        // with the ThreadStateException raise.
+        let newThreadId = threadIdFromThreadAddr state "Thread.StartInternal" threadAddr
 
-            let state, _newThreadId = initializeThreadObject threadAddr state
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib", "System.Threading", "Thread", "StartInternal", _, returnType ->
-            // .NET 10: StartInternal (ThreadHandle t, int stackSize, int priority, Interop.BOOL isThreadPool, char* pThreadName) -> void
-            // .NET 11 adds `ObjectHandleOnStack exception` and returns Interop.BOOL: FALSE, with the
-            // exception for a `ThreadStartException` in the handle, when the OS thread could not be
-            // created. Creating one never fails here, so it returns TRUE and leaves the handle alone.
-            // Stack size, priority, thread-pool membership and the native thread name are not
-            // modelled; only the Thread heap object is recovered from the handle.
-            //
-            // The worker's bottom frame is the managed `Thread.StartCallback`, which is what
-            // CoreCLR enters on the new OS thread. Everything a started thread can observe about
-            // its own start therefore comes from CoreLib rather than from here: the `_startHelper`
-            // reset, `ExecutionContext.RunInternal` over the context `Start()` captured, the
-            // culture parked on an unstarted thread, and the ThreadStart/ParameterizedThreadStart
-            // dispatch. The delegate itself is invoked by an ordinary `callvirt` from
-            // `StartHelper.RunWorker`, so its target's class initialiser and the
-            // `[UnmanagedCallersOnly]` refusal are applied there, on the worker, exactly as for
-            // any other call.
-            let threadAddr =
-                threadAddrFromThreadHandle state "Thread.StartInternal" instruction.Arguments.[0]
+        let state, newMethodState, threadType =
+            ThreadStartCallback.buildFrame ctx.LoggerFactory ctx.BaseClassTypes threadAddr state
 
-            // The Thread heap object is always bound to a `NotStarted` interpreter
-            // ThreadId from `Thread.Initialize`; recover that slot here and fill in
-            // its bottom frame below. Double-Start detection rides on the slot's
-            // status: anything other than `NotStarted` means `Start` has already
-            // succeeded (Runnable / blocked / Terminated). The real runtime's
-            // `ThreadNative_Start` raises `ThreadStateException` for that, and
-            // `startUnstartedThread` surfaces the same condition via its status
-            // assert. When exception synthesis lands, replace that loud failure
-            // with the ThreadStateException raise.
-            let reportsSuccess =
-                match returnType, instruction.Arguments.Length with
-                | MethodReturnType.Void, 5 -> false
-                | MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", boolGenerics)), 6 when
-                    boolGenerics.IsEmpty
-                    ->
-                    true
-                | _ ->
-                    failwith
-                        $"Thread.StartInternal: expected .NET 10's five-argument void signature or .NET 11's six-argument Interop.BOOL one, got %d{instruction.Arguments.Length} arguments returning %O{returnType}"
+        // The ThreadId slot was minted at `Thread.Initialize` time and bound to
+        // `threadAddr` in `ManagedThreadObjects`; promote it from `NotStarted`
+        // to `Runnable`, give it its task in the kernel, and install the worker's
+        // bottom frame in one step. The calling thread is the one creating the OS
+        // thread, as it is in CoreCLR's `ThreadNative_Start`. Status / frame
+        // transitions go through `startUnstartedThread` so the double-Start guard
+        // (status must be `NotStarted`) lives next to the mutation it protects.
+        let state =
+            IlMachineState.startUnstartedThread ctx.Thread newThreadId newMethodState state
 
-            let newThreadId = threadIdFromThreadAddr state "Thread.StartInternal" threadAddr
+        let state =
+            IlMachineState.seedManagedThreadId ctx.LoggerFactory ctx.BaseClassTypes newThreadId state
 
-            let state, newMethodState, threadType =
-                ThreadStartCallback.buildFrame ctx.LoggerFactory ctx.BaseClassTypes threadAddr state
+        // A method reached by a call has its declaring type's initialiser armed by
+        // `callMethodWithCommitment`; the bottom frame is entered without a call, so the
+        // same rule is applied here, on the worker. `Thread` has already been initialised
+        // by the starter's `newobj` of this very object, so in practice this is always
+        // `Executed`; routing through `ensureTypeInitialised` anyway keeps the four
+        // initialisation states handled in one place rather than assuming one of them.
+        let state, workerInitOutcome =
+            IlMachineStateExecution.ensureTypeInitialised
+                ctx.LoggerFactory
+                ctx.BaseClassTypes
+                newThreadId
+                threadType
+                state
 
-            // The ThreadId slot was minted at `Thread.Initialize` time and bound to
-            // `threadAddr` in `ManagedThreadObjects`; promote it from `NotStarted`
-            // to `Runnable`, give it its task in the kernel, and install the worker's
-            // bottom frame in one step. The calling thread is the one creating the OS
-            // thread, as it is in CoreCLR's `ThreadNative_Start`. Status / frame
-            // transitions go through `startUnstartedThread` so the double-Start guard
-            // (status must be `NotStarted`) lives next to the mutation it protects.
-            let state =
-                IlMachineState.startUnstartedThread ctx.Thread newThreadId newMethodState state
+        // The worker's bottom frame is `StartCallback` itself, not a `call` of
+        // it. That matters for BlockedOnClassInit: the speculative wake in
+        // Scheduler.onStepOutcome would flip the worker back to Runnable on the
+        // blocker's next step, but unlike every other call site we can't re-run
+        // ensureTypeInitialised when the worker resumes — it would just start
+        // executing the frame's first IL op before the cctor has actually
+        // finished. Fail loud, as every other cross-thread-InProgress path in
+        // the interpreter does (see loadClass and UnaryMetadataIlOp Call/Newobj).
+        match workerInitOutcome with
+        | WhatWeDid.BlockedOnClassInit _ ->
+            failwith
+                "Thread.StartInternal: System.Threading.Thread is being initialised on another thread. Cross-thread class-init synchronisation for workers is not yet implemented."
+        | WhatWeDid.Aborted fatal ->
+            // Initialising the worker's declaring type tore the process down. Attributed to the
+            // worker, which is the thread `ensureTypeInitialised` was asked to initialise on;
+            // which of the two threads is named makes no difference to what happens next, since
+            // nothing runs after this on either.
+            NativeHandlerResult.aborted newThreadId fatal state
+        | WhatWeDid.UnhandledException exn ->
+            // The cached TypeInitializationException was dispatched onto the worker's frames
+            // and nothing there catches it: the worker is terminating before its first step,
+            // and the process with it. Attributed to the worker for the same reason as above.
+            NativeHandlerResult.unhandledException newThreadId exn state
+        | WhatWeDid.Executed
+        | WhatWeDid.VoluntaryYield _
+        | WhatWeDid.SuspendedForClassInit
+        | WhatWeDid.SuspendedForManagedCall
+        | WhatWeDid.ThrowingTypeInitializationException ->
 
-            let state =
-                IlMachineState.seedManagedThreadId ctx.LoggerFactory ctx.BaseClassTypes newThreadId state
+        let state = Scheduler.onWorkerSpawned newThreadId workerInitOutcome state
 
-            // A method reached by a call has its declaring type's initialiser armed by
-            // `callMethodWithCommitment`; the bottom frame is entered without a call, so the
-            // same rule is applied here, on the worker. `Thread` has already been initialised
-            // by the starter's `newobj` of this very object, so in practice this is always
-            // `Executed`; routing through `ensureTypeInitialised` anyway keeps the four
-            // initialisation states handled in one place rather than assuming one of them.
-            let state, workerInitOutcome =
-                IlMachineStateExecution.ensureTypeInitialised
-                    ctx.LoggerFactory
-                    ctx.BaseClassTypes
-                    newThreadId
-                    threadType
-                    state
+        let state =
+            if reportsSuccess then
+                IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 1)) ctx.Thread state
+            else
+                state
 
-            // The worker's bottom frame is `StartCallback` itself, not a `call` of
-            // it. That matters for BlockedOnClassInit: the speculative wake in
-            // Scheduler.onStepOutcome would flip the worker back to Runnable on the
-            // blocker's next step, but unlike every other call site we can't re-run
-            // ensureTypeInitialised when the worker resumes — it would just start
-            // executing the frame's first IL op before the cctor has actually
-            // finished. Fail loud, as every other cross-thread-InProgress path in
-            // the interpreter does (see loadClass and UnaryMetadataIlOp Call/Newobj).
-            match workerInitOutcome with
-            | WhatWeDid.BlockedOnClassInit _ ->
-                failwith
-                    "Thread.StartInternal: System.Threading.Thread is being initialised on another thread. Cross-thread class-init synchronisation for workers is not yet implemented."
-            | WhatWeDid.Aborted fatal ->
-                // Initialising the worker's declaring type tore the process down. Attributed to the
-                // worker, which is the thread `ensureTypeInitialised` was asked to initialise on;
-                // which of the two threads is named makes no difference to what happens next, since
-                // nothing runs after this on either.
-                NativeHandlerResult.aborted newThreadId fatal state |> Some
-            | WhatWeDid.UnhandledException exn ->
-                // The cached TypeInitializationException was dispatched onto the worker's frames
-                // and nothing there catches it: the worker is terminating before its first step,
-                // and the process with it. Attributed to the worker for the same reason as above.
-                NativeHandlerResult.unhandledException newThreadId exn state |> Some
-            | WhatWeDid.Executed
-            | WhatWeDid.VoluntaryYield _
-            | WhatWeDid.SuspendedForClassInit
-            | WhatWeDid.SuspendedForManagedCall
-            | WhatWeDid.ThrowingTypeInitializationException ->
+        NativeHandlerResult.completed state
 
-            let state = Scheduler.onWorkerSpawned newThreadId workerInitOutcome state
+    let private optimalMaxSpinWaitsPerSpinIteration (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-            let state =
-                if reportsSuccess then
-                    IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 1)) ctx.Thread state
-                else
-                    state
-
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          "Join",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) ->
-            // Pre-.NET 10 InternalCall path for `bool Thread.Join(int millisecondsTimeout)`.
-            // The deployed CoreLib stamps this method as InternalCall; the managed body we see
-            // in source lives only in the reference assembly. `this` is arg 0, the timeout is
-            // arg 1. .NET 10 routes the same logic through the ThreadNative_Join QCall above.
-            let thisArg = instruction.Arguments.[0]
-
-            let timeout =
-                match instruction.Arguments.[1] |> CliType.unwrapPrimitiveLike with
-                | CliType.Numeric (CliNumericType.Int32 i) -> i
-                | other -> failwith $"Thread.Join: expected int32 timeout, got %O{other}"
-
-            let threadAddr =
-                match thisArg with
-                | CliType.ObjectRef (Some a) -> a
-                | other -> failwith $"Thread.Join: expected non-null Thread `this`, got %O{other}"
-
-            let state, result = executeJoinCore ctx state threadAddr timeout
-
-            let state = IlMachineState.pushToEvalStack (CliType.ofBool result) ctx.Thread state
-
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Threading",
-          "Thread",
-          "get_OptimalMaxSpinWaitsPerSpinIteration",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // InternalCall backing the `internal static int
             // Thread.OptimalMaxSpinWaitsPerSpinIteration { get; }` property
             // (`[MethodImpl(MethodImplOptions.InternalCall)]` in
@@ -1057,5 +1001,29 @@ module NativeThreading =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 value)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    /// `System.Threading.Thread`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_GetCurrentThread"), getCurrentThread
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_Initialize"), initialize
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_Join"), join
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_SetIsBackground"), setIsBackground
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_GetIsBackground"), getIsBackground
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_GetThreadState"), getThreadState
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_SetWaitSleepJoinState"),
+            ofWaitSleepJoinState "ThreadNative_SetWaitSleepJoinState"
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_ClearWaitSleepJoinState"),
+            ofWaitSleepJoinState "ThreadNative_ClearWaitSleepJoinState"
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_InformThreadNameChange"), informThreadNameChange
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_YieldThread"), yieldThread
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_Sleep"), sleep
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_SpinWait"), spinWait
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_Start"), start
+            NativeIdentity.CoreLib (
+                TabulatedNative.FCall ("System.Threading.Thread", "get_OptimalMaxSpinWaitsPerSpinIteration")
+            ),
+            optimalMaxSpinWaitsPerSpinIteration
+        ]

@@ -24,7 +24,6 @@ module NativeDispatch =
             NativeRuntimeMethodHandle.tryExecute
             NativeRuntimeType.tryExecute
             NativeRuntimeAssembly.tryExecute
-            NativeThreading.tryExecute
             NativeSystemNative.tryExecute
             NativeLibc.tryExecute
             NativeLibcSignalMask.tryExecute
@@ -63,6 +62,7 @@ module NativeDispatch =
         @ NativeMarshal.handlers
         @ NativeDelegate.handlers
         @ NativeSignature.handlers
+        @ NativeThreading.handlers
 
     // .NET 10's `Monitor` enters and leaves through InternalCall fast paths (`NativeMonitor`), which
     // .NET 11 replaced with the managed thin lock in `ObjectHeader`, whose fat lock is
