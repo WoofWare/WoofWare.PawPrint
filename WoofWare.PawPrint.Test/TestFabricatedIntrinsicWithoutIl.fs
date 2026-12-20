@@ -19,9 +19,9 @@ open WoofWare.PawPrint
 /// `[Intrinsic]` on the `String.FastAllocateString(MethodTable*, nint)` InternalCall, which is how
 /// this was found.
 ///
-/// No .NET 10 framework assembly has a native-bodied `[Intrinsic]` that PawPrint implements
-/// natively rather than in `Intrinsics.call` (all 46 are `Math`/`MathF` InternalCalls), so the shape
-/// is fabricated. CoreCLR honours `[Intrinsic]` only in CoreLib (`methodtablebuilder.cpp`, the
+/// The shapes are fabricated, so that one image holds a P/Invoke that PawPrint serves on every host,
+/// an InternalCall that no handler serves, and a runtime-provided body, which no framework assembly
+/// marks `[Intrinsic]`. CoreCLR honours `[Intrinsic]` only in CoreLib (`methodtablebuilder.cpp`, the
 /// `GetModule()->IsSystem()` guards), so the real runtime just runs these methods; PawPrint
 /// classifies an application through a MemberRef by the attribute's name alone, so it treats them as
 /// intrinsics. That difference is what lets a non-CoreLib image reach intrinsic dispatch, and the fixture
