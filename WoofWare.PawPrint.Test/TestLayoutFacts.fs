@@ -1224,10 +1224,21 @@ module TestLayoutFacts =
                             ))
                         |> BindingResult.bound
 
+                    let immutableLoaded (state : TypeSystemState) : bool =
+                        state.LoadedAssembly typeof<ImmutableArray<int>>.Assembly.FullName
+                        |> Option.isSome
+
+                    let loadedBefore = immutableLoaded next
+
                     let next, facts =
                         LayoutFacts.ofValueType loggerFactory HostImage.runtimeDirs bct next handle
 
                     state <- next
+
+                    // A failure keeps what loaded before it: binding `ImmutableEnum`'s field loads the
+                    // assembly that declares `ImmutableArray`.
+                    if name = "ImmutableEnum" then
+                        (loadedBefore, immutableLoaded next) |> shouldEqual (false, true)
 
                     match hostType, facts with
                     | Some hostType, Ok (Some facts) ->
@@ -1251,12 +1262,6 @@ module TestLayoutFacts =
 
                     name, (if tried then Some hostLoads else None)
                 )
-
-            // A failure keeps what loaded before it: binding `ImmutableEnum`'s field loaded the
-            // assembly that declares `ImmutableArray`.
-            state.LoadedAssembly typeof<ImmutableArray<int>>.Assembly.FullName
-            |> Option.isSome
-            |> shouldEqual true
 
             // The host draws the line where the comparison above needs it drawn.
             // This process tries `crashingOnNet10X64` only off .NET 10, where each loads.
@@ -1473,6 +1478,62 @@ module TestLayoutFacts =
         // Linear work allocates about twice as much at twice the depth; exponential, 256 times.
         if deep > 4L * shallow then
             failwith $"the facts allocated %d{shallow} bytes at depth 8 and %d{deep} at depth 16"
+
+    /// The walk over an instantiation's type arguments stops at the nesting bound, as the walk over
+    /// fields does, rather than descending to the innermost argument first: `Wrap<T>` nested `depth`
+    /// deep is refused for its depth, at a cost that does not grow past the bound.
+    [<Test>]
+    let ``The type-argument walk stops at the nesting bound`` () : unit =
+        let dumped =
+            Assembly.read loggerFactory (Some "OddTypes.dll") (new MemoryStream (oddCorpus))
+
+        let allocated (depth : int) : int64 =
+            let nested =
+                (Int, [ 1..depth ]) ||> List.fold (fun inner _ -> Odd ("Wrap", [ inner ]))
+
+            let state, handle =
+                TypeSystemState.concretizeType
+                    loggerFactory
+                    HostImage.runtimeDirs
+                    bct
+                    (baseState.Force().WithLoadedAssembly dumped)
+                    dumped.DefinitionFullName
+                    ImmutableArray.Empty
+                    ImmutableArray.Empty
+                    (oddSpelling dumped nested)
+                |> BindingResult.bound
+
+            let before = GC.GetAllocatedBytesForCurrentThread ()
+
+            let _, facts =
+                LayoutFacts.ofValueType loggerFactory HostImage.runtimeDirs bct state handle
+
+            let after = GC.GetAllocatedBytesForCurrentThread ()
+
+            match facts with
+            | Error (TypeBindingFailure.Unmodelled _) -> ()
+            | other -> failwith $"depth %d{depth}: expected a refusal for the depth, but the facts are %A{other}"
+
+            after - before
+
+        // Concretising a nesting this deep recurses further than a test thread's stack allows.
+        let onLargeStack (f : unit -> int64) : int64 =
+            let mutable result = None
+            let thread = Threading.Thread ((fun () -> result <- Some (f ())), 512 * 1024 * 1024)
+            thread.Start ()
+            thread.Join ()
+
+            result
+            |> Option.defaultWith (fun () -> failwith "the measuring thread produced no result")
+
+        onLargeStack (fun () -> allocated 100) |> ignore
+        let shallow = onLargeStack (fun () -> allocated 250)
+        let deep = onLargeStack (fun () -> allocated 1000)
+
+        // A walk bounded at the nesting limit costs the same at both depths; one that descends to
+        // the innermost argument first costs four times as much at the greater.
+        if deep > 2L * shallow then
+            failwith $"the facts allocated %d{shallow} bytes at depth 250 and %d{deep} at depth 1000"
 
     /// A struct `HoldsAbsent` holding an `AbsentHead<AbsentArg>`, where `AbsentHead<T>` (which stores
     /// only an `int`) and `AbsentArg` are declared in two assemblies neither the host nor PawPrint
