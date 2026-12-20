@@ -1154,19 +1154,49 @@ module TestLayoutFacts =
         builder.Save stream
         stream.ToArray ()
 
-    /// The types of `oddCorpus` whose load kills .NET 10's CoreCLR on x64 Unix with SIGSEGV, as each
-    /// holds by value a struct with a field whose type arguments name that struct itself. .NET 11
-    /// loads them (dotnet/runtime#130088), as .NET 10 does on arm64.
+    /// The types of `oddCorpus` whose load kills .NET 10's CoreCLR on x64 Unix with SIGSEGV. Each is,
+    /// or holds by value, a struct with a field whose type arguments name that struct's own
+    /// instantiation, which CoreCLR lays out over `__Canon`. .NET 11 loads them
+    /// (dotnet/runtime#130088), as .NET 10 does on arm64.
     let private crashingOnNet10X64 : string list =
-        [ "HoldsSwapped" ; "HoldsSwap" ; "HoldsPayload" ; "HoldsUsesHolder" ]
+        [
+            "HoldsSwapped"
+            "HoldsSwap"
+            "HoldsPayload"
+            "HoldsUsesHolder"
+            "TupleNode"
+        ]
+
+    /// The types of the comparison of `oddCorpus` with the host whose facts are refused on .NET 10:
+    /// each is, or loads, a struct with a field whose type arguments name that struct's own
+    /// instantiation. Which of those .NET 10 dies loading on x64 Unix depends on more than this
+    /// shape, so the host does not load any of them in this process on .NET 10.
+    let private refusedOnNet10 : string list =
+        [
+            "HoldsSelfNest"
+            "UsesHolder"
+            "Node"
+            "CrossNode"
+            "HoldsSwapped"
+            "HoldsSwap"
+            "HoldsHolderOfSwap"
+            "HoldsPayload"
+            "HoldsUsesHolder"
+        ]
+
+    /// Whether `facts` are the refusal of a value type .NET 10 may die loading.
+    let private isNet10Refusal (facts : Result<ValueTypeLayoutFacts option, TypeBindingFailure>) : bool =
+        match facts with
+        | Error (TypeBindingFailure.Unmodelled unmodelled) -> unmodelled.Diagnostic.Contains ".NET 10"
+        | _ -> false
 
     /// Where the host loads one of `oddCorpus`'s types the facts must say what it says, and where it
     /// refuses one they must be a failure, not a walk without end. CoreCLR strips an enum-typed
     /// field of an enum down to that enum's underlying type (`#FieldDescTypeMorph`,
     /// methodtablebuilder.cpp), then refuses an enum whose field is still not of a primitive type.
     ///
-    /// On .NET 10 the facts refuse `crashingOnNet10X64` on every platform, and the host does not
-    /// load them in this process; the test after this one runs them out of process.
+    /// On .NET 10 the facts refuse `refusedOnNet10` on every platform, and the host does not load
+    /// them in this process; a test below runs `crashingOnNet10X64` out of process.
     [<Test>]
     let ``A value type the host refuses to load is a failure, and one it loads agrees`` () : unit =
         let context = Runtime.Loader.AssemblyLoadContext ("OddTypes", isCollectible = true)
@@ -1211,7 +1241,7 @@ module TestLayoutFacts =
                     "HoldsExplicitGeneric"
                 ]
                 |> List.map (fun name ->
-                    let tried = not (onNet10 && List.contains name crashingOnNet10X64)
+                    let tried = not (onNet10 && List.contains name refusedOnNet10)
 
                     // The host may refuse the type as soon as it is named.
                     let hostType =
@@ -1263,6 +1293,9 @@ module TestLayoutFacts =
                         (loadedBefore, immutableLoaded next) |> shouldEqual (false, true)
 
                     match hostType, facts with
+                    | _, facts when not tried ->
+                        if not (isNet10Refusal facts) then
+                            failwith $"%s{name}: expected the .NET 10 refusal, but the facts are %A{facts}"
                     | Some hostType, Ok (Some facts) ->
                         if hostType.IsEnum then
                             facts |> shouldEqual ValueTypeLayoutFacts.Enum
@@ -1286,8 +1319,8 @@ module TestLayoutFacts =
                 )
 
             // The host draws the line where the comparison above needs it drawn.
-            // This process tries `crashingOnNet10X64` only off .NET 10, where each loads.
-            let crashing = if onNet10 then None else Some true
+            // This process tries `refusedOnNet10` only off .NET 10.
+            let refused (offNet10 : bool) : bool option = if onNet10 then None else Some offNet10
 
             outcomes
             |> shouldEqual
@@ -1310,17 +1343,17 @@ module TestLayoutFacts =
                     "HoldsMethodHandleEnum", Some false
                     "FieldHandleEnum", Some false
                     "HoldsFieldHandleEnum", Some false
-                    "HoldsSelfNest", Some false
+                    "HoldsSelfNest", refused false
                     "HoldsWrapNest", Some false
-                    "UsesHolder", Some true
-                    "Node", Some true
-                    "CrossNode", Some false
+                    "UsesHolder", refused true
+                    "Node", refused true
+                    "CrossNode", refused false
                     "HoldsExpandingEnum", Some false
-                    "HoldsSwapped", crashing
-                    "HoldsSwap", crashing
-                    "HoldsHolderOfSwap", Some true
-                    "HoldsPayload", crashing
-                    "HoldsUsesHolder", crashing
+                    "HoldsSwapped", refused true
+                    "HoldsSwap", refused true
+                    "HoldsHolderOfSwap", refused true
+                    "HoldsPayload", refused true
+                    "HoldsUsesHolder", refused true
                     "HoldsSwapXY", Some false
                     "HoldsCycA", Some false
                     "HoldsNestedTuple", Some true
@@ -1386,7 +1419,8 @@ module TestLayoutFacts =
     /// instantiation itself, so `Pair<int, SwapXY<long, int>>` fails to load though `Pair` stores
     /// only its `int`. The facts of each instantiation of `oddCorpus`'s generic types here must fail
     /// exactly where the host refuses it. The host refuses `SwapXY` and `CycA` as soon as they are
-    /// named, as their typical instantiations already cycle.
+    /// named, as their typical instantiations already cycle. On .NET 10 the facts refuse those
+    /// loading `Swap` or `UsesHolder`, as for `refusedOnNet10`, and the host does not load them.
     [<Test>]
     let ``An instantiation whose type argument the host cannot load is a failure`` () : unit =
         let context =
@@ -1401,6 +1435,14 @@ module TestLayoutFacts =
             let mutable state = baseState.Force().WithLoadedAssembly dumped
             let swapXY = Odd ("SwapXY", [ Long ; Int ])
 
+            let onNet10 =
+                match EmulatedRuntime.ofCoreLib bct.Corelib with
+                | EmulatedRuntime.Net10 -> true
+                | EmulatedRuntime.Net11 -> false
+
+            let refusedHere =
+                [ "Pair<int, Swap<int>>" ; "Pair<int, UsesHolder>" ; "Holder<Swap<int>>" ]
+
             let outcomes =
                 [
                     Odd ("Pair", [ Int ; swapXY ])
@@ -1411,7 +1453,13 @@ module TestLayoutFacts =
                     Odd ("Holder", [ Odd ("Swap", [ Int ]) ])
                 ]
                 |> List.map (fun t ->
+                    let tried = not (onNet10 && List.contains (string t) refusedHere)
+
                     let hostLoads =
+                        if not tried then
+                            false
+                        else
+
                         try
                             RuntimeHelpers.GetUninitializedObject (hostOddType hostAssembly t) |> ignore
                             true
@@ -1436,22 +1484,27 @@ module TestLayoutFacts =
                     state <- next
 
                     match hostLoads, facts with
+                    | _, facts when not tried ->
+                        if not (isNet10Refusal facts) then
+                            failwith $"%O{t}: expected the .NET 10 refusal, but the facts are %A{facts}"
                     | true, Ok (Some _) -> ()
                     | false, Error (TypeBindingFailure.Unmodelled _) -> ()
                     | _, other -> failwith $"%O{t}: the host loads it %b{hostLoads}, but the facts are %A{other}"
 
-                    string t, hostLoads
+                    string t, (if tried then Some hostLoads else None)
                 )
+
+            let refused (offNet10 : bool) : bool option = if onNet10 then None else Some offNet10
 
             outcomes
             |> shouldEqual
                 [
-                    "Pair<int, SwapXY<long, int>>", false
-                    "Pair<SwapXY<long, int>, int>", false
-                    "Pair<int, CycA<int>>", false
-                    "Pair<int, Swap<int>>", true
-                    "Pair<int, UsesHolder>", true
-                    "Holder<Swap<int>>", true
+                    "Pair<int, SwapXY<long, int>>", Some false
+                    "Pair<SwapXY<long, int>, int>", Some false
+                    "Pair<int, CycA<int>>", Some false
+                    "Pair<int, Swap<int>>", refused true
+                    "Pair<int, UsesHolder>", refused true
+                    "Holder<Swap<int>>", refused true
                 ]
         finally
             context.Unload ()
@@ -1648,17 +1701,24 @@ module TestLayoutFacts =
     /// `__Canon` wherever the type parameter bound to that type is nested in another type argument,
     /// as in `TupleNode`'s `ImmutableArray<ValueTuple<T>>`. PawPrint does not walk an instantiation
     /// over `__Canon`, so it refuses such a type as unmodelled, and does not claim that CoreCLR
-    /// refuses a type the host loads.
+    /// refuses a type the host loads. On .NET 10, which dies loading `TupleNode` on x64 Unix, the
+    /// facts give the .NET 10 refusal first, and the host does not load it.
     [<Test>]
     let ``A type argument CoreCLR loads over __Canon is refused as unmodelled, not as a cycle`` () : unit =
-        let context = Runtime.Loader.AssemblyLoadContext ("TupleNode", isCollectible = true)
+        let onNet10 =
+            match EmulatedRuntime.ofCoreLib bct.Corelib with
+            | EmulatedRuntime.Net10 -> true
+            | EmulatedRuntime.Net11 -> false
 
-        try
-            let hostAssembly = context.LoadFromStream (new MemoryStream (oddCorpus))
-            let hostType = hostAssembly.GetType ("TupleNode", throwOnError = true)
-            RuntimeHelpers.GetUninitializedObject hostType |> ignore
-        finally
-            context.Unload ()
+        if not onNet10 then
+            let context = Runtime.Loader.AssemblyLoadContext ("TupleNode", isCollectible = true)
+
+            try
+                let hostAssembly = context.LoadFromStream (new MemoryStream (oddCorpus))
+                let hostType = hostAssembly.GetType ("TupleNode", throwOnError = true)
+                RuntimeHelpers.GetUninitializedObject hostType |> ignore
+            finally
+                context.Unload ()
 
         let dumped =
             Assembly.read loggerFactory (Some "OddTypes.dll") (new MemoryStream (oddCorpus))
@@ -1680,10 +1740,16 @@ module TestLayoutFacts =
                 (TypeDefn.FromDefinition (typeInfo.Identity, System.Reflection.Metadata.SignatureTypeKind.ValueType))
             |> BindingResult.bound
 
-        match
+        let facts =
             LayoutFacts.ofValueType loggerFactory HostImage.runtimeDirs bct state handle
             |> snd
-        with
+
+        if onNet10 then
+            if not (isNet10Refusal facts) then
+                failwith $"TupleNode: expected the .NET 10 refusal, but the facts are %A{facts}"
+        else
+
+        match facts with
         | Error (TypeBindingFailure.Unmodelled unmodelled) when unmodelled.Diagnostic.Contains "__Canon" -> ()
         | other -> failwith $"TupleNode: expected a refusal naming __Canon, but the facts are %A{other}"
 
@@ -1793,12 +1859,10 @@ module TestLayoutFacts =
     /// The real runtime, each in a process of its own, on `crashingOnNet10X64`, and on `UsesHolder`
     /// and `HoldsSwapXY`, which it loads and refuses on every platform. Whether it dies of the first
     /// depends on the runtime and the platform, which is why the facts refuse them on .NET 10
-    /// everywhere.
+    /// everywhere. `UsesHolder` it loads, though `TupleNode`, whose shape is the same, kills it, so
+    /// the facts refuse every value type of that shape on .NET 10.
     [<Test>]
-    let ``The real runtime dies loading a self-substituted struct held by value, on .NET 10 on x64 Unix only``
-        ()
-        : unit
-        =
+    let ``The real runtime dies loading some self-substituted structs, on .NET 10 on x64 Unix only`` () : unit =
         let driverSource =
             """
 using System;
