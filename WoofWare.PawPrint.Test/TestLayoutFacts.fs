@@ -1505,7 +1505,9 @@ module TestLayoutFacts =
 
     /// A field whose type nests type arguments deeper than the walk follows is refused for its
     /// depth: `HoldsDeep<n>` holds a `Wrap<T>` nested `n` deep around an `int`. CoreCLR loads each
-    /// type argument before the instantiation naming it, so the nesting is of types it loads.
+    /// type argument before the instantiation naming it, so the nesting is of types it loads. The
+    /// walk runs on the test's own stack, so a walk that recurses through the whole signature before
+    /// it is refused ends the test host.
     [<Test>]
     let ``A field nesting type arguments past the bound is refused for its depth`` () : unit =
         let depths = [ 100 ; 400 ]
@@ -1557,7 +1559,7 @@ module TestLayoutFacts =
                 |> BindingResult.bound
 
             let facts =
-                onLargeStack (fun () -> LayoutFacts.ofValueType loggerFactory HostImage.runtimeDirs bct state handle)
+                LayoutFacts.ofValueType loggerFactory HostImage.runtimeDirs bct state handle
                 |> snd
 
             match facts with
