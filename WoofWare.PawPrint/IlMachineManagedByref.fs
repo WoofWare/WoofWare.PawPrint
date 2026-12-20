@@ -3182,6 +3182,74 @@ module IlMachineManagedByref =
             | ByteStorageIdentity.StackArgument _
             | ByteStorageIdentity.StaticField _ -> None
 
+    /// What a chain of `Field` steps and nothing else ends at: the value of `src`'s root, and the
+    /// extent and declared type of the field its last step names. They come from the layout of the
+    /// struct the field is in, and the field's own cell is not read.
+    let private fieldNavigatedTo (state : IlMachineState) (src : AddressedByref) : CliType * int * ConcreteTypeHandle =
+        let parentProjs, field =
+            match List.rev src.Projections with
+            | ByrefProjection.Field field :: revParent -> List.rev revParent, field
+            | ByrefProjection.ReinterpretAs _ :: _
+            | ByrefProjection.ByteOffset _ :: _
+            | [] ->
+                failwith
+                    $"interpreter bug: the chain of %O{src} was classified as `Field` navigation alone, and does not end in a `Field`"
+
+        let rootValue = readRootValueFor state src.Root src.Projections
+
+        match readProjectedValue state rootValue parentProjs with
+        | CliType.ValueType parent ->
+            rootValue,
+            snd (CliValueType.GetFieldLayoutById field parent),
+            CliValueType.FieldDeclaredTypeById field parent
+        | other ->
+            failwith
+                $"cannot store through %O{src}: its field %O{field} is taken of %O{other}, which is not a value type and has no fields"
+
+    /// What a field declared `fieldType` holds once `newValue`, which is exactly as wide as the
+    /// field, is stored over the whole of it: the value itself, when that is of the field's type or
+    /// has no byte image and so can be stored no other way, and otherwise the field's type rebuilt
+    /// from the value's bytes. Without `baseClassTypes` nothing says what the field declares, and the
+    /// caller's word that the value is of the field's type is taken.
+    let private fieldCellReplacedBy
+        (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
+        (state : IlMachineState)
+        (fieldType : ConcreteTypeHandle)
+        (newValue : CliType)
+        : CliType
+        =
+        let valueIsByteRenderable : bool =
+            match CliType.ByteAddressability newValue with
+            | CliByteAddressability.ByteAddressable -> true
+            | CliByteAddressability.SymbolicallyAddressable _
+            | CliByteAddressability.Rejected _ -> false
+
+        match newValue, baseClassTypes with
+        | CliType.ValueType stored, _ when stored.Declared = fieldType -> newValue
+        | _, _ when not valueIsByteRenderable -> newValue
+        | _, None -> newValue
+        | _, Some baseClassTypes ->
+            // The shape the field declares, and not the cell it holds now: a store of a pointer
+            // leaves a `double` field holding a pointer, and the next store to the field must not
+            // take that for its type.
+            let declared = zeroOfHandleWithoutLoading baseClassTypes state fieldType
+
+            if isCellCoercionCompatible declared newValue then
+                // A value of the declared type, which a primitive-like wrapper may be missing from
+                // or added to: `stind.i` stores an `IntPtr` field as the native int alone, and the
+                // field holds either.
+                newValue
+            else
+                match CliType.ByteAddressability declared with
+                | CliByteAddressability.ByteAddressable ->
+                    // A value of another type that covers the field exactly: the field takes its
+                    // bytes and keeps its type. Built from the declared shape, so that what the
+                    // cell held is not read, and a pointer it held, which has no bytes, is simply
+                    // replaced.
+                    CliType.ofBytesLike declared (CliType.ToBytes newValue)
+                | CliByteAddressability.SymbolicallyAddressable _
+                | CliByteAddressability.Rejected _ -> newValue
+
     let private writeManagedByrefBytesOrTypedCellCore
         (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
         (state : IlMachineState)
@@ -3507,10 +3575,42 @@ module IlMachineManagedByref =
             // one-byte field, reaches here as `[Field B]` with a four-byte value, and writes
             // `B` and the three bytes after it, exactly as it would through a reinterpreting
             // byref to the same address.
-            let prefixProjs, byteOffset =
+            let prefixProjs, byteOffset, isFieldNavigationAlone =
                 match peelTrailingByteView baseClassTypes state outerProjs with
-                | ValueSome shape -> shape
-                | ValueNone -> outerProjs, 0
+                | ValueSome (prefixProjs, byteOffset) -> prefixProjs, byteOffset, false
+                | ValueNone -> outerProjs, 0, true
+
+            // A cell that holds a pointer or a reference has no bytes to write into, and a chain
+            // of `Field` steps alone does not say what type it stores at. The one such store there
+            // is an answer for is of exactly the field's width, where the struct the field is in
+            // says what the field is declared as: the field becomes that, holding the value's
+            // bytes. What the cell holds is no guide, because a pointer can be held in a field
+            // declared a `double`, and a native int stored over it must leave a `double`.
+            let replacedField : IlMachineState voption =
+                match outerRoot, List.tryLast outerProjs with
+                | (ByrefRoot.PeByteRange _ | ByrefRoot.StackMemoryByte _ | ByrefRoot.NativeMemoryByte _ | ByrefRoot.StringCharAt _),
+                  _ -> ValueNone
+                | _, Some (ByrefProjection.Field _) when isFieldNavigationAlone ->
+                    let rootValue, cellSize, fieldType = fieldNavigatedTo state src
+
+                    if cellSize <> bytes.Length then
+                        ValueNone
+                    else
+
+                    match CliType.ByteAddressability (readProjectedValue state rootValue outerProjs) with
+                    | CliByteAddressability.ByteAddressable -> ValueNone
+                    | CliByteAddressability.SymbolicallyAddressable _
+                    | CliByteAddressability.Rejected _ ->
+                        let installed = fieldCellReplacedBy baseClassTypes state fieldType newValue
+
+                        match applyProjectionsForWriteIfChanged state rootValue outerProjs installed with
+                        | None -> ValueSome state
+                        | Some updatedRoot -> ValueSome (writeRootValue state outerRoot updatedRoot)
+                | _, _ -> ValueNone
+
+            match replacedField with
+            | ValueSome state -> state
+            | ValueNone ->
 
             // Storage with no byte image cannot be written bytewise at all: not by the
             // specialised root writers below, and not by lifting outward in `resolveCell`,
@@ -3532,12 +3632,18 @@ module IlMachineManagedByref =
             // This reads the root value for `ArrayElement` and `HeapValue`. Both reads are
             // total: those roots are only ever built by `ldelema` and by boxing, which
             // validate the element and the payload respectively.
+            //
+            // A cell is named by the shape of what it holds, which is the type a reinterpreting
+            // byref says it stores at. A chain of `Field` steps alone says no type, so it names
+            // nothing: a `double` slot that holds a pointer would otherwise take a native int and
+            // keep it as one.
             let namedWrite : IlMachineState voption =
                 match outerRoot with
                 | ByrefRoot.PeByteRange _
                 | ByrefRoot.StackMemoryByte _
                 | ByrefRoot.NativeMemoryByte _
                 | ByrefRoot.StringCharAt _ -> ValueNone
+                | _ when isFieldNavigationAlone -> ValueNone
                 | _ ->
 
                 let rootValue = readRootValue state outerRoot
@@ -3605,8 +3711,14 @@ module IlMachineManagedByref =
                     let cellSize = CliType.sizeOf cell
 
                     if offset >= 0 && bytes.Length <= cellSize - offset then
+                        let namedCell =
+                            if isFieldNavigationAlone then
+                                None
+                            else
+                                tryNameCellForByteAccess offset cell newValue
+
                         let updatedCell =
-                            match tryNameCellForByteAccess offset cell newValue with
+                            match namedCell with
                             | Some path -> writeIntoCellNamedForByteAccess path cell newValue
                             | None ->
                                 withByteAddressableCellBytesAtIfChanged $"single-cell byref %O{src}" offset bytes cell
@@ -4498,29 +4610,7 @@ module IlMachineManagedByref =
                 // way, and otherwise by the declared type rebuilt from the value's bytes, so that
                 // the field keeps its type. A store of any other size is the value's bytes written
                 // at the cell's address, which leaves each cell they land in with its own type.
-                let parentProjs, field =
-                    match List.rev projs with
-                    | ByrefProjection.Field field :: revParent -> List.rev revParent, field
-                    | ByrefProjection.ReinterpretAs _ :: _
-                    | ByrefProjection.ByteOffset _ :: _
-                    | [] ->
-                        failwith
-                            $"interpreter bug: the chain of %O{src} was classified as `Field` navigation alone, and does not end in a `Field`"
-
-                let rootValue = readRootValueFor state root projs
-
-                // The field's extent and declared type, from the layout alone: its current value
-                // is not read, so a field that explicit layout overlaps with one that has no byte
-                // image still answers.
-                let cellSize, fieldType =
-                    match readProjectedValue state rootValue parentProjs with
-                    | CliType.ValueType parent ->
-                        snd (CliValueType.GetFieldLayoutById field parent),
-                        CliValueType.FieldDeclaredTypeById field parent
-                    | other ->
-                        failwith
-                            $"cannot store through %O{src}: its field %O{field} is taken of %O{other}, which is not a value type and has no fields"
-
+                let rootValue, cellSize, fieldType = fieldNavigatedTo state src
                 let newSize = CliType.sizeOf newValue
 
                 // What the cell becomes, when replacing it is the store.
@@ -4528,35 +4618,7 @@ module IlMachineManagedByref =
                     if newSize <> cellSize then
                         ValueNone
                     else
-
-                    match newValue, baseClassTypes with
-                    | CliType.ValueType stored, _ when stored.Declared = fieldType -> ValueSome newValue
-                    | _, _ when not valueIsByteRenderable -> ValueSome newValue
-                    | _, None ->
-                        // Nothing here says what the field declares, so the caller's word that the
-                        // value is of the field's type is taken.
-                        ValueSome newValue
-                    | _, Some baseClassTypes ->
-                        // The shape the field declares, and not the cell it holds now: a store of a
-                        // pointer leaves a `double` field holding a pointer, and the next store to
-                        // the field must not take that for its type.
-                        let declared = zeroOfHandleWithoutLoading baseClassTypes state fieldType
-
-                        if isCellCoercionCompatible declared newValue then
-                            // A value of the declared type, which a primitive-like wrapper may be
-                            // missing from or added to: `stind.i` stores an `IntPtr` field as the
-                            // native int alone, and the field holds either.
-                            ValueSome newValue
-                        else
-                            match CliType.ByteAddressability declared with
-                            | CliByteAddressability.ByteAddressable ->
-                                // A value of another type that covers the field exactly: the
-                                // field takes its bytes and keeps its type. Built from the
-                                // declared shape, so that what the cell held is not read, and a
-                                // pointer it held, which has no bytes, is simply replaced.
-                                ValueSome (CliType.ofBytesLike declared (CliType.ToBytes newValue))
-                            | CliByteAddressability.SymbolicallyAddressable _
-                            | CliByteAddressability.Rejected _ -> ValueSome newValue
+                        ValueSome (fieldCellReplacedBy baseClassTypes state fieldType newValue)
 
                 let writeBack (updatedRoot : CliType option) : IlMachineState =
                     match updatedRoot with
