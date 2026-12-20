@@ -142,21 +142,9 @@ module NativeGc =
         | RuntimeTypeHandleTarget.FunctionPointer _ ->
             failwith $"%s{operation}: expected a closed SZ array type handle, got %O{target}"
 
-    /// Two of `System.GC`'s InternalCalls, each answered as a runtime that has never collected
-    /// would answer it.
-    ///
-    /// `System.GC._CollectionCount(int generation, int getSpecialGCCount)` is the InternalCall
-    /// behind the public `GC.CollectionCount(int)`, whose commonest framework caller is every
-    /// `TraceSource` and `Switch` constructor (pruning a cache of weak references when
-    /// `CollectionCount(2)` has moved). It answers 0 for every generation: CoreCLR answers
-    /// "how many collections of this generation since the process started", and a generation
-    /// past `max_generation` gets 0 there too. A negative generation fails loudly, since the
-    /// managed wrapper rejects it first and CoreCLR only asserts it. If `GC.Collect` is ever
-    /// implemented, this must count what it does: on CoreCLR an induced collection increments
-    /// the counts of the generation it condemns and of every younger one.
-    ///
     /// `System.GC.GetMemoryInfo(GCMemoryInfoData data, int kind)`: the InternalCall behind
-    /// the public `GC.GetGCMemoryInfo(GCKind)`. CoreCLR (comutilnative.cpp:585,
+    /// the public `GC.GetGCMemoryInfo(GCKind)`, answered as a runtime that has never collected
+    /// would answer it. CoreCLR (comutilnative.cpp:585,
     /// GCInterface::GetMemoryInfo) takes the address of every field of `data` and hands them to
     /// `GCHeapUtilities::GetGCHeap()->GetMemoryInfo(...)` (gc.cpp:51875), which fills them in
     /// from `kind`'s corresponding `last_gc_info` record (an all-zero, statically-initialised
@@ -204,23 +192,13 @@ module NativeGc =
     /// The VM writes every instance field of `data`, so this does too, each with the zero of its
     /// declared type, in whichever `GcMemoryInfoDataLayout` the CoreLib declares; it refuses any
     /// other layout, whose VM it has not read.
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getMemoryInfo (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System",
-          "GC",
-          "GetMemoryInfo",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "GCMemoryInfoData", dataGenerics)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "GCMemoryInfoData", dataGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Void when dataGenerics.IsEmpty ->
             let operation = "GC.GetMemoryInfo"
@@ -271,12 +249,25 @@ module NativeGc =
                 GcMemoryInfoDataLayout.fieldNames layout
                 |> List.fold (fun state fieldName -> zeroField ctx state dataAddr fieldName) state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "GC",
-          "_CollectionCount",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (GCMemoryInfoData, int)"
+
+    /// `System.GC._CollectionCount(int generation, int getSpecialGCCount)` is the InternalCall
+    /// behind the public `GC.CollectionCount(int)`, whose commonest framework caller is every
+    /// `TraceSource` and `Switch` constructor (pruning a cache of weak references when
+    /// `CollectionCount(2)` has moved). It answers 0 for every generation: CoreCLR answers
+    /// "how many collections of this generation since the process started", and a generation
+    /// past `max_generation` gets 0 there too. A negative generation fails loudly, since the
+    /// managed wrapper rejects it first and CoreCLR only asserts it. If `GC.Collect` is ever
+    /// implemented, this must count what it does: on CoreCLR an induced collection increments
+    /// the counts of the generation it condemns and of every younger one.
+    let private collectionCount (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "GC._CollectionCount"
@@ -301,8 +292,8 @@ module NativeGc =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (int, int)"
 
     /// `GCInterface_AllocateNewArray` (`comutilnative.cpp:940`): the QCall behind both
     /// `GC.AllocateArray<T>(int, bool)` and `GC.AllocateUninitializedArray<T>(int, bool)`, and
@@ -329,23 +320,13 @@ module NativeGc =
     /// Any *other* flag bit is a different matter: CoreCLR `_ASSERTE`s that none is set, on the
     /// grounds that `GC.cs` is the only caller, so one appearing here means a caller we have not
     /// read rather than a guest-reachable state. That fails loudly.
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private allocateNewArray (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "GCInterface_AllocateNewArray",
-          "System.Private.CoreLib",
-          "System",
-          "GC",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             // `GC_ALLOC_FLAGS` is nested in `GC`, and a nested TypeDef carries an empty
             // namespace in ECMA metadata (II.22.37), so it is matched with "" rather than
@@ -395,7 +376,6 @@ module NativeGc =
                 let exceptionType = OpcodeFault.resolve ctx.BaseClassTypes fault
 
                 NativeHandlerResult.raiseExceptionWithMessage exceptionType message state
-                |> Some
             | None ->
 
             // Zeroing happens even under GC_ALLOC_ZEROING_OPTIONAL because it is the only
@@ -413,5 +393,12 @@ module NativeGc =
                 (ManagedPointerSource.requireAddressed ret)
                 (CliType.ObjectRef (Some arrayAddr))
             |> NativeHandlerResult.completed
-            |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint, int, GC_ALLOC_FLAGS, ObjectHandleOnStack)"
+
+    /// `System.GC`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.GC", "GetMemoryInfo")), getMemoryInfo
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.GC", "_CollectionCount")), collectionCount
+            NativeIdentity.CoreLib (TabulatedNative.QCall "GCInterface_AllocateNewArray"), allocateNewArray
+        ]
