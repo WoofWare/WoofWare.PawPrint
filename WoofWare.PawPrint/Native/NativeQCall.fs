@@ -69,8 +69,6 @@ module NativeQCall =
             "LogEventSource", NativeEventSource.tryExecuteQCall "LogEventSource"
             "AppDomain_CreateDynamicAssembly",
             NativeRuntimeAssemblyBuilder.tryExecuteQCall "AppDomain_CreateDynamicAssembly"
-            "AssemblyNative_IsApplyUpdateSupported",
-            NativeMetadataUpdater.tryExecuteQCall "AssemblyNative_IsApplyUpdateSupported"
             // The CoreLib source is a Kernel32 LibraryImport, but the runtime
             // assembly we execute presents this PAL entry point through QCall
             // import metadata.

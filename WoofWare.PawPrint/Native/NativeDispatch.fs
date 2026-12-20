@@ -74,6 +74,7 @@ module NativeDispatch =
         @ NativeClrConfig.handlers
         @ NativeEnum.handlers
         @ NativeAssemblyLoadContext.handlers
+        @ NativeMetadataUpdater.handlers
         @ NativeMdUtf8String.handlers
 
     // .NET 10's `Monitor` enters and leaves through InternalCall fast paths (`NativeMonitor`), which
