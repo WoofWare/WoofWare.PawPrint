@@ -257,6 +257,36 @@ module LayoutFacts =
         unmodelled
             $"%O{concrete} is %d{MaxNesting} types deep in the types CoreCLR loads for it; PawPrint does not follow a nesting that deep, as an instantiation growing at each level would make it"
 
+    /// Whether `spelling` nests types more than `limit` deep: a type naming no other has depth 0,
+    /// and one naming others is one deeper than the deepest of them. It looks no deeper than
+    /// `limit + 1`, so its recursion is bounded by `limit` however deep `spelling` goes.
+    let rec private nestsDeeperThan (limit : int) (spelling : TypeDefn) : bool =
+        if limit < 0 then
+            true
+        else
+
+        let inner = nestsDeeperThan (limit - 1)
+
+        match spelling with
+        | TypeDefn.PrimitiveType _
+        | TypeDefn.FromReference _
+        | TypeDefn.FromDefinition _
+        | TypeDefn.GenericTypeParameter _
+        | TypeDefn.GenericMethodParameter _
+        | TypeDefn.Void -> false
+        | TypeDefn.Array (element, _)
+        | TypeDefn.Pinned element
+        | TypeDefn.Pointer element
+        | TypeDefn.Byref element
+        | TypeDefn.OneDimensionalArrayLowerBoundZero element -> inner element
+        | TypeDefn.Modified modified -> inner modified.Unmodified || inner modified.Modifier
+        | TypeDefn.GenericInstantiation (generic, args) -> inner generic || Seq.exists inner args
+        | TypeDefn.FunctionPointer signature ->
+            List.exists inner signature.ParameterTypes
+            || match signature.ReturnType with
+               | MethodReturnType.Void -> false
+               | MethodReturnType.Returns ret -> inner ret
+
     /// Whether `spelling`, a type argument in a field signature of the value type `typeInfo`, is
     /// `typeInfo`'s exact instantiation over its own parameters (itself, if it is not generic).
     /// Loading a field's type, CoreCLR puts `__Canon` in place of such an argument
@@ -502,6 +532,16 @@ module LayoutFacts =
                 match spelledElement field.Signature with
                 | Some element -> state, Ok (seen, (field.MarshallingDescriptor, element) :: acc)
                 | None ->
+
+                // Binding a spelling recurses through all of it, so its depth is bounded first. The
+                // field's type is one type deeper than this one, and loads each type in its spelling.
+                if nestsDeeperThan (MaxNesting - depth - 1) field.Signature then
+                    state,
+                    Error (
+                        unmodelled
+                            $"a field of %O{concrete} nests types more than %d{MaxNesting} types deep; PawPrint does not follow a nesting that deep"
+                    )
+                else
 
                 // Binding the field's type binds its generic type before its arguments, as CoreCLR
                 // does, so that a missing assembly is the one CoreCLR reports.
