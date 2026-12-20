@@ -13,11 +13,6 @@ open WoofWare.PosixKernel
 /// from `NativeMemory.AlignedAlloc`. A word anywhere else is refused.
 [<RequireQualifiedAccess>]
 module NativeLowLevelFutex =
-    let private trySystemNativeEntryPoint (ctx : NativeCallContext) : string option =
-        match ctx.Instruction.ExecutingMethod.TryNativeImport with
-        | Some import when import.ModuleName = "libSystem.Native" -> Some import.EntryPointName
-        | _ -> None
-
     /// The futex word `int* address` names: the address the kernel keys it by, and how the
     /// kernel finds the memory there.
     let private futexWord
@@ -193,17 +188,12 @@ module NativeLowLevelFutex =
             |> withLocals ctx (Some NativeLocals.AwaitingReturnToUser)
             |> NativeHandlerResult.reenterRetainingFrame
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private waitOnAddress (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
-        let instruction = ctx.Instruction
+        let signature = ctx.Instruction.ExecutingMethod.Signature
 
-        match
-            trySystemNativeEntryPoint ctx,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | Some "SystemNative_LowLevelFutex_WaitOnAddress",
-          [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Void ->
             // `void SystemNative_LowLevelFutex_WaitOnAddress(int32_t* address, int32_t comparand)`:
             // `syscall(SYS_futex, address, FUTEX_WAIT_PRIVATE, comparand, NULL, NULL, 0)`, its
@@ -213,10 +203,15 @@ module NativeLowLevelFutex =
                 "SystemNative_LowLevelFutex_WaitOnAddress"
                 TimespecArgument.Null
                 (fun _ state -> NativeHandlerResult.completed state)
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "void (T*, int)"
 
-        | Some "SystemNative_LowLevelFutex_WaitOnAddressTimeout",
-          [ ConcretePointer _
+    let private waitOnAddressTimeout (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -250,9 +245,16 @@ module NativeLowLevelFutex =
                     ctx.Thread
                 |> NativeHandlerResult.completed
 
-            wait ctx operation timeout answer |> Some
+            wait ctx operation timeout answer
+        | _ -> NativeCall.refuseDeclaration ctx "int (T*, int, int)"
 
-        | Some "SystemNative_LowLevelFutex_WakeByAddressSingle", [ ConcretePointer _ ], MethodReturnType.Void ->
+    let private wakeByAddressSingle (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ], MethodReturnType.Void ->
             // `void SystemNative_LowLevelFutex_WakeByAddressSingle(int32_t* address)`:
             // `syscall(SYS_futex, address, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0)`, its answer
             // ignored. A wake reads no memory.
@@ -271,15 +273,22 @@ module NativeLowLevelFutex =
                     state.Kernel.System
             with
             | CallProgress.Answered (SyscallOutcome.Answered (SyscallAnswer.Completed _), system) ->
-                NativeSystemNative.withAnswered system state
-                |> NativeHandlerResult.completed
-                |> Some
+                NativeSystemNative.withAnswered system state |> NativeHandlerResult.completed
             | CallProgress.Answered (SyscallOutcome.Answered (SyscallAnswer.Failed error), system) ->
                 NativeSystemNative.withErrno ctx error system state
                 |> NativeHandlerResult.completed
-                |> Some
             | other ->
                 failwith
                     $"%s{operation}: a futex wake answered %A{other}, but a wake neither reads memory nor sleeps (this is a bug in the kernel library)."
+        | _ -> NativeCall.refuseDeclaration ctx "void (T*)"
 
-        | _ -> None
+    /// The `SystemNative_LowLevelFutex_*` entry points a CoreLib P/Invokes from `libSystem.Native`,
+    /// keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LowLevelFutex_WaitOnAddress"), waitOnAddress
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LowLevelFutex_WaitOnAddressTimeout"),
+            waitOnAddressTimeout
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LowLevelFutex_WakeByAddressSingle"),
+            wakeByAddressSingle
+        ]
