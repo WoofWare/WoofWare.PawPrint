@@ -17,25 +17,13 @@ module NativeException =
             failwith
                 $"%s{operation}: unknown ExceptionMessageKind value %d{other} (expected 1=ThreadAbort, 2=ThreadInterrupted, 3=OutOfMemory)"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getMessageFromNativeResources (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "ExceptionNative_GetMessageFromNativeResources",
-          "System.Private.CoreLib",
-          "System",
-          "Exception",
-          "GetMessageFromNativeResources",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("", "ExceptionMessageKind", kindGenerics)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("", "ExceptionMessageKind", kindGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "StringHandleOnStack",
                                                         stringHandleGenerics) ],
@@ -63,13 +51,16 @@ module NativeException =
                     (ManagedPointerSource.requireAddressed retString)
                     (CliType.ObjectRef (Some messageAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | "ExceptionNative_GetFrozenStackTrace",
-          "System.Private.CoreLib",
-          "System",
-          "Exception",
-          "GetFrozenStackTrace",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ExceptionMessageKind, StringHandleOnStack)"
+
+    let private getFrozenStackTrace (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         exceptionGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -129,13 +120,16 @@ module NativeException =
                     (ManagedPointerSource.requireAddressed retStackTrace)
                     frozenTrace
 
-            NativeHandlerResult.completed state |> Some
-        | "ExceptionNative_GetMethodFromStackTrace",
-          "System.Private.CoreLib",
-          "System",
-          "Exception",
-          "GetMethodFromStackTrace",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack, ObjectHandleOnStack)"
+
+    let private getMethodFromStackTrace (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         stackTraceGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -259,26 +253,16 @@ module NativeException =
                     (ManagedPointerSource.requireAddressed retMethodInfo)
                     (CliType.ObjectRef (Some stub))
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack, ObjectHandleOnStack)"
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private isImmutableAgileException (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System",
-          "Exception",
-          "IsImmutableAgileException",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "Exception", exceptionGenerics) ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "Exception", exceptionGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) when
             exceptionGenerics.IsEmpty
             ->
@@ -293,7 +277,8 @@ module NativeException =
             // PawPrint has no such singletons: every exception object it raises is freshly allocated
             // by `ExceptionDispatching.allocateRuntimeException`, and it does not construct these
             // three at all — the sites that would raise them are still `failwith` TODOs (e.g.
-            // `NativeString.fs:15`, `NullaryIlOp.fs:344`). So the answer is unconditionally false.
+            // `NativeString`'s string-length check, and `Localloc` with a negative byte count). So
+            // the answer is unconditionally false.
             // If a preallocated-singleton pool is ever introduced, this handler is where it must
             // be consulted.
             //
@@ -340,8 +325,16 @@ module NativeException =
 
             let state = IlMachineState.pushToEvalStack (CliType.ofBool false) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib", "System", "Exception", "PrepareForForeignExceptionRaise", [], MethodReturnType.Void ->
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "bool (Exception)"
+
+    let private prepareForForeignExceptionRaise (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Void ->
             // The last primitive `Exception.RestoreDispatchState` needs, and so the last gate on
             // `ExceptionDispatchInfo.Throw()`. CoreCLR sets a one-shot per-thread flag
             // (`SetRaisingForeignException`, comutilnative.cpp:75) which the *next* throw on that
@@ -386,5 +379,19 @@ module NativeException =
                             }
                 }
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void ()"
+
+    /// `System.Exception`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ExceptionNative_GetMessageFromNativeResources"),
+            getMessageFromNativeResources
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ExceptionNative_GetFrozenStackTrace"), getFrozenStackTrace
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ExceptionNative_GetMethodFromStackTrace"),
+            getMethodFromStackTrace
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Exception", "IsImmutableAgileException")),
+            isImmutableAgileException
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Exception", "PrepareForForeignExceptionRaise")),
+            prepareForForeignExceptionRaise
+        ]
