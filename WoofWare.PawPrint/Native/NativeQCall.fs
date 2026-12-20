@@ -50,13 +50,6 @@ module NativeQCall =
     let private handlers : Map<string, NativeCallContext -> NativeHandlerResult option> =
         [
             "AsyncHelpers_AddContinuationToExInternal", addContinuationToEx
-            "RuntimeMethodHandle_InvokeMethod",
-            NativeReflectionInvocation.tryExecuteQCall "RuntimeMethodHandle_InvokeMethod"
-            "ReflectionInvocation_GetBoxInfo",
-            NativeReflectionInvocation.tryExecuteQCall "ReflectionInvocation_GetBoxInfo"
-            "ReflectionSerialization_GetCreateUninitializedObjectInfo",
-            NativeReflectionInvocation.tryExecuteQCall "ReflectionSerialization_GetCreateUninitializedObjectInfo"
-            "MethodBase_GetCurrentMethod", NativeReflectionInvocation.tryExecuteQCall "MethodBase_GetCurrentMethod"
             "RuntimeModule_GetTypes", NativeRuntimeModule.tryExecuteQCall "RuntimeModule_GetTypes"
             "RuntimeModule_GetScopeName", NativeRuntimeModule.tryExecuteQCall "RuntimeModule_GetScopeName"
             "RuntimeModule_GetFullyQualifiedName",
