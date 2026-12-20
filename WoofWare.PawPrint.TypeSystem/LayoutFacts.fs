@@ -337,7 +337,23 @@ module LayoutFacts =
             | _ -> false
         )
 
-    /// Whether some instance field of `typeInfo`, a value type, `namesExactSelf`.
+    /// The refusal of a field of `concrete` whose type nests past the nesting bound.
+    let private fieldTooDeep (concrete : ConcreteType<ConcreteTypeHandle>) : TypeBindingFailure =
+        unmodelled
+            $"a field of %O{concrete} nests types more than %d{MaxNesting} types deep; PawPrint does not follow a nesting that deep"
+
+    /// Whether some instance field of `typeInfo`, a value type `depth` types deep, has a type
+    /// nesting past the nesting bound (`nestsDeeperThan`), its field types being one deeper.
+    let private hasTooDeepField (depth : int) (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>) : bool =
+        typeInfo.Fields
+        |> List.exists (fun field ->
+            not field.IsStatic
+            && not (field.Attributes.HasFlag FieldAttributes.Literal)
+            && nestsDeeperThan (MaxNesting - depth - 1) field.Signature
+        )
+
+    /// Whether some instance field of `typeInfo`, a value type, `namesExactSelf`. Its recursion is as
+    /// deep as the deepest field's spelling.
     let private hasSelfSubstitutedField (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>) : bool =
         typeInfo.Fields
         |> List.exists (fun field ->
@@ -536,11 +552,7 @@ module LayoutFacts =
                 // Binding a spelling recurses through all of it, so its depth is bounded first. The
                 // field's type is one type deeper than this one, and loads each type in its spelling.
                 if nestsDeeperThan (MaxNesting - depth - 1) field.Signature then
-                    state,
-                    Error (
-                        unmodelled
-                            $"a field of %O{concrete} nests types more than %d{MaxNesting} types deep; PawPrint does not follow a nesting that deep"
-                    )
+                    state, Error (fieldTooDeep concrete)
                 else
 
                 // Binding the field's type binds its generic type before its arguments, as CoreCLR
@@ -695,19 +707,26 @@ module LayoutFacts =
         // type, and the runtime dies of SIGSEGV (fixed in .NET 11 by dotnet/runtime#130088). Whether
         // it does depends on what loaded first and on the holder's size, so on .NET 10 the facts
         // refuse every such holder, on every platform.
-        let crashesNet10 =
+        //
+        // The scan recurses as deep as a field's spelling, so a field the walk would refuse for its
+        // depth is refused before the scan.
+        let refusal =
             match reached, EmulatedRuntime.ofCoreLib baseClassTypes.Corelib with
-            | Reached.HeldByValue, EmulatedRuntime.Net10 -> hasSelfSubstitutedField typeInfo
+            | Reached.HeldByValue, EmulatedRuntime.Net10 ->
+                if hasTooDeepField depth typeInfo then
+                    Some (fieldTooDeep concrete)
+                elif hasSelfSubstitutedField typeInfo then
+                    unmodelled
+                        $"the value type %O{concrete} has a field whose type arguments name its own instantiation, and is held by value in another value type, which .NET 10's CoreCLR on x64 Unix dies loading; PawPrint does not say how .NET 10 lays out the holder on any platform"
+                    |> Some
+                else
+                    None
             | _, EmulatedRuntime.Net10
-            | _, EmulatedRuntime.Net11 -> false
+            | _, EmulatedRuntime.Net11 -> None
 
-        if crashesNet10 then
-            state,
-            Error (
-                unmodelled
-                    $"the value type %O{concrete} has a field whose type arguments name its own instantiation, and is held by value in another value type, which .NET 10's CoreCLR on x64 Unix dies loading; PawPrint does not say how .NET 10 lays out the holder on any platform"
-            )
-        else
+        match refusal with
+        | Some refusal -> state, Error refusal
+        | None ->
 
         match
             factsIn
