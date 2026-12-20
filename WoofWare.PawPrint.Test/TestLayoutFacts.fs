@@ -1157,7 +1157,8 @@ module TestLayoutFacts =
     /// The types of `oddCorpus` whose load kills .NET 10's CoreCLR on x64 Unix with SIGSEGV. Each is,
     /// or holds by value, a struct with a field whose type arguments name that struct's own
     /// instantiation, which CoreCLR lays out over `__Canon`. .NET 11 loads them
-    /// (dotnet/runtime#130088), as .NET 10 does on arm64.
+    /// (dotnet/runtime#130088), as .NET 10 does on arm64, except that .NET 11 on x64 Unix refuses
+    /// `TupleNode`, which it loads on arm64.
     let private crashingOnNet10X64 : string list =
         [
             "HoldsSwapped"
@@ -1701,7 +1702,8 @@ module TestLayoutFacts =
     /// `__Canon` wherever the type parameter bound to that type is nested in another type argument,
     /// as in `TupleNode`'s `ImmutableArray<ValueTuple<T>>`. PawPrint does not walk an instantiation
     /// over `__Canon`, so it refuses such a type as unmodelled, and does not claim that CoreCLR
-    /// refuses a type the host loads. On .NET 10, which dies loading `TupleNode` on x64 Unix, the
+    /// refuses a type the host loads on arm64. Whether CoreCLR loads `TupleNode` depends on the
+    /// platform: .NET 11 on x64 Unix refuses it. On .NET 10, which dies loading it on x64 Unix, the
     /// facts give the .NET 10 refusal first, and the host does not load it.
     [<Test>]
     let ``A type argument CoreCLR loads over __Canon is refused as unmodelled, not as a cycle`` () : unit =
@@ -1713,12 +1715,24 @@ module TestLayoutFacts =
         if not onNet10 then
             let context = Runtime.Loader.AssemblyLoadContext ("TupleNode", isCollectible = true)
 
-            try
-                let hostAssembly = context.LoadFromStream (new MemoryStream (oddCorpus))
-                let hostType = hostAssembly.GetType ("TupleNode", throwOnError = true)
-                RuntimeHelpers.GetUninitializedObject hostType |> ignore
-            finally
-                context.Unload ()
+            let hostLoads =
+                try
+                    let hostAssembly = context.LoadFromStream (new MemoryStream (oddCorpus))
+
+                    try
+                        let hostType = hostAssembly.GetType ("TupleNode", throwOnError = true)
+                        RuntimeHelpers.GetUninitializedObject hostType |> ignore
+                        true
+                    with :? TypeLoadException ->
+                        false
+                finally
+                    context.Unload ()
+
+            let x64Unix =
+                RuntimeInformation.ProcessArchitecture = Architecture.X64
+                && not (OperatingSystem.IsWindows ())
+
+            hostLoads |> shouldEqual (not x64Unix)
 
         let dumped =
             Assembly.read loggerFactory (Some "OddTypes.dll") (new MemoryStream (oddCorpus))
@@ -1895,10 +1909,11 @@ public static class Driver
                 []
                 [ driverSource ]
 
-        let dies =
-            FrameworkUnderTest.runtime () = EmulatedRuntime.Net10
-            && RuntimeInformation.ProcessArchitecture = Architecture.X64
+        let x64Unix =
+            RuntimeInformation.ProcessArchitecture = Architecture.X64
             && not (OperatingSystem.IsWindows ())
+
+        let net10 = FrameworkUnderTest.runtime () = EmulatedRuntime.Net10
 
         let directory = Directory.CreateTempSubdirectory "odd-types"
 
@@ -1912,8 +1927,10 @@ public static class Driver
                 (crashingOnNet10X64
                  |> List.map (fun name ->
                      name,
-                     if dies then
+                     if net10 && x64Unix then
                          RealRuntimeResult.SignalTerminated WoofWare.PosixKernel.Signal.SIGSEGV
+                     elif x64Unix && name = "TupleNode" then
+                         RealRuntimeResult.NormalExit 1
                      else
                          RealRuntimeResult.NormalExit 0
                  ))
