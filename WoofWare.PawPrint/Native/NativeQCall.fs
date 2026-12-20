@@ -50,10 +50,6 @@ module NativeQCall =
     let private handlers : Map<string, NativeCallContext -> NativeHandlerResult option> =
         [
             "AsyncHelpers_AddContinuationToExInternal", addContinuationToEx
-            // The other half of `ValueType.GetHashCode`: reached exactly when
-            // `MethodTable_CanCompareBitsOrUseFastGetHashCode` says no, and reports which single
-            // field to hash instead of the whole image.
-            "ValueType_GetHashCodeStrategy", NativeValueType.tryExecuteQCall "ValueType_GetHashCodeStrategy"
             // The *object*-castability sibling of `TypeHandle_CanCastTo_NoCacheLookup`. Reachable
             // from ordinary guest code via `Type.IsInstanceOfType`, `Array.SetValue` and the casting
             // arm of `Array.Copy`, all of which call `CastHelpers` from managed BCL source; PawPrint's
