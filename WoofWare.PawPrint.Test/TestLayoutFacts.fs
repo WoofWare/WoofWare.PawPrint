@@ -1479,6 +1479,91 @@ module TestLayoutFacts =
         if deep > 4L * shallow then
             failwith $"the facts allocated %d{shallow} bytes at depth 8 and %d{deep} at depth 16"
 
+    /// `f ()`, run on a thread of its own with a large stack, as concretising a deep nesting
+    /// recurses further than a test thread's stack allows. An exception `f` raises is raised here.
+    let private onLargeStack<'a> (f : unit -> 'a) : 'a =
+        let mutable result : Result<'a, System.Runtime.ExceptionServices.ExceptionDispatchInfo> option =
+            None
+
+        let run () =
+            result <-
+                try
+                    Some (Ok (f ()))
+                with e ->
+                    Some (Error (System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture e))
+
+        let thread = Threading.Thread (run, 512 * 1024 * 1024)
+        thread.Start ()
+        thread.Join ()
+
+        match result with
+        | Some (Ok value) -> value
+        | Some (Error captured) ->
+            captured.Throw ()
+            failwith "unreachable: ExceptionDispatchInfo.Throw returned"
+        | None -> failwith "the thread ended without a result"
+
+    /// A field whose type nests type arguments deeper than the walk follows is refused for its
+    /// depth: `HoldsDeep<n>` holds a `Wrap<T>` nested `n` deep around an `int`. CoreCLR loads each
+    /// type argument before the instantiation naming it, so the nesting is of types it loads.
+    [<Test>]
+    let ``A field nesting type arguments past the bound is refused for its depth`` () : unit =
+        let depths = [ 100 ; 400 ]
+
+        let image =
+            let builder =
+                PersistedAssemblyBuilder (AssemblyName "DeepFields", typeof<obj>.Assembly)
+
+            let md = builder.DefineDynamicModule "DeepFields"
+            let sequential = structAttributes Layout.Sequential CharSetChoice.Ansi
+            let wrap = md.DefineType ("Wrap", sequential, typeof<ValueType>)
+            let parameters = wrap.DefineGenericParameters [| "T" |]
+            wrap.DefineField ("X", parameters.[0], FieldAttributes.Public) |> ignore
+            wrap.CreateType () |> ignore
+
+            for depth in depths do
+                let tb = md.DefineType ($"HoldsDeep%d{depth}", sequential, typeof<ValueType>)
+
+                let fieldType =
+                    (typeof<int>, [ 1..depth ])
+                    ||> List.fold (fun inner _ -> wrap.MakeGenericType inner)
+
+                tb.DefineField ("X", fieldType, FieldAttributes.Public) |> ignore
+                tb.CreateType () |> ignore
+
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray ()
+
+        let dumped =
+            Assembly.read loggerFactory (Some "DeepFields.dll") (new MemoryStream (image))
+
+        for depth in depths do
+            let name = $"HoldsDeep%d{depth}"
+
+            let typeInfo =
+                dumped.TypeDefs.Values |> Seq.filter (fun t -> t.Name = name) |> Seq.exactlyOne
+
+            let state, handle =
+                TypeSystemState.concretizeType
+                    loggerFactory
+                    HostImage.runtimeDirs
+                    bct
+                    (baseState.Force().WithLoadedAssembly dumped)
+                    dumped.DefinitionFullName
+                    ImmutableArray.Empty
+                    ImmutableArray.Empty
+                    (TypeDefn.FromDefinition (typeInfo.Identity, System.Reflection.Metadata.SignatureTypeKind.ValueType))
+                |> BindingResult.bound
+
+            let facts =
+                onLargeStack (fun () -> LayoutFacts.ofValueType loggerFactory HostImage.runtimeDirs bct state handle)
+                |> snd
+
+            match facts with
+            | Error (TypeBindingFailure.Unmodelled unmodelled) when unmodelled.Diagnostic.Contains "deep" -> ()
+            | other -> failwith $"%s{name}: expected a refusal for the depth, but the facts are %A{other}"
+
     /// The walk over an instantiation's type arguments stops at the nesting bound, as the walk over
     /// fields does, rather than descending to the innermost argument first: `Wrap<T>` nested `depth`
     /// deep is refused for its depth, at a cost that does not grow past the bound.
@@ -1515,16 +1600,6 @@ module TestLayoutFacts =
             | other -> failwith $"depth %d{depth}: expected a refusal for the depth, but the facts are %A{other}"
 
             after - before
-
-        // Concretising a nesting this deep recurses further than a test thread's stack allows.
-        let onLargeStack (f : unit -> int64) : int64 =
-            let mutable result = None
-            let thread = Threading.Thread ((fun () -> result <- Some (f ())), 512 * 1024 * 1024)
-            thread.Start ()
-            thread.Join ()
-
-            result
-            |> Option.defaultWith (fun () -> failwith "the measuring thread produced no result")
 
         onLargeStack (fun () -> allocated 100) |> ignore
         let shallow = onLargeStack (fun () -> allocated 250)
