@@ -47,9 +47,10 @@ module TestLayoutFacts =
 
     let private baseState : Lazy<TypeSystemState> =
         lazy
-            (let loaded = LoadedAssemblies.ofAssemblies [ corelib ]
+            (let loaded =
+                LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
-             { TypeSystemState.Empty with
+             { TypeSystemState.Empty HostImage.nativeRuntime with
                  _LoadedAssemblies = loaded
                  ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
              })

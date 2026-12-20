@@ -396,7 +396,9 @@ module LayoutFacts =
         | ConcreteTypeHandle.FunctionPointer _ -> state, Ok (seen, FieldBlittability.Element.FunctionPointer)
         | ConcreteTypeHandle.Byref _ -> state, Ok (seen, FieldBlittability.Element.Byref)
         | ConcreteTypeHandle.OneDimArrayZero _
-        | ConcreteTypeHandle.Array _ -> state, Ok (seen, FieldBlittability.Element.Reference)
+        | ConcreteTypeHandle.Array _
+        // A runtime-made subclass of CoreLib's `Continuation` class.
+        | ConcreteTypeHandle.Continuation _ -> state, Ok (seen, FieldBlittability.Element.Reference)
         | ConcreteTypeHandle.Concrete _ ->
 
         match TypeSystemState.tryGetConcreteTypeInfo state handle with
