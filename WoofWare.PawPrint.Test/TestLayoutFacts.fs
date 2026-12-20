@@ -847,6 +847,10 @@ module TestLayoutFacts =
     ///
     /// `CustomFormat` and `AutoCustomFormat` declare a custom string format, which CoreCLR refuses on
     /// a type with layout and ignores on one without; `Holds` of each holds it.
+    ///
+    /// `ExplicitGeneric<T>` declares explicit layout, placing its `T` at offset 0, which CoreCLR
+    /// refuses of any generic type (`GatherGenericsInfo`), whatever its instantiation;
+    /// `HoldsExplicitGeneric` holds one at `int`.
     let private oddCorpus : byte[] =
         let builder =
             PersistedAssemblyBuilder (AssemblyName "OddTypes", typeof<obj>.Assembly)
@@ -963,6 +967,29 @@ module TestLayoutFacts =
             holder.DefineField ("X", formatted, FieldAttributes.Public) |> ignore
             holder.CreateType () |> ignore
 
+        let explicitGeneric =
+            let tb =
+                md.DefineType (
+                    "ExplicitGeneric",
+                    TypeAttributes.Public
+                    ||| TypeAttributes.Sealed
+                    ||| TypeAttributes.ExplicitLayout,
+                    typeof<ValueType>
+                )
+
+            let parameters = tb.DefineGenericParameters [| "T" |]
+            (tb.DefineField ("X", parameters.[0], FieldAttributes.Public)).SetOffset 0
+            tb.CreateType () |> ignore
+            tb
+
+        let holdsExplicitGeneric =
+            md.DefineType ("HoldsExplicitGeneric", sequential, typeof<ValueType>)
+
+        holdsExplicitGeneric.DefineField ("X", explicitGeneric.MakeGenericType typeof<int>, FieldAttributes.Public)
+        |> ignore
+
+        holdsExplicitGeneric.CreateType () |> ignore
+
         let ordinary =
             (md.DefineEnum ("Ordinary", TypeAttributes.Public, typeof<int>)).CreateType ()
 
@@ -1051,6 +1078,7 @@ module TestLayoutFacts =
                     "HoldsCustomFormat"
                     "AutoCustomFormat"
                     "HoldsAutoCustomFormat"
+                    "HoldsExplicitGeneric"
                 ]
                 |> List.map (fun name ->
                     // The host may refuse the type as soon as it is named.
@@ -1148,6 +1176,7 @@ module TestLayoutFacts =
                     "HoldsCustomFormat", false
                     "AutoCustomFormat", true
                     "HoldsAutoCustomFormat", true
+                    "HoldsExplicitGeneric", false
                 ]
         finally
             context.Unload ()
@@ -1275,5 +1304,233 @@ module TestLayoutFacts =
                     hostRequired |> shouldEqual (not disabled)
                     facts.ContainsGcPointers |> shouldEqual false
                     holdsReferences |> shouldEqual true
+        finally
+            context.Unload ()
+
+    /// Structs holding CoreLib's `RuntimeArgumentHandle`, with `[MarshalAs(UnmanagedType.Struct)]`
+    /// (`Marked`) and without (`Unmarked`), each with an `[UnmanagedCallersOnly]` method `Direct<name>`
+    /// taking it, with runtime marshalling on. The handle is byref-like, so they are too.
+    let private handleCorpus : byte[] =
+        let builder =
+            PersistedAssemblyBuilder (AssemblyName "HandleFields", typeof<obj>.Assembly)
+
+        let md = builder.DefineDynamicModule "HandleFields"
+        let handle = coreLibType "System.RuntimeArgumentHandle"
+
+        let ucos =
+            md.DefineType ("Ucos", TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed)
+
+        for name, marshalAs in [ "Marked", Some UnmanagedType.Struct ; "Unmarked", None ] do
+            let tb =
+                md.DefineType (name, structAttributes Layout.Sequential CharSetChoice.Ansi, typeof<ValueType>)
+
+            tb.SetCustomAttribute (attribute typeof<IsByRefLikeAttribute> [||] [||])
+            let fb = tb.DefineField ("H", handle, FieldAttributes.Public)
+
+            match marshalAs with
+            | None -> ()
+            | Some u ->
+                fb.SetCustomAttribute (attribute typeof<MarshalAsAttribute> [| typeof<UnmanagedType> |] [| box u |])
+
+            let s = tb.CreateType ()
+
+            let mb =
+                ucos.DefineMethod (
+                    "Direct" + name,
+                    MethodAttributes.Public ||| MethodAttributes.Static,
+                    typeof<Void>,
+                    [| s |]
+                )
+
+            mb.SetCustomAttribute (attribute typeof<UnmanagedCallersOnlyAttribute> [||] [||])
+            mb.GetILGenerator().Emit OpCodes.Ret
+
+        ucos.CreateType () |> ignore
+
+        use stream = new MemoryStream ()
+        builder.Save stream
+        stream.ToArray ()
+
+    /// PawPrint's facts of the type the one parameter of `dumped`'s method `methodName` names.
+    let private parameterFacts
+        (state : TypeSystemState)
+        (dumped : DumpedAssembly)
+        (methodName : string)
+        : TypeSystemState * ValueTypeLayoutFacts
+        =
+        let parameter =
+            dumped.Methods.Values
+            |> Seq.filter (fun m -> m.Name = methodName)
+            |> Seq.exactlyOne
+            |> fun m -> List.exactlyOne m.Signature.ParameterTypes
+
+        let state, handle =
+            TypeSystemState.concretizeType
+                loggerFactory
+                HostImage.runtimeDirs
+                bct
+                state
+                dumped.DefinitionFullName
+                ImmutableArray.Empty
+                ImmutableArray.Empty
+                parameter
+            |> BindingResult.bound
+
+        let state, facts =
+            LayoutFacts.ofValueType loggerFactory HostImage.runtimeDirs bct state handle
+            |> BindingResult.bound
+
+        match facts with
+        | Some facts -> state, facts
+        | None -> failwith $"LayoutFacts says the parameter of %s{methodName} is not a value type"
+
+    /// .NET 10's `CheckForSystemTypes` gives CoreLib's `RuntimeArgumentHandle` the element type of a
+    /// native integer, so `[MarshalAs(UnmanagedType.Struct)]` on a field of it asks for marshalling a
+    /// native integer does not have, and the field is not blittable. .NET 11's does not, and the
+    /// handle is a struct of one `IntPtr`, which the attribute asks nothing more of.
+    [<Test>]
+    let ``A runtime handle field is judged as the runtime under test judges it`` () : unit =
+        let context =
+            Runtime.Loader.AssemblyLoadContext ("HandleFields", isCollectible = true)
+
+        try
+            let ucos = (context.LoadFromStream (new MemoryStream (handleCorpus))).GetType "Ucos"
+
+            let dumped =
+                Assembly.read loggerFactory (Some "HandleFields.dll") (new MemoryStream (handleCorpus))
+
+            let mutable state = baseState.Force().WithLoadedAssembly dumped
+
+            let answers =
+                [ "Marked" ; "Unmarked" ]
+                |> List.map (fun name ->
+                    let methodName = "Direct" + name
+                    let hostRequired = refused (ucos.GetMethod methodName)
+                    let next, facts = parameterFacts state dumped methodName
+                    state <- next
+
+                    if marshalingRequired true false facts <> hostRequired then
+                        failwith $"%s{name}: the host refuses %b{hostRequired}, but the facts are %A{facts}"
+
+                    name, hostRequired
+                )
+
+            // The host draws the line the comparison above needs drawn on the runtime under test.
+            answers
+            |> shouldEqual [ "Marked", Environment.Version.Major < 11 ; "Unmarked", false ]
+        finally
+            context.Unload ()
+
+    /// An assembly `MissingProvider` declaring the struct `GoneStruct` and the class `GoneClass`, and
+    /// an assembly `MissingClient` whose sequential structs hold a pointer to, or an array of, the
+    /// struct, or a reference to, or an array of, the class, each with an `[UnmanagedCallersOnly]`
+    /// method `Direct<name>` taking it, with runtime marshalling on.
+    let private missingProviderClient () : byte[] * string list =
+        let provider =
+            let builder =
+                PersistedAssemblyBuilder (AssemblyName "MissingProvider", typeof<obj>.Assembly)
+
+            let md = builder.DefineDynamicModule "MissingProvider"
+
+            let gone =
+                md.DefineType ("GoneStruct", structAttributes Layout.Sequential CharSetChoice.Ansi, typeof<ValueType>)
+
+            gone.DefineField ("X", typeof<int>, FieldAttributes.Public) |> ignore
+            gone.CreateType () |> ignore
+            (md.DefineType ("GoneClass", TypeAttributes.Public)).CreateType () |> ignore
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray ()
+
+        let context =
+            Runtime.Loader.AssemblyLoadContext ("MissingProvider", isCollectible = true)
+
+        try
+            let provider = context.LoadFromStream (new MemoryStream (provider))
+            let goneStruct = provider.GetType "GoneStruct"
+            let goneClass = provider.GetType "GoneClass"
+
+            let builder =
+                PersistedAssemblyBuilder (AssemblyName "MissingClient", typeof<obj>.Assembly)
+
+            let md = builder.DefineDynamicModule "MissingClient"
+
+            let ucos =
+                md.DefineType ("Ucos", TypeAttributes.Public ||| TypeAttributes.Abstract ||| TypeAttributes.Sealed)
+
+            let holders =
+                [
+                    "HoldsGonePointer", goneStruct.MakePointerType ()
+                    "HoldsGoneStructArray", goneStruct.MakeArrayType ()
+                    "HoldsGoneClass", goneClass
+                    "HoldsGoneClassArray", goneClass.MakeArrayType ()
+                ]
+
+            for name, fieldType in holders do
+                let tb =
+                    md.DefineType (name, structAttributes Layout.Sequential CharSetChoice.Ansi, typeof<ValueType>)
+
+                tb.DefineField ("F", fieldType, FieldAttributes.Public) |> ignore
+                let s = tb.CreateType ()
+
+                let mb =
+                    ucos.DefineMethod (
+                        "Direct" + name,
+                        MethodAttributes.Public ||| MethodAttributes.Static,
+                        typeof<Void>,
+                        [| s |]
+                    )
+
+                mb.SetCustomAttribute (attribute typeof<UnmanagedCallersOnlyAttribute> [||] [||])
+                mb.GetILGenerator().Emit OpCodes.Ret
+
+            ucos.CreateType () |> ignore
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray (), List.map fst holders
+        finally
+            context.Unload ()
+
+    /// CoreCLR places a field of pointer, array or class type by its element type alone, loading
+    /// nothing the field names (`GetNestedFieldFlags`), so a struct holding a pointer to a type of an
+    /// absent assembly, or a reference to one, loads, and is judged by that layout. Neither the host
+    /// nor PawPrint has `MissingProvider` here.
+    [<Test>]
+    let ``A pointer or reference field naming a type of a missing assembly is laid out without it`` () : unit =
+        let image, names = missingProviderClient ()
+
+        let context =
+            Runtime.Loader.AssemblyLoadContext ("MissingClient", isCollectible = true)
+
+        try
+            let ucos = (context.LoadFromStream (new MemoryStream (image))).GetType "Ucos"
+
+            let dumped =
+                Assembly.read loggerFactory (Some "MissingClient.dll") (new MemoryStream (image))
+
+            let mutable state = baseState.Force().WithLoadedAssembly dumped
+
+            let answers =
+                names
+                |> List.map (fun name ->
+                    let methodName = "Direct" + name
+                    let hostRequired = refused (ucos.GetMethod methodName)
+                    let next, facts = parameterFacts state dumped methodName
+                    state <- next
+
+                    if marshalingRequired true false facts <> hostRequired then
+                        failwith $"%s{name}: the host refuses %b{hostRequired}, but the facts are %A{facts}"
+
+                    name, hostRequired
+                )
+
+            answers
+            |> shouldEqual
+                [
+                    "HoldsGonePointer", false
+                    "HoldsGoneStructArray", true
+                    "HoldsGoneClass", true
+                    "HoldsGoneClassArray", true
+                ]
         finally
             context.Unload ()
