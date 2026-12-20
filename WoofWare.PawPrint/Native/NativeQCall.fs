@@ -57,11 +57,6 @@ module NativeQCall =
             "ReflectionSerialization_GetCreateUninitializedObjectInfo",
             NativeReflectionInvocation.tryExecuteQCall "ReflectionSerialization_GetCreateUninitializedObjectInfo"
             "MethodBase_GetCurrentMethod", NativeReflectionInvocation.tryExecuteQCall "MethodBase_GetCurrentMethod"
-            "ModuleHandle_GetMDStreamVersion", NativeModuleHandle.tryExecuteQCall "ModuleHandle_GetMDStreamVersion"
-            "ModuleHandle_GetPEKind", NativeModuleHandle.tryExecuteQCall "ModuleHandle_GetPEKind"
-            "ModuleHandle_GetToken", NativeModuleHandle.tryExecuteQCall "ModuleHandle_GetToken"
-            "ModuleHandle_GetModuleType", NativeModuleHandle.tryExecuteQCall "ModuleHandle_GetModuleType"
-            "ModuleHandle_GetDynamicMethod", NativeModuleHandle.tryExecuteQCall "ModuleHandle_GetDynamicMethod"
             "RuntimeModule_GetTypes", NativeRuntimeModule.tryExecuteQCall "RuntimeModule_GetTypes"
             "RuntimeModule_GetScopeName", NativeRuntimeModule.tryExecuteQCall "RuntimeModule_GetScopeName"
             "RuntimeModule_GetFullyQualifiedName",

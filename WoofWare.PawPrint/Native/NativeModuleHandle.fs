@@ -23,23 +23,13 @@ module NativeModuleHandle =
             failwith
                 $"%s{context}: image has a ReadyToRun header without READYTORUN_FLAG_PLATFORM_NEUTRAL_SOURCE (flags 0x%08X{readyToRun.Flags}, R2R version %d{readyToRun.MajorVersion}.%d{readyToRun.MinorVersion}), so its machine depends on which architecture's native runtime is executing (CoreCLR's IMAGE_FILE_MACHINE_NATIVE), which PEKindAndMachine.ofHeaders is not given"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getMDStreamVersion (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "ModuleHandle_GetMDStreamVersion",
-          "System.Private.CoreLib",
-          "System",
-          "ModuleHandle",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallModule",
                                                         qCallModuleGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
@@ -80,12 +70,16 @@ module NativeModuleHandle =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 packed)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "ModuleHandle_GetToken",
-          "System.Private.CoreLib",
-          "System",
-          "ModuleHandle",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallModule)"
+
+    let private getToken (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallModule",
                                                         qCallModuleGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
@@ -121,12 +115,16 @@ module NativeModuleHandle =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 token)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "ModuleHandle_GetModuleType",
-          "System.Private.CoreLib",
-          "System",
-          "ModuleHandle",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallModule)"
+
+    let private getModuleType (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallModule",
                                                         qCallModuleGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -167,12 +165,16 @@ module NativeModuleHandle =
                         (ManagedPointerSource.requireAddressed retType)
                         (CliType.ObjectRef (Some moduleType))
 
-            NativeHandlerResult.completed state |> Some
-        | "ModuleHandle_GetPEKind",
-          "System.Private.CoreLib",
-          "System",
-          "ModuleHandle",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallModule, ObjectHandleOnStack)"
+
+    let private getPEKind (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallModule",
                                                         qCallModuleGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
@@ -223,12 +225,16 @@ module NativeModuleHandle =
                 |> writeOut 1 "peKind" kindAndMachine.PEKind
                 |> writeOut 2 "machine" kindAndMachine.Machine
 
-            NativeHandlerResult.completed state |> Some
-        | "ModuleHandle_GetDynamicMethod",
-          "System.Private.CoreLib",
-          "System",
-          "ModuleHandle",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallModule, int*, int*)"
+
+    let private getDynamicMethod (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallModule",
                                                         qCallModuleGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
@@ -362,5 +368,18 @@ module NativeModuleHandle =
                     (ManagedPointerSource.requireAddressed result)
                     (CliType.ObjectRef (Some stubAddress))
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (QCallModule, byte*, byte*, int, ObjectHandleOnStack, ObjectHandleOnStack)"
+
+    /// The QCalls NativeModuleHandle implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ModuleHandle_GetMDStreamVersion"), getMDStreamVersion
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ModuleHandle_GetToken"), getToken
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ModuleHandle_GetModuleType"), getModuleType
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ModuleHandle_GetPEKind"), getPEKind
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ModuleHandle_GetDynamicMethod"), getDynamicMethod
+        ]
