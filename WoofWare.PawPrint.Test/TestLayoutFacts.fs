@@ -840,7 +840,9 @@ module TestLayoutFacts =
     /// `SwapXY<int, long>`, which holds a `Pair<int, SwapXY<long, int>>`, and `HoldsCycA` a
     /// `CycA<int>`, which holds a `Pair<int, CycB<int>>`, where `CycB<int>` holds a
     /// `Pair<int, CycA<int>>`. `HoldsNestedTuple` holds a `ValueTuple<int, ValueTuple<int, int>>`, and
-    /// `HoldsWrapWrap` a `Wrap<Wrap<Wrap<int>>>`.
+    /// `HoldsWrapWrap` a `Wrap<Wrap<Wrap<int>>>`. `Node` holds a `Children<Node>`, which holds an
+    /// `ImmutableArray<Node>`. `CrossNode` holds a `CrossChildren<CrossNode>`, which holds an
+    /// `ImmutableArray<CrossNode>` and a `Pair<int, CrossNode>`.
     /// `HoldsSelf` holds itself by value. `HoldsLiteral` holds an `int`, and a literal `string` that
     /// is not static, which CoreCLR gives no storage.
     ///
@@ -916,6 +918,43 @@ module TestLayoutFacts =
             a.CreateType () |> ignore
             b.CreateType () |> ignore
             a
+
+        // `Children<T> { ImmutableArray<T> A; }` and `Node { Children<Node> X; }`: CoreCLR lays `Node`
+        // out over `Children<__Canon>`, whose `ImmutableArray<__Canon>` names nothing being loaded.
+        let children =
+            genericStruct "Children" (fun t _ -> typedefof<ImmutableArray<int>>.MakeGenericType (t :> Type))
+
+        let node =
+            let tb = md.DefineType ("Node", sequential, typeof<ValueType>)
+
+            tb.DefineField ("X", children.MakeGenericType (tb :> Type), FieldAttributes.Public)
+            |> ignore
+
+            tb.CreateType () |> ignore
+
+        // `CrossChildren<T> { ImmutableArray<T> A; Pair<int, CrossNode> B; }` and
+        // `CrossNode { CrossChildren<CrossNode> X; }`: CoreCLR lays `CrossNode` out over
+        // `CrossChildren<__Canon>`, whose `Pair<int, CrossNode>` names `CrossNode` outright.
+        do
+            let crossChildren = md.DefineType ("CrossChildren", sequential, typeof<ValueType>)
+            let parameters = crossChildren.DefineGenericParameters [| "T" |]
+            let crossNode = md.DefineType ("CrossNode", sequential, typeof<ValueType>)
+
+            crossChildren.DefineField (
+                "A",
+                typedefof<ImmutableArray<int>>.MakeGenericType (parameters.[0] :> Type),
+                FieldAttributes.Public
+            )
+            |> ignore
+
+            crossChildren.DefineField ("B", pair.MakeGenericType (typeof<int>, crossNode), FieldAttributes.Public)
+            |> ignore
+
+            crossNode.DefineField ("X", crossChildren.MakeGenericType (crossNode :> Type), FieldAttributes.Public)
+            |> ignore
+
+            crossChildren.CreateType () |> ignore
+            crossNode.CreateType () |> ignore
 
         let usesHolder =
             let tb = md.DefineType ("UsesHolder", sequential, typeof<ValueType>)
@@ -1129,6 +1168,8 @@ module TestLayoutFacts =
                     "HoldsSelfNest"
                     "HoldsWrapNest"
                     "UsesHolder"
+                    "Node"
+                    "CrossNode"
                     "HoldsExpandingEnum"
                     "HoldsSwapped"
                     "HoldsSwap"
@@ -1245,6 +1286,8 @@ module TestLayoutFacts =
                     "HoldsSelfNest", Some false
                     "HoldsWrapNest", Some false
                     "UsesHolder", Some true
+                    "Node", Some true
+                    "CrossNode", Some false
                     "HoldsExpandingEnum", Some false
                     "HoldsSwapped", crashing
                     "HoldsSwap", crashing
@@ -1383,6 +1426,154 @@ module TestLayoutFacts =
                     "Pair<int, UsesHolder>", true
                     "Holder<Swap<int>>", true
                 ]
+        finally
+            context.Unload ()
+
+    /// Loading an instantiation's type arguments visits each distinct one once: `Pair<P, P>` nested
+    /// `depth` deep names `depth` distinct instantiations, though spelling it out names `2^depth`.
+    [<Test>]
+    let ``The facts of a nesting of shared type arguments cost work linear in its depth`` () : unit =
+        let dumped =
+            Assembly.read loggerFactory (Some "OddTypes.dll") (new MemoryStream (oddCorpus))
+
+        let allocated (depth : int) : int64 =
+            let nested =
+                (Int, [ 1..depth ])
+                ||> List.fold (fun inner _ -> Odd ("Pair", [ inner ; inner ]))
+
+            let state, handle =
+                TypeSystemState.concretizeType
+                    loggerFactory
+                    HostImage.runtimeDirs
+                    bct
+                    (baseState.Force().WithLoadedAssembly dumped)
+                    dumped.DefinitionFullName
+                    ImmutableArray.Empty
+                    ImmutableArray.Empty
+                    (oddSpelling dumped nested)
+                |> BindingResult.bound
+
+            let before = GC.GetAllocatedBytesForCurrentThread ()
+
+            let _, facts =
+                LayoutFacts.ofValueType loggerFactory HostImage.runtimeDirs bct state handle
+
+            let after = GC.GetAllocatedBytesForCurrentThread ()
+
+            match facts with
+            | Ok (Some _) -> ()
+            | other -> failwith $"depth %d{depth}: the facts are %A{other}"
+
+            after - before
+
+        allocated 4 |> ignore
+        let shallow = allocated 8
+        let deep = allocated 16
+
+        // Linear work allocates about twice as much at twice the depth; exponential, 256 times.
+        if deep > 4L * shallow then
+            failwith $"the facts allocated %d{shallow} bytes at depth 8 and %d{deep} at depth 16"
+
+    /// A struct `HoldsAbsent` holding an `AbsentHead<AbsentArg>`, where `AbsentHead<T>` (which stores
+    /// only an `int`) and `AbsentArg` are declared in two assemblies neither the host nor PawPrint
+    /// will find. CoreCLR binds the instantiation's generic type before its arguments
+    /// (`SigPointer::GetTypeHandleThrowing`), so the failure names `AbsentHead`'s assembly.
+    [<Test>]
+    let ``A field's generic type is bound before its type arguments`` () : unit =
+        let provider (name : string) (define : ModuleBuilder -> unit) : byte[] =
+            let builder = PersistedAssemblyBuilder (AssemblyName name, typeof<obj>.Assembly)
+            define (builder.DefineDynamicModule name)
+            use stream = new MemoryStream ()
+            builder.Save stream
+            stream.ToArray ()
+
+        let structType (md : ModuleBuilder) (name : string) (generic : bool) : unit =
+            let tb =
+                md.DefineType (name, structAttributes Layout.Sequential CharSetChoice.Ansi, typeof<ValueType>)
+
+            if generic then
+                tb.DefineGenericParameters [| "T" |] |> ignore
+
+            tb.DefineField ("X", typeof<int>, FieldAttributes.Public) |> ignore
+            tb.CreateType () |> ignore
+
+        let head = provider "AbsentHeadProvider" (fun md -> structType md "AbsentHead" true)
+        let arg = provider "AbsentArgProvider" (fun md -> structType md "AbsentArg" false)
+
+        let providers =
+            Runtime.Loader.AssemblyLoadContext ("AbsentProviders", isCollectible = true)
+
+        let image =
+            try
+                let head = providers.LoadFromStream (new MemoryStream (head))
+                let arg = providers.LoadFromStream (new MemoryStream (arg))
+
+                let builder =
+                    PersistedAssemblyBuilder (AssemblyName "AbsentClient", typeof<obj>.Assembly)
+
+                let md = builder.DefineDynamicModule "AbsentClient"
+
+                let tb =
+                    md.DefineType (
+                        "HoldsAbsent",
+                        structAttributes Layout.Sequential CharSetChoice.Ansi,
+                        typeof<ValueType>
+                    )
+
+                let fieldType =
+                    (head.GetType "AbsentHead").MakeGenericType (arg.GetType "AbsentArg")
+
+                tb.DefineField ("F", fieldType, FieldAttributes.Public) |> ignore
+                tb.CreateType () |> ignore
+                use stream = new MemoryStream ()
+                builder.Save stream
+                stream.ToArray ()
+            finally
+                providers.Unload ()
+
+        let context =
+            Runtime.Loader.AssemblyLoadContext ("AbsentClient", isCollectible = true)
+
+        try
+            let hostAssembly = context.LoadFromStream (new MemoryStream (image))
+
+            let hostMissing =
+                try
+                    // The host may refuse the type as soon as it is named.
+                    RuntimeHelpers.GetUninitializedObject (hostAssembly.GetType ("HoldsAbsent", throwOnError = true))
+                    |> ignore
+
+                    failwith "the host loaded HoldsAbsent"
+                with :? FileNotFoundException as e ->
+                    AssemblyName(e.FileName).Name
+
+            let dumped =
+                Assembly.read loggerFactory (Some "AbsentClient.dll") (new MemoryStream (image))
+
+            let typeInfo =
+                dumped.TypeDefs.Values
+                |> Seq.filter (fun t -> t.Name = "HoldsAbsent")
+                |> Seq.exactlyOne
+
+            let state, handle =
+                TypeSystemState.concretizeType
+                    loggerFactory
+                    HostImage.runtimeDirs
+                    bct
+                    (baseState.Force().WithLoadedAssembly dumped)
+                    dumped.DefinitionFullName
+                    ImmutableArray.Empty
+                    ImmutableArray.Empty
+                    (TypeDefn.FromDefinition (typeInfo.Identity, System.Reflection.Metadata.SignatureTypeKind.ValueType))
+                |> BindingResult.bound
+
+            let pawPrintMissing =
+                match LayoutFacts.ofValueType loggerFactory HostImage.runtimeDirs bct state handle with
+                | _, Error (TypeBindingFailure.AssemblyUnavailable reference) -> reference.Name.Name
+                | _, other -> failwith $"expected an unavailable assembly, got %A{other}"
+
+            (hostMissing, pawPrintMissing)
+            |> shouldEqual ("AbsentHeadProvider", "AbsentHeadProvider")
         finally
             context.Unload ()
 
