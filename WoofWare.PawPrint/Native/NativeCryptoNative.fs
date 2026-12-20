@@ -35,12 +35,6 @@ open System.Collections.Immutable
 /// `CryptoNative_ErrErrorStringN` report, which differ between 1.1 and 3.x.
 [<RequireQualifiedAccess>]
 module NativeCryptoNative =
-    let private tryCryptoNativeEntryPoint (ctx : NativeCallContext) : string option =
-        match ctx.Instruction.ExecutingMethod.TryNativeImport with
-        | Some import when import.ModuleName = "libSystem.Security.Cryptography.Native.OpenSsl" ->
-            Some import.EntryPointName
-        | _ -> None
-
     /// `EVP_MAX_MD_SIZE` from `<openssl/evp.h>`: the largest digest any `EVP_MD` produces,
     /// which `Interop.Crypto.EVP_MAX_MD_SIZE` caches and `LiteHash` sizes its buffers by.
     [<Literal>]
@@ -149,67 +143,150 @@ module NativeCryptoNative =
     /// SHA-384 and SHA-512 as supported whatever these accessors answer, and
     /// `HashAlgorithmToEvp` passes the pointer on unchecked, so a null would surface as a
     /// failure somewhere further in rather than as "not supported on this platform".
-    let private unmodelledAlgorithm (entryPoint : string) (algorithm : string) : NativeHandlerResult option =
+    let private unmodelledAlgorithm (entryPoint : string) (algorithm : string) : NativeHandlerResult =
         failwith
             $"%s{entryPoint}: the %s{algorithm} digest is not modelled; only SHA-256 (CryptoNative_EvpSha256) is. Implement %s{algorithm} in EvpDigestRegistry.fs and NativeCryptoNative.fs."
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private ensureOpenSslInitialized (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            tryCryptoNativeEntryPoint ctx,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EnsureOpenSslInitialized(void)`: libcrypto's threading and
         // error-string setup, run once by `Interop.CryptoInitializer`'s class constructor, which
         // throws `InvalidOperationException` on anything but 0. There is no libcrypto to set up.
-        | Some "CryptoNative_EnsureOpenSslInitialized",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
-            pushInt32 0 ctx state |> Some
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            pushInt32 0 ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private getMaxMdSize (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_GetMaxMdSize(void)`: `EVP_MAX_MD_SIZE`.
-        | Some "CryptoNative_GetMaxMdSize",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
-            pushInt32 evpMaxMdSize ctx state |> Some
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            pushInt32 evpMaxMdSize ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private evpSha256 (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `const EVP_MD* CryptoNative_EvpSha256(void)`: `EVP_sha256()`.
-        | Some "CryptoNative_EvpSha256",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             pushNativeInt (NativeIntSource.EvpMdPtr EvpDigestAlgorithm.Sha256) ctx state
-            |> Some
-        | Some ("CryptoNative_EvpMd5" as entryPoint), [], MethodReturnType.Returns _ ->
-            unmodelledAlgorithm entryPoint "MD5"
-        | Some ("CryptoNative_EvpSha1" as entryPoint), [], MethodReturnType.Returns _ ->
-            unmodelledAlgorithm entryPoint "SHA-1"
-        | Some ("CryptoNative_EvpSha384" as entryPoint), [], MethodReturnType.Returns _ ->
-            unmodelledAlgorithm entryPoint "SHA-384"
-        | Some ("CryptoNative_EvpSha512" as entryPoint), [], MethodReturnType.Returns _ ->
-            unmodelledAlgorithm entryPoint "SHA-512"
-        | Some ("CryptoNative_EvpSha3_256" as entryPoint), [], MethodReturnType.Returns _ ->
-            unmodelledAlgorithm entryPoint "SHA3-256"
-        | Some ("CryptoNative_EvpSha3_384" as entryPoint), [], MethodReturnType.Returns _ ->
-            unmodelledAlgorithm entryPoint "SHA3-384"
-        | Some ("CryptoNative_EvpSha3_512" as entryPoint), [], MethodReturnType.Returns _ ->
-            unmodelledAlgorithm entryPoint "SHA3-512"
-        | Some ("CryptoNative_EvpShake128" as entryPoint), [], MethodReturnType.Returns _ ->
-            unmodelledAlgorithm entryPoint "SHAKE128"
-        | Some ("CryptoNative_EvpShake256" as entryPoint), [], MethodReturnType.Returns _ ->
-            unmodelledAlgorithm entryPoint "SHAKE256"
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpMd5 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "MD5"
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpSha1 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHA-1"
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpSha384 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHA-384"
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpSha512 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHA-512"
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpSha3_256 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHA3-256"
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpSha3_384 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHA3-384"
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpSha3_512 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHA3-512"
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpShake128 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHAKE128"
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpShake256 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHAKE256"
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpMdSize (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EvpMdSize(const EVP_MD* md)`: `EVP_MD_get_size`.
-        | Some "CryptoNative_EvpMdSize",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "CryptoNative_EvpMdSize"
             let algorithm = algorithmOfEvpMd operation "md" instruction.Arguments.[0]
-            pushInt32 (EvpDigestAlgorithm.digestSize algorithm) ctx state |> Some
+            pushInt32 (EvpDigestAlgorithm.digestSize algorithm) ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private evpMdCtxCreate (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `EVP_MD_CTX* CryptoNative_EvpMdCtxCreate(const EVP_MD* type)`: `EVP_MD_CTX_new`
         // then `EVP_DigestInit_ex(ctx, type, NULL)`. The managed wrapper wraps the answer in a
         // `SafeEvpMdCtxHandle`, whose `IsInvalid` is a comparison with `IntPtr.Zero`.
-        | Some "CryptoNative_EvpMdCtxCreate",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             let operation = "CryptoNative_EvpMdCtxCreate"
             let algorithm = algorithmOfEvpMd operation "type" instruction.Arguments.[0]
@@ -218,11 +295,17 @@ module NativeCryptoNative =
 
             withRegistry registry state
             |> pushNativeInt (NativeIntSource.EvpMdCtxPtr handle) ctx
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
+
+    let private evpMdCtxCopyEx (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `EVP_MD_CTX* CryptoNative_EvpMdCtxCopyEx(const EVP_MD_CTX* ctx)`: a fresh context
         // that `EVP_MD_CTX_copy_ex` has made a duplicate of `ctx`.
-        | Some "CryptoNative_EvpMdCtxCopyEx",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             let operation = "CryptoNative_EvpMdCtxCopyEx"
             let source = ctxHandleOfArgument operation "ctx" instruction.Arguments.[0]
@@ -231,27 +314,41 @@ module NativeCryptoNative =
 
             withRegistry registry state
             |> pushNativeInt (NativeIntSource.EvpMdCtxPtr handle) ctx
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
+
+    let private evpMdCtxDestroy (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `void CryptoNative_EvpMdCtxDestroy(EVP_MD_CTX* ctx)`: `EVP_MD_CTX_free`. Null is the
         // one argument here whose answer does not depend on the shim's unread C: OpenSSL
         // documents `EVP_MD_CTX_free(NULL)` as a no-op, so a null screen and a pass-through
         // agree.
-        | Some "CryptoNative_EvpMdCtxDestroy", [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ], MethodReturnType.Void ->
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ], MethodReturnType.Void ->
             let operation = "CryptoNative_EvpMdCtxDestroy"
 
             match evpPointerArgument operation "ctx" instruction.Arguments.[0] with
-            | EvpPointerArgument.Null -> NativeHandlerResult.completed state |> Some
+            | EvpPointerArgument.Null -> NativeHandlerResult.completed state
             | EvpPointerArgument.Md algorithm ->
                 failwith
                     $"%s{operation}: ctx is the EVP_MD for %O{algorithm} rather than an EVP_MD_CTX. EVP_MD_CTX_free would free libcrypto's own static digest description."
             | EvpPointerArgument.MdCtx handle ->
                 let registry = EvpDigestRegistry.destroy operation handle state.EvpDigests
 
-                withRegistry registry state |> NativeHandlerResult.completed |> Some
+                withRegistry registry state |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint)"
+
+    let private evpDigestReset (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EvpDigestReset(EVP_MD_CTX* ctx, const EVP_MD* type)`:
         // `EVP_DigestInit_ex(ctx, type, NULL)`, which discards whatever the context was doing.
-        | Some "CryptoNative_EvpDigestReset",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "CryptoNative_EvpDigestReset"
             let handle = ctxHandleOfArgument operation "ctx" instruction.Arguments.[0]
@@ -260,11 +357,18 @@ module NativeCryptoNative =
             let registry =
                 EvpDigestRegistry.set operation handle (EvpDigestContext.reset algorithm) state.EvpDigests
 
-            withRegistry registry state |> pushInt32 1 ctx |> Some
+            withRegistry registry state |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, nint)"
+
+    let private evpDigestUpdate (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EvpDigestUpdate(EVP_MD_CTX* ctx, const void* d, int32_t cnt)`:
         // `EVP_DigestUpdate(ctx, d, (size_t)cnt)`.
-        | Some "CryptoNative_EvpDigestUpdate",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -294,11 +398,18 @@ module NativeCryptoNative =
                 |> EvpDigestContext.update operation handle bytes
 
             let registry = EvpDigestRegistry.set operation handle context state.EvpDigests
-            withRegistry registry state |> pushInt32 1 ctx |> Some
+            withRegistry registry state |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
+
+    let private evpDigestFinalEx (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EvpDigestFinalEx(EVP_MD_CTX* ctx, uint8_t* md, uint32_t* s)`:
         // `EVP_DigestFinal_ex`, after which the context accepts only a reset.
-        | Some "CryptoNative_EvpDigestFinalEx",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "CryptoNative_EvpDigestFinalEx"
             let handle = ctxHandleOfArgument operation "ctx" instruction.Arguments.[0]
@@ -318,12 +429,18 @@ module NativeCryptoNative =
             withRegistry registry state
             |> writeDigest ctx operation md s digest
             |> pushInt32 1 ctx
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, uint*)"
+
+    let private evpDigestCurrent (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EvpDigestCurrent(const EVP_MD_CTX* ctx, uint8_t* md, uint32_t* s)`:
         // `EVP_DigestFinal_ex` on an `EVP_MD_CTX_copy_ex` of the context, so the context itself
         // keeps running.
-        | Some "CryptoNative_EvpDigestCurrent",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "CryptoNative_EvpDigestCurrent"
             let handle = ctxHandleOfArgument operation "ctx" instruction.Arguments.[0]
@@ -338,12 +455,19 @@ module NativeCryptoNative =
                 EvpDigestRegistry.get operation handle state.EvpDigests
                 |> EvpDigestContext.current operation handle
 
-            state |> writeDigest ctx operation md s digest |> pushInt32 1 ctx |> Some
+            state |> writeDigest ctx operation md s digest |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, uint*)"
+
+    let private evpDigestOneShot (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EvpDigestOneShot(const EVP_MD* type, const void* source,
         // int32_t sourceSize, uint8_t* md, uint32_t* mdSize)`: init, update and final on a
         // context of its own.
-        | Some "CryptoNative_EvpDigestOneShot",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer _
@@ -380,7 +504,15 @@ module NativeCryptoNative =
                 |> EvpDigestState.update bytes
                 |> EvpDigestState.digest
 
-            state |> writeDigest ctx operation md mdSize digest |> pushInt32 1 ctx |> Some
+            state |> writeDigest ctx operation md mdSize digest |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, byte*, uint*)"
+
+    let private getRandomBytes (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_GetRandomBytes(uint8_t* buf, int32_t num)`: `ERR_clear_error();
         // return RAND_bytes(buf, num) == 1;` (`openssl.c`). No OpenSSL error queue is modelled, so
         // there is nothing to clear.
@@ -390,8 +522,7 @@ module NativeCryptoNative =
         // `getrandom` of its own: no descriptor the guest can close or replace, and the pool every
         // other draw on the machine comes from. A guest cannot tell how often the real DRBG
         // reseeds. The call never fails, because `getrandom` into storage PawPrint owns cannot.
-        | Some "CryptoNative_GetRandomBytes",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "CryptoNative_GetRandomBytes"
@@ -417,5 +548,56 @@ module NativeCryptoNative =
             state.MapKernel (fun _ -> kernel)
             |> NativeSystemNative.writeBytesThrough ctx operation buf bytes
             |> pushInt32 1 ctx
-            |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int)"
+
+    /// The `libSystem.Security.Cryptography.Native.OpenSsl` entry points this module implements, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EnsureOpenSslInitialized"
+            ),
+            ensureOpenSslInitialized
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetMaxMdSize"),
+            getMaxMdSize
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha256"),
+            evpSha256
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpMd5"),
+            evpMd5 "CryptoNative_EvpMd5"
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha1"),
+            evpSha1 "CryptoNative_EvpSha1"
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha384"),
+            evpSha384 "CryptoNative_EvpSha384"
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha512"),
+            evpSha512 "CryptoNative_EvpSha512"
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha3_256"),
+            evpSha3_256 "CryptoNative_EvpSha3_256"
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha3_384"),
+            evpSha3_384 "CryptoNative_EvpSha3_384"
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha3_512"),
+            evpSha3_512 "CryptoNative_EvpSha3_512"
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpShake128"),
+            evpShake128 "CryptoNative_EvpShake128"
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpShake256"),
+            evpShake256 "CryptoNative_EvpShake256"
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpMdSize"),
+            evpMdSize
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpMdCtxCreate"),
+            evpMdCtxCreate
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpMdCtxCopyEx"),
+            evpMdCtxCopyEx
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpMdCtxDestroy"),
+            evpMdCtxDestroy
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpDigestReset"),
+            evpDigestReset
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpDigestUpdate"),
+            evpDigestUpdate
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpDigestFinalEx"),
+            evpDigestFinalEx
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpDigestCurrent"),
+            evpDigestCurrent
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpDigestOneShot"),
+            evpDigestOneShot
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
+            getRandomBytes
+        ]

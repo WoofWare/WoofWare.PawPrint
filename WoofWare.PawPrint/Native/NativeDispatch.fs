@@ -14,11 +14,7 @@ module NativeDispatch =
     // an arm of a shared handler, not a reason for a handler list of its own. A handler belongs to
     // one runtime's list only where the other runtime's CoreLib declares none of its names.
     let private sharedNativeHandlers : (NativeCallContext -> NativeHandlerResult option) list =
-        [
-            NativeLibc.tryExecute
-            NativeLibcSignalMask.tryExecute
-            NativeCryptoNative.tryExecute
-        ]
+        [ NativeLibc.tryExecute ; NativeLibcSignalMask.tryExecute ]
 
     /// `entries` as a table keyed by identity. Throws, naming the identity, if two entries share one.
     let keyedTable<'handler> (entries : (NativeIdentity * 'handler) list) : Map<NativeIdentity, 'handler> =
@@ -80,6 +76,7 @@ module NativeDispatch =
         @ NativeWaitHandle.handlers
         @ NativeAsyncHelpers.handlers
         @ NativeSystemNative.handlers
+        @ NativeCryptoNative.handlers
 
     // .NET 10's `Monitor` enters and leaves through InternalCall fast paths (`NativeMonitor`), which
     // .NET 11 replaced with the managed thin lock in `ObjectHeader`, whose fat lock is
