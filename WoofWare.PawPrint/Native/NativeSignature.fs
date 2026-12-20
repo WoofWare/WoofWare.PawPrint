@@ -86,13 +86,6 @@ module NativeSignature =
         let mdReader = assembly.PeReader.GetMetadataReader ()
         mdReader.GetBlobBytes blobHandle
 
-    let private signatureObjectAddress (operation : string) (arg : CliType) : ManagedHeapAddress =
-        match arg with
-        | CliType.ObjectRef (Some addr) -> addr
-        | CliType.ObjectRef None ->
-            failwith $"TODO: %s{operation} on null Signature should throw NullReferenceException"
-        | other -> failwith $"%s{operation}: expected Signature object reference, got %O{other}"
-
     let private setSignatureField
         (state : IlMachineState)
         (signatureAddr : ManagedHeapAddress)
@@ -124,14 +117,6 @@ module NativeSignature =
 
         if cCorSig <> 0 then
             failwith $"%s{operation}: a handle-backed signature was given cCorSig %d{cCorSig}, expected 0"
-
-    let private requireNullMethodHandle (operation : string) (methodHandle : CliType) : unit =
-        match CliType.unwrapPrimitiveLikeDeep methodHandle with
-        | CliType.ObjectRef None
-        | CliType.RuntimePointer (CliRuntimePointer.Verbatim 0L)
-        | CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null)
-        | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L)) -> ()
-        | other -> failwith $"TODO: %s{operation} method signature parsing is not implemented; got non-null %O{other}"
 
     /// Concretize a field's declared type under <paramref name="typeGenerics"/> and hand back the
     /// `RuntimeType` for it. Shared by the handle-backed and raw-blob field paths so that the type a
@@ -1065,25 +1050,13 @@ module NativeSignature =
             failwith
                 $"TODO: %s{operation} on a %s{side} signature whose blob is %O{other}; `RuntimePropertyInfo.EqualsSig` is the only BCL caller and it compares two PropertySig blobs"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private areEqual (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "Signature_AreEqual",
-          "System.Private.CoreLib",
-          "System",
-          "Signature",
-          _,
-          [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
@@ -1093,15 +1066,12 @@ module NativeSignature =
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         rightHandleGenerics) ],
-          returnType when leftHandleGenerics.IsEmpty && rightHandleGenerics.IsEmpty ->
+          MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", boolGenerics)) when
+            leftHandleGenerics.IsEmpty
+            && rightHandleGenerics.IsEmpty
+            && boolGenerics.IsEmpty
+            ->
             let operation = "Signature_AreEqual"
-
-            match returnType with
-            | MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("", "BOOL", boolGenerics)) when
-                boolGenerics.IsEmpty
-                ->
-                ()
-            | other -> failwith $"%s{operation}: unexpected QCall stub return type %O{other}"
 
             if instruction.Arguments.Length <> 6 then
                 failwith $"%s{operation}: expected six native arguments, got %d{instruction.Arguments.Length}"
@@ -1148,13 +1118,16 @@ module NativeSignature =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "Signature_Init",
-          "System.Private.CoreLib",
-          "System",
-          "Signature",
-          "Init",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "BOOL (void*, int, QCallTypeHandle, void*, int, QCallTypeHandle)"
+
+    let private init (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         objectHandleGenerics)
             ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
@@ -1166,10 +1139,8 @@ module NativeSignature =
             && fieldHandleGenerics.IsEmpty
             && methodHandleGenerics.IsEmpty
             ->
-            // .NET 10 reshaped Signature.GetSignature into the Signature_Init QCall: the
-            // declaringType is now set by the managed constructor before this call, so we
-            // only populate the runtime-derived fields. Field names lost their `m_` prefix
-            // (`m_returnTypeORfieldType` -> `_returnTypeORfieldType`, etc.).
+            // The managed constructor sets `_declaringType` before this call, so only the
+            // runtime-derived fields are populated here.
             let operation = "Signature_Init"
 
             if instruction.Arguments.Length <> 5 then
@@ -1279,13 +1250,19 @@ module NativeSignature =
                         failwith
                             $"%s{operation}: no field handle, no method handle, and a null pCorSig (cCorSig=%O{instruction.Arguments.[2]}); there is nothing to build a signature from"
 
-            NativeHandlerResult.completed state |> Some
-        | "Signature_GetCustomModifiersAtOffset",
-          "System.Private.CoreLib",
-          "System",
-          "Signature",
-          "GetCustomModifiersAtOffset",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (ObjectHandleOnStack, void*, int, RuntimeFieldHandleInternal, RuntimeMethodHandleInternal)"
+
+    let private getCustomModifiersAtOffset (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         sigObjGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
@@ -1508,26 +1485,16 @@ module NativeSignature =
                     (ManagedPointerSource.requireAddressed resultPtr)
                     (CliType.ObjectRef (Some arrayAddr))
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack, int, BOOL, ObjectHandleOnStack)"
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getParameterOffsetInternal (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System",
-          "Signature",
-          "GetParameterOffsetInternal",
-          [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -1570,70 +1537,16 @@ module NativeSignature =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 offset)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "Signature",
-          "GetSignature",
-          [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
-            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
-            CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeFieldHandleInternal", fieldHandleGenerics)
-            CorelibType state.TypeSystem.ConcreteTypes ("System", "IRuntimeMethodInfo", methodHandleGenerics)
-            CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", declaringTypeGenerics) ],
-          MethodReturnType.Void when
-            fieldHandleGenerics.IsEmpty
-            && methodHandleGenerics.IsEmpty
-            && declaringTypeGenerics.IsEmpty
-            ->
-            // Pre-.NET 10 InternalCall path. .NET 10 routes the same field-signature population
-            // through the Signature_Init QCall above (with `_declaringType` set by the managed
-            // constructor before the QCall fires).
-            let operation = "Signature.GetSignature"
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (void*, int, int)"
 
-            if instruction.Arguments.Length <> 6 then
-                failwith $"%s{operation}: expected this plus five arguments, got %d{instruction.Arguments.Length}"
-
-            let signatureAddr = signatureObjectAddress operation instruction.Arguments.[0]
-
-            let fieldHandle =
-                NativeRuntimeFieldHandle.fieldHandleOfRuntimeFieldHandleInternal
-                    operation
-                    state
-                    instruction.Arguments.[3]
-                |> Option.defaultWith (fun () ->
-                    failwith
-                        $"TODO: %s{operation} non-field signature parsing is not implemented; fieldHandle was null, pCorSig=%O{instruction.Arguments.[1]}, cCorSig=%O{instruction.Arguments.[2]}, methodHandle=%O{instruction.Arguments.[4]}"
-                )
-
-            requireNullCorSig operation instruction.Arguments.[1] instruction.Arguments.[2]
-            requireNullMethodHandle operation instruction.Arguments.[4]
-
-            // This slice covers only the field-backed path with null methodHandle.
-            // CoreCLR's SignatureNative::GetSignature only tolerates a null declaringType
-            // when methodHandle is a dynamic method (it then falls back to pMethod's
-            // declaring type); with no method handle there is no fallback, and the field
-            // caller (RuntimeFieldInfo.GetSignature) always supplies a non-null RuntimeType.
-            // Reject null here rather than silently storing it into m_declaringType.
-            let declaringType =
-                match instruction.Arguments.[5] with
-                | CliType.ObjectRef (Some _) as value -> value
-                | CliType.ObjectRef None ->
-                    failwith
-                        $"%s{operation}: declaringType was null; the field-backed slice has no fallback for null declaring types"
-                | other -> failwith $"%s{operation}: expected declaring RuntimeType object reference, got %O{other}"
-
-            let state = setSignatureField state signatureAddr "m_declaringType" declaringType
-
-            let state =
-                fillFieldSignature
-                    ctx
-                    operation
-                    signatureAddr
-                    fieldHandle
-                    "m_returnTypeORfieldType"
-                    "m_sig"
-                    "m_csig"
-                    state
-
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+    /// `System.Signature`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Signature_AreEqual"), areEqual
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Signature_Init"), init
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Signature_GetCustomModifiersAtOffset"),
+            getCustomModifiersAtOffset
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Signature", "GetParameterOffsetInternal")),
+            getParameterOffsetInternal
+        ]
