@@ -71,6 +71,7 @@ module NativeDispatch =
         @ NativeCustomAttribute.handlers
         @ NativeRuntimeModule.handlers
         @ NativeArray.handlers
+        @ NativeClrConfig.handlers
         @ NativeAssemblyLoadContext.handlers
 
     // .NET 10's `Monitor` enters and leaves through InternalCall fast paths (`NativeMonitor`), which

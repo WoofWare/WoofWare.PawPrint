@@ -86,10 +86,6 @@ module NativeQCall =
             // always reached together.
             "GetEnvironmentStringsW", NativeKernel32.tryExecuteQCall "GetEnvironmentStringsW"
             "FreeEnvironmentStringsW", NativeKernel32.tryExecuteQCall "FreeEnvironmentStringsW"
-            // `CLRConfig.GetConfigBoolValue` is a QCall on CoreCLR for internal
-            // knob lookups (e.g. `AutoreleasePool.EnableAutoreleasePool`). PawPrint
-            // answers "knob not set" deterministically; see #609 for deferred work.
-            "ClrConfig_GetConfigBoolValue", NativeClrConfig.tryExecuteQCall "ClrConfig_GetConfigBoolValue"
             // CoreCLR-on-Unix rebinds `Libraries.Kernel32` to `RuntimeHelpers.QCall`,
             // so the Win32-shaped Semaphore P/Invokes plus `CloseHandle` reach
             // the runtime as QCalls under their Win32 wide-string names.
