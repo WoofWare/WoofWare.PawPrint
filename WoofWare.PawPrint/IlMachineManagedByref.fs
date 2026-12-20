@@ -3333,7 +3333,11 @@ module IlMachineManagedByref =
                         ValueSome newValue
                     | _, _ -> ValueNone
 
+    /// `zeroBytes` is what a run of zero bytes does to an array element with no byte image, for a
+    /// byref that reaches the element as a byte view or names it bare. A chain of `Field` steps is
+    /// refused there whatever it says.
     let private writeManagedByrefBytesOrTypedCellCore
+        (zeroBytes : ZeroBytesOverNoByteImage)
         (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
         (state : IlMachineState)
         (src : AddressedByref)
@@ -3638,7 +3642,7 @@ module IlMachineManagedByref =
         | {
               Root = ByrefRoot.ArrayElement (arr, index)
               Projections = []
-          } -> writeArrayBytes ZeroBytesOverNoByteImage.ClearWhatTheCellHolds state arr index 0 bytes
+          } -> writeArrayBytes zeroBytes state arr index 0 bytes
         | {
               Root = outerRoot
               Projections = outerProjs
@@ -3768,8 +3772,7 @@ module IlMachineManagedByref =
                 // Same reasoning as the StackMemoryByte case above, but
                 // routed through the global NativeMemoryPool.
                 writeNativeMemoryAt state block (rootRelativeByteOffset outerProjs rootByteOffset byteOffset) newValue
-            | ByrefRoot.ArrayElement (arr, index), [] ->
-                writeArrayBytes ZeroBytesOverNoByteImage.ClearWhatTheCellHolds state arr index byteOffset bytes
+            | ByrefRoot.ArrayElement (arr, index), [] -> writeArrayBytes zeroBytes state arr index byteOffset bytes
             | ByrefRoot.StringCharAt (str, charIndex), [] -> writeStringBytes state str charIndex byteOffset bytes
             | ByrefRoot.HeapValue addr, [] -> writeHeapValueBytes state addr byteOffset bytes
             | _, prefixProjs ->
@@ -3838,7 +3841,7 @@ module IlMachineManagedByref =
                     if isFieldNavigationAlone then
                         ZeroBytesOverNoByteImage.Refuse
                     else
-                        ZeroBytesOverNoByteImage.ClearWhatTheCellHolds
+                        zeroBytes
 
                 match tryWriteThroughContainer zeroBytes state outerProjs outerRoot rootRelativeOffset newValue with
                 | Some state -> state
@@ -3858,7 +3861,12 @@ module IlMachineManagedByref =
         // byte-view suffix, so the metadata-light shapes `[ReinterpretAs T]` and
         // `[ReinterpretAs T; ByteOffset n]` flow through `writeManagedByrefCore` with `None`
         // without forcing BCT lookups.
-        writeManagedByrefBytesOrTypedCellCore (Some baseClassTypes) state src newValue
+        writeManagedByrefBytesOrTypedCellCore
+            ZeroBytesOverNoByteImage.ClearWhatTheCellHolds
+            (Some baseClassTypes)
+            state
+            src
+            newValue
 
     /// Copy `bytes` over the whole of the cell `dest` names, as a C store or `memcpy` of exactly
     /// that cell's width does: the cell keeps its type and takes the bytes, and what it held
@@ -4538,7 +4546,12 @@ module IlMachineManagedByref =
                 // with no byte image has nothing to put past the end of the slot.
                 match CliType.ByteAddressability newValue with
                 | CliByteAddressability.ByteAddressable ->
-                    writeManagedByrefBytesOrTypedCellCore baseClassTypes state src newValue
+                    writeManagedByrefBytesOrTypedCellCore
+                        ZeroBytesOverNoByteImage.Refuse
+                        baseClassTypes
+                        state
+                        src
+                        newValue
                 | CliByteAddressability.SymbolicallyAddressable rejection
                 | CliByteAddressability.Rejected rejection ->
                     failwith
@@ -4559,7 +4572,12 @@ module IlMachineManagedByref =
                     | CliByteAddressability.Rejected _ -> false
 
                 if storesBytes then
-                    writeManagedByrefBytesOrTypedCellCore baseClassTypes state src newValue
+                    writeManagedByrefBytesOrTypedCellCore
+                        ZeroBytesOverNoByteImage.Refuse
+                        baseClassTypes
+                        state
+                        src
+                        newValue
                 else
                     writeRootValue state root newValue
         | {
@@ -4676,7 +4694,12 @@ module IlMachineManagedByref =
                 // (used by primitive/external boundaries that don't carry type
                 // metadata) work here because the core never consults BCT
                 // unless a `Field` appears in the byte-view suffix.
-                writeManagedByrefBytesOrTypedCellCore baseClassTypes state src newValue
+                writeManagedByrefBytesOrTypedCellCore
+                    ZeroBytesOverNoByteImage.ClearWhatTheCellHolds
+                    baseClassTypes
+                    state
+                    src
+                    newValue
             | ValueSome ([], _), false when isTransparentWrapperStructuralWrite () -> useStructuralWriter ()
             | ValueSome ([], _), false ->
                 // Non-byte-renderable empty-prefix peel: the bytes-or-typed-cell
@@ -4691,7 +4714,13 @@ module IlMachineManagedByref =
                 | ByrefRoot.HeapValue _
                 | ByrefRoot.HeapObjectField _
                 | ByrefRoot.ArrayElement _
-                | ByrefRoot.StringCharAt _ -> writeManagedByrefBytesOrTypedCellCore baseClassTypes state src newValue
+                | ByrefRoot.StringCharAt _ ->
+                    writeManagedByrefBytesOrTypedCellCore
+                        ZeroBytesOverNoByteImage.ClearWhatTheCellHolds
+                        baseClassTypes
+                        state
+                        src
+                        newValue
                 | _ -> useStructuralWriter ()
             | ValueSome (_ :: _, _), false -> useStructuralWriter ()
             | ValueNone, _ ->
@@ -4731,7 +4760,12 @@ module IlMachineManagedByref =
                 | ValueNone ->
 
                 if valueIsByteRenderable then
-                    writeManagedByrefBytesOrTypedCellCore baseClassTypes state src newValue
+                    writeManagedByrefBytesOrTypedCellCore
+                        ZeroBytesOverNoByteImage.Refuse
+                        baseClassTypes
+                        state
+                        src
+                        newValue
                 elif newSize < cellSize then
                     // The value has no byte image, so the only store there can be is into the one
                     // cell its extent names within the field, as for a bare byref.
