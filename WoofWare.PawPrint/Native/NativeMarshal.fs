@@ -4,24 +4,13 @@ open Microsoft.Extensions.Logging
 
 [<RequireQualifiedAccess>]
 module NativeMarshal =
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getLastPInvokeError (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System.Runtime.InteropServices",
-          "Marshal",
-          "GetLastPInvokeError",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             state
             |> IlMachineState.pushToEvalStack'
                 (EvalStackValue.Int32 (
@@ -29,20 +18,21 @@ module NativeMarshal =
                 ))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime.InteropServices",
-          "Marshal",
-          "SetLastPInvokeError",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Void ->
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private setLastPInvokeError (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ], MethodReturnType.Void ->
             let error =
                 NativeCall.int32Argument "Marshal.SetLastPInvokeError" instruction.Arguments.[0]
 
             state.MapKernel (EmulatedKernel.withLastPInvokeError ctx.Thread error)
             |> NativeHandlerResult.completed
-            |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "void (int)"
 
     /// CoreCLR's `IDS_CANNOT_MARSHAL` (mscorrc.rc:387), which `MarshalNative_SizeOfHelper` and
     /// `MarshalNative_OffsetOf` both raise as an `ArgumentException` naming the rejected type as
@@ -122,23 +112,13 @@ module NativeMarshal =
             baseClassTypes
             chain
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private sizeOfHelper (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "MarshalNative_SizeOfHelper",
-          "System.Private.CoreLib",
-          "System.Runtime.InteropServices",
-          "Marshal",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
@@ -187,7 +167,6 @@ module NativeMarshal =
                 // marshal as unmanaged structures when `throwIfNotMarshalable` is set.
                 // Mirror that with a guest exception so the caller's `try/catch` can handle it.
                 raiseCannotMarshal operation ctx (RuntimeTypeHandleTarget.Closed typeHandle) state
-                |> Some
             | Result.Error (MarshalSizeError.NotMarshalable reason) ->
                 // `throwIfNotMarshalable=false` path: CoreCLR falls through to
                 // `MethodTable::GetNativeSize` and returns whatever the type loader recorded.
@@ -204,12 +183,16 @@ module NativeMarshal =
                 let state =
                     IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 size.Size)) ctx.Thread state
 
-                NativeHandlerResult.completed state |> Some
-        | "MarshalNative_OffsetOf",
-          "System.Private.CoreLib",
-          "System.Runtime.InteropServices",
-          "Marshal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+                NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallTypeHandle, int)"
+
+    let private offsetOf (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             // `Marshal.OffsetOf(Type, string)` (Marshal.CoreCLR.cs:41) has already done every
             // check that depends on the *name*: a null type or name, and a field that is not an
@@ -236,7 +219,7 @@ module NativeMarshal =
                 // The typical instantiation `G<T>` never has a layout: the type loader grants one
                 // only to a type containing no generic variables (methodtablebuilder.cpp:12707),
                 // so `IsStructMarshalable` fails whatever the fields are.
-                raiseCannotMarshal operation ctx declaringType state |> Some
+                raiseCannotMarshal operation ctx declaringType state
             | RuntimeTypeHandleTarget.Closed declaringType ->
                 let sharedInstantiation =
                     match AllConcreteTypes.lookup declaringType state.TypeSystem.ConcreteTypes with
@@ -288,7 +271,6 @@ module NativeMarshal =
                 match offset with
                 | Result.Error (MarshalSizeError.NotMarshalable _) ->
                     raiseCannotMarshal operation ctx (RuntimeTypeHandleTarget.Closed declaringType) state
-                    |> Some
                 | Result.Error (MarshalSizeError.NotImplemented reason) ->
                     failwith
                         $"TODO %s{operation}: unimplemented marshalling case for %s{AllConcreteTypes.describe state.TypeSystem._LoadedAssemblies state.TypeSystem.ConcreteTypes declaringType}: %s{reason}"
@@ -298,7 +280,6 @@ module NativeMarshal =
                         (CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim (int64 offset))))
                         ctx.Thread
                     |> NativeHandlerResult.completed
-                    |> Some
             | RuntimeTypeHandleTarget.OpenConstructed _
             | RuntimeTypeHandleTarget.GenericParameter _
             | RuntimeTypeHandleTarget.MethodGenericParameter _
@@ -308,11 +289,15 @@ module NativeMarshal =
                 // Reflection mints a field handle against a closed type or an open generic
                 // definition only; nothing else declares fields.
                 failwith $"%s{operation}: a FieldDesc's declaring type cannot be %O{other}"
-        | "MarshalNative_TryGetStructMarshalStub",
-          "System.Private.CoreLib",
-          "System.Runtime.InteropServices",
-          "Marshal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
+
+    let private tryGetStructMarshalStub (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePointer (ConcreteFunctionPointer _)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UIntPtr) ],
           // The CoreLib declaration is `[return: MarshalAs(UnmanagedType.Bool)] bool`, which
@@ -384,7 +369,7 @@ module NativeMarshal =
                 let state =
                     IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 0)) ctx.Thread state
 
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
             else
 
             let zero, state =
@@ -434,7 +419,7 @@ module NativeMarshal =
                 let state =
                     IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 1)) ctx.Thread state
 
-                NativeHandlerResult.completed state |> Some
+                NativeHandlerResult.completed state
             else
 
             // Has-layout-non-blittable branch (marshalnative.cpp:118): CoreCLR synthesises an IL
@@ -497,12 +482,19 @@ module NativeMarshal =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 1)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "MarshalNative_HasLayout",
-          "System.Private.CoreLib",
-          "System.Runtime.InteropServices",
-          "Marshal",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (nint, delegate*<ref byte, byte*, int, ref CleanupWorkListElement, void>*, nuint*)"
+
+    let private hasLayout (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32)
@@ -610,5 +602,22 @@ module NativeMarshal =
             |> writeOut 2 "nativeSize" nativeSize
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 hasLayout)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "int (QCallTypeHandle, int*, int*)"
+
+    /// `System.Runtime.InteropServices.Marshal`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (
+                TabulatedNative.FCall ("System.Runtime.InteropServices.Marshal", "GetLastPInvokeError")
+            ),
+            getLastPInvokeError
+            NativeIdentity.CoreLib (
+                TabulatedNative.FCall ("System.Runtime.InteropServices.Marshal", "SetLastPInvokeError")
+            ),
+            setLastPInvokeError
+            NativeIdentity.CoreLib (TabulatedNative.QCall "MarshalNative_SizeOfHelper"), sizeOfHelper
+            NativeIdentity.CoreLib (TabulatedNative.QCall "MarshalNative_OffsetOf"), offsetOf
+            NativeIdentity.CoreLib (TabulatedNative.QCall "MarshalNative_TryGetStructMarshalStub"),
+            tryGetStructMarshalStub
+            NativeIdentity.CoreLib (TabulatedNative.QCall "MarshalNative_HasLayout"), hasLayout
+        ]
