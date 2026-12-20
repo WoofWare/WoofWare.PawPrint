@@ -439,6 +439,33 @@ module LayoutFacts =
             state, Error (tooDeep concrete)
         else
 
+        // A field whose type arguments name its own type's instantiation, CoreCLR lays out over
+        // `__Canon` and does not load exactly. Building the `MethodTable` of a small value type,
+        // .NET 10's CoreCLR on x64 Unix classifies it for passing in registers, and in doing so asks
+        // for the exact types of fields that may then have no type, and dies of SIGSEGV (fixed in
+        // .NET 11 by dotnet/runtime#130088). Whether it does depends on what loaded first and on
+        // more of the types' shape than is known, so on .NET 10 the facts refuse every value type
+        // with such a field, however it is reached, on every platform.
+        //
+        // The scan recurses as deep as a field's spelling, so a field the walk would refuse for its
+        // depth is refused before the scan.
+        let net10Refusal =
+            match EmulatedRuntime.ofCoreLib baseClassTypes.Corelib with
+            | EmulatedRuntime.Net10 ->
+                if hasTooDeepField depth typeInfo then
+                    Some (fieldTooDeep concrete)
+                elif hasSelfSubstitutedField typeInfo then
+                    unmodelled
+                        $"the value type %O{concrete} has a field whose type arguments name its own instantiation; .NET 10's CoreCLR on x64 Unix can die loading such a type, or one holding it, so PawPrint does not say how .NET 10 lays out such a type on any platform"
+                    |> Some
+                else
+                    None
+            | EmulatedRuntime.Net11 -> None
+
+        match net10Refusal with
+        | Some refusal -> state, Error refusal
+        | None ->
+
         let layoutMask = typeInfo.TypeAttributes &&& TypeAttributes.LayoutMask
 
         let isCoreLib =
@@ -713,33 +740,6 @@ module LayoutFacts =
             | state, Ok element -> state, Ok (seen, element)
         | state, Ok Category.Struct ->
 
-        // Building the holder's `MethodTable`, .NET 10's CoreCLR on x64 Unix classifies it for
-        // passing in registers, and in doing so asks for the exact type of each field of `handle`
-        // without loading it. A field whose type `handle` loaded over `__Canon` may then have no
-        // type, and the runtime dies of SIGSEGV (fixed in .NET 11 by dotnet/runtime#130088). Whether
-        // it does depends on what loaded first and on the holder's size, so on .NET 10 the facts
-        // refuse every such holder, on every platform.
-        //
-        // The scan recurses as deep as a field's spelling, so a field the walk would refuse for its
-        // depth is refused before the scan.
-        let refusal =
-            match reached, EmulatedRuntime.ofCoreLib baseClassTypes.Corelib with
-            | Reached.HeldByValue, EmulatedRuntime.Net10 ->
-                if hasTooDeepField depth typeInfo then
-                    Some (fieldTooDeep concrete)
-                elif hasSelfSubstitutedField typeInfo then
-                    unmodelled
-                        $"the value type %O{concrete} has a field whose type arguments name its own instantiation, and is held by value in another value type, which .NET 10's CoreCLR on x64 Unix dies loading; PawPrint does not say how .NET 10 lays out the holder on any platform"
-                    |> Some
-                else
-                    None
-            | _, EmulatedRuntime.Net10
-            | _, EmulatedRuntime.Net11 -> None
-
-        match refusal with
-        | Some refusal -> state, Error refusal
-        | None ->
-
         match
             factsIn
                 loggerFactory
@@ -830,9 +830,9 @@ module LayoutFacts =
     /// failure, as is a value type CoreCLR would refuse to load for a reason these facts read (such
     /// as one holding itself by value, or one that names as a type argument a type it is still
     /// loading), a nesting of value types deeper than the walk follows, and, under .NET 10's CoreLib,
-    /// a value type holding by value one whose field names that one's own instantiation as a type
-    /// argument, which .NET 10's CoreCLR on x64 Unix dies loading; each is returned with what loaded
-    /// before it.
+    /// a value type that is, holds or loads one whose field names that one's own instantiation as a
+    /// type argument, as .NET 10's CoreCLR on x64 Unix can die loading such types; each is returned
+    /// with what loaded before it.
     let ofValueType
         (loggerFactory : ILoggerFactory)
         (dotnetRuntimeDirs : AssemblySource)
