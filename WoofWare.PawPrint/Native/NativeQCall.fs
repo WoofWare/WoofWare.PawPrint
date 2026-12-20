@@ -87,18 +87,6 @@ module NativeQCall =
             "Enum_GetValuesAndNames", NativeEnum.tryExecuteQCall "Enum_GetValuesAndNames"
             "AppDomain_CreateDynamicAssembly",
             NativeRuntimeAssemblyBuilder.tryExecuteQCall "AppDomain_CreateDynamicAssembly"
-            "ModuleBuilder_GetTypeRef", NativeRuntimeModuleBuilder.tryExecuteQCall "ModuleBuilder_GetTypeRef"
-            "ModuleBuilder_GetStringConstant",
-            NativeRuntimeModuleBuilder.tryExecuteQCall "ModuleBuilder_GetStringConstant"
-            "ModuleBuilder_GetTokenFromTypeSpec",
-            NativeRuntimeModuleBuilder.tryExecuteQCall "ModuleBuilder_GetTokenFromTypeSpec"
-            "ModuleBuilder_GetMemberRefFromSignature",
-            NativeRuntimeModuleBuilder.tryExecuteQCall "ModuleBuilder_GetMemberRefFromSignature"
-            "ModuleBuilder_GetMemberRef", NativeRuntimeModuleBuilder.tryExecuteQCall "ModuleBuilder_GetMemberRef"
-            "ModuleBuilder_GetMemberRefOfMethodInfo",
-            NativeRuntimeModuleBuilder.tryExecuteQCall "ModuleBuilder_GetMemberRefOfMethodInfo"
-            "ModuleBuilder_GetMemberRefOfFieldInfo",
-            NativeRuntimeModuleBuilder.tryExecuteQCall "ModuleBuilder_GetMemberRefOfFieldInfo"
             "AssemblyNative_InitializeAssemblyLoadContext",
             NativeAssemblyLoadContext.tryExecuteQCall "AssemblyNative_InitializeAssemblyLoadContext"
             "AssemblyNative_GetLoadContextForAssembly",
