@@ -317,7 +317,7 @@ public static class Entry
             }
 
         let state =
-            match NativeQCall.tryExecute ctx with
+            match NativeDispatch.tryExecute ctx with
             | Some (NativeHandlerResult.Completed (state, _)) -> state
             | Some result -> failwith $"unexpected Enum_GetValuesAndNames execution result: %O{result}"
             | None -> failwith "Enum_GetValuesAndNames QCall did not match"

@@ -243,23 +243,13 @@ module NativeEnum =
         | CliType.Bool value -> value <> 0uy
         | other -> failwith $"%s{operation}: expected Interop.BOOL argument as Int32, got %O{other}"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getValuesAndNames (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "Enum_GetValuesAndNames",
-          "System.Private.CoreLib",
-          "System",
-          "Enum",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -336,5 +326,11 @@ module NativeEnum =
                 else
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (QCallTypeHandle, ObjectHandleOnStack, ObjectHandleOnStack, BOOL)"
+
+    /// The QCalls NativeEnum implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Enum_GetValuesAndNames"), getValuesAndNames
+        ]
