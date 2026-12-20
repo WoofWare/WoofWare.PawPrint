@@ -478,10 +478,21 @@ module LayoutFacts =
         // The walk follows the exact instantiations where CoreCLR loads some over `__Canon`. Below a
         // type CoreCLR so loaded, a type parameter forwarding the `substituted` type is `__Canon`
         // there, and loads nothing; a spelling naming that type outright still loads it. The exact
-        // instantiation and the one over `__Canon` lay out alike, or CoreCLR refuses the field.
+        // instantiation and the one over `__Canon` lay out alike, or CoreCLR refuses the field. An
+        // instantiation with such a type parameter among its type arguments, at any depth, CoreCLR
+        // loads over `__Canon`; the walk does not lay out an instantiation over `__Canon`, and
+        // refuses it.
         //
         // `spelling`'s type arguments are `argDepth` types deep, and those nested in them deeper
         // still, each counting toward the nesting bound.
+        let rec namesCanonParameter (substituted : ImmutableHashSet<ConcreteTypeHandle>) (spelling : TypeDefn) : bool =
+            match TypeDefn.stripCustomModifiers spelling with
+            | TypeDefn.GenericTypeParameter index ->
+                index < concrete.Generics.Length
+                && substituted.Contains concrete.Generics.[index]
+            | TypeDefn.GenericInstantiation (_, args) -> Seq.exists (namesCanonParameter substituted) args
+            | _ -> false
+
         let rec loadArguments
             (state : TypeSystemState)
             (seen : ImmutableDictionary<ConcreteTypeHandle, Status>)
@@ -512,14 +523,15 @@ module LayoutFacts =
                     | state, Error failure -> state, Error failure
                     | state, Ok argHandle ->
 
-                    let forwardsCanon =
-                        match TypeDefn.stripCustomModifiers arg with
-                        | TypeDefn.GenericTypeParameter _ -> substituted.Contains argHandle
-                        | _ -> false
-
-                    if forwardsCanon then
-                        state, Ok seen
-                    else
+                    match TypeDefn.stripCustomModifiers arg with
+                    | TypeDefn.GenericTypeParameter _ when substituted.Contains argHandle -> state, Ok seen
+                    | arg when namesCanonParameter substituted arg ->
+                        state,
+                        Error (
+                            unmodelled
+                                $"loading the field types of %O{concrete}, CoreCLR loads %O{argHandle} over __Canon in place of a type it is still loading; PawPrint does not lay out an instantiation over __Canon"
+                        )
+                    | _ ->
 
                     fieldElementIn
                         loggerFactory
