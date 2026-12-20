@@ -177,6 +177,10 @@ module IlMachineState =
 
     let readManagedByref = IlMachineManagedByref.readManagedByref
 
+    let cellStandsInFor = IlMachineManagedByref.cellStandsInFor
+
+    let isViewedAs = IlMachineManagedByref.isViewedAs
+
     let readManagedByrefAs = IlMachineManagedByref.readManagedByrefAs
 
     let readManagedByrefField = IlMachineManagedByref.readManagedByrefField

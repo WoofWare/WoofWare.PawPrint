@@ -196,6 +196,11 @@ module IlMachineManagedByref =
     let private isCellCoercionCompatible (cell : CliType) (target : CliType) : bool =
         isCellIdentityCompatible cell target || haveSameCliShape cell target
 
+    /// Whether a storage cell holding `cell` may stand in for a value of `target`'s type with no
+    /// bytewise reinterpretation: reading the cell is reading a value of that type, and writing
+    /// such a value, coerced to the cell's shape, is writing the cell.
+    let cellStandsInFor (cell : CliType) (target : CliType) : bool = isCellCoercionCompatible cell target
+
     /// `true` iff `cell` is a pointer-typed storage cell and `target`, once primitive-like wrappers
     /// are peeled, is a native int: the read `ldind.i` or `Unsafe.ReadUnaligned<IntPtr>` makes of
     /// an `int*` slot.
@@ -1831,6 +1836,20 @@ module IlMachineManagedByref =
                     ByteOffset = byteViewOffsetWithinInt32 projs totalOffset
                     ViewTemplate = viewTemplate
                 }
+
+    /// Whether `src` itself says that what it points at is a value of `target`'s type: its
+    /// projection chain carries a `ReinterpretAs`, and the type the chain's end is viewed as is one
+    /// whose values can stand in for `target`'s with no bytewise reinterpretation.
+    let isViewedAs
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (src : AddressedByref)
+        (target : CliType)
+        : bool
+        =
+        match peelByteView (Some baseClassTypes) state src.Projections with
+        | ValueSome view -> isCellCoercionCompatible (view.ViewTemplate ()) target
+        | ValueNone -> false
 
     /// `peelByteView`, for callers that need only where the chain lands and not what it is viewed
     /// as.

@@ -171,11 +171,138 @@ module Intrinsics =
     let private nullLocation (site : CallSite) (state : IlMachineState) : IntrinsicResult =
         IntrinsicResult.RaiseException (state, site.BaseClassTypes.NullReferenceException, None)
 
-    /// `Interlocked.CompareExchange` on a location holding a scalar integer, a Boolean or a Char:
-    /// its arguments are on the evaluation stack, and `operation` names it in a refusal.
+    /// The zero of a native integer, whose width sizes an access to a location of one.
+    let private nativeIntZero : CliType =
+        CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
+
+    /// The zero of the scalar that a store of a value of the type whose zero is `operand` leaves in
+    /// memory: `operand` itself for a scalar, and the underlying integer of an enum PawPrint
+    /// flattens to one. `None` for an enum PawPrint keeps as a wrapper around its `value__`: one
+    /// over `bool`, `char`, a native integer or a floating-point type.
+    let private tryAtomicScalarOf (site : CallSite) (state : IlMachineState) (operand : CliType) : CliType option =
+        match
+            CliValueType.TryEnumUnderlying
+                state.TypeSystem.ConcreteTypes
+                state.TypeSystem._LoadedAssemblies
+                site.BaseClassTypes
+                operand
+        with
+        | None -> Some operand
+        | Some (_, underlying) ->
+            match operand with
+            | CliType.ValueType vt when vt.PrimitiveLikeKind = Some PrimitiveLikeKind.EnumLike -> Some underlying
+            | _ -> None
+
+    /// The location an atomic operation acts on, and how the operation reaches it.
+    [<RequireQualifiedAccess>]
+    type private AtomicTarget =
+        /// Memory with no declared type, which the operation reads and writes as a value of its
+        /// own type, as `ldind` and `stind` through a pointer there do.
+        | OwnType of location : AddressedByref
+        /// The storage cell the byref names, which is of the operation's own type, read and written
+        /// whole.
+        | NamedCell of location : AddressedByref
+
+    /// The storage cell at `location`, for the atomic operation `operation` on a location whose
+    /// type has the zero `operand`.
+    ///
+    /// Refuses a cell that cannot stand in for a value of that type. The operation reads and
+    /// writes exactly the bytes its own type names, wherever its byref points, and only where the
+    /// cell is of that type are those bytes the cell.
+    let private readAtomicCell
+        (site : CallSite)
+        (operation : string)
+        (operand : CliType)
+        (state : IlMachineState)
+        (location : AddressedByref)
+        : CliType
+        =
+        let cell = IlMachineState.readManagedByref site.BaseClassTypes state location
+
+        if IlMachineState.cellStandsInFor cell operand then
+            cell
+        else
+            failwith
+                $"%s{operation}: refusing an atomic access at %O{location}, which holds %O{cell}, of the %d{CliType.sizeOf operand} bytes of the operation's own type (whose zero is %O{operand}): real .NET reads and writes exactly those bytes wherever the byref points, and PawPrint performs the operation only where the byref names a storage cell of that type, or an address in localloc or native-heap memory that it puts no type of its own on"
+
+    /// The target of the atomic operation `operation` at `location`, whose own type has the zero
+    /// `operand`, and the value there.
+    ///
+    /// A localloc or native-heap block holds whatever was last stored at each address, so the
+    /// cells there say nothing of the operation's type. An address in one that the byref puts no
+    /// type of its own on is `AtomicTarget.OwnType`. Every other location is
+    /// `AtomicTarget.NamedCell`: one outside such a block, and one in such a block that the byref
+    /// names as a field, or views as a value of the operation's type, or where the operation is
+    /// at an enum PawPrint keeps as a wrapper.
+    ///
+    /// Refuses an address in such a block that is not a multiple of the operand's size, and a
+    /// named cell that is not of the operation's type.
+    let private atomicTargetAt
+        (site : CallSite)
+        (operation : string)
+        (operand : CliType)
+        (state : IlMachineState)
+        (location : AddressedByref)
+        : AtomicTarget * CliType
+        =
+        let namedCell () : AtomicTarget * CliType =
+            AtomicTarget.NamedCell location, readAtomicCell site operation operand state location
+
+        if not (IlMachineManagedByref.isRawByteRoot location.Root) then
+            namedCell ()
+        else
+
+        let source = ManagedPointerSource.Byref location
+        let size = int64<int> (CliType.sizeOf operand)
+
+        let offsetIntoBlock =
+            match StorageLocation.resolve site.BaseClassTypes state source with
+            | StorageLocation.LocationResolution.Located (_, Some (_, offset)) -> Some offset
+            | StorageLocation.LocationResolution.Located (_, None)
+            | StorageLocation.LocationResolution.Unrelatable -> None
+
+        match ManagedPointerSource.tryContainerBase source, offsetIntoBlock with
+        | Some container, Some offset when
+            size > (1L <<< container.AlignmentBits)
+            || (container.HeaderBytes + offset) % size <> 0L
+            ->
+            // An atomic access at an address that is not a multiple of its size is one real .NET
+            // does not perform alike on every machine: an arm64 one can raise
+            // `DataMisalignedException`.
+            failwith
+                $"%s{operation}: refusing an atomic access of %d{size} bytes at %O{location}, which is in localloc or native-heap memory at an address that is not a multiple of %d{size}: real .NET does not perform a misaligned atomic access alike on every machine (an arm64 one can raise DataMisalignedException), and PawPrint does not model which it would be"
+        | _, _ ->
+
+        // `tryStableAddressBits` answers where no field projection is on the byref.
+        match ManagedPointerSource.tryStableAddressBits source, tryAtomicScalarOf site state operand with
+        | Some _, Some scalar when not (IlMachineState.isViewedAs site.BaseClassTypes state location operand) ->
+            // `compareExchangeScalar` and `exchangeScalar` work on the scalar under an enum, which
+            // is what the cell a `stind` leaves holds, so that is what is loaded.
+            AtomicTarget.OwnType location,
+            IlMachineState.readManagedByrefBytesAs site.BaseClassTypes state location scalar
+        | _, _ -> namedCell ()
+
+    /// Store `value` at `target`.
+    let private writeAtomicTarget
+        (site : CallSite)
+        (state : IlMachineState)
+        (target : AtomicTarget)
+        (value : CliType)
+        : IlMachineState
+        =
+        match target with
+        | AtomicTarget.OwnType location ->
+            IlMachineState.writeIndirectPrimitiveStore site.BaseClassTypes state location value
+        | AtomicTarget.NamedCell location ->
+            IlMachineState.writeManagedByrefWithBase site.BaseClassTypes state location value
+
+    /// `Interlocked.CompareExchange` on a location of the scalar type whose zero is `operand` (an
+    /// integer, a Boolean, a Char or an enum): its arguments are on the evaluation stack, and
+    /// `operation` names it in a refusal.
     let private compareExchangeScalar
         (site : CallSite)
         (operation : string)
+        (operand : CliType)
         (state : IlMachineState)
         : IntrinsicResult
         =
@@ -186,11 +313,9 @@ module Intrinsics =
         match popManagedByrefArgument operation byrefArg with
         | ManagedPointerSource.Null -> nullLocation site state
         | byrefSrc ->
-            let currentValue =
-                IlMachineState.readManagedByref
-                    site.BaseClassTypes
-                    state
-                    (ManagedPointerSource.requireAddressed byrefSrc)
+            let target, currentValue =
+                atomicTargetAt site operation operand state (ManagedPointerSource.requireAddressed byrefSrc)
+
 
             let currentEval = EvalStackValue.ofCliType currentValue
             let valueCli = EvalStackValue.toCliTypeCoerced currentValue value
@@ -206,11 +331,7 @@ module Intrinsics =
                         (EvalStackValue.ofCliType comparandCli)
                     |> StorageLocation.resolveCeq site.BaseClassTypes state
                 then
-                    IlMachineState.writeManagedByrefWithBase
-                        site.BaseClassTypes
-                        state
-                        (ManagedPointerSource.requireAddressed byrefSrc)
-                        valueCli
+                    writeAtomicTarget site state target valueCli
                 else
                     state
 
@@ -271,31 +392,31 @@ module Intrinsics =
             |> site.AdvanceCaller
             |> IntrinsicResult.Completed
 
-    /// `Interlocked.Exchange` on a location holding a scalar integer, a Boolean or a Char: its
-    /// arguments are on the evaluation stack, and `operation` names it in a refusal.
-    let private exchangeScalar (site : CallSite) (operation : string) (state : IlMachineState) : IntrinsicResult =
+    /// `Interlocked.Exchange` on a location of the scalar type whose zero is `operand` (an integer,
+    /// a Boolean, a Char or an enum): its arguments are on the evaluation stack, and `operation`
+    /// names it in a refusal.
+    let private exchangeScalar
+        (site : CallSite)
+        (operation : string)
+        (operand : CliType)
+        (state : IlMachineState)
+        : IntrinsicResult
+        =
         let value, state = IlMachineState.popEvalStack site.Thread state
         let byrefArg, state = IlMachineState.popEvalStack site.Thread state
 
         match popManagedByrefArgument operation byrefArg with
         | ManagedPointerSource.Null -> nullLocation site state
         | byrefSrc ->
-            let currentValue =
-                IlMachineState.readManagedByref
-                    site.BaseClassTypes
-                    state
-                    (ManagedPointerSource.requireAddressed byrefSrc)
+            let target, currentValue =
+                atomicTargetAt site operation operand state (ManagedPointerSource.requireAddressed byrefSrc)
+
 
             let valueCli = EvalStackValue.toCliTypeCoerced currentValue value
 
             // The intrinsic bypasses normal method-frame construction, so coerce the
             // eval-stack value to the signedness/width of the overload before writing.
-            let state =
-                IlMachineState.writeManagedByrefWithBase
-                    site.BaseClassTypes
-                    state
-                    (ManagedPointerSource.requireAddressed byrefSrc)
-                    valueCli
+            let state = writeAtomicTarget site state target valueCli
 
             state
             |> IlMachineState.pushToEvalStack currentValue site.Thread
@@ -321,11 +442,14 @@ module Intrinsics =
         match popManagedByrefArgument operation byrefArg with
         | ManagedPointerSource.Null -> nullLocation site state
         | byrefSrc ->
-            let currentValue =
-                IlMachineState.readManagedByref
-                    site.BaseClassTypes
+            let target, currentValue =
+                atomicTargetAt
+                    site
+                    operation
+                    (atomicOperandZero AtomicOperand.Int32)
                     state
                     (ManagedPointerSource.requireAddressed byrefSrc)
+
 
             let current =
                 match EvalStackValue.ofCliType currentValue with
@@ -340,10 +464,10 @@ module Intrinsics =
             let updated = uint32<int32> current + uint32<int32> value |> int32<uint32>
 
             let state =
-                IlMachineState.writeManagedByrefWithBase
-                    site.BaseClassTypes
+                writeAtomicTarget
+                    site
                     state
-                    (ManagedPointerSource.requireAddressed byrefSrc)
+                    target
                     (EvalStackValue.toCliTypeCoerced currentValue (EvalStackValue.Int32 (Int32Source.Verbatim updated)))
 
             let result = if returnsOriginalValue then current else updated
@@ -369,11 +493,14 @@ module Intrinsics =
         match popManagedByrefArgument operation byrefArg with
         | ManagedPointerSource.Null -> nullLocation site state
         | byrefSrc ->
-            let currentValue =
-                IlMachineState.readManagedByref
-                    site.BaseClassTypes
+            let target, currentValue =
+                atomicTargetAt
+                    site
+                    operation
+                    (atomicOperandZero AtomicOperand.Int64)
                     state
                     (ManagedPointerSource.requireAddressed byrefSrc)
+
 
             let current =
                 match EvalStackValue.ofCliType currentValue with
@@ -401,10 +528,10 @@ module Intrinsics =
                         $"TODO: %s{operation} on int64 needs both operands verbatim; got location %O{current} and value %O{value}"
 
             let state =
-                IlMachineState.writeManagedByrefWithBase
-                    site.BaseClassTypes
+                writeAtomicTarget
+                    site
                     state
-                    (ManagedPointerSource.requireAddressed byrefSrc)
+                    target
                     (EvalStackValue.toCliTypeCoerced currentValue (EvalStackValue.Int64 updated))
 
             let result = if returnsOriginalValue then current else updated
@@ -832,11 +959,12 @@ module Intrinsics =
             | IntrinsicPrimitive.ReadBarrier
             | IntrinsicPrimitive.WriteBarrier
             | IntrinsicPrimitive.GcPoll -> state |> site.AdvanceCaller |> IntrinsicResult.Completed
-            | IntrinsicPrimitive.AtomicCompareExchange (_, AtomicLocation.Byref) ->
-                compareExchangeScalar site "Interlocked.CompareExchange" state
+            | IntrinsicPrimitive.AtomicCompareExchange (operand, AtomicLocation.Byref) ->
+                compareExchangeScalar site "Interlocked.CompareExchange" (atomicOperandZero operand) state
             | IntrinsicPrimitive.AtomicCompareExchange (operand, AtomicLocation.Pointer) ->
                 compareExchangeThroughPointer site "Interlocked.CompareExchange" operand state
-            | IntrinsicPrimitive.AtomicExchange _ -> exchangeScalar site "Interlocked.Exchange" state
+            | IntrinsicPrimitive.AtomicExchange operand ->
+                exchangeScalar site "Interlocked.Exchange" (atomicOperandZero operand) state
             | IntrinsicPrimitive.AtomicAdd AtomicAddOperand.Int32 -> addInt32 site "Interlocked.ExchangeAdd" true state
             | IntrinsicPrimitive.AtomicAdd AtomicAddOperand.Int64 -> addInt64 site "Interlocked.ExchangeAdd" true state
             | IntrinsicPrimitive.MethodTableOf -> methodTableOf site methodToCall state
@@ -1298,11 +1426,14 @@ module Intrinsics =
                 match popManagedByrefArgument operation byrefArg with
                 | ManagedPointerSource.Null -> nullLocation site state
                 | byrefSrc ->
-                    let currentValue =
-                        IlMachineState.readManagedByref
-                            baseClassTypes
+                    let target, currentValue =
+                        atomicTargetAt
+                            site
+                            operation
+                            (atomicOperandZero AtomicOperand.Int32)
                             state
                             (ManagedPointerSource.requireAddressed byrefSrc)
+
 
                     let current =
                         match EvalStackValue.ofCliType currentValue with
@@ -1312,10 +1443,10 @@ module Intrinsics =
                     let updated = if isOr then current ||| value else current &&& value
 
                     let state =
-                        IlMachineState.writeManagedByrefWithBase
-                            baseClassTypes
+                        writeAtomicTarget
+                            site
                             state
-                            (ManagedPointerSource.requireAddressed byrefSrc)
+                            target
                             (EvalStackValue.toCliTypeCoerced
                                 currentValue
                                 (EvalStackValue.Int32 (Int32Source.Verbatim updated)))
@@ -1336,11 +1467,14 @@ module Intrinsics =
                 match popManagedByrefArgument operation byrefArg with
                 | ManagedPointerSource.Null -> nullLocation site state
                 | byrefSrc ->
-                    let currentValue =
-                        IlMachineState.readManagedByref
-                            baseClassTypes
+                    let target, currentValue =
+                        atomicTargetAt
+                            site
+                            operation
+                            (atomicOperandZero AtomicOperand.Int64)
                             state
                             (ManagedPointerSource.requireAddressed byrefSrc)
+
 
                     let current =
                         match EvalStackValue.ofCliType currentValue with
@@ -1363,10 +1497,10 @@ module Intrinsics =
                         }
 
                     let state =
-                        IlMachineState.writeManagedByrefWithBase
-                            baseClassTypes
+                        writeAtomicTarget
+                            site
                             state
-                            (ManagedPointerSource.requireAddressed byrefSrc)
+                            target
                             (EvalStackValue.toCliTypeCoerced currentValue (EvalStackValue.Int64 updated))
 
                     state
@@ -1427,11 +1561,14 @@ module Intrinsics =
                     let comparandSrc = toNativeIntSource comparand
                     let valueSrc = toNativeIntSource value
 
-                    let currentValue =
-                        IlMachineState.readManagedByref
-                            baseClassTypes
+                    let target, currentValue =
+                        atomicTargetAt
+                            site
+                            "Interlocked.CompareExchange(ref native-int,...)"
+                            nativeIntZero
                             state
                             (ManagedPointerSource.requireAddressed byrefSrc)
+
 
                     // `ref IntPtr` / `ref UIntPtr` derefs to a wrapper struct. Route the read/write through
                     // the eval-stack flatten/rewrap boundary: `ofCliType` peels the primitive-like
@@ -1457,11 +1594,7 @@ module Intrinsics =
                             let newValue =
                                 EvalStackValue.toCliTypeCoerced currentValue (EvalStackValue.NativeInt valueSrc)
 
-                            IlMachineState.writeManagedByrefWithBase
-                                baseClassTypes
-                                state
-                                (ManagedPointerSource.requireAddressed byrefSrc)
-                                newValue
+                            writeAtomicTarget site state target newValue
                         else
                             state
 
@@ -1478,7 +1611,11 @@ module Intrinsics =
                 && locationPrimitive = comparandPrimitive
                 && locationPrimitive = returnPrimitive
                 ->
-                compareExchangeScalar site "Interlocked.CompareExchange" state
+                compareExchangeScalar
+                    site
+                    "Interlocked.CompareExchange"
+                    (CliType.zeroOfPrimitive state.TypeSystem.ConcreteTypes baseClassTypes locationPrimitive)
+                    state
             | [ ConcreteByref locationType ; valueType ; comparandType ], MethodReturnType.Returns returnType when
                 locationType = valueType
                 && locationType = comparandType
@@ -1497,8 +1634,10 @@ module Intrinsics =
                 | ManagedPointerSource.Null -> nullLocation site state
                 | byrefSrc ->
                     let currentValue =
-                        IlMachineState.readManagedByref
-                            baseClassTypes
+                        readAtomicCell
+                            site
+                            "Interlocked.CompareExchange<T>"
+                            (CliType.ObjectRef None)
                             state
                             (ManagedPointerSource.requireAddressed byrefSrc)
 
@@ -1560,7 +1699,10 @@ module Intrinsics =
                     IlMachineState.isEnumValueType loggerFactory baseClassTypes state locationType
 
                 if isEnum then
-                    compareExchangeScalar site "Interlocked.CompareExchange<TEnum>" state
+                    let zero, state =
+                        IlMachineState.cliTypeZeroOfHandle state baseClassTypes locationType
+
+                    compareExchangeScalar site "Interlocked.CompareExchange<TEnum>" zero state
                 else
                     // `Single`/`Double` are not yet intrinsified: their shipped IL bodies
                     // reinterpret-cast to the integer overloads, so falling through would either
@@ -1610,11 +1752,14 @@ module Intrinsics =
 
                     let valueSrc = toNativeIntSource value
 
-                    let currentValue =
-                        IlMachineState.readManagedByref
-                            baseClassTypes
+                    let target, currentValue =
+                        atomicTargetAt
+                            site
+                            "Interlocked.Exchange(ref native-int,...)"
+                            nativeIntZero
                             state
                             (ManagedPointerSource.requireAddressed byrefSrc)
+
 
                     // `ref IntPtr` / `ref UIntPtr` derefs to a wrapper struct. Route the read/write through
                     // the eval-stack flatten/rewrap boundary: `ofCliType` peels the primitive-like
@@ -1632,12 +1777,7 @@ module Intrinsics =
                     let newValue =
                         EvalStackValue.toCliTypeCoerced currentValue (EvalStackValue.NativeInt valueSrc)
 
-                    let state =
-                        IlMachineState.writeManagedByrefWithBase
-                            baseClassTypes
-                            state
-                            (ManagedPointerSource.requireAddressed byrefSrc)
-                            newValue
+                    let state = writeAtomicTarget site state target newValue
 
                     state
                     |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt currentSrc) currentThread
@@ -1650,7 +1790,11 @@ module Intrinsics =
                 && locationPrimitive = valuePrimitive
                 && locationPrimitive = returnPrimitive
                 ->
-                exchangeScalar site "Interlocked.Exchange" state
+                exchangeScalar
+                    site
+                    "Interlocked.Exchange"
+                    (CliType.zeroOfPrimitive state.TypeSystem.ConcreteTypes baseClassTypes locationPrimitive)
+                    state
             | [ ConcreteByref locationType ; valueType ], MethodReturnType.Returns returnType when
                 locationType = valueType
                 && locationType = returnType
@@ -1666,8 +1810,10 @@ module Intrinsics =
                 | ManagedPointerSource.Null -> nullLocation site state
                 | byrefSrc ->
                     let currentValue =
-                        IlMachineState.readManagedByref
-                            baseClassTypes
+                        readAtomicCell
+                            site
+                            "Interlocked.Exchange<T>"
+                            (CliType.ObjectRef None)
                             state
                             (ManagedPointerSource.requireAddressed byrefSrc)
 
@@ -1699,7 +1845,10 @@ module Intrinsics =
                     IlMachineState.isEnumValueType loggerFactory baseClassTypes state locationType
 
                 if isEnum then
-                    exchangeScalar site "Interlocked.Exchange<TEnum>" state
+                    let zero, state =
+                        IlMachineState.cliTypeZeroOfHandle state baseClassTypes locationType
+
+                    exchangeScalar site "Interlocked.Exchange<TEnum>" zero state
                 else
                     // `Single`/`Double`, and the `T` that should raise `NotSupportedException`
                     // (Interlocked.cs:252-255). Both want their own arm, matching the
