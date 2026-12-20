@@ -22,7 +22,6 @@ module NativeDispatch =
             // CoreCLR QCalls on newer runtimes. Move each to NativeQCall as its import
             // metadata is needed, then delete the corresponding name-based fallback.
             NativeMetadataImport.tryExecute
-            NativeGcHandle.tryExecute
             NativeRuntimeFieldHandle.tryExecute
             NativeRuntimeMethodHandle.tryExecute
             NativeRuntimeHelpers.tryExecute
@@ -63,6 +62,7 @@ module NativeDispatch =
         @ NativeEnvironment.handlers
         @ NativeLowLevelFutex.handlers
         @ NativeDependentHandle.handlers
+        @ NativeGcHandle.handlers
 
     let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
         lazy (keyedTable sharedKeyedHandlers)

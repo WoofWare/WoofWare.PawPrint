@@ -2,23 +2,13 @@ namespace WoofWare.PawPrint
 
 [<RequireQualifiedAccess>]
 module NativeGcHandle =
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getGcHandleForTypeHandle (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "QCall_GetGCHandleForTypeHandle",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.InteropServices",
@@ -50,16 +40,22 @@ module NativeGcHandle =
 
             let state = NativeCall.pushGcHandleAddress handle ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "QCall_FreeGCHandleForTypeHandle",
-          "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "nint (QCallTypeHandle, GCHandleType)"
+
+    let private freeGcHandleForTypeHandle (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "QCallTypeHandle",
                                                         qCallGenerics)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
-          returnType when qCallGenerics.IsEmpty ->
+          (MethodReturnType.Void | MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) as returnType) when
+            qCallGenerics.IsEmpty
+            ->
             let operation = "RuntimeTypeHandle.FreeGCHandle (QCall_FreeGCHandleForTypeHandle)"
             let qCallHandle = instruction.Arguments.[0] |> EvalStackValue.ofCliType
             let objHandle = instruction.Arguments.[1] |> EvalStackValue.ofCliType
@@ -82,32 +78,20 @@ module NativeGcHandle =
                 }
 
             match returnType with
-            | MethodReturnType.Void -> NativeHandlerResult.completed state |> Some
-            | MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            | MethodReturnType.Void -> NativeHandlerResult.completed state
+            | MethodReturnType.Returns _ ->
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim 0L)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
-            | other -> failwith $"%s{operation}: unexpected return type %O{other}"
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "nint (QCallTypeHandle, nint) or void (QCallTypeHandle, nint)"
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private internalAlloc (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System.Runtime.InteropServices",
-          "GCHandle",
-          "_InternalAlloc",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.InteropServices",
                                                         "GCHandleType",
                                                         gcHandleTypeGenerics) ],
@@ -138,12 +122,16 @@ module NativeGcHandle =
 
             let state = NativeCall.pushGcHandleAddress handle ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime.InteropServices",
-          "GCHandle",
-          "_InternalFree",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "nint (object, GCHandleType)"
+
+    let private internalFree (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) ->
             let handle =
                 instruction.Arguments.[0]
@@ -160,13 +148,16 @@ module NativeGcHandle =
 
             let state = IlMachineState.pushToEvalStack (CliType.ofBool true) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime.InteropServices",
-          "GCHandle",
-          "_InternalFreeWithGCTransition",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
-          MethodReturnType.Void ->
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "bool (nint)"
+
+    let private internalFreeWithGcTransition (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ], MethodReturnType.Void ->
             let handle =
                 instruction.Arguments.[0]
                 |> EvalStackValue.ofCliType
@@ -180,12 +171,16 @@ module NativeGcHandle =
                         }
                 }
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime.InteropServices",
-          "GCHandle",
-          "InternalSet",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint)"
+
+    let private internalSet (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object ],
           MethodReturnType.Void ->
             let handle =
@@ -206,12 +201,16 @@ module NativeGcHandle =
                         }
                 }
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime.InteropServices",
-          "GCHandle",
-          "InternalCompareExchange",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint, object)"
+
+    let private internalCompareExchange (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object) ->
@@ -243,5 +242,24 @@ module NativeGcHandle =
 
             let state = NativeCall.pushObjectTarget oldTarget ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "object (nint, object, object)"
+
+    /// `System.Runtime.InteropServices.GCHandle`'s natives, and `RuntimeTypeHandle`'s type-associated GC handles, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "QCall_GetGCHandleForTypeHandle"), getGcHandleForTypeHandle
+            NativeIdentity.CoreLib (TabulatedNative.QCall "QCall_FreeGCHandleForTypeHandle"), freeGcHandleForTypeHandle
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Runtime.InteropServices.GCHandle", "_InternalAlloc")),
+            internalAlloc
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Runtime.InteropServices.GCHandle", "_InternalFree")),
+            internalFree
+            NativeIdentity.CoreLib (TabulatedNative.QCall "GCHandle_InternalFreeWithGCTransition"),
+            internalFreeWithGcTransition
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Runtime.InteropServices.GCHandle", "InternalSet")),
+            internalSet
+            NativeIdentity.CoreLib (
+                TabulatedNative.FCall ("System.Runtime.InteropServices.GCHandle", "InternalCompareExchange")
+            ),
+            internalCompareExchange
+        ]
