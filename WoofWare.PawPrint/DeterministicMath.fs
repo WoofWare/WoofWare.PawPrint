@@ -1382,7 +1382,7 @@ module DeterministicMath =
         - (BigInteger 4 * atanReciprocal piBits 239)
 
     /// pi/2, the period of the quadrant reduction below.
-    let private piOverTwo : BigInteger = pi >>> 1
+    let internal piOverTwo : BigInteger = pi >>> 1
 
     /// 2/pi, used to find how many quarter-turns an argument contains. Dividing once here
     /// turns the per-call reduction into a multiplication. The exponent is `2 piBits + 1`
@@ -1394,7 +1394,7 @@ module DeterministicMath =
     /// `t0 - t0 r^2/((k+1)(k+2)) + ...`; seeding it with `(r, 1)` gives sin and with
     /// `(1, 0)` gives cos. Callers keep |r| below about pi/4, so the factorial denominators
     /// dominate immediately and the loop runs about 30 times.
-    let private trigSeries (initialTerm : BigInteger) (initialIndex : int) (rSquared : BigInteger) : BigInteger =
+    let internal trigSeries (initialTerm : BigInteger) (initialIndex : int) (rSquared : BigInteger) : BigInteger =
         let mutable term = initialTerm
         let mutable acc = BigInteger.Zero
         let mutable k = initialIndex
