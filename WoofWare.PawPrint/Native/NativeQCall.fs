@@ -81,8 +81,6 @@ module NativeQCall =
             "ReflectionSerialization_GetCreateUninitializedObjectInfo",
             NativeReflectionInvocation.tryExecuteQCall "ReflectionSerialization_GetCreateUninitializedObjectInfo"
             "MethodBase_GetCurrentMethod", NativeReflectionInvocation.tryExecuteQCall "MethodBase_GetCurrentMethod"
-            "QCall_GetGCHandleForTypeHandle", NativeGcHandle.tryExecuteQCall "QCall_GetGCHandleForTypeHandle"
-            "QCall_FreeGCHandleForTypeHandle", NativeGcHandle.tryExecuteQCall "QCall_FreeGCHandleForTypeHandle"
             "MarshalNative_SizeOfHelper", NativeMarshal.tryExecuteQCall "MarshalNative_SizeOfHelper"
             "MarshalNative_OffsetOf", NativeMarshal.tryExecuteQCall "MarshalNative_OffsetOf"
             "MarshalNative_TryGetStructMarshalStub",
