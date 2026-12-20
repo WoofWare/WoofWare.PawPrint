@@ -18,24 +18,12 @@ module NativeEnvironment =
             NativeCall.readNullTerminatedUtf16 operation ctx.BaseClassTypes ctx.State ptr
             |> Some
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getProcessorCount (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
-        let instruction = ctx.Instruction
+        let signature = ctx.Instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System",
-          "Environment",
-          "GetProcessorCount",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // Answered from kernel state, never from the host: see the
             // `EmulatedKernel.ProcessorCount` doc comment for why a host read
             // here would be a replayability bug rather than a mere impurity.
@@ -61,13 +49,15 @@ module NativeEnvironment =
                     (EvalStackValue.Int32 (Int32Source.Verbatim processorCount))
                     ctx.Thread
 
-            NativeHandlerResult.Completed (state, StepEffect.NoEffect) |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "Environment",
-          "get_CurrentManagedThreadId",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            NativeHandlerResult.Completed (state, StepEffect.NoEffect)
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private getCurrentManagedThreadId (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let state =
                 state
                 |> IlMachineState.pushToEvalStack'
@@ -76,13 +66,15 @@ module NativeEnvironment =
                     ))
                     ctx.Thread
 
-            NativeHandlerResult.Completed (state, StepEffect.NoEffect) |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "Environment",
-          "get_ExitCode",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            NativeHandlerResult.Completed (state, StepEffect.NoEffect)
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private getExitCode (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `SystemNative::GetExitCode` (classlibnative/bcltype/system.cpp): whatever has
             // been latched so far, 0 until something writes it.
             let state =
@@ -91,13 +83,16 @@ module NativeEnvironment =
                     (EvalStackValue.Int32 (Int32Source.Verbatim state.LatchedExitCode))
                     ctx.Thread
 
-            NativeHandlerResult.Completed (state, StepEffect.NoEffect) |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "Environment",
-          "set_ExitCode",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Void ->
+            NativeHandlerResult.Completed (state, StepEffect.NoEffect)
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private setExitCode (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ], MethodReturnType.Void ->
             // `SystemNative::SetExitCode`: `SetLatchedExitCode(exitcode)` and nothing else. The
             // write is process-wide, so a worker that makes it after `Main` has returned still
             // decides the exit code (see `IlMachineState.LatchedExitCode`).
@@ -114,13 +109,16 @@ module NativeEnvironment =
                         }
                 }
 
-            NativeHandlerResult.Completed (state, StepEffect.NoEffect) |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "Environment",
-          "_Exit",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Void ->
+            NativeHandlerResult.Completed (state, StepEffect.NoEffect)
+        | _ -> NativeCall.refuseDeclaration ctx "void (int)"
+
+    let private exit (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ], MethodReturnType.Void ->
             // `Environment.Exit(int)` is `=> _Exit(exitCode)` and nothing else
             // (see the pinned runtime's
             // src/coreclr/System.Private.CoreLib/src/System/Environment.CoreCLR.cs:
@@ -153,66 +151,76 @@ module NativeEnvironment =
 
             ExecutionResult.ProcessExit (state, ctx.Thread)
             |> NativeHandlerResult.Terminating
-            |> Some
-        | "System.Private.CoreLib", "System", "Environment", _, _, _ when
-            NativeCall.tryQCallEntryPoint ctx = Some "Environment_FailFast"
-            ->
-            // QCall lowering of Environment.FailFast(string?, Exception?, string?). The
-            // C# source uses LibraryImport with non-blittable string args, so Roslyn
-            // emits a marshalling stub whose synthesized name (e.g.
-            // `<FailFast>g____PInvoke|N_M`) carries source-generator counters and is
-            // not stable across runtime/source-generator versions. Match on the QCall
-            // entry-point name (`Environment_FailFast`) instead, then verify the
-            // signature shape before reading args.
-            //
-            // The StackCrawlMarkHandle and ObjectHandleOnStack args are diagnostic-only
-            // on the native side (used by CoreCLR to walk the managed stack and capture
-            // the exception object); PawPrint surfaces FailFast as an abort outcome and
-            // does not yet inspect either, so they're ignored here. `message` and
-            // `errorSource` are UTF-16 char* pointers (possibly null).
-            let operation = "Environment_FailFast"
+        | _ -> NativeCall.refuseDeclaration ctx "void (int)"
 
-            match
-                instruction.ExecutingMethod.Signature.ParameterTypes, instruction.ExecutingMethod.Signature.ReturnType
-            with
-            | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
-                                                            "StackCrawlMarkHandle",
-                                                            stackMarkGenerics)
-                ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
-                CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
-                                                            "ObjectHandleOnStack",
-                                                            objHandleGenerics)
-                ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16) ],
-              MethodReturnType.Void when stackMarkGenerics.IsEmpty && objHandleGenerics.IsEmpty ->
-                if instruction.Arguments.Length <> 4 then
-                    failwith
-                        $"%s{operation}: expected four native arguments after matching signature, got %d{instruction.Arguments.Length}"
+    let private failFast (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
 
-                let message = tryReadOptionalUtf16 operation "message" ctx instruction.Arguments.[1]
+        // QCall lowering of Environment.FailFast(string?, Exception?, string?). The
+        // C# source uses LibraryImport with non-blittable string args, so Roslyn
+        // emits a marshalling stub whose synthesized name (e.g.
+        // `<FailFast>g____PInvoke|N_M`) carries source-generator counters and is
+        // not stable across runtime/source-generator versions. Match on the QCall
+        // entry-point name (`Environment_FailFast`) instead, then verify the
+        // signature shape before reading args.
+        //
+        // The StackCrawlMarkHandle and ObjectHandleOnStack args are diagnostic-only
+        // on the native side (used by CoreCLR to walk the managed stack and capture
+        // the exception object); PawPrint surfaces FailFast as an abort outcome and
+        // does not yet inspect either, so they're ignored here. `message` and
+        // `errorSource` are UTF-16 char* pointers (possibly null).
+        let operation = "Environment_FailFast"
 
-                // Read (and thereby validate the shape of) `errorSource` even
-                // though the abort outcome does not carry it: a malformed
-                // pointer here is a guest/marshalling bug we want to surface at
-                // the boundary rather than silently ignore.
-                let _errorSource =
-                    tryReadOptionalUtf16 operation "errorSource" ctx instruction.Arguments.[3]
-
-                // FailFast aborts the process. We deliberately do not load the
-                // StackCrawlMark / exception / errorSource arguments onto the
-                // eval stack because the caller never returns — the run loop
-                // converts `ExecutionResult.Aborted` directly into
-                // `RunOutcome.Aborted` for the host to surface.
-                ExecutionResult.Aborted (
-                    state,
-                    ctx.Thread,
-                    {
-                        Code = FatalErrorCode.FailFast
-                        Message = message
-                    }
-                )
-                |> NativeHandlerResult.Terminating
-                |> Some
-            | paramTypes, returnType ->
+        match
+            instruction.ExecutingMethod.Signature.ParameterTypes, instruction.ExecutingMethod.Signature.ReturnType
+        with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                                                        "StackCrawlMarkHandle",
+                                                        stackMarkGenerics)
+            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
+            CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                                                        "ObjectHandleOnStack",
+                                                        objHandleGenerics)
+            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16) ],
+          MethodReturnType.Void when stackMarkGenerics.IsEmpty && objHandleGenerics.IsEmpty ->
+            if instruction.Arguments.Length <> 4 then
                 failwith
-                    $"%s{operation}: matched QCall entry point but signature unexpected: params=%A{paramTypes}, return=%A{returnType}"
-        | _ -> None
+                    $"%s{operation}: expected four native arguments after matching signature, got %d{instruction.Arguments.Length}"
+
+            let message = tryReadOptionalUtf16 operation "message" ctx instruction.Arguments.[1]
+
+            // Read (and thereby validate the shape of) `errorSource` even
+            // though the abort outcome does not carry it: a malformed
+            // pointer here is a guest/marshalling bug we want to surface at
+            // the boundary rather than silently ignore.
+            let _errorSource =
+                tryReadOptionalUtf16 operation "errorSource" ctx instruction.Arguments.[3]
+
+            // FailFast aborts the process. We deliberately do not load the
+            // StackCrawlMark / exception / errorSource arguments onto the
+            // eval stack because the caller never returns — the run loop
+            // converts `ExecutionResult.Aborted` directly into
+            // `RunOutcome.Aborted` for the host to surface.
+            ExecutionResult.Aborted (
+                state,
+                ctx.Thread,
+                {
+                    Code = FatalErrorCode.FailFast
+                    Message = message
+                }
+            )
+            |> NativeHandlerResult.Terminating
+        | _ -> NativeCall.refuseDeclaration ctx "void (StackCrawlMarkHandle, char*, ObjectHandleOnStack, char*)"
+
+    /// `System.Environment`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Environment_GetProcessorCount"), getProcessorCount
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Environment", "get_CurrentManagedThreadId")),
+            getCurrentManagedThreadId
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Environment", "get_ExitCode")), getExitCode
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Environment", "set_ExitCode")), setExitCode
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Environment_Exit"), exit
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Environment_FailFast"), failFast
+        ]

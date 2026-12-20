@@ -16,7 +16,6 @@ module NativeDispatch =
     let private sharedNativeHandlers : (NativeCallContext -> NativeHandlerResult option) list =
         [
             NativeGc.tryExecute
-            NativeEnvironment.tryExecute
             NativeMarshal.tryExecute
             NativeQCall.tryExecute
             // QCall migration note: some name-based native handlers below still model
@@ -63,6 +62,7 @@ module NativeDispatch =
         @ NativeLibcFile.handlers
         @ NativeLowLevelMonitor.handlers
         @ NativeGcFrameRegistration.handlers
+        @ NativeEnvironment.handlers
 
     let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
         lazy (keyedTable sharedKeyedHandlers)
