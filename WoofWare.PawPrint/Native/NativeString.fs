@@ -48,31 +48,22 @@ module NativeString =
         | CliType.Numeric (CliNumericType.Int32 count) -> checkedLength (int64 count)
         | other -> failwith $"%s{operation}: expected nint length, got %O{other}"
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private fastAllocateString (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
 
         match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
+            instruction.ExecutingMethod.Signature.ParameterTypes, instruction.ExecutingMethod.Signature.ReturnType
         with
-        | "System.Private.CoreLib",
-          "System",
-          "String",
-          "FastAllocateString",
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics))
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.String) when
             methodTableGenerics.IsEmpty
             ->
-            // .NET 10 InternalCall: `FastAllocateString(MethodTable* pMT, nint length)`. This is
-            // the only `FastAllocateString` that CoreLib declares extern; the `nint`-only overload
+            // `FastAllocateString(MethodTable* pMT, nint length)` is the only `FastAllocateString`
+            // that CoreLib declares extern, on both runtimes; the `nint`-only overload
             // is a managed wrapper which calls it with `TypeHandleOf<string>().AsMethodTable()`.
             // CoreCLR uses pMT as the allocation type; we only ever expect System.String here,
             // since that's what the wrapper passes — fail loudly if anything else surfaces.
@@ -92,11 +83,8 @@ module NativeString =
 
             let length = nintLengthOfArgument operation instruction.Arguments.[1]
 
-            state
-            |> allocateAndPushBlankString ctx length
-            |> fun state -> NativeHandlerResult.completed state
-            |> Some
-        | _ -> None
+            state |> allocateAndPushBlankString ctx length |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "string (MethodTable*, nint)"
 
     /// What a lookup in the intern table does when no string of the value is interned.
     [<RequireQualifiedAccess>]
@@ -172,33 +160,26 @@ module NativeString =
 
         NativeHandlerResult.completed state
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
-        let state = ctx.State
+    let private ofStringHandleOnStack (entryPoint : string) (onMiss : OnInternMiss) : KeyedNativeHandler =
+        fun ctx ->
+            let state = ctx.State
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            ctx.Instruction.ExecutingMethod.Signature.ParameterTypes,
-            ctx.Instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "String_Intern",
-          "System.Private.CoreLib",
-          "System",
-          "String",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
-                                                        "StringHandleOnStack",
-                                                        stringHandleGenerics) ],
-          MethodReturnType.Void when stringHandleGenerics.IsEmpty ->
-            lookUpInterned "String_Intern" OnInternMiss.InternIt ctx |> Some
-        | "String_IsInterned",
-          "System.Private.CoreLib",
-          "System",
-          "String",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
-                                                        "StringHandleOnStack",
-                                                        stringHandleGenerics) ],
-          MethodReturnType.Void when stringHandleGenerics.IsEmpty ->
-            lookUpInterned "String_IsInterned" OnInternMiss.AnswerNull ctx |> Some
-        | _ -> None
+            match
+                ctx.Instruction.ExecutingMethod.Signature.ParameterTypes,
+                ctx.Instruction.ExecutingMethod.Signature.ReturnType
+            with
+            | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                                                            "StringHandleOnStack",
+                                                            stringHandleGenerics) ],
+              MethodReturnType.Void when stringHandleGenerics.IsEmpty -> lookUpInterned entryPoint onMiss ctx
+            | _ -> NativeCall.refuseDeclaration ctx "void (StringHandleOnStack)"
+
+    /// `System.String`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.String", "FastAllocateString")), fastAllocateString
+            NativeIdentity.CoreLib (TabulatedNative.QCall "String_Intern"),
+            ofStringHandleOnStack "String_Intern" OnInternMiss.InternIt
+            NativeIdentity.CoreLib (TabulatedNative.QCall "String_IsInterned"),
+            ofStringHandleOnStack "String_IsInterned" OnInternMiss.AnswerNull
+        ]

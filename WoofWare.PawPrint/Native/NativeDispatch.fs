@@ -28,7 +28,6 @@ module NativeDispatch =
             NativeRuntimeType.tryExecute
             NativeRuntimeAssembly.tryExecute
             NativeThreading.tryExecute
-            NativeString.tryExecute
             NativeSystemNative.tryExecute
             NativeLibc.tryExecute
             NativeLibcSignalMask.tryExecute
@@ -63,6 +62,7 @@ module NativeDispatch =
         @ NativeDependentHandle.handlers
         @ NativeGcHandle.handlers
         @ NativeRuntimeHelpers.handlers
+        @ NativeString.handlers
 
     let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
         lazy (keyedTable sharedKeyedHandlers)
