@@ -50,10 +50,9 @@ module TestLayoutFacts =
             (let loaded =
                 LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
 
-             { TypeSystemState.Empty HostImage.nativeRuntime with
-                 _LoadedAssemblies = loaded
-                 ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
-             })
+             (TypeSystemState.Empty HostImage.nativeRuntime).WithContext
+                 loaded
+                 (Corelib.concretizeAll loaded bct AllConcreteTypes.Empty))
 
     /// CoreLib's IEEE 754 decimal floating-point types, which .NET 11 adds. CoreCLR refuses to
     /// marshal them by value, as it does `Int128`.
@@ -698,37 +697,36 @@ module TestLayoutFacts =
 
     [<Test>]
     let ``Layout facts agree with the host's CoreCLR over generated value types`` () : unit =
+        // Numbers each case's assemblies, so that every case's names are distinct.
         let mutable cases = 0
-        let observed = Dictionary<string, int> ()
 
-        let count (key : string) : unit =
-            observed.[key] <- observed.GetValueOrDefault key + 1
-
-        let property (top : Kind) : unit =
+        let property (cover : string -> unit) (top : Kind) : unit =
             cases <- cases + 1
             let host, direct = check $"LayoutFacts%d{cases}" top
 
-            count $"requiredOn=%b{fst host.RequiredOn}"
-            count $"requiredOff=%b{fst host.RequiredOff}"
-            count $"wrappedOn=%b{snd host.RequiredOn}"
-            count $"blittable=%A{host.Blittable}"
-            count $"pinnable=%b{host.Pinnable}"
-            count $"hasLayout=%b{direct.HasLayout}"
-            count $"autoLayoutOrHasAutoLayoutField=%b{direct.IsAutoLayoutOrHasAutoLayoutField}"
-            count $"int128=%b{direct.IsInt128OrHasInt128Fields}"
-            count $"decimalFloatingPoint=%b{direct.IsDecimalFloatingPointOrHasDecimalFloatingPointFields}"
-            count $"enum=%b{direct.IsEnum}"
+            cover $"requiredOn=%b{fst host.RequiredOn}"
+            cover $"requiredOff=%b{fst host.RequiredOff}"
+            cover $"wrappedOn=%b{snd host.RequiredOn}"
+            cover $"blittable=%A{host.Blittable}"
+            cover $"pinnable=%b{host.Pinnable}"
+            cover $"hasLayout=%b{direct.HasLayout}"
+            cover $"autoLayoutOrHasAutoLayoutField=%b{direct.IsAutoLayoutOrHasAutoLayoutField}"
+            cover $"int128=%b{direct.IsInt128OrHasInt128Fields}"
+            cover $"decimalFloatingPoint=%b{direct.IsDecimalFloatingPointOrHasDecimalFloatingPointFields}"
+            cover $"enum=%b{direct.IsEnum}"
 
             if fst host.RequiredOn <> fst host.RequiredOff then
-                count "onDiffersFromOff"
+                cover "onDiffersFromOff"
 
-        Check.One (Config.QuickThrowOnFailure.WithMaxTest 1000, Prop.forAll (Arb.fromGen genTop) property)
+            // A runtime with no decimal floating-point types has no value type holding one.
+            if decimalFloatingPointTypes.IsEmpty then
+                direct.IsDecimalFloatingPointOrHasDecimalFloatingPointFields
+                |> shouldEqual false
 
-        let seen (key : string) : int = observed.GetValueOrDefault key
+        let coverage =
+            CoverageSample.check (Config.QuickThrowOnFailure.WithMaxTest 1000) (Arb.fromGen genTop) property
 
-        // Each answer the host gives, and each fact, was exercised both ways. The rarest, a case
-        // holding `Int128` and one holding GC pointers, are each about 5% of cases on either runtime, so
-        // fewer than 5 of 1000 is a Poisson tail below 1e-14.
+        // Each answer the host gives, and each fact, was exercised both ways.
         for key in
             [
                 "requiredOn=true"
@@ -751,16 +749,12 @@ module TestLayoutFacts =
                 "enum=false"
                 "onDiffersFromOff"
             ] do
-            if seen key < 5 then
-                failwith $"only %d{seen key} of %d{cases} cases had %s{key}: %A{observed}"
+            if coverage.Count key < 5 then
+                failwith $"only %d{coverage.Count key} cases of the fixed sample had %s{key}: %A{coverage.Reached}"
 
-        // The decimal floating-point fact is exercised exactly where the runtime has the types.
-        let decimalFloatingPoint = seen "decimalFloatingPoint=true"
-
-        if decimalFloatingPointTypes.IsEmpty then
-            decimalFloatingPoint |> shouldEqual 0
-        elif decimalFloatingPoint < 5 then
-            failwith $"only %d{decimalFloatingPoint} cases held decimal floating point: %A{observed}"
+        // The decimal floating-point fact is exercised where the runtime has the types.
+        if not decimalFloatingPointTypes.IsEmpty then
+            coverage.Count "decimalFloatingPoint=true" |> shouldBeGreaterThan 4
 
     /// Every leaf field kind under every `[MarshalAs]` value (and none), in a sequential struct of
     /// each charset that holds that one field: each arm of `IsFieldBlittable` and each native type it

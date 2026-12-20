@@ -110,10 +110,19 @@ module LayoutFacts =
         | InProgress
         | Completed of StructLayoutFacts
 
-    /// The element type `CheckForSystemTypes` gives a value type of CoreLib's `System` namespace,
-    /// by name: those `CorTypeInfo::FindPrimitiveType` knows, and the three handle types it gives
-    /// `ELEMENT_TYPE_I`.
-    let private systemPrimitive (name : string) : FieldBlittability.Element<StructLayoutFacts> option =
+    /// The element type `runtime`'s `CheckForSystemTypes` gives a value type of CoreLib's `System`
+    /// namespace, by name: those `CorTypeInfo::FindPrimitiveType` knows, and, on .NET 10 only, the
+    /// three handle types it gives `ELEMENT_TYPE_I`. .NET 11 lays those out as the structs they are.
+    let private systemPrimitive
+        (runtime : EmulatedRuntime)
+        (name : string)
+        : FieldBlittability.Element<StructLayoutFacts> option
+        =
+        let handlesAreNativeIntegers =
+            match runtime with
+            | EmulatedRuntime.Net10 -> true
+            | EmulatedRuntime.Net11 -> false
+
         match name with
         | "Boolean" -> Some FieldBlittability.Element.Boolean
         | "Char" -> Some FieldBlittability.Element.Char
@@ -128,10 +137,10 @@ module LayoutFacts =
         | "Single" -> Some FieldBlittability.Element.Single
         | "Double" -> Some FieldBlittability.Element.Double
         | "IntPtr"
-        | "UIntPtr"
+        | "UIntPtr" -> Some FieldBlittability.Element.NativeInteger
         | "RuntimeArgumentHandle"
         | "RuntimeMethodHandleInternal"
-        | "RuntimeFieldHandleInternal" -> Some FieldBlittability.Element.NativeInteger
+        | "RuntimeFieldHandleInternal" when handlesAreNativeIntegers -> Some FieldBlittability.Element.NativeInteger
         | "Void" -> Some FieldBlittability.Element.Void
         | "TypedReference" -> Some FieldBlittability.Element.TypedReference
         | _ -> None
@@ -188,10 +197,7 @@ module LayoutFacts =
                 declaring
                 concrete.Definition.Get
 
-        let state =
-            { state with
-                _LoadedAssemblies = assemblies
-            }
+        let state = state.WithLoadedAssemblies assemblies
 
         match failure with
         | Some failure -> state, Error (TypeBindingFailure.ofBaseChain failure)
@@ -202,6 +208,32 @@ module LayoutFacts =
                 state, Ok Category.Enum
             else
                 state, Ok Category.Struct
+
+    /// The element type of a field whose signature spells it without naming a value type: a pointer,
+    /// a function pointer, a byref, or an object reference. CoreCLR places such a field by its
+    /// element type alone, loading nothing it names (`GetNestedFieldFlags` reads no type handle of
+    /// it), so neither does the walk. `None` for any other spelling.
+    let rec private spelledElement (spelling : TypeDefn) : FieldBlittability.Element<StructLayoutFacts> option =
+        let isClass (kind : System.Reflection.Metadata.SignatureTypeKind) : bool =
+            kind = System.Reflection.Metadata.SignatureTypeKind.Class
+
+        match spelling with
+        | TypeDefn.Modified modified -> spelledElement modified.Unmodified
+        | TypeDefn.Pointer _ -> Some FieldBlittability.Element.Pointer
+        | TypeDefn.FunctionPointer _ -> Some FieldBlittability.Element.FunctionPointer
+        | TypeDefn.Byref _ -> Some FieldBlittability.Element.Byref
+        | TypeDefn.Array _
+        | TypeDefn.OneDimensionalArrayLowerBoundZero _
+        | TypeDefn.PrimitiveType PrimitiveType.String
+        | TypeDefn.PrimitiveType PrimitiveType.Object -> Some FieldBlittability.Element.Reference
+        | TypeDefn.FromReference (_, kind)
+        | TypeDefn.FromDefinition (_, kind) when isClass kind -> Some FieldBlittability.Element.Reference
+        | TypeDefn.GenericInstantiation (root, _) ->
+            match TypeDefn.stripCustomModifiers root with
+            | TypeDefn.FromReference (_, kind)
+            | TypeDefn.FromDefinition (_, kind) when isClass kind -> Some FieldBlittability.Element.Reference
+            | _ -> None
+        | _ -> None
 
     /// The most value types the walk follows, each held by value in the one before. CoreCLR refuses
     /// a type that holds itself by value, and one whose instantiations grow without end along such a
@@ -285,6 +317,14 @@ module LayoutFacts =
         let isCoreLib =
             concrete.AssemblyFullName = baseClassTypes.Corelib.DefinitionFullName
 
+        if layoutMask = TypeAttributes.ExplicitLayout && not typeInfo.Generics.IsEmpty then
+            state,
+            Error (
+                unmodelled
+                    $"the value type %O{concrete} is generic and declares explicit layout, which CoreCLR refuses to load"
+            )
+        else
+
         let seen = seen.Add (handle, InProgress)
 
         // Each instance field's signature is concretised against this instantiation's generic
@@ -296,6 +336,10 @@ module LayoutFacts =
                 if field.IsStatic || field.Attributes.HasFlag FieldAttributes.Literal then
                     state, Ok (seen, acc)
                 else
+
+                match spelledElement field.Signature with
+                | Some element -> state, Ok (seen, (field.MarshallingDescriptor, element) :: acc)
+                | None ->
 
                 match
                     TypeSystemState.concretizeType
@@ -411,7 +455,7 @@ module LayoutFacts =
                 && concrete.Namespace = "System"
                 && not typeInfo.IsNested
             then
-                systemPrimitive concrete.Name
+                systemPrimitive (EmulatedRuntime.ofCoreLib baseClassTypes.Corelib) concrete.Name
             else
                 None
 
