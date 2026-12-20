@@ -834,8 +834,13 @@ module TestLayoutFacts =
     /// `SelfNest<SelfNest<T>>`, and `WrapNest<T>` a `WrapNest<Wrap<T>>`; `HoldsSelfNest` and
     /// `HoldsWrapNest` hold each at `int`. `UsesHolder` holds a `Holder<UsesHolder>`, which holds
     /// only an `int`. `HoldsExpandingEnum` holds an `Outer<int>.E`, an enum over `Outer<Wrap<int>>.E`.
-    /// `HoldsSwapped` holds a `Pair<Swap<int>, int>`, which reaches `Pair<int, Swap<int>>` and ends.
-    /// `HoldsPayload` holds a `Wrap<Payload>`, where `Payload` holds a `Wrap<Holder<Payload>>`.
+    /// `HoldsSwapped` holds a `Pair<Swap<int>, int>`, which reaches `Pair<int, Swap<int>>` and ends;
+    /// `HoldsSwap` holds a `Swap<int>`, and `HoldsHolderOfSwap` a `Holder<Swap<int>>`. `HoldsPayload` holds a `Wrap<Payload>`, where `Payload` holds
+    /// a `Wrap<Holder<Payload>>`. `HoldsUsesHolder` holds a `UsesHolder`. `HoldsSwapXY` holds a
+    /// `SwapXY<int, long>`, which holds a `Pair<int, SwapXY<long, int>>`, and `HoldsCycA` a
+    /// `CycA<int>`, which holds a `Pair<int, CycB<int>>`, where `CycB<int>` holds a
+    /// `Pair<int, CycA<int>>`. `HoldsNestedTuple` holds a `ValueTuple<int, ValueTuple<int, int>>`, and
+    /// `HoldsWrapWrap` a `Wrap<Wrap<Wrap<int>>>`.
     /// `HoldsSelf` holds itself by value. `HoldsLiteral` holds an `int`, and a literal `string` that
     /// is not static, which CoreCLR gives no storage.
     ///
@@ -881,6 +886,46 @@ module TestLayoutFacts =
         let swap =
             genericStruct "Swap" (fun t tb -> pair.MakeGenericType (t :> Type, tb.MakeGenericType (t :> Type)))
 
+        // `SwapXY<T, U> { Pair<T, SwapXY<U, T>> X; }`: `SwapXY<int, long>` names `SwapXY<long, int>`,
+        // which names `SwapXY<int, long>`, as a type argument that `Pair` does not store.
+        let swapXY =
+            let tb = md.DefineType ("SwapXY", sequential, typeof<ValueType>)
+            let parameters = tb.DefineGenericParameters [| "T" ; "U" |]
+
+            let crosswise = tb.MakeGenericType (parameters.[1] :> Type, parameters.[0] :> Type)
+
+            tb.DefineField ("X", pair.MakeGenericType (parameters.[0] :> Type, crosswise), FieldAttributes.Public)
+            |> ignore
+
+            tb.CreateType () |> ignore
+            tb
+
+        // `CycA<T> { Pair<T, CycB<T>> X; }` and `CycB<T> { Pair<T, CycA<T>> X; }`.
+        let cycA =
+            let a = md.DefineType ("CycA", sequential, typeof<ValueType>)
+            let aParameters = a.DefineGenericParameters [| "T" |]
+            let b = md.DefineType ("CycB", sequential, typeof<ValueType>)
+            let bParameters = b.DefineGenericParameters [| "T" |]
+
+            let field (tb : TypeBuilder) (t : Type) (other : TypeBuilder) : unit =
+                tb.DefineField ("X", pair.MakeGenericType (t, other.MakeGenericType t), FieldAttributes.Public)
+                |> ignore
+
+            field a aParameters.[0] b
+            field b bParameters.[0] a
+            a.CreateType () |> ignore
+            b.CreateType () |> ignore
+            a
+
+        let usesHolder =
+            let tb = md.DefineType ("UsesHolder", sequential, typeof<ValueType>)
+
+            tb.DefineField ("X", holder.MakeGenericType (tb :> Type), FieldAttributes.Public)
+            |> ignore
+
+            tb.CreateType () |> ignore
+            tb :> Type
+
         // `Payload { Wrap<Holder<Payload>> X; }`: `Wrap<Payload>` reaches `Wrap<Holder<Payload>>`,
         // whose argument contains its own, but `Holder` stores none of its argument.
         let payload =
@@ -922,10 +967,17 @@ module TestLayoutFacts =
             [
                 "HoldsSelfNest", (fun (_ : TypeBuilder) -> selfNest.MakeGenericType typeof<int>)
                 "HoldsWrapNest", (fun _ -> wrapNest.MakeGenericType typeof<int>)
-                "UsesHolder", (fun tb -> holder.MakeGenericType (tb :> Type))
                 "HoldsExpandingEnum", (fun _ -> expandingEnum.MakeGenericType typeof<int>)
                 "HoldsSwapped", (fun _ -> pair.MakeGenericType (swap.MakeGenericType typeof<int>, typeof<int>))
+                "HoldsSwap", (fun _ -> swap.MakeGenericType typeof<int>)
+                "HoldsHolderOfSwap", (fun _ -> holder.MakeGenericType (swap.MakeGenericType typeof<int>))
                 "HoldsPayload", (fun _ -> wrap.MakeGenericType payload)
+                "HoldsUsesHolder", (fun _ -> usesHolder)
+                "HoldsSwapXY", (fun _ -> swapXY.MakeGenericType (typeof<int>, typeof<int64>))
+                "HoldsCycA", (fun _ -> cycA.MakeGenericType typeof<int>)
+                "HoldsNestedTuple", (fun _ -> typeof<ValueTuple<int, ValueTuple<int, int>>>)
+                "HoldsWrapWrap",
+                (fun _ -> wrap.MakeGenericType (wrap.MakeGenericType (wrap.MakeGenericType typeof<int>)))
                 "HoldsSelf", (fun tb -> tb :> Type)
             ] do
             let tb = md.DefineType (name, sequential, typeof<ValueType>)
@@ -1041,10 +1093,19 @@ module TestLayoutFacts =
         builder.Save stream
         stream.ToArray ()
 
+    /// The types of `oddCorpus` whose load kills .NET 10's CoreCLR on x64 Unix with SIGSEGV, as each
+    /// holds by value a struct with a field whose type arguments name that struct itself. .NET 11
+    /// loads them (dotnet/runtime#130088), as .NET 10 does on arm64.
+    let private crashingOnNet10X64 : string list =
+        [ "HoldsSwapped" ; "HoldsSwap" ; "HoldsPayload" ; "HoldsUsesHolder" ]
+
     /// Where the host loads one of `oddCorpus`'s types the facts must say what it says, and where it
     /// refuses one they must be a failure, not a walk without end. CoreCLR strips an enum-typed
     /// field of an enum down to that enum's underlying type (`#FieldDescTypeMorph`,
     /// methodtablebuilder.cpp), then refuses an enum whose field is still not of a primitive type.
+    ///
+    /// On .NET 10 the facts refuse `crashingOnNet10X64` on every platform, and the host does not
+    /// load them in this process; the test after this one runs them out of process.
     [<Test>]
     let ``A value type the host refuses to load is a failure, and one it loads agrees`` () : unit =
         let context = Runtime.Loader.AssemblyLoadContext ("OddTypes", isCollectible = true)
@@ -1057,6 +1118,11 @@ module TestLayoutFacts =
 
             let mutable state = baseState.Force().WithLoadedAssembly dumped
 
+            let onNet10 =
+                match EmulatedRuntime.ofCoreLib bct.Corelib with
+                | EmulatedRuntime.Net10 -> true
+                | EmulatedRuntime.Net11 -> false
+
             let outcomes =
                 (enumNames |> List.collect (fun name -> [ name ; "Holds" + name ]))
                 @ [
@@ -1065,7 +1131,14 @@ module TestLayoutFacts =
                     "UsesHolder"
                     "HoldsExpandingEnum"
                     "HoldsSwapped"
+                    "HoldsSwap"
+                    "HoldsHolderOfSwap"
                     "HoldsPayload"
+                    "HoldsUsesHolder"
+                    "HoldsSwapXY"
+                    "HoldsCycA"
+                    "HoldsNestedTuple"
+                    "HoldsWrapWrap"
                     "HoldsSelf"
                     "HoldsLiteral"
                     "CustomFormat"
@@ -1075,8 +1148,14 @@ module TestLayoutFacts =
                     "HoldsExplicitGeneric"
                 ]
                 |> List.map (fun name ->
+                    let tried = not (onNet10 && List.contains name crashingOnNet10X64)
+
                     // The host may refuse the type as soon as it is named.
                     let hostType =
+                        if not tried then
+                            None
+                        else
+
                         try
                             let hostType = hostAssembly.GetType name
                             RuntimeHelpers.GetUninitializedObject hostType |> ignore
@@ -1125,9 +1204,11 @@ module TestLayoutFacts =
                                     $"%s{name}: the host finds it blittable %b{blittable}, but the facts are %A{facts}"
                             | _ -> ()
                     | None, Error (TypeBindingFailure.Unmodelled _) -> ()
-                    | _, other -> failwith $"%s{name}: the host loads it %b{hostLoads}, but the facts are %A{other}"
+                    | _, other ->
+                        failwith
+                            $"%s{name}: the host loads it %b{hostLoads} (tried %b{tried}), but the facts are %A{other}"
 
-                    name, hostLoads
+                    name, (if tried then Some hostLoads else None)
                 )
 
             // A failure keeps what loaded before it: binding `ImmutableEnum`'s field loaded the
@@ -1137,43 +1218,249 @@ module TestLayoutFacts =
             |> shouldEqual true
 
             // The host draws the line where the comparison above needs it drawn.
+            // This process tries `crashingOnNet10X64` only off .NET 10, where each loads.
+            let crashing = if onNet10 then None else Some true
+
             outcomes
             |> shouldEqual
                 [
-                    "SelfEnum", false
-                    "HoldsSelfEnum", false
-                    "CycleA", false
-                    "HoldsCycleA", false
-                    "CycleB", false
-                    "HoldsCycleB", false
-                    "EnumOfEnum", true
-                    "HoldsEnumOfEnum", true
-                    "StructEnum", false
-                    "HoldsStructEnum", false
-                    "ImmutableEnum", false
-                    "HoldsImmutableEnum", false
-                    "SequentialEnum", false
-                    "HoldsSequentialEnum", false
-                    "MethodHandleEnum", false
-                    "HoldsMethodHandleEnum", false
-                    "FieldHandleEnum", false
-                    "HoldsFieldHandleEnum", false
-                    "HoldsSelfNest", false
-                    "HoldsWrapNest", false
-                    "UsesHolder", true
-                    "HoldsExpandingEnum", false
-                    "HoldsSwapped", true
-                    "HoldsPayload", true
-                    "HoldsSelf", false
-                    "HoldsLiteral", true
-                    "CustomFormat", false
-                    "HoldsCustomFormat", false
-                    "AutoCustomFormat", true
-                    "HoldsAutoCustomFormat", true
-                    "HoldsExplicitGeneric", false
+                    "SelfEnum", Some false
+                    "HoldsSelfEnum", Some false
+                    "CycleA", Some false
+                    "HoldsCycleA", Some false
+                    "CycleB", Some false
+                    "HoldsCycleB", Some false
+                    "EnumOfEnum", Some true
+                    "HoldsEnumOfEnum", Some true
+                    "StructEnum", Some false
+                    "HoldsStructEnum", Some false
+                    "ImmutableEnum", Some false
+                    "HoldsImmutableEnum", Some false
+                    "SequentialEnum", Some false
+                    "HoldsSequentialEnum", Some false
+                    "MethodHandleEnum", Some false
+                    "HoldsMethodHandleEnum", Some false
+                    "FieldHandleEnum", Some false
+                    "HoldsFieldHandleEnum", Some false
+                    "HoldsSelfNest", Some false
+                    "HoldsWrapNest", Some false
+                    "UsesHolder", Some true
+                    "HoldsExpandingEnum", Some false
+                    "HoldsSwapped", crashing
+                    "HoldsSwap", crashing
+                    "HoldsHolderOfSwap", Some true
+                    "HoldsPayload", crashing
+                    "HoldsUsesHolder", crashing
+                    "HoldsSwapXY", Some false
+                    "HoldsCycA", Some false
+                    "HoldsNestedTuple", Some true
+                    "HoldsWrapWrap", Some true
+                    "HoldsSelf", Some false
+                    "HoldsLiteral", Some true
+                    "CustomFormat", Some false
+                    "HoldsCustomFormat", Some false
+                    "AutoCustomFormat", Some true
+                    "HoldsAutoCustomFormat", Some true
+                    "HoldsExplicitGeneric", Some false
                 ]
         finally
             context.Unload ()
+
+    /// A type named in terms of `oddCorpus`'s types.
+    type private OddType =
+        | Int
+        | Long
+        /// The corpus type of this name, instantiated over these if it is generic.
+        | Odd of name : string * args : OddType list
+
+        override this.ToString () : string =
+            match this with
+            | Int -> "int"
+            | Long -> "long"
+            | Odd (name, []) -> name
+            | Odd (name, args) -> $"""%s{name}<%s{args |> List.map string |> String.concat ", "}>"""
+
+    /// `t` on the host, from `hostAssembly`, the corpus as the host loaded it.
+    let rec private hostOddType (hostAssembly : Assembly) (t : OddType) : Type =
+        match t with
+        | Int -> typeof<int>
+        | Long -> typeof<int64>
+        | Odd (name, args) ->
+            let definition = hostAssembly.GetType (name, throwOnError = true)
+
+            match args with
+            | [] -> definition
+            | args -> definition.MakeGenericType (args |> List.map (hostOddType hostAssembly) |> Array.ofList)
+
+    /// `t`'s spelling in `dumped`, the corpus as PawPrint read it.
+    let rec private oddSpelling (dumped : DumpedAssembly) (t : OddType) : TypeDefn =
+        match t with
+        | Int -> TypeDefn.PrimitiveType PrimitiveType.Int32
+        | Long -> TypeDefn.PrimitiveType PrimitiveType.Int64
+        | Odd (name, args) ->
+            let typeInfo =
+                dumped.TypeDefs.Values |> Seq.filter (fun i -> i.Name = name) |> Seq.exactlyOne
+
+            let definition =
+                TypeDefn.FromDefinition (typeInfo.Identity, System.Reflection.Metadata.SignatureTypeKind.ValueType)
+
+            match args with
+            | [] -> definition
+            | args ->
+                TypeDefn.GenericInstantiation (
+                    definition,
+                    args |> List.map (oddSpelling dumped) |> ImmutableArray.CreateRange
+                )
+
+    /// CoreCLR loads the value types among an instantiation's type arguments before the
+    /// instantiation itself, so `Pair<int, SwapXY<long, int>>` fails to load though `Pair` stores
+    /// only its `int`. The facts of each instantiation of `oddCorpus`'s generic types here must fail
+    /// exactly where the host refuses it. The host refuses `SwapXY` and `CycA` as soon as they are
+    /// named, as their typical instantiations already cycle.
+    [<Test>]
+    let ``An instantiation whose type argument the host cannot load is a failure`` () : unit =
+        let context =
+            Runtime.Loader.AssemblyLoadContext ("OddInstantiations", isCollectible = true)
+
+        try
+            let hostAssembly = context.LoadFromStream (new MemoryStream (oddCorpus))
+
+            let dumped =
+                Assembly.read loggerFactory (Some "OddTypes.dll") (new MemoryStream (oddCorpus))
+
+            let mutable state = baseState.Force().WithLoadedAssembly dumped
+            let swapXY = Odd ("SwapXY", [ Long ; Int ])
+
+            let outcomes =
+                [
+                    Odd ("Pair", [ Int ; swapXY ])
+                    Odd ("Pair", [ swapXY ; Int ])
+                    Odd ("Pair", [ Int ; Odd ("CycA", [ Int ]) ])
+                    Odd ("Pair", [ Int ; Odd ("Swap", [ Int ]) ])
+                    Odd ("Pair", [ Int ; Odd ("UsesHolder", []) ])
+                    Odd ("Holder", [ Odd ("Swap", [ Int ]) ])
+                ]
+                |> List.map (fun t ->
+                    let hostLoads =
+                        try
+                            RuntimeHelpers.GetUninitializedObject (hostOddType hostAssembly t) |> ignore
+                            true
+                        with :? TypeLoadException ->
+                            false
+
+                    let next, handle =
+                        TypeSystemState.concretizeType
+                            loggerFactory
+                            HostImage.runtimeDirs
+                            bct
+                            state
+                            dumped.DefinitionFullName
+                            ImmutableArray.Empty
+                            ImmutableArray.Empty
+                            (oddSpelling dumped t)
+                        |> BindingResult.bound
+
+                    let next, facts =
+                        LayoutFacts.ofValueType loggerFactory HostImage.runtimeDirs bct next handle
+
+                    state <- next
+
+                    match hostLoads, facts with
+                    | true, Ok (Some _) -> ()
+                    | false, Error (TypeBindingFailure.Unmodelled _) -> ()
+                    | _, other -> failwith $"%O{t}: the host loads it %b{hostLoads}, but the facts are %A{other}"
+
+                    string t, hostLoads
+                )
+
+            outcomes
+            |> shouldEqual
+                [
+                    "Pair<int, SwapXY<long, int>>", false
+                    "Pair<SwapXY<long, int>, int>", false
+                    "Pair<int, CycA<int>>", false
+                    "Pair<int, Swap<int>>", true
+                    "Pair<int, UsesHolder>", true
+                    "Holder<Swap<int>>", true
+                ]
+        finally
+            context.Unload ()
+
+    /// The real runtime, each in a process of its own, on `crashingOnNet10X64`, and on `UsesHolder`
+    /// and `HoldsSwapXY`, which it loads and refuses on every platform. Whether it dies of the first
+    /// depends on the runtime and the platform, which is why the facts refuse them on .NET 10
+    /// everywhere.
+    [<Test>]
+    let ``The real runtime dies loading a self-substituted struct held by value, on .NET 10 on x64 Unix only``
+        ()
+        : unit
+        =
+        let driverSource =
+            """
+using System;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+
+public static class Driver
+{
+    public static int Main(string[] args)
+    {
+        Assembly assembly = Assembly.LoadFrom(args[0]);
+        try
+        {
+            // The runtime may refuse the type as soon as it is named.
+            RuntimeHelpers.GetUninitializedObject(assembly.GetType(args[1], throwOnError: true));
+            return 0;
+        }
+        catch (TypeLoadException)
+        {
+            return 1;
+        }
+    }
+}
+"""
+
+        let driver =
+            Roslyn.compileAssembly
+                "OddTypesDriver"
+                Microsoft.CodeAnalysis.OutputKind.ConsoleApplication
+                []
+                [ driverSource ]
+
+        let dies =
+            FrameworkUnderTest.runtime () = EmulatedRuntime.Net10
+            && RuntimeInformation.ProcessArchitecture = Architecture.X64
+            && not (OperatingSystem.IsWindows ())
+
+        let directory = Directory.CreateTempSubdirectory "odd-types"
+
+        try
+            let oddPath = Path.Combine (directory.FullName, "OddTypes.dll")
+            File.WriteAllBytes (oddPath, oddCorpus)
+            let driverPath = Path.Combine (directory.FullName, "OddTypesDriver.dll")
+            File.WriteAllBytes (driverPath, driver)
+
+            let expectations =
+                (crashingOnNet10X64
+                 |> List.map (fun name ->
+                     name,
+                     if dies then
+                         RealRuntimeResult.SignalTerminated WoofWare.PosixKernel.Signal.SIGSEGV
+                     else
+                         RealRuntimeResult.NormalExit 0
+                 ))
+                @ [
+                    "UsesHolder", RealRuntimeResult.NormalExit 0
+                    "HoldsSwapXY", RealRuntimeResult.NormalExit 1
+                ]
+
+            for name, expected in expectations do
+                let result = RealRuntime.executeAssemblyInPlace [| oddPath ; name |] driverPath
+
+                if result <> expected then
+                    failwith $"%s{name}: expected %O{expected} from the real runtime, got %O{result}"
+        finally
+            directory.Delete true
 
     /// Byref-like structs, which hold a byref (or a `TypedReference`, or a `Span<T>`) and nothing
     /// that is an object reference, each with `[UnmanagedCallersOnly]` methods `Direct<name>` taking
