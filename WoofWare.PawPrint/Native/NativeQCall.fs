@@ -160,8 +160,6 @@ module NativeQCall =
             "ThreadNative_YieldThread", NativeThreading.tryExecuteQCall "ThreadNative_YieldThread"
             "ThreadNative_Sleep", NativeThreading.tryExecuteQCall "ThreadNative_Sleep"
             "ThreadNative_SpinWait", NativeThreading.tryExecuteQCall "ThreadNative_SpinWait"
-            "ObjectHeader_GetOrCreateLockObject",
-            NativeObjectHeader.tryExecuteQCall "ObjectHeader_GetOrCreateLockObject"
             "StackTrace_GetStackFramesInternal", NativeStackTrace.tryExecuteQCall "StackTrace_GetStackFramesInternal"
             "EventPipeInternal_Enable", NativeEventPipe.tryExecuteQCall "EventPipeInternal_Enable"
             "EventPipeInternal_Disable", NativeEventPipe.tryExecuteQCall "EventPipeInternal_Disable"

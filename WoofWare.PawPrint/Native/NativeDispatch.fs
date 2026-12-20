@@ -64,14 +64,14 @@ module NativeDispatch =
         @ NativeException.handlers
         @ NativeGc.handlers
 
-    // .NET 10's `Monitor` enters and leaves through InternalCall fast paths, which .NET 11
-    // replaced with the managed thin lock in `ObjectHeader`, whose fat lock is
+    // .NET 10's `Monitor` enters and leaves through InternalCall fast paths (`NativeMonitor`), which
+    // .NET 11 replaced with the managed thin lock in `ObjectHeader`, whose fat lock is
     // `NativeObjectHeader`'s.
     let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
         lazy (keyedTable (NativeMonitor.handlers @ sharedKeyedHandlers))
 
     let private net11KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
-        lazy (keyedTable sharedKeyedHandlers)
+        lazy (keyedTable (NativeObjectHeader.handlers @ sharedKeyedHandlers))
 
     /// The handlers `runtime` runs a native method with, keyed by the method's `NativeIdentity`.
     /// Throws if two of them share a key.
@@ -84,8 +84,8 @@ module NativeDispatch =
     /// identity, tried in order.
     let private handlersFor (runtime : EmulatedRuntime) : (NativeCallContext -> NativeHandlerResult option) list =
         match runtime with
-        | EmulatedRuntime.Net10 -> sharedNativeHandlers
-        | EmulatedRuntime.Net11 -> NativeObjectHeader.tryExecute :: sharedNativeHandlers
+        | EmulatedRuntime.Net10
+        | EmulatedRuntime.Net11 -> sharedNativeHandlers
 
     /// Run the native method `ctx` is executing with the handler `keyed` binds its `NativeIdentity`
     /// to, or, if `keyed` has none, with the first handler of `fallback` that implements it. `None`
