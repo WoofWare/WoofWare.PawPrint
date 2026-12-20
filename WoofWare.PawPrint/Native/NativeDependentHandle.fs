@@ -2,23 +2,13 @@ namespace WoofWare.PawPrint
 
 [<RequireQualifiedAccess>]
 module NativeDependentHandle =
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private internalAlloc (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System.Runtime",
-          "DependentHandle",
-          "InternalAlloc",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             let target =
@@ -45,28 +35,16 @@ module NativeDependentHandle =
 
             let state = NativeCall.pushGcHandleAddress handle ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime",
-          "DependentHandle",
-          "InternalGetTarget",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object) ->
-            let handle =
-                instruction.Arguments.[0]
-                |> EvalStackValue.ofCliType
-                |> NativeCall.gcHandleAddressOfEvalStackValue "DependentHandle.InternalGetTarget"
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "nint (object, object)"
 
-            let target = state.GcHandles |> GcHandleRegistry.target handle
+    let private internalGetDependent (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-            let state = NativeCall.pushObjectTarget target ctx.Thread state
-
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime",
-          "DependentHandle",
-          "InternalGetDependent",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object) ->
             let operation = "DependentHandle.InternalGetDependent"
 
@@ -91,12 +69,16 @@ module NativeDependentHandle =
 
             let state = NativeCall.pushObjectTarget dependent ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime",
-          "DependentHandle",
-          "InternalGetTargetAndDependent",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "object (nint)"
+
+    let private internalGetTargetAndDependent (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcreteByref (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object) ->
             let operation = "DependentHandle.InternalGetTargetAndDependent"
@@ -132,12 +114,16 @@ module NativeDependentHandle =
 
             let state = NativeCall.pushObjectTarget target ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime",
-          "DependentHandle",
-          "InternalSetDependent",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "object (nint, ref object)"
+
+    let private internalSetDependent (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object ],
           MethodReturnType.Void ->
             let operation = "DependentHandle.InternalSetDependent"
@@ -160,13 +146,16 @@ module NativeDependentHandle =
                         }
                 }
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime",
-          "DependentHandle",
-          "InternalSetTargetToNull",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
-          MethodReturnType.Void ->
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint, object)"
+
+    let private internalSetTargetToNull (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ], MethodReturnType.Void ->
             let handle =
                 instruction.Arguments.[0]
                 |> EvalStackValue.ofCliType
@@ -180,12 +169,16 @@ module NativeDependentHandle =
                         }
                 }
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime",
-          "DependentHandle",
-          "InternalFree",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint)"
+
+    let private internalFree (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) ->
             let handle =
                 instruction.Arguments.[0]
@@ -204,5 +197,24 @@ module NativeDependentHandle =
             // PawPrint has no GC and free always succeeds, so we report true.
             let state = IlMachineState.pushToEvalStack (CliType.ofBool true) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "bool (nint)"
+
+    /// `System.Runtime.DependentHandle`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Runtime.DependentHandle", "InternalAlloc")),
+            internalAlloc
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Runtime.DependentHandle", "InternalGetDependent")),
+            internalGetDependent
+            NativeIdentity.CoreLib (
+                TabulatedNative.FCall ("System.Runtime.DependentHandle", "InternalGetTargetAndDependent")
+            ),
+            internalGetTargetAndDependent
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Runtime.DependentHandle", "InternalSetDependent")),
+            internalSetDependent
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Runtime.DependentHandle", "InternalSetTargetToNull")),
+            internalSetTargetToNull
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Runtime.DependentHandle", "InternalFree")),
+            internalFree
+        ]
