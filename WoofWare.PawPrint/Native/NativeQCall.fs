@@ -173,10 +173,6 @@ module NativeQCall =
             "EventSource_GetClrConfig", NativeEventSource.tryExecuteQCall "EventSource_GetClrConfig"
             "IsEventSourceLoggingEnabled", NativeEventSource.tryExecuteQCall "IsEventSourceLoggingEnabled"
             "LogEventSource", NativeEventSource.tryExecuteQCall "LogEventSource"
-            "Signature_Init", NativeSignature.tryExecuteQCall "Signature_Init"
-            "Signature_AreEqual", NativeSignature.tryExecuteQCall "Signature_AreEqual"
-            "Signature_GetCustomModifiersAtOffset",
-            NativeSignature.tryExecuteQCall "Signature_GetCustomModifiersAtOffset"
             "Array_CreateInstance", NativeArray.tryExecuteQCall "Array_CreateInstance"
             "Enum_GetValuesAndNames", NativeEnum.tryExecuteQCall "Enum_GetValuesAndNames"
             "MetadataImport_Enum", NativeMetadataImport.tryExecuteQCall "MetadataImport_Enum"

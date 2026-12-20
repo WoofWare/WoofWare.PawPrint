@@ -467,7 +467,7 @@ public sealed class MethodSignatureHost
             }
 
         let state =
-            match NativeSignature.tryExecuteQCall "Signature_Init" ctx with
+            match NativeDispatch.tryExecute ctx with
             | Some (NativeHandlerResult.Completed (state, _)) -> state
             | Some result -> failwith $"unexpected Signature_Init execution result: %O{result}"
             | None -> failwith "Signature_Init did not match"
@@ -1075,7 +1075,7 @@ public sealed class MethodSignatureHost
             }
 
         let state =
-            match NativeSignature.tryExecuteQCall "Signature_Init" ctx with
+            match NativeDispatch.tryExecute ctx with
             | Some (NativeHandlerResult.Completed (state, _)) -> state
             | Some result -> failwith $"unexpected Signature_Init execution result: %O{result}"
             | None -> failwith "Signature_Init did not match"
