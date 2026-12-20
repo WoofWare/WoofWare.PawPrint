@@ -119,10 +119,6 @@ module NativeQCall =
             "RuntimeModule_GetScopeName", NativeRuntimeModule.tryExecuteQCall "RuntimeModule_GetScopeName"
             "RuntimeModule_GetFullyQualifiedName",
             NativeRuntimeModule.tryExecuteQCall "RuntimeModule_GetFullyQualifiedName"
-            "Delegate_BindToMethodInfo", NativeDelegate.tryExecuteQCall "Delegate_BindToMethodInfo"
-            "Delegate_FindMethodHandle", NativeDelegate.tryExecuteQCall "Delegate_FindMethodHandle"
-            "Delegate_CreateMethodInfo", NativeDelegate.tryExecuteQCall "Delegate_CreateMethodInfo"
-            "Delegate_InternalEqualMethodHandles", NativeDelegate.tryExecuteQCall "Delegate_InternalEqualMethodHandles"
             "RuntimeTypeHandle_GetMethodAt", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetMethodAt"
             "RuntimeTypeHandle_GetNumVirtualsAndStaticVirtuals",
             NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetNumVirtualsAndStaticVirtuals"
