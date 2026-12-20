@@ -48,44 +48,7 @@ module NativeQCall =
         |> Some
 
     let private handlers : Map<string, NativeCallContext -> NativeHandlerResult option> =
-        [
-            "AsyncHelpers_AddContinuationToExInternal", addContinuationToEx
-            // CoreCLR-on-Unix rebinds `Libraries.Kernel32` to `RuntimeHelpers.QCall`,
-            // so the Win32-shaped Semaphore P/Invokes plus `CloseHandle` reach
-            // the runtime as QCalls under their Win32 wide-string names.
-            // `WaitHandle_WaitOneCore` is a separate QCall declared on
-            // `WaitHandle` itself. All four are dispatched into the
-            // deterministic state machine in `WaitHandle.fs`.
-            "CreateSemaphoreExW", NativeWaitHandle.tryExecuteQCall "CreateSemaphoreExW"
-            "ReleaseSemaphore", NativeWaitHandle.tryExecuteQCall "ReleaseSemaphore"
-            "CloseHandle", NativeWaitHandle.tryExecuteQCall "CloseHandle"
-            "WaitHandle_WaitOneCore", NativeWaitHandle.tryExecuteQCall "WaitHandle_WaitOneCore"
-            "WaitHandle_WaitMultipleIgnoringSyncContext",
-            NativeWaitHandle.tryExecuteQCall "WaitHandle_WaitMultipleIgnoringSyncContext"
-            // `LowLevelLifoSemaphore.Unix.cs` independently imports the
-            // prioritized 2-arg waiter; routes to the same deterministic
-            // state machine as `WaitOneCore`.
-            "WaitHandle_WaitOnePrioritized", NativeWaitHandle.tryExecuteQCall "WaitHandle_WaitOnePrioritized"
-            // `Mutex.CoreCLR.Unix.cs` imports `PAL_CreateMutexW` directly
-            // (separate from the semaphore's `CreateSemaphoreExW`);
-            // `ReleaseMutex` is the Win32 wide-string name that
-            // `Interop.Mutex.cs` uses, routed to QCall on Unix via the
-            // `Libraries.Kernel32 = RuntimeHelpers.QCall` rebinding.
-            // Both dispatch into the deterministic mutex state machine
-            // in `WaitHandle.fs`.
-            "PAL_CreateMutexW", NativeWaitHandle.tryExecuteQCall "PAL_CreateMutexW"
-            "ReleaseMutex", NativeWaitHandle.tryExecuteQCall "ReleaseMutex"
-            // `EventWaitHandle.Windows.cs` runs on .NET 10 CoreCLR
-            // regardless of host; `Libraries.Kernel32 = RuntimeHelpers
-            // .QCall` routes the three Kernel32 LibraryImports
-            // (`CreateEventEx` / `SetEvent` / `ResetEvent`) to the
-            // runtime as QCalls under their Win32 wide-string entry
-            // points. Both `Manual` and `Auto` reset modes dispatch into
-            // the deterministic state machine in `WaitHandle.fs`.
-            "CreateEventExW", NativeWaitHandle.tryExecuteQCall "CreateEventExW"
-            "SetEvent", NativeWaitHandle.tryExecuteQCall "SetEvent"
-            "ResetEvent", NativeWaitHandle.tryExecuteQCall "ResetEvent"
-        ]
+        [ "AsyncHelpers_AddContinuationToExInternal", addContinuationToEx ]
         |> Map.ofList
 
     let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =

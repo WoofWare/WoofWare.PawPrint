@@ -460,21 +460,19 @@ module NativeWaitHandle =
             ManagedPointerSource.Byref ptr
         | other -> failwith $"%s{operation}: expected a managed IntPtr* handle array, got %O{other}"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    // CoreCLR-on-Unix rebinds `Libraries.Kernel32` to `RuntimeHelpers.QCall`,
+    // so the Win32-shaped Semaphore P/Invokes plus `CloseHandle` reach
+    // the runtime as QCalls under their Win32 wide-string names.
+    // `WaitHandle_WaitOneCore` is a separate QCall declared on
+    // `WaitHandle` itself. All four are dispatched into the
+    // deterministic state machine in `WaitHandle.fs`.
+    let private createSemaphoreExW (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "CreateSemaphoreExW",
-          "System.Private.CoreLib",
-          "Kernel32",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
@@ -503,12 +501,15 @@ module NativeWaitHandle =
             |> withLastSystemError ctx.Thread 0
             |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.WaitHandlePtr id)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint, int, int, ushort*, uint, uint)"
 
-        | "ReleaseSemaphore",
-          "System.Private.CoreLib",
-          "Kernel32",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+    let private releaseSemaphore (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -538,19 +539,21 @@ module NativeWaitHandle =
                 |> withLastSystemError ctx.Thread 0
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             | Error (WaitHandle.ReleaseFailure.WouldExceedMaximum _) ->
                 state
                 |> withLastSystemError ctx.Thread errorTooManyPosts
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, int*)"
 
-        | "CloseHandle",
-          "System.Private.CoreLib",
-          "Kernel32",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+    let private closeHandle (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "CloseHandle"
             let id = waitHandleOfArgument operation instruction.Arguments.[0]
@@ -560,12 +563,15 @@ module NativeWaitHandle =
             |> withLastSystemError ctx.Thread 0
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
-        | "WaitHandle_WaitOneCore",
-          "System.Private.CoreLib",
-          "WaitHandle",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+    let private waitOneCore (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -593,12 +599,18 @@ module NativeWaitHandle =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim ret)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int, int)"
 
-        | "WaitHandle_WaitOnePrioritized",
-          "System.Private.CoreLib",
-          "LowLevelLifoSemaphore",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+    // `LowLevelLifoSemaphore.Unix.cs` independently imports the
+    // prioritized 2-arg waiter; routes to the same deterministic
+    // state machine as `WaitOneCore`.
+    let private waitOnePrioritized (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `LowLevelLifoSemaphore.WaitCore` (PortableThreadPool's worker
@@ -630,12 +642,15 @@ module NativeWaitHandle =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim ret)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
 
-        | "WaitHandle_WaitMultipleIgnoringSyncContext",
-          "System.Private.CoreLib",
-          "WaitHandle",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr)
+    let private waitMultipleIgnoringSyncContext (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
@@ -682,17 +697,15 @@ module NativeWaitHandle =
             // `WaitAll` quietly reporting success, because
             // `WaitHandle.WaitMultiple` never special-cases it and `-1 !=
             // WaitTimeout`.
-            let raiseDuplicate (state : IlMachineState) : NativeHandlerResult option =
+            let raiseDuplicate (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> withLastSystemError ctx.Thread errorInvalidParameter
                 |> NativeHandlerResult.raiseException ctx.BaseClassTypes.DuplicateWaitObjectException
-                |> Some
 
-            let completeWith (state : IlMachineState) (ret : int) : NativeHandlerResult option =
+            let completeWith (state : IlMachineState) (ret : int) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim ret)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             if timeout = System.Threading.Timeout.Infinite then
                 match WaitHandle.waitMultiple ctx.Thread handles waitAll None state with
@@ -721,11 +734,22 @@ module NativeWaitHandle =
                     completeWith state (multiWaitResult waitAll index abandoned)
                 | WaitHandle.MultiWaitOutcome.Blocked state -> completeWith state waitObjectZero
                 | WaitHandle.MultiWaitOutcome.Failed state -> raiseDuplicate state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint*, int, int, int)"
 
-        | "PAL_CreateMutexW",
-          "System.Private.CoreLib",
-          "Mutex",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+    // `Mutex.CoreCLR.Unix.cs` imports `PAL_CreateMutexW` directly
+    // (separate from the semaphore's `CreateSemaphoreExW`);
+    // `ReleaseMutex` is the Win32 wide-string name that
+    // `Interop.Mutex.cs` uses, routed to QCall on Unix via the
+    // `Libraries.Kernel32 = RuntimeHelpers.QCall` rebinding.
+    // Both dispatch into the deterministic mutex state machine
+    // in `WaitHandle.fs`.
+    let private createMutexW (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
@@ -766,13 +790,15 @@ module NativeWaitHandle =
             |> withLastSystemError ctx.Thread 0
             |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.WaitHandlePtr id)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "nint (int, ushort*, int, byte*, uint)"
 
-        | "ReleaseMutex",
-          "System.Private.CoreLib",
-          "Kernel32",
-          [ _ ],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+    let private releaseMutex (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ _ ], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // The single argument is declared as `SafeWaitHandle` in
             // CoreLib's `Interop.Mutex.cs`, but the LibraryImport stub
             // marshals it as an `IntPtr` at the QCall boundary. Decode
@@ -789,18 +815,27 @@ module NativeWaitHandle =
                 |> withLastSystemError ctx.Thread 0
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | Error WaitHandle.ReleaseMutexFailure.NotOwner ->
                 state
                 |> withLastSystemError ctx.Thread errorNotOwner
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
-        | "CreateEventExW",
-          "System.Private.CoreLib",
-          "Kernel32",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+    // `EventWaitHandle.Windows.cs` runs on .NET 10 CoreCLR
+    // regardless of host; `Libraries.Kernel32 = RuntimeHelpers
+    // .QCall` routes the three Kernel32 LibraryImports
+    // (`CreateEventEx` / `SetEvent` / `ResetEvent`) to the
+    // runtime as QCalls under their Win32 wide-string entry
+    // points. Both `Manual` and `Auto` reset modes dispatch into
+    // the deterministic state machine in `WaitHandle.fs`.
+    let private createEventExW (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ],
@@ -837,13 +872,15 @@ module NativeWaitHandle =
             |> withLastSystemError ctx.Thread 0
             |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.WaitHandlePtr id)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint, ushort*, uint, uint)"
 
-        | "SetEvent",
-          "System.Private.CoreLib",
-          "Kernel32",
-          [ _ ],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+    let private setEvent (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ _ ], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // The single argument is declared as `SafeWaitHandle` in
             // `Interop.EventWaitHandle.cs`; the LibraryImport stub
             // marshals it as `IntPtr` at the QCall boundary. Decode
@@ -857,13 +894,15 @@ module NativeWaitHandle =
             |> withLastSystemError ctx.Thread 0
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
-        | "ResetEvent",
-          "System.Private.CoreLib",
-          "Kernel32",
-          [ _ ],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+    let private resetEvent (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ _ ], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "ResetEvent"
             let id = eventHandleOfArgument operation instruction.Arguments.[0] state
             let state = WaitHandle.resetEvent id state
@@ -872,6 +911,21 @@ module NativeWaitHandle =
             |> withLastSystemError ctx.Thread 0
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
 
-        | _ -> None
+    /// The QCalls NativeWaitHandle implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "CreateSemaphoreExW"), createSemaphoreExW
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ReleaseSemaphore"), releaseSemaphore
+            NativeIdentity.CoreLib (TabulatedNative.QCall "CloseHandle"), closeHandle
+            NativeIdentity.CoreLib (TabulatedNative.QCall "WaitHandle_WaitOneCore"), waitOneCore
+            NativeIdentity.CoreLib (TabulatedNative.QCall "WaitHandle_WaitOnePrioritized"), waitOnePrioritized
+            NativeIdentity.CoreLib (TabulatedNative.QCall "WaitHandle_WaitMultipleIgnoringSyncContext"),
+            waitMultipleIgnoringSyncContext
+            NativeIdentity.CoreLib (TabulatedNative.QCall "PAL_CreateMutexW"), createMutexW
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ReleaseMutex"), releaseMutex
+            NativeIdentity.CoreLib (TabulatedNative.QCall "CreateEventExW"), createEventExW
+            NativeIdentity.CoreLib (TabulatedNative.QCall "SetEvent"), setEvent
+            NativeIdentity.CoreLib (TabulatedNative.QCall "ResetEvent"), resetEvent
+        ]
