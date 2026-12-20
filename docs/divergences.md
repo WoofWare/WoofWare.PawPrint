@@ -185,7 +185,7 @@ Console.WriteLine(typeof(Program).Module.Name);
 
 The module names are covered by the PawPrint-only `sourcesImpure/ModuleFullyQualifiedNameUnknown.cs`, and the Reflection.Emit answer by `sourcesImpure/ModuleBuilderNameInMemory.cs`.
 
-**Where this lives in code**: `NativeRuntimeAssembly.tryExecuteQCall`, the `AssemblyNative_GetLocation` case, and `NativeRuntimeModule.tryExecuteQCall`, the `RuntimeModule_GetFullyQualifiedName` case.
+**Where this lives in code**: `NativeRuntimeAssembly`'s `AssemblyNative_GetLocation` handler, and `NativeRuntimeModule.tryExecuteQCall`, the `RuntimeModule_GetFullyQualifiedName` case.
 
 ## `Assembly.CodeBase` throws, and `AssemblyName.CodeBase` is null
 
@@ -223,7 +223,7 @@ Console.WriteLine(typeof(Program).Assembly.CodeBase);
 
 **Testing note**: Cannot be a `sourcesPure` comparison test, for the same reason as the entry above. Covered by the PawPrint-only tests `GetCodeBase reports no code base, and still writes the string` and `GetCodeBase reports no code base for a framework assembly too` in `TestAssemblyNativeQCalls.fs`, which pin the `FALSE` return, the written canonical empty string, and both an ordinary and a framework assembly.
 
-**Where this lives in code**: `NativeRuntimeAssembly.tryExecuteQCall`, the `AssemblyNative_GetCodeBase` case.
+**Where this lives in code**: `NativeRuntimeAssembly`'s `AssemblyNative_GetCodeBase` handler.
 
 ## `AppDomain.GetAssemblies()` reports a different set, in a different order
 
@@ -296,8 +296,8 @@ itself is pinned PawPrint-only, by `GetLoadedAssemblies reports the load context
 a sorted implementation cannot pass, and by the load-order arm of `LoadedAssemblies agrees with a
 naive reference implementation` in `TestLoadedAssemblies.fs`.
 
-**Where this lives in code**: `NativeRuntimeAssembly.tryExecuteQCall`, the
-`AssemblyNative_GetLoadedAssemblies` case, over `LoadedAssemblies.DefinitionNamesInLoadOrder`.
+**Where this lives in code**: `NativeRuntimeAssembly`'s
+`AssemblyNative_GetLoadedAssemblies` handler, over `LoadedAssemblies.DefinitionNamesInLoadOrder`.
 
 ## `AppDomain.AssemblyLoad` is raised later for an image than on CoreCLR, and not for a dynamic assembly
 

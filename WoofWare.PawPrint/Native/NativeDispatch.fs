@@ -20,7 +20,6 @@ module NativeDispatch =
             // CoreCLR QCalls on newer runtimes. Move each to NativeQCall as its import
             // metadata is needed, then delete the corresponding name-based fallback.
             NativeRuntimeType.tryExecute
-            NativeRuntimeAssembly.tryExecute
             NativeSystemNative.tryExecute
             NativeLibc.tryExecute
             NativeLibcSignalMask.tryExecute
@@ -63,6 +62,7 @@ module NativeDispatch =
         @ NativeRuntimeFieldHandle.handlers
         @ NativeMetadataImport.handlers
         @ NativeRuntimeMethodHandle.handlers
+        @ NativeRuntimeAssembly.handlers
 
     // .NET 10's `Monitor` enters and leaves through InternalCall fast paths (`NativeMonitor`), which
     // .NET 11 replaced with the managed thin lock in `ObjectHeader`, whose fat lock is
