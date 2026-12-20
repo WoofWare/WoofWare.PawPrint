@@ -1180,6 +1180,91 @@ module TestDeterministicMath =
 
         cases |> List.choose powMisroundingOn |> reportSomeFailures cases.Length
 
+    /// Whether `n * 2^e`, for a positive `n`, is exactly the midpoint between two adjacent values of `layout`, the
+    /// largest finite value and the overflow threshold `infinityBits` stands for included: found by bisecting the bit
+    /// patterns for the greatest one at or below it, which is the lower of the two if any pair has it as midpoint.
+    let private isMidpointIn (layout : BinaryLayout) (n : BigInteger, e : int) : bool =
+        let top = infinityBits layout
+        let mutable low = BigInteger.Zero
+        let mutable high = top
+
+        if compareDyadic (gridValue layout top) (n, e) <= 0 then
+            false
+        else
+            // gridValue low <= n 2^e < gridValue high.
+            while high - low > BigInteger.One do
+                let middle = (low + high) >>> 1
+
+                if compareDyadic (gridValue layout middle) (n, e) <= 0 then
+                    low <- middle
+                else
+                    high <- middle
+
+            compareDyadic (midpointDyadic (gridValue layout low) (gridValue layout high)) (n, e) = 0
+
+    [<Test>]
+    let ``the only power of two that is a midpoint is half the smallest subnormal`` () : unit =
+        // A midpoint between two values is an odd multiple of half the ulp of the lower, a power of two only when that
+        // multiple is 1. Among the normals the multiple has one bit more than a significand, 54 at binary64 and 25 at
+        // binary32, the binade's top midpoint and the overflow threshold included; among the subnormals the multiple is
+        // 1 only at half the smallest subnormal. So `pow` at a power-of-two base, whose `x^y` is a power of two wherever
+        // it is rational, ties only at 2^-1075 at binary64 and 2^-150 at binary32. Checked over every power of two
+        // near the formats' ranges.
+        let midpointPowers (layout : BinaryLayout) : int list =
+            [ -1200 .. 1200 ]
+            |> List.filter (fun n -> isMidpointIn layout (BigInteger.One, n))
+
+        midpointPowers binary64Layout |> shouldEqual [ -1075 ]
+        midpointPowers binary32Layout |> shouldEqual [ -150 ]
+
+    /// Every binary64 pair whose `x^y` is exactly 2^-1075, the only power of two that is a binary64 midpoint, at a
+    /// power-of-two base: `x = 2^a` and `y = -1075 / a`, a double exactly when the odd part of `a` divides 1075, as
+    /// `(x, y, the exact x^y)`. Each `y` that is an integer is odd, since 1075 is, and so with `-x` too, giving -2^-1075.
+    let private binary64PowerOfTwoMidpoints : (float * float * (BigInteger * int)) list =
+        [
+            for a in -1074 .. 1023 do
+                let mutable oddPart = abs a
+
+                while oddPart > 0 && oddPart % 2 = 0 do
+                    oddPart <- oddPart / 2
+
+                if a <> 0 && 1075 % oddPart = 0 then
+                    // Both exact: 2^a is a double, subnormal from a = -1023 down, and so is the quotient.
+                    let x = Math.ScaleB (1.0, a)
+                    let y = -1075.0 / float a
+
+                    if y * float a <> -1075.0 then
+                        failwith $"binary64PowerOfTwoMidpoints: -1075 / %d{a} is not exactly %.17g{y}"
+
+                    yield x, y, (BigInteger.One, -1075)
+
+                    if Math.Round y = y then
+                        yield -x, y, (BigInteger.MinusOne, -1075)
+        ]
+
+    [<Test>]
+    let ``pow rounds every exact midpoint at a power-of-two base to even`` () : unit =
+        let cases = binary64PowerOfTwoMidpoints
+
+        // 65 bases: a = o 2^s for o in {1, 5, 25, 43, 215}, the odd divisors of 1075 short of itself, at each s that
+        // keeps a in range, at either sign. 10 of them make y an odd integer, giving the negative bases.
+        cases
+        |> List.countBy (fun (x, _, _) -> x > 0.0)
+        |> List.sort
+        |> shouldEqual [ false, 10 ; true, 65 ]
+
+        cases
+        |> List.choose (fun (x, y, exact) ->
+            let result = DeterministicMath.pow x y
+
+            if isCorrectlyRoundedIn binary64Layout exact (doubleSignAndMagnitude result) then
+                None
+            else
+                Some
+                    $"pow(%.17g{x}, %.17g{y}) = %.17g{result} (bits %016x{BitConverter.DoubleToUInt64Bits result}), but the exact value is %O{fst exact} * 2^%d{snd exact}"
+        )
+        |> reportSomeFailures cases.Length
+
     /// An odd `r` of a uniformly drawn bit length whose `2^k`-th power is under 2^53: `r = 1` alone from `k = 6` on,
     /// since `3^64 > 2^53`.
     let private genRoot (k : int) : Gen<BigInteger> =
@@ -19131,6 +19216,7 @@ module TestDeterministicMath =
     [<Test>]
     let ``truncateSingle matches its special cases, as does the host`` () : unit =
         checkIntegralSingleSpecialCases IntegralRounding.Truncate
+
     /// A finite double `v` other than zero as `(n, e)` with `|v| = n * 2^e` and `n` odd, read from its bits by
     /// `gridValue`, so that it shares nothing with `DeterministicMath.decompose`.
     let private oddPartOfBits (v : float) : BigInteger * int =
@@ -19293,16 +19379,388 @@ module TestDeterministicMath =
     /// `isCorrectlyRoundedPow` at binary32, for float32 arguments.
     let private isCorrectlyRoundedPowSingle (x : float32) (y : float32) (answer : bool * BigInteger) : bool =
         isCorrectlyRoundedPow binary32Layout (float x) (float y) answer
+
+    /// A uniform draw from the integers of exactly `bits` bits, for `bits` at least 1.
+    let private genOfBitLength (bits : int) : Gen<int64> =
+        Gen.choose64 (1L <<< (bits - 1), (1L <<< bits) - 1L)
+
+    /// PawPrint's `pow x y`, as a sign and a magnitude bit pattern.
+    let private pawPrintPow (x : float) (y : float) : bool * BigInteger =
+        doubleSignAndMagnitude (DeterministicMath.pow x y)
+
+    /// `referenceLnOfDyadic`, through `referenceLnCache`.
+    let private cachedReferenceLn (n : BigInteger, e : int) : BigInteger =
+        referenceLnCache.GetOrAdd (struct (n, e), (fun (struct (n, e)) -> referenceLnOfDyadic (n, e)))
+
+    /// About log2 of the distance from `|x|^y` to the nearer of the midpoints the pattern `magnitudeBits` of `layout`
+    /// makes with its neighbours, in ulps of the lower of the two values around that midpoint: within a few units of the
+    /// truth, from the reference logarithms, and minus infinity on a midpoint `comparePowWith` decides exactly. It only
+    /// classifies cases, and never judges an answer.
+    let private log2UlpsFromMidpoint
+        (layout : BinaryLayout)
+        (x : float)
+        (y : float)
+        (magnitudeBits : BigInteger)
+        : float
+        =
+        let top = infinityBits layout
+
+        let lowerAndUpper =
+            [
+                if not magnitudeBits.IsZero then
+                    magnitudeBits - BigInteger.One, magnitudeBits
+                if magnitudeBits <> top then
+                    magnitudeBits, magnitudeBits + BigInteger.One
+            ]
+
+        let lnX = cachedReferenceLn (oddPartOfBits x)
+        let yOdd, yExponent = oddPartOfBits y
+        let p = if y < 0.0 then -yOdd else yOdd
+
+        lowerAndUpper
+        |> List.map (fun (lower, upper) ->
+            let n, e = midpointDyadic (gridValue layout lower) (gridValue layout upper)
+
+            if comparePowWith x y (n, e) = 0 then
+                -infinity
+            else
+                let lnM = cachedReferenceLn (n, e)
+
+                // y ln|x| - ln m, which is about the relative distance from m, scaled by 2^scaleBits.
+                let difference, scaleBits =
+                    if yExponent >= 0 then
+                        ((p * lnX) <<< yExponent) - lnM, referenceBits
+                    else
+                        p * lnX - (lnM <<< -yExponent), referenceBits - yExponent
+
+                let log2Relative =
+                    float (BigInteger.Abs(difference).GetBitLength ()) - float scaleBits
+
+                let log2M = float (n.GetBitLength ()) + float e
+                log2Relative + log2M - float (snd (gridValue layout lower))
+        )
+        |> List.min
+
+    /// Strictly positive finite bases: uniform over the bit patterns; powers of two, where the logarithm is an integer;
+    /// within 2^-8 of 1, by a bit length drawn uniformly, where a huge exponent stays in range; subnormals, by bit length;
+    /// and short odd significands, which have exact powers.
+    let private genPowBase : Gen<float> =
+        let ofBits (bits : int64) : float = BitConverter.Int64BitsToDouble bits
+
+        Gen.frequency
+            [
+                3, Gen.choose64 (1L, 0x7FEF_FFFF_FFFF_FFFFL) |> Gen.map ofBits
+                2, Gen.choose (-1074, 1023) |> Gen.map (fun a -> Math.ScaleB (1.0, a))
+                2,
+                gen {
+                    let! bits = Gen.choose (1, 44)
+                    let! k = genOfBitLength bits
+                    let! up = Gen.elements [ true ; false ]
+                    return ofBits (0x3FF0_0000_0000_0000L + (if up then k else -k))
+                }
+                1, Gen.choose (1, 52) |> Gen.bind genOfBitLength |> Gen.map ofBits
+                2,
+                gen {
+                    let! bits = Gen.choose (1, 53)
+                    let! m = genOfBitLength bits
+                    let! e = Gen.choose (-1074, 1024 - bits)
+                    // At most 53 bits, its lowest no finer than 2^-1074 and its highest under 2^1024: exact.
+                    return Math.ScaleB (float (m ||| 1L), e)
+                }
+            ]
+
+    /// Finite non-zero exponents for the base `x`: mostly one that puts `x^y` near a binary exponent drawn uniformly from
+    /// far below binary64's subnormals to far above its overflow, with its low bits scrambled so that it has a full
+    /// significand; small integers, which `pow` computes exactly; integers past 1024, which it does not; `p / 2^k` for
+    /// small `p` and `k`, where `exactPowerOfRoot` looks; and uniform bit patterns.
+    let private genPowExponent (x : float) : Gen<float> =
+        let inRange =
+            gen {
+                let! t = Gen.choose (-120000, 110000) |> Gen.map (fun i -> float i / 100.0)
+                let! scramble = Gen.choose (0, 0xFFFF)
+                let log2X = Math.Log2 x
+                let y = if log2X = 0.0 then t else t / log2X
+                return BitConverter.UInt64BitsToDouble (BitConverter.DoubleToUInt64Bits y ^^^ uint64 scramble)
+            }
+
+        Gen.frequency
+            [
+                4, inRange
+                2, Gen.choose (-40, 40) |> Gen.map float
+                1,
+                gen {
+                    let! magnitude = Gen.choose64 (1025L, 1L <<< 53)
+                    let! negative = Gen.elements [ true ; false ]
+                    return float (if negative then -magnitude else magnitude)
+                }
+                2,
+                gen {
+                    let! k = Gen.choose (1, 6)
+                    let! p = Gen.choose (-32, 31) |> Gen.map (fun i -> 2 * i + 1)
+                    return float p / float (1 <<< k)
+                }
+                1,
+                Gen.choose64 (Int64.MinValue, Int64.MaxValue)
+                |> Gen.map BitConverter.Int64BitsToDouble
+            ]
+        |> Gen.filter (fun y -> Double.IsFinite y && y <> 0.0)
+
+    /// `(x, y)` with `x^y` near a binary64 midpoint `m`: one near 1, between two subnormals, or anywhere, the overflow
+    /// threshold included. `y` comes first, a full significand at a magnitude that keeps `m^(1/y)` in range, and `x` is
+    /// `m^(1/y)` from the reference exponential, rounded to a double. Rounding `x` moves `x^y` by a relative `|y| 2^-53`
+    /// at most, so where `m` is near 1, letting `|y|` be tiny, or subnormal, where an ulp is a large relative step, this
+    /// lands far nearer `m` than a uniform draw would; which side of it is left to chance.
+    let private genNearMidpointPowArgument : Gen<float * float> =
+        gen {
+            let! lowerBits =
+                Gen.frequency
+                    [
+                        2,
+                        gen {
+                            let! bits = Gen.choose (1, 44)
+                            let! k = genOfBitLength bits
+                            let! up = Gen.elements [ true ; false ]
+                            return 0x3FF0_0000_0000_0000L + (if up then k else -k)
+                        }
+                        1, Gen.choose (1, 52) |> Gen.bind genOfBitLength |> Gen.map (fun bits -> bits - 1L)
+                        1, Gen.choose64 (0L, 0x7FEF_FFFF_FFFF_FFFFL)
+                    ]
+
+            let n, e =
+                midpointDyadic
+                    (gridValue binary64Layout (BigInteger lowerBits))
+                    (gridValue binary64Layout (BigInteger (lowerBits + 1L)))
+
+            // |log2 x| = |log2 m| / |y|, which keeps under 1000 for |y| from 2^lowest up.
+            let log2M = Math.Log2 (float n) + float e
+            // The estimate can come out as zero next to 1, whose logarithm `int` would not convert.
+            let lowest = max -70 (int (ceil (Math.Log2 (max (abs log2M) 1e-300 / 1000.0))))
+            // Half the time within ten binades of the smallest magnitude allowed, where `x^y` lands nearest `m`.
+            let! magnitude =
+                Gen.frequency [ 1, Gen.choose (lowest, max lowest 4) ; 1, Gen.choose (lowest, lowest + 10) ]
+
+            let! significand = Gen.choose64 (1L <<< 52, (1L <<< 53) - 1L)
+            let! negative = Gen.elements [ true ; false ]
+            let signedSignificand = if negative then -significand else significand
+            // Exact: a 53-bit significand at a binary exponent from -122 to 4.
+            let y = Math.ScaleB (float signedSignificand, magnitude - 52)
+
+            // ln m / y in fixed point: y = significand 2^(magnitude - 52), with magnitude - 52 negative.
+            let t =
+                (cachedReferenceLn (n, e) <<< (52 - magnitude)) / BigInteger signedSignificand
+
+            let expR, k = referenceExpOfFixed t
+            return DeterministicMath.roundToDouble expR (k - referenceBits), y
+        }
+        |> Gen.filter (fun (x, _) -> Double.IsFinite x && x > 0.0)
+
+    /// `(x, y)`, both finite and non-zero, with `x` negative only for an integer `y`.
+    let private genPowArgument : Gen<float * float> =
+        let general =
+            gen {
+                let! x = genPowBase
+                let! y = genPowExponent x
+                let! negate = Gen.frequency [ 3, Gen.constant false ; 1, Gen.constant true ]
+                let isInteger, _ = integerParity y
+                return (if negate && isInteger then -x else x), y
+            }
+
+        Gen.frequency [ 3, general ; 1, genNearMidpointPowArgument ]
+
+    [<RequireQualifiedAccess>]
+    type private PowRegion =
+        | SmallIntegerExponent
+        | NegativeIntegerExponent
+        | LargeIntegerExponent
+        | RootExponent
+        | OtherExponent
+        | PowerOfTwoBase
+        | NearOneBase
+        | SubnormalBase
+        | NegativeBase
+        | NormalResult
+        | SubnormalResult
+        | Overflow
+        | Underflow
+        /// Within 2^-20 ulp of a midpoint, or on one.
+        | NearMidpoint
+        /// Within 2^-40 ulp of a midpoint, or on one.
+        | VeryNearMidpoint
+
+    /// The regions of an argument of `genPowArgument` and of `answer`, the pattern `pow` gave for it. The result's region
+    /// is from the host's `pow`, and nearness from `log2UlpsFromMidpoint`: both only classify, and never judge an answer.
+    let private classifyPowArgument (x : float, y : float) (answer : BigInteger) : PowRegion list =
+        let isInteger, _ = integerParity y
+        let magnitude = abs x
+        let result = abs (Math.Pow (magnitude, y))
+        let magnitudeBits = BitConverter.DoubleToUInt64Bits magnitude
+
+        [
+            if isInteger && y > 0.0 && y <= 1024.0 then
+                PowRegion.SmallIntegerExponent
+            elif isInteger && y < 0.0 then
+                PowRegion.NegativeIntegerExponent
+            elif isInteger then
+                PowRegion.LargeIntegerExponent
+            elif Math.Round (y * 64.0) = y * 64.0 && abs y <= 64.0 then
+                PowRegion.RootExponent
+            else
+                PowRegion.OtherExponent
+
+            if
+                magnitudeBits &&& 0x000F_FFFF_FFFF_FFFFUL = 0UL
+                && magnitudeBits >= 0x0010_0000_0000_0000UL
+            then
+                PowRegion.PowerOfTwoBase
+            if abs (magnitude - 1.0) <= 1.0 / 256.0 then
+                PowRegion.NearOneBase
+            if magnitudeBits < 0x0010_0000_0000_0000UL then
+                PowRegion.SubnormalBase
+            if x < 0.0 then
+                PowRegion.NegativeBase
+
+            if result = infinity then
+                PowRegion.Overflow
+            elif result < Math.ScaleB (1.0, -1074) then
+                PowRegion.Underflow
+            elif result < Math.ScaleB (1.0, -1022) then
+                PowRegion.SubnormalResult
+            else
+                PowRegion.NormalResult
+
+            let nearness = log2UlpsFromMidpoint binary64Layout x y answer
+
+            if nearness < -20.0 then
+                PowRegion.NearMidpoint
+
+            if nearness < -40.0 then
+                PowRegion.VeryNearMidpoint
+        ]
+
+    [<Test>]
+    let ``pow is correctly rounded`` () : unit =
+        let property (cover : PowRegion -> unit) (x : float, y : float) : bool =
+            let answer = pawPrintPow x y
+            classifyPowArgument (x, y) (snd answer) |> List.iter cover
+            isCorrectlyRoundedPow binary64Layout x y answer
+
+        let coverage =
+            CoverageSample.check roundingConfig (Arb.fromGen genPowArgument) property
+
+        requireCoverage
+            coverage
+            [
+                PowRegion.SmallIntegerExponent, 100
+                PowRegion.NegativeIntegerExponent, 100
+                PowRegion.LargeIntegerExponent, 50
+                PowRegion.RootExponent, 100
+                PowRegion.OtherExponent, 300
+                PowRegion.PowerOfTwoBase, 100
+                PowRegion.NearOneBase, 100
+                PowRegion.SubnormalBase, 50
+                PowRegion.NegativeBase, 100
+                PowRegion.NormalResult, 300
+                PowRegion.SubnormalResult, 40
+                PowRegion.Overflow, 100
+                PowRegion.Underflow, 100
+                PowRegion.NearMidpoint, 100
+                PowRegion.VeryNearMidpoint, 40
+            ]
+
+    [<Test>]
+    let ``the pow oracle rejects the neighbours of the right answer`` () : unit =
+        // `isCorrectlyRoundedPow` is what `pow is correctly rounded` leans on, so check it is not vacuous at binary64: of
+        // a correctly rounded answer, the patterns either side of it in the order of the reals, and its negation, it
+        // accepts exactly the answer.
+        let property (x : float, y : float) : bool =
+            let answer = pawPrintPow x y
+            let below, above = signedNeighbours binary64Layout answer
+
+            let wrong =
+                [
+                    yield! Option.toList below
+                    yield! Option.toList above
+                    yield not (fst answer), snd answer
+                ]
+
+            isCorrectlyRoundedPow binary64Layout x y answer
+            && wrong
+               |> List.forall (fun wrong -> not (isCorrectlyRoundedPow binary64Layout x y wrong))
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genPowArgument) property)
+
+    [<Test>]
+    let ``the pow oracle agrees with the exact value at every exact binary64 midpoint`` () : unit =
+        // The oracle decides ties exactly, in integers, wherever one can arise; check that it does so at every binary64
+        // tie `pow` has, answering the even neighbour and rejecting the odd one.
+        let cases =
+            [
+                for case in binary64ExactMidpoints.Force () do
+                    yield exactPowerBase case, exactPowerExponent case, exactPowerValue case
+                yield! binary64PowerOfTwoMidpoints
+            ]
+
+        cases
+        |> List.choose (fun (x, y, (mantissa, exponent)) ->
+            let isNegative = mantissa.Sign < 0
+            let n = BigInteger.Abs mantissa
+            // The neighbours of the midpoint `n 2^exponent`, as patterns: the even one is the answer.
+            let lower =
+                snd (doubleSignAndMagnitude (abs (DeterministicMath.roundToDouble (n - BigInteger.One) exponent)))
+
+            let upper =
+                snd (doubleSignAndMagnitude (abs (DeterministicMath.roundToDouble (n + BigInteger.One) exponent)))
+
+            let even, odd = if lower.IsEven then lower, upper else upper, lower
+
+            if
+                upper - lower = BigInteger.One
+                && isCorrectlyRoundedPow binary64Layout x y (isNegative, even)
+                && not (isCorrectlyRoundedPow binary64Layout x y (isNegative, odd))
+            then
+                None
+            else
+                Some
+                    $"the oracle misjudges pow(%.17g{x}, %.17g{y}), whose exact value is %O{mantissa} * 2^%d{exponent}"
+        )
+        |> reportSomeFailures cases.Length
+
+    [<Test>]
+    let ``the pow oracle's logarithm branch agrees with exact arithmetic`` () : unit =
+        // An integer exponent past 512 is out of the oracle's exact branches unless the base is a power of two, so it
+        // decides by logarithms there; but `x^n` is a dyadic rational that `isCorrectlyRoundedIn` can place exactly. So
+        // on the answer `pow` gives, and on each of its neighbours, the two must agree, wherever `x^n` lands.
+        let genCase =
+            gen {
+                let! n = Gen.choose (513, 4000)
+                let! target = Gen.choose (-1150, 1100)
+                let! scramble = Gen.choose (0, 0xFFFF)
+                let x = Math.Pow (2.0, float target / float n)
+                return BitConverter.UInt64BitsToDouble (BitConverter.DoubleToUInt64Bits x ^^^ uint64 scramble), n
+            }
+
+        let property (x : float, n : int) : bool =
+            let mantissa, exponent = gridValue binary64Layout (snd (doubleSignAndMagnitude x))
+            let exact = BigInteger.Pow (mantissa, n), exponent * n
+            let answer = pawPrintPow x (float n)
+            let below, above = signedNeighbours binary64Layout answer
+
+            [ yield answer ; yield! Option.toList below ; yield! Option.toList above ]
+            |> List.forall (fun candidate ->
+                isCorrectlyRoundedPow binary64Layout x (float n) candidate = isCorrectlyRoundedIn
+                    binary64Layout
+                    exact
+                    candidate
+            )
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genCase) property)
+
     /// PawPrint's `powSingle x y`, as a sign and a magnitude bit pattern.
     let private pawPrintPowSingle (x : float32) (y : float32) : bool * BigInteger =
         singleSignAndMagnitude (DeterministicMath.powSingle x y)
 
     let private singleOfBits (bits : int64) : float32 =
         BitConverter.UInt32BitsToSingle (uint32 bits)
-
-    /// A uniform draw from the integers of exactly `bits` bits, for `bits` at least 1.
-    let private genOfBitLength (bits : int) : Gen<int64> =
-        Gen.choose64 (1L <<< (bits - 1), (1L <<< bits) - 1L)
 
     /// Strictly positive finite float32 bases: uniform over the bit patterns; powers of two, where the logarithm is an
     /// integer; within 2^-7 of 1, by a bit length drawn uniformly, where a huge exponent stays in range; subnormals, by
