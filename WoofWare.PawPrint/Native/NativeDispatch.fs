@@ -24,7 +24,6 @@ module NativeDispatch =
             NativeMetadataImport.tryExecute
             NativeRuntimeFieldHandle.tryExecute
             NativeRuntimeMethodHandle.tryExecute
-            NativeRuntimeHelpers.tryExecute
             NativeSignature.tryExecute
             NativeRuntimeType.tryExecute
             NativeRuntimeAssembly.tryExecute
@@ -63,6 +62,7 @@ module NativeDispatch =
         @ NativeLowLevelFutex.handlers
         @ NativeDependentHandle.handlers
         @ NativeGcHandle.handlers
+        @ NativeRuntimeHelpers.handlers
 
     let private net10KeyedHandlers : Lazy<Map<NativeIdentity, KeyedNativeHandler>> =
         lazy (keyedTable sharedKeyedHandlers)
