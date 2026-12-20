@@ -956,6 +956,28 @@ module TestLayoutFacts =
             crossChildren.CreateType () |> ignore
             crossNode.CreateType () |> ignore
 
+        // `TupleChildren<T> { ImmutableArray<ValueTuple<T>> A; }` and
+        // `TupleNode { TupleChildren<TupleNode> X; }`: CoreCLR lays `TupleNode` out over
+        // `TupleChildren<__Canon>`, so loads `ValueTuple<__Canon>`, not `ValueTuple<TupleNode>`.
+        do
+            let tupleChildren = md.DefineType ("TupleChildren", sequential, typeof<ValueType>)
+            let parameters = tupleChildren.DefineGenericParameters [| "T" |]
+            let tupleNode = md.DefineType ("TupleNode", sequential, typeof<ValueType>)
+
+            tupleChildren.DefineField (
+                "A",
+                typedefof<ImmutableArray<int>>
+                    .MakeGenericType (typedefof<ValueTuple<int>>.MakeGenericType (parameters.[0] :> Type)),
+                FieldAttributes.Public
+            )
+            |> ignore
+
+            tupleNode.DefineField ("X", tupleChildren.MakeGenericType (tupleNode :> Type), FieldAttributes.Public)
+            |> ignore
+
+            tupleChildren.CreateType () |> ignore
+            tupleNode.CreateType () |> ignore
+
         let usesHolder =
             let tb = md.DefineType ("UsesHolder", sequential, typeof<ValueType>)
 
@@ -1621,6 +1643,49 @@ module TestLayoutFacts =
         // the innermost argument first costs four times as much at the greater.
         if deep > 2L * shallow then
             failwith $"the facts allocated %d{shallow} bytes at depth 250 and %d{deep} at depth 1000"
+
+    /// Below a field naming its own type as a type argument, CoreCLR loads an instantiation over
+    /// `__Canon` wherever the type parameter bound to that type is nested in another type argument,
+    /// as in `TupleNode`'s `ImmutableArray<ValueTuple<T>>`. PawPrint does not walk an instantiation
+    /// over `__Canon`, so it refuses such a type as unmodelled, and does not claim that CoreCLR
+    /// refuses a type the host loads.
+    [<Test>]
+    let ``A type argument CoreCLR loads over __Canon is refused as unmodelled, not as a cycle`` () : unit =
+        let context = Runtime.Loader.AssemblyLoadContext ("TupleNode", isCollectible = true)
+
+        try
+            let hostAssembly = context.LoadFromStream (new MemoryStream (oddCorpus))
+            let hostType = hostAssembly.GetType ("TupleNode", throwOnError = true)
+            RuntimeHelpers.GetUninitializedObject hostType |> ignore
+        finally
+            context.Unload ()
+
+        let dumped =
+            Assembly.read loggerFactory (Some "OddTypes.dll") (new MemoryStream (oddCorpus))
+
+        let typeInfo =
+            dumped.TypeDefs.Values
+            |> Seq.filter (fun t -> t.Name = "TupleNode")
+            |> Seq.exactlyOne
+
+        let state, handle =
+            TypeSystemState.concretizeType
+                loggerFactory
+                HostImage.runtimeDirs
+                bct
+                (baseState.Force().WithLoadedAssembly dumped)
+                dumped.DefinitionFullName
+                ImmutableArray.Empty
+                ImmutableArray.Empty
+                (TypeDefn.FromDefinition (typeInfo.Identity, System.Reflection.Metadata.SignatureTypeKind.ValueType))
+            |> BindingResult.bound
+
+        match
+            LayoutFacts.ofValueType loggerFactory HostImage.runtimeDirs bct state handle
+            |> snd
+        with
+        | Error (TypeBindingFailure.Unmodelled unmodelled) when unmodelled.Diagnostic.Contains "__Canon" -> ()
+        | other -> failwith $"TupleNode: expected a refusal naming __Canon, but the facts are %A{other}"
 
     /// A struct `HoldsAbsent` holding an `AbsentHead<AbsentArg>`, where `AbsentHead<T>` (which stores
     /// only an `int`) and `AbsentArg` are declared in two assemblies neither the host nor PawPrint
