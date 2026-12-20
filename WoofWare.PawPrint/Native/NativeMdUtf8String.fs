@@ -3,7 +3,8 @@ namespace WoofWare.PawPrint
 open System.Text
 
 /// The `MdUtf8String_EqualsCaseInsensitive` QCall: the primitive underneath every
-/// case-insensitive reflection member lookup (`BindingFlags.IgnoreCase`).
+/// case-insensitive reflection member lookup (`BindingFlags.IgnoreCase`), which
+/// `RuntimeType.RuntimeTypeCache.Filter.Match` routes through `MdUtf8String.EqualsCaseInsensitive`.
 [<RequireQualifiedAccess>]
 module NativeMdUtf8String =
     /// Decode a counted, *not* null-terminated UTF-8 buffer to UTF-16, exactly as CoreCLR's
@@ -1276,23 +1277,13 @@ module NativeMdUtf8String =
         | CliType.Numeric (CliNumericType.Int32 count) -> count
         | other -> failwith $"%s{operation}: expected Int32 byte count, got %O{other}"
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private equalsCaseInsensitiveNative (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "MdUtf8String_EqualsCaseInsensitive",
-          "System.Private.CoreLib",
-          "System",
-          "MdUtf8String",
-          [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
             ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           // CoreLib declares `[return: MarshalAs(UnmanagedType.Bool)] bool`; the QCall
@@ -1327,5 +1318,11 @@ module NativeMdUtf8String =
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 result)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "int (void*, void*, int)"
+
+    /// The QCalls NativeMdUtf8String implements, keyed by entry point.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.QCall "MdUtf8String_EqualsCaseInsensitive"),
+            equalsCaseInsensitiveNative
+        ]

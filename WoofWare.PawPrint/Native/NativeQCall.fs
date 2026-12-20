@@ -71,11 +71,6 @@ module NativeQCall =
             NativeRuntimeAssemblyBuilder.tryExecuteQCall "AppDomain_CreateDynamicAssembly"
             "AssemblyNative_IsApplyUpdateSupported",
             NativeMetadataUpdater.tryExecuteQCall "AssemblyNative_IsApplyUpdateSupported"
-            // The primitive underneath every `BindingFlags.IgnoreCase` reflection
-            // member lookup: `RuntimeType.RuntimeTypeCache.Filter.Match` routes a
-            // case-insensitive list type through `MdUtf8String.EqualsCaseInsensitive`.
-            "MdUtf8String_EqualsCaseInsensitive",
-            NativeMdUtf8String.tryExecuteQCall "MdUtf8String_EqualsCaseInsensitive"
             // The CoreLib source is a Kernel32 LibraryImport, but the runtime
             // assembly we execute presents this PAL entry point through QCall
             // import metadata.
