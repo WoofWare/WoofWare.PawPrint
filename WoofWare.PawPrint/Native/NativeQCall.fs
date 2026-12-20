@@ -50,13 +50,6 @@ module NativeQCall =
     let private handlers : Map<string, NativeCallContext -> NativeHandlerResult option> =
         [
             "AsyncHelpers_AddContinuationToExInternal", addContinuationToEx
-            // `XplatEventLogger` QCalls, present only in Linux-built CoreLibs
-            // (FEATURE_EVENTSOURCE_XPLAT). PawPrint never connects to an
-            // external tracing consumer, so the deterministic answers are
-            // "no knob set" / "logging disabled" / "no-op".
-            "EventSource_GetClrConfig", NativeEventSource.tryExecuteQCall "EventSource_GetClrConfig"
-            "IsEventSourceLoggingEnabled", NativeEventSource.tryExecuteQCall "IsEventSourceLoggingEnabled"
-            "LogEventSource", NativeEventSource.tryExecuteQCall "LogEventSource"
             // CoreCLR-on-Unix rebinds `Libraries.Kernel32` to `RuntimeHelpers.QCall`,
             // so the Win32-shaped Semaphore P/Invokes plus `CloseHandle` reach
             // the runtime as QCalls under their Win32 wide-string names.

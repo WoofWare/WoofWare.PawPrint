@@ -80,6 +80,7 @@ module NativeDispatch =
         @ NativeRuntimeAssemblyBuilder.handlers
         @ NativeCastHelpers.handlers
         @ NativeValueType.handlers
+        @ NativeEventSource.handlers
         @ NativeKernel32.handlers
 
     // .NET 10's `Monitor` enters and leaves through InternalCall fast paths (`NativeMonitor`), which
