@@ -10,11 +10,6 @@ open WoofWare.PosixKernel
 /// state machine in `LowLevelMonitor.fs`.
 [<RequireQualifiedAccess>]
 module NativeLowLevelMonitor =
-    let private trySystemNativeEntryPoint (ctx : NativeCallContext) : string option =
-        match ctx.Instruction.ExecutingMethod.TryNativeImport with
-        | Some import when import.ModuleName = "libSystem.Native" -> Some import.EntryPointName
-        | _ -> None
-
     /// Decode the `IntPtr monitor` argument shared by every entry point except
     /// Create. The guest only ever obtains this value from Create, so a foreign
     /// IntPtr (e.g. an EventPipe handle, a GC handle, a `Verbatim` scratch
@@ -29,18 +24,29 @@ module NativeLowLevelMonitor =
                 $"%s{operation}: monitor argument was IntPtr.Zero, but LowLevelMonitor invariants require a non-null handle (the wrapper would have thrown OOM at Initialize)."
         | other -> failwith $"%s{operation}: expected LowLevelMonitor handle, got %O{other}"
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    /// Run `implementation` for the entry point `entryPoint`, declared `void (nint monitor)`, refusing
+    /// any other declaration.
+    let private ofMonitorToVoid
+        (entryPoint : string)
+        (implementation : NativeCallContext -> LowLevelMonitorId -> IlMachineState)
+        (ctx : NativeCallContext)
+        : NativeHandlerResult
+        =
         let state = ctx.State
-        let instruction = ctx.Instruction
+        let signature = ctx.Instruction.ExecutingMethod.Signature
 
-        match
-            trySystemNativeEntryPoint ctx,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | Some "SystemNative_LowLevelMonitor_Create",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ], MethodReturnType.Void ->
+            let id = monitorOfArgument entryPoint ctx.Instruction.Arguments.[0]
+            implementation ctx id |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint)"
+
+    let private create (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             // Mint a fresh tagged monitor handle. Counter starts at 1 so the
             // guest's `if (_nativeMonitor == IntPtr.Zero) throw new OOM()` check
             // never fires for a successful Create.
@@ -51,53 +57,38 @@ module NativeLowLevelMonitor =
                 (EvalStackValue.NativeInt (NativeIntSource.LowLevelMonitorPtr id))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
 
-        | Some "SystemNative_LowLevelMonitor_Destroy",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
-          MethodReturnType.Void ->
-            let operation = "SystemNative_LowLevelMonitor_Destroy"
-            let id = monitorOfArgument operation instruction.Arguments.[0]
-            let state = LowLevelMonitor.destroy id state
-            NativeHandlerResult.completed state |> Some
+    let private destroy (ctx : NativeCallContext) (id : LowLevelMonitorId) : IlMachineState =
+        LowLevelMonitor.destroy id ctx.State
 
-        | Some "SystemNative_LowLevelMonitor_Acquire",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
-          MethodReturnType.Void ->
-            let operation = "SystemNative_LowLevelMonitor_Acquire"
-            let id = monitorOfArgument operation instruction.Arguments.[0]
+    let private acquire (ctx : NativeCallContext) (id : LowLevelMonitorId) : IlMachineState =
+        // Both the fast path (uncontended) and the contended path return
+        // void to the guest; the difference is just whether the caller's
+        // status is now `BlockedOnMonitorAcquire`. Mirror Thread.Join's
+        // posture: we always return Stepped/Executed — the scheduler will
+        // simply not pick this thread again until it's woken via Release
+        // or Signal_Release.
+        match LowLevelMonitor.acquire ctx.Thread id ctx.State with
+        | LowLevelMonitor.AcquireOutcome.Acquired state
+        | LowLevelMonitor.AcquireOutcome.Blocked state -> state
 
-            // Both the fast path (uncontended) and the contended path return
-            // void to the guest; the difference is just whether the caller's
-            // status is now `BlockedOnMonitorAcquire`. Mirror Thread.Join's
-            // posture: we always return Stepped/Executed — the scheduler will
-            // simply not pick this thread again until it's woken via Release
-            // or Signal_Release.
-            let state =
-                match LowLevelMonitor.acquire ctx.Thread id state with
-                | LowLevelMonitor.AcquireOutcome.Acquired state
-                | LowLevelMonitor.AcquireOutcome.Blocked state -> state
+    let private release (ctx : NativeCallContext) (id : LowLevelMonitorId) : IlMachineState =
+        LowLevelMonitor.release ctx.Thread id ctx.State
 
-            NativeHandlerResult.completed state |> Some
+    let private wait (ctx : NativeCallContext) (id : LowLevelMonitorId) : IlMachineState =
+        LowLevelMonitor.wait ctx.Thread id None ctx.State
 
-        | Some "SystemNative_LowLevelMonitor_Release",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
-          MethodReturnType.Void ->
-            let operation = "SystemNative_LowLevelMonitor_Release"
-            let id = monitorOfArgument operation instruction.Arguments.[0]
-            let state = LowLevelMonitor.release ctx.Thread id state
-            NativeHandlerResult.completed state |> Some
+    let private signalRelease (ctx : NativeCallContext) (id : LowLevelMonitorId) : IlMachineState =
+        LowLevelMonitor.signalRelease ctx.Thread id ctx.State
 
-        | Some "SystemNative_LowLevelMonitor_Wait",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
-          MethodReturnType.Void ->
-            let operation = "SystemNative_LowLevelMonitor_Wait"
-            let id = monitorOfArgument operation instruction.Arguments.[0]
-            let state = LowLevelMonitor.wait ctx.Thread id None state
-            NativeHandlerResult.completed state |> Some
+    let private timedWait (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        | Some "SystemNative_LowLevelMonitor_TimedWait",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // The managed BCL marshals `bool` ↔ `Int32`: non-zero means
@@ -155,14 +146,28 @@ module NativeLowLevelMonitor =
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ctx.Thread
 
             let state = LowLevelMonitor.wait ctx.Thread id deadlineTicks state
-            NativeHandlerResult.completed state |> Some
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
 
-        | Some "SystemNative_LowLevelMonitor_Signal_Release",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
-          MethodReturnType.Void ->
-            let operation = "SystemNative_LowLevelMonitor_Signal_Release"
-            let id = monitorOfArgument operation instruction.Arguments.[0]
-            let state = LowLevelMonitor.signalRelease ctx.Thread id state
-            NativeHandlerResult.completed state |> Some
+    let private keyed (entryPoint : string) (handler : KeyedNativeHandler) : NativeIdentity * KeyedNativeHandler =
+        NativeIdentity.PInvoke ("libSystem.Native", entryPoint), handler
 
-        | _ -> None
+    let private keyedMonitorToVoid
+        (entryPoint : string)
+        (implementation : NativeCallContext -> LowLevelMonitorId -> IlMachineState)
+        : NativeIdentity * KeyedNativeHandler
+        =
+        keyed entryPoint (ofMonitorToVoid entryPoint implementation)
+
+    /// The `SystemNative_LowLevelMonitor_*` entry points a CoreLib P/Invokes from `libSystem.Native`,
+    /// keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            keyed "SystemNative_LowLevelMonitor_Create" create
+            keyedMonitorToVoid "SystemNative_LowLevelMonitor_Destroy" destroy
+            keyedMonitorToVoid "SystemNative_LowLevelMonitor_Acquire" acquire
+            keyedMonitorToVoid "SystemNative_LowLevelMonitor_Release" release
+            keyedMonitorToVoid "SystemNative_LowLevelMonitor_Wait" wait
+            keyed "SystemNative_LowLevelMonitor_TimedWait" timedWait
+            keyedMonitorToVoid "SystemNative_LowLevelMonitor_Signal_Release" signalRelease
+        ]
