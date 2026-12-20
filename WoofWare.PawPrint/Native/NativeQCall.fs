@@ -57,39 +57,6 @@ module NativeQCall =
             "ReflectionSerialization_GetCreateUninitializedObjectInfo",
             NativeReflectionInvocation.tryExecuteQCall "ReflectionSerialization_GetCreateUninitializedObjectInfo"
             "MethodBase_GetCurrentMethod", NativeReflectionInvocation.tryExecuteQCall "MethodBase_GetCurrentMethod"
-            "RuntimeTypeHandle_ConstructName", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_ConstructName"
-            "RuntimeTypeHandle_SatisfiesConstraints",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_SatisfiesConstraints"
-            "RuntimeTypeHandle_CreateInstanceForAnotherGenericParameter",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_CreateInstanceForAnotherGenericParameter"
-            "RuntimeTypeHandle_GetActivationInfo",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetActivationInfo"
-            "RuntimeTypeHandle_InternalAlloc", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_InternalAlloc"
-            "RuntimeTypeHandle_InternalAllocNoChecks",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_InternalAllocNoChecks"
-            "RuntimeTypeHandle_GetConstraints", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetConstraints"
-            "RuntimeTypeHandle_GetDeclaringMethodForGenericParameter",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetDeclaringMethodForGenericParameter"
-            "RuntimeTypeHandle_GetDeclaringTypeHandle",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetDeclaringTypeHandle"
-            "RuntimeTypeHandle_GetDeclaringTypeHandleForGenericVariable",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetDeclaringTypeHandleForGenericVariable"
-            "RuntimeTypeHandle_GetFields", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetFields"
-            "RuntimeTypeHandle_GetGenericTypeDefinition",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetGenericTypeDefinition"
-            "RuntimeTypeHandle_GetInstantiation", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetInstantiation"
-            "RuntimeTypeHandle_GetInterfaces", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetInterfaces"
-            "RuntimeTypeHandle_IsCollectible", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_IsCollectible"
-            "RuntimeTypeHandle_IsVisible", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_IsVisible"
-            "RuntimeTypeHandle_VerifyInterfaceIsImplemented",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_VerifyInterfaceIsImplemented"
-            "RuntimeTypeHandle_RegisterCollectibleTypeDependency",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_RegisterCollectibleTypeDependency"
-            "RuntimeTypeHandle_MakeByRef", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_MakeByRef"
-            "RuntimeTypeHandle_MakeSZArray", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_MakeSZArray"
-            "RuntimeTypeHandle_MakeArray", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_MakeArray"
-            "RuntimeTypeHandle_MakePointer", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_MakePointer"
-            "RuntimeTypeHandle_Instantiate", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_Instantiate"
             "ModuleHandle_GetMDStreamVersion", NativeModuleHandle.tryExecuteQCall "ModuleHandle_GetMDStreamVersion"
             "ModuleHandle_GetPEKind", NativeModuleHandle.tryExecuteQCall "ModuleHandle_GetPEKind"
             "ModuleHandle_GetToken", NativeModuleHandle.tryExecuteQCall "ModuleHandle_GetToken"
@@ -99,24 +66,14 @@ module NativeQCall =
             "RuntimeModule_GetScopeName", NativeRuntimeModule.tryExecuteQCall "RuntimeModule_GetScopeName"
             "RuntimeModule_GetFullyQualifiedName",
             NativeRuntimeModule.tryExecuteQCall "RuntimeModule_GetFullyQualifiedName"
-            "RuntimeTypeHandle_GetMethodAt", NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetMethodAt"
-            "RuntimeTypeHandle_GetNumVirtualsAndStaticVirtuals",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetNumVirtualsAndStaticVirtuals"
-            "RuntimeTypeHandle_GetInterfaceMethodImplementation",
-            NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetInterfaceMethodImplementation"
-            "ModuleHandle_ResolveType", NativeRuntimeType.tryExecuteQCall "ModuleHandle_ResolveType"
-            "ModuleHandle_ResolveMethod", NativeRuntimeType.tryExecuteQCall "ModuleHandle_ResolveMethod"
-            "MethodTable_CanCompareBitsOrUseFastGetHashCode",
-            NativeRuntimeType.tryExecuteQCall "MethodTable_CanCompareBitsOrUseFastGetHashCode"
-            // The other half of `ValueType.GetHashCode`: reached exactly when the predicate
-            // above says no, and reports which single field to hash instead of the whole image.
+            // The other half of `ValueType.GetHashCode`: reached exactly when
+            // `MethodTable_CanCompareBitsOrUseFastGetHashCode` says no, and reports which single
+            // field to hash instead of the whole image.
             "ValueType_GetHashCodeStrategy", NativeValueType.tryExecuteQCall "ValueType_GetHashCodeStrategy"
-            "TypeHandle_GetCorElementType", NativeRuntimeType.tryExecuteQCall "TypeHandle_GetCorElementType"
-            "TypeHandle_CanCastTo_NoCacheLookup", NativeRuntimeType.tryExecuteQCall "TypeHandle_CanCastTo_NoCacheLookup"
-            // The *object*-castability sibling of the above. Reachable from ordinary guest code
-            // via `Type.IsInstanceOfType`, `Array.SetValue` and the casting arm of `Array.Copy`,
-            // all of which call `CastHelpers` from managed BCL source; PawPrint's cast cache is
-            // a permanently-empty sentinel, so every such call misses and lands here.
+            // The *object*-castability sibling of `TypeHandle_CanCastTo_NoCacheLookup`. Reachable
+            // from ordinary guest code via `Type.IsInstanceOfType`, `Array.SetValue` and the casting
+            // arm of `Array.Copy`, all of which call `CastHelpers` from managed BCL source; PawPrint's
+            // cast cache is a permanently-empty sentinel, so every such call misses and lands here.
             "IsInstanceOf_NoCacheLookup", NativeCastHelpers.tryExecuteQCall "IsInstanceOf_NoCacheLookup"
             "StackTrace_GetStackFramesInternal", NativeStackTrace.tryExecuteQCall "StackTrace_GetStackFramesInternal"
             "EventPipeInternal_Enable", NativeEventPipe.tryExecuteQCall "EventPipeInternal_Enable"

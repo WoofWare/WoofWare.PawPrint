@@ -66,24 +66,13 @@ module NativeRuntimeTypeFCall =
             failwith
                 $"%s{operation}: method generic parameter #%i{position} of method %O{declaringMethod.Get} on %O{declaringType.TypeDefinition.Get} reached the FCall; the managed wrapper throws ArgumentException for `IsTypeDesc` before this point"
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getNumInstanceFieldBytes (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System.Runtime.CompilerServices",
-          "MethodTable",
-          "GetNumInstanceFieldBytes",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
             let operation = "MethodTable.GetNumInstanceFieldBytes"
             let state = IlMachineState.loadArgument ctx.Thread 0 state
             let methodTableArg, state = IlMachineState.popEvalStack ctx.Thread state
@@ -95,12 +84,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack (NativeCall.cliUInt32 bytes) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime.CompilerServices",
-          "MethodTable",
-          "InstantiationArg0",
-          [],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "uint ()"
+
+    let private instantiationArg0 (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [],
           MethodReturnType.Returns (ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                                                  "MethodTable",
                                                                                                  methodTableGenerics))) when
@@ -125,12 +118,16 @@ module NativeRuntimeTypeFCall =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System.Runtime.CompilerServices",
-          "MethodTable",
-          "GetPrimitiveCorElementType",
-          [],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "MethodTable* ()"
+
+    let private getPrimitiveCorElementType (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                                                 "CorElementType",
                                                                                 corElementTypeGenerics)) when
@@ -147,12 +144,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 elementType)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "InternalAllocNoChecks_FastPath",
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "CorElementType ()"
+
+    let private internalAllocNoChecks_FastPath (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics)) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Object) when
@@ -189,85 +190,16 @@ module NativeRuntimeTypeFCall =
 
             let state = IlMachineState.pushToEvalStack (CliType.ObjectRef None) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetFields",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics)
-            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr)
-            ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) when
-            runtimeTypeGenerics.IsEmpty
-            ->
-            let operation = "RuntimeTypeHandle.GetFields"
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "object (MethodTable*)"
 
-            if instruction.Arguments.Length <> 3 then
-                failwith $"%s{operation}: expected three native arguments, got %d{instruction.Arguments.Length}"
+    let private getUtf8NameInternal (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-            let typeHandleTarget =
-                NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef
-                    operation
-                    state
-                    (instruction.Arguments.[0] |> EvalStackValue.ofCliType)
-
-            let resultBuffer =
-                NativeCall.managedPointerOfPointerArgument operation "result buffer" instruction.Arguments.[1]
-
-            let countPtr =
-                NativeCall.managedPointerOfPointerArgument operation "count pointer" instruction.Arguments.[2]
-
-            let capacity = int32AtPointer operation ctx.BaseClassTypes state countPtr
-
-            let state, fieldHandleIds =
-                match typeHandleTarget with
-                | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
-                    RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-                | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                    failwith
-                        $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeFCall.fs:%s{__LINE__}; got %O{openConstructed}"
-                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity ->
-                    failwith
-                        $"TODO: %s{operation} for open generic type definition %O{identity}; expected behavior is to enumerate the canonical type's non-literal fields"
-                | RuntimeTypeHandleTarget.GenericParameter _
-                | RuntimeTypeHandleTarget.MethodGenericParameter _ ->
-                    // A generic parameter (type- or method-level) has no instance fields of its
-                    // own — it's a TypeVarTypeDesc in CoreCLR, not a field-bearing type. CoreCLR's
-                    // RuntimeTypeHandle.GetFields returns an empty array for typeof(T).GetFields().
-                    state, []
-                // A byref, pointer or function pointer over a variable is a TypeDesc too.
-                | RuntimeTypeHandleTarget.Composite ((CompositeShape.Byref | CompositeShape.Pointer), _)
-                | RuntimeTypeHandleTarget.FunctionPointer _ -> state, []
-                | RuntimeTypeHandleTarget.Composite ((CompositeShape.OneDimArrayZero | CompositeShape.Array _), _) ->
-                    RuntimeTypeHandleTarget.refuseComposite operation typeHandleTarget
-                | RuntimeTypeHandleTarget.Closed typeHandle ->
-                    walkClosedTypeHandleFields ctx.LoggerFactory ctx.BaseClassTypes operation typeHandle state
-
-            let count = List.length fieldHandleIds
-
-            let state =
-                if count > capacity then
-                    writeInt32AtPointer ctx.BaseClassTypes state countPtr count
-                else
-                    let state =
-                        ((state, 0), fieldHandleIds)
-                        ||> List.fold (fun (state, index) fieldHandleId ->
-                            writeFieldHandleElement operation ctx.BaseClassTypes state resultBuffer index fieldHandleId,
-                            index + 1
-                        )
-                        |> fst
-
-                    writeInt32AtPointer ctx.BaseClassTypes state countPtr count
-
-            let state =
-                IlMachineState.pushToEvalStack (CliType.ofBool (count <= capacity)) ctx.Thread state
-
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetUtf8NameInternal",
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics)) ],
           MethodReturnType.Returns (ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)) when
@@ -303,35 +235,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer namePtr) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetCorElementType",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
-          MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
-                                                                                "CorElementType",
-                                                                                corElementTypeGenerics)) when
-            runtimeTypeGenerics.IsEmpty && corElementTypeGenerics.IsEmpty
-            ->
-            let operation = "RuntimeTypeHandle.GetCorElementType"
-            let state = IlMachineState.loadArgument ctx.Thread 0 state
-            let runtimeTypeRef, state = IlMachineState.popEvalStack ctx.Thread state
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void* (MethodTable*)"
 
-            let typeHandleTarget =
-                NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef operation state runtimeTypeRef
+    let private getToken (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-            let elementType = corElementType operation ctx.BaseClassTypes state typeHandleTarget
-
-            let state =
-                IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 elementType)) ctx.Thread state
-
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetToken",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
             runtimeTypeGenerics.IsEmpty
             ->
@@ -348,12 +261,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 token)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetArrayRank",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (RuntimeType)"
+
+    let private getArrayRank (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
             runtimeTypeGenerics.IsEmpty
             ->
@@ -399,12 +316,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 rank)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "IsGenericVariable",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (RuntimeType)"
+
+    let private isGenericVariable (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) when
             runtimeTypeGenerics.IsEmpty
             ->
@@ -435,12 +356,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.ofBool isGenericVariable) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetGenericVariableIndex",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "bool (RuntimeType)"
+
+    let private getGenericVariableIndex (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
             runtimeTypeGenerics.IsEmpty
             ->
@@ -474,72 +399,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 index)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetDeclaringMethod",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
-          MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System",
-                                                                                "IRuntimeMethodInfo",
-                                                                                methodInfoGenerics)) when
-            runtimeTypeGenerics.IsEmpty && methodInfoGenerics.IsEmpty
-            ->
-            // GetDeclaringMethod returns null for type-level generic parameters and
-            // non-parameter targets, and the declaring IRuntimeMethodInfo for
-            // method-level generic parameters.
-            let operation = "RuntimeTypeHandle.GetDeclaringMethod"
-            let state = IlMachineState.loadArgument ctx.Thread 0 state
-            let runtimeTypeRef, state = IlMachineState.popEvalStack ctx.Thread state
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (RuntimeType)"
 
-            let target =
-                NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef operation state runtimeTypeRef
+    let private containsGenericVariablesNative (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-            match target with
-            | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
-                RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-            | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                failwith
-                    $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeFCall.fs:%s{__LINE__}; got %O{openConstructed}"
-            | RuntimeTypeHandleTarget.GenericParameter _
-            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
-            | RuntimeTypeHandleTarget.Closed _
-            | RuntimeTypeHandleTarget.Composite _
-            | RuntimeTypeHandleTarget.FunctionPointer _ ->
-                // Type-level generic parameters and non-parameter targets return null.
-                let state = NativeCall.pushObjectTarget None ctx.Thread state
-                NativeHandlerResult.completed state |> Some
-            | RuntimeTypeHandleTarget.MethodGenericParameter (declaringType, declaringMethod, position) ->
-                failwith
-                    $"TODO: %s{operation} for method generic parameter #%i{position} of method %O{declaringMethod.Get} on %O{declaringType.TypeDefinition.Get}; need to allocate/return IRuntimeMethodInfo"
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetDeclaringType",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
-          MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System",
-                                                                                "RuntimeType",
-                                                                                returnTypeGenerics)) when
-            runtimeTypeGenerics.IsEmpty && returnTypeGenerics.IsEmpty
-            ->
-            let operation = "RuntimeTypeHandle.GetDeclaringType"
-            let state = IlMachineState.loadArgument ctx.Thread 0 state
-            let runtimeTypeRef, state = IlMachineState.popEvalStack ctx.Thread state
-
-            let typeHandleTarget =
-                NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef operation state runtimeTypeRef
-
-            let declaringTypeAddr, state =
-                declaringRuntimeType ctx.LoggerFactory ctx.BaseClassTypes state typeHandleTarget
-
-            let state = NativeCall.pushObjectTarget declaringTypeAddr ctx.Thread state
-
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "ContainsGenericVariables",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) when
             runtimeTypeGenerics.IsEmpty
             ->
@@ -554,112 +423,16 @@ module NativeRuntimeTypeFCall =
 
             let state = IlMachineState.pushToEvalStack (CliType.ofBool result) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetBaseType",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
-          MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System",
-                                                                                "RuntimeType",
-                                                                                returnTypeGenerics)) when
-            runtimeTypeGenerics.IsEmpty && returnTypeGenerics.IsEmpty
-            ->
-            let operation = "RuntimeTypeHandle.GetBaseType"
-            let state = IlMachineState.loadArgument ctx.Thread 0 state
-            let runtimeTypeRef, state = IlMachineState.popEvalStack ctx.Thread state
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "bool (RuntimeType)"
 
-            let typeHandleTarget =
-                NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef operation state runtimeTypeRef
+    let private getAssemblyIfExists (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-            let baseTypeAddr, state =
-                baseRuntimeType ctx.LoggerFactory ctx.BaseClassTypes state typeHandleTarget
-
-            let state = NativeCall.pushObjectTarget baseTypeAddr ctx.Thread state
-
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetElementType",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
-          MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System",
-                                                                                "RuntimeType",
-                                                                                returnTypeGenerics)) when
-            runtimeTypeGenerics.IsEmpty && returnTypeGenerics.IsEmpty
-            ->
-            let operation = "RuntimeTypeHandle.GetElementType"
-            let state = IlMachineState.loadArgument ctx.Thread 0 state
-            let runtimeTypeRef, state = IlMachineState.popEvalStack ctx.Thread state
-
-            let typeHandleTarget =
-                NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef operation state runtimeTypeRef
-
-            let elementTypeAddr, state =
-                elementRuntimeType ctx.LoggerFactory ctx.BaseClassTypes state typeHandleTarget
-
-            let state = NativeCall.pushObjectTarget elementTypeAddr ctx.Thread state
-
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetAssembly",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
-          MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
-                                                                                "RuntimeAssembly",
-                                                                                runtimeAssemblyGenerics)) when
-            runtimeTypeGenerics.IsEmpty && runtimeAssemblyGenerics.IsEmpty
-            ->
-            let operation = "RuntimeTypeHandle.GetAssembly"
-            let state = IlMachineState.loadArgument ctx.Thread 0 state
-            let runtimeTypeRef, state = IlMachineState.popEvalStack ctx.Thread state
-
-            let typeHandleTarget =
-                NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef operation state runtimeTypeRef
-
-            let assemblyFullName =
-                NativeCall.typeAssemblyFullName operation ctx.BaseClassTypes state typeHandleTarget
-
-            let addr, state =
-                getOrAllocateRuntimeAssembly ctx.LoggerFactory ctx.BaseClassTypes assemblyFullName state
-
-            let state =
-                IlMachineState.pushToEvalStack (CliType.ObjectRef (Some addr)) ctx.Thread state
-
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetModule",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
-          MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
-                                                                                "RuntimeModule",
-                                                                                runtimeModuleGenerics)) when
-            runtimeTypeGenerics.IsEmpty && runtimeModuleGenerics.IsEmpty
-            ->
-            let operation = "RuntimeTypeHandle.GetModule"
-            let state = IlMachineState.loadArgument ctx.Thread 0 state
-            let runtimeTypeRef, state = IlMachineState.popEvalStack ctx.Thread state
-
-            let typeHandleTarget =
-                NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef operation state runtimeTypeRef
-
-            let assemblyFullName =
-                NativeCall.typeAssemblyFullName operation ctx.BaseClassTypes state typeHandleTarget
-
-            let addr, state =
-                getOrAllocateRuntimeModule ctx.LoggerFactory ctx.BaseClassTypes assemblyFullName state
-
-            let state =
-                IlMachineState.pushToEvalStack (CliType.ObjectRef (Some addr)) ctx.Thread state
-
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetAssemblyIfExists",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                                                 "RuntimeAssembly",
                                                                                 runtimeAssemblyGenerics)) when
@@ -684,12 +457,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.ObjectRef (Some addr)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetModuleIfExists",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "RuntimeAssembly (RuntimeType)"
+
+    let private getModuleIfExists (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                                                 "RuntimeModule",
                                                                                 runtimeModuleGenerics)) when
@@ -712,12 +489,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.ObjectRef (Some addr)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetElementTypeHandle",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "RuntimeModule (RuntimeType)"
+
+    let private getElementTypeHandle (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             // .NET 10 InternalCall: takes the underlying TypeHandle native handle (IntPtr) and
             // returns the element TypeHandle as an IntPtr (zero for non-array/pointer/byref types).
@@ -761,101 +542,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt elementTypeSource) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "CanCastTo",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", sourceGenerics)
-            CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", targetGenerics) ],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Boolean) when
-            sourceGenerics.IsEmpty && targetGenerics.IsEmpty
-            ->
-            // RuntimeTypeHandle.CanCastTo is the InternalCall boundary that backs
-            // RuntimeType.IsAssignableFrom (and therefore Type.IsAssignableTo) on .NET 9.
-            // Delegate to the existing concrete-type cast oracle.
-            let operation = "RuntimeTypeHandle.CanCastTo"
-            let state = IlMachineState.loadArgument ctx.Thread 0 state
-            let sourceRef, state = IlMachineState.popEvalStack ctx.Thread state
-            let state = IlMachineState.loadArgument ctx.Thread 1 state
-            let targetRef, state = IlMachineState.popEvalStack ctx.Thread state
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
 
-            let sourceTarget =
-                NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef operation state sourceRef
+    let private getAttributes (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-            let targetTarget =
-                NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef operation state targetRef
-
-            let sourceHandle =
-                match sourceTarget with
-                | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
-                    RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-                | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                    failwith
-                        $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeFCall.fs:%s{__LINE__}; got %O{openConstructed}"
-                | RuntimeTypeHandleTarget.Closed handle -> handle
-                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity ->
-                    failwith
-                        $"TODO: %s{operation} for open generic source type definition %O{identity}; need to model variance/identity rules for unbound generics"
-                | RuntimeTypeHandleTarget.GenericParameter (declaringType, position) ->
-                    failwith
-                        $"TODO: %s{operation} for generic parameter source #%i{position} of %O{declaringType.TypeDefinition.Get}"
-                | RuntimeTypeHandleTarget.MethodGenericParameter (declaringType, declaringMethod, position) ->
-                    failwith
-                        $"TODO: %s{operation} for method generic parameter source #%i{position} of method %O{declaringMethod.Get} on %O{declaringType.TypeDefinition.Get}"
-                | RuntimeTypeHandleTarget.Composite _
-                | RuntimeTypeHandleTarget.FunctionPointer _ ->
-                    RuntimeTypeHandleTarget.refuseComposite $"%s{operation} (source)" sourceTarget
-
-            let targetHandle =
-                match targetTarget with
-                | RuntimeTypeHandleTarget.DynamicMethodsClass scopeAssembly ->
-                    RuntimeTypeHandleTarget.refuseMetadataQuery operation scopeAssembly
-                | RuntimeTypeHandleTarget.OpenConstructed _ as openConstructed ->
-                    failwith
-                        $"TODO: open constructed types are not handled at Native/NativeRuntimeTypeFCall.fs:%s{__LINE__}; got %O{openConstructed}"
-                | RuntimeTypeHandleTarget.Closed handle -> handle
-                | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity ->
-                    failwith
-                        $"TODO: %s{operation} for open generic target type definition %O{identity}; need to model variance/identity rules for unbound generics"
-                | RuntimeTypeHandleTarget.GenericParameter (declaringType, position) ->
-                    failwith
-                        $"TODO: %s{operation} for generic parameter target #%i{position} of %O{declaringType.TypeDefinition.Get}"
-                | RuntimeTypeHandleTarget.MethodGenericParameter (declaringType, declaringMethod, position) ->
-                    failwith
-                        $"TODO: %s{operation} for method generic parameter target #%i{position} of method %O{declaringMethod.Get} on %O{declaringType.TypeDefinition.Get}"
-                | RuntimeTypeHandleTarget.Composite _
-                | RuntimeTypeHandleTarget.FunctionPointer _ ->
-                    RuntimeTypeHandleTarget.refuseComposite $"%s{operation} (target)" targetTarget
-
-            // Reflection-only rule from CanCastToWorker(nullableCast: true): T is assignable
-            // to Nullable<T> when queried via reflection, even though the runtime IL cast
-            // disagrees. The asymmetric direction (Nullable<T> -> T) does not hold and is
-            // left to the standard cast oracle. This is the same predicate the object-cast
-            // path applies first (`IsInstanceOf_NoCacheLookup`), hence the shared helper.
-            let nullableTargetMatchesSource =
-                IlMachineState.isNullableForType ctx.BaseClassTypes state targetHandle sourceHandle
-
-            let state, isAssignable =
-                if nullableTargetMatchesSource then
-                    state, true
-                else
-                    IlMachineState.isConcreteTypeAssignableTo
-                        ctx.LoggerFactory
-                        ctx.BaseClassTypes
-                        state
-                        sourceHandle
-                        targetHandle
-
-            let state =
-                IlMachineState.pushToEvalStack (CliType.ofBool isAssignable) ctx.Thread state
-
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetAttributes",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System.Reflection",
                                                                                 "TypeAttributes",
                                                                                 typeAttributesGenerics)) when
@@ -941,12 +637,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 attributes)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetNumVirtuals",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "TypeAttributes (RuntimeType)"
+
+    let private getNumVirtuals (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
             runtimeTypeGenerics.IsEmpty
             ->
@@ -969,12 +669,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 count)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetFirstIntroducedMethod",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (RuntimeType)"
+
+    let private getFirstIntroducedMethod (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeType", runtimeTypeGenerics) ],
           MethodReturnType.Returns (CorelibType state.TypeSystem.ConcreteTypes ("System",
                                                                                 "RuntimeMethodHandleInternal",
                                                                                 returnGenerics)) when
@@ -1038,12 +742,16 @@ module NativeRuntimeTypeFCall =
             let state =
                 IlMachineState.pushToEvalStack (CliType.ValueType returnValue) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "RuntimeTypeHandle",
-          "GetNextIntroducedMethod",
-          [ ConcreteByref (CorelibType state.TypeSystem.ConcreteTypes ("System",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "RuntimeMethodHandleInternal (RuntimeType)"
+
+    let private getNextIntroducedMethod (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteByref (CorelibType state.TypeSystem.ConcreteTypes ("System",
                                                                        "RuntimeMethodHandleInternal",
                                                                        refGenerics)) ],
           MethodReturnType.Void when refGenerics.IsEmpty ->
@@ -1186,5 +894,55 @@ module NativeRuntimeTypeFCall =
                     (ManagedPointerSource.requireAddressed methodPtr)
                     (CliType.ValueType nextValue)
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ref RuntimeMethodHandleInternal)"
+
+    /// The `RuntimeTypeHandle` and `MethodTable` FCalls, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (
+                TabulatedNative.InstanceFCall (
+                    "System.Runtime.CompilerServices.MethodTable",
+                    "GetNumInstanceFieldBytes"
+                )
+            ),
+            getNumInstanceFieldBytes
+            NativeIdentity.CoreLib (
+                TabulatedNative.InstanceFCall ("System.Runtime.CompilerServices.MethodTable", "InstantiationArg0")
+            ),
+            instantiationArg0
+            NativeIdentity.CoreLib (
+                TabulatedNative.InstanceFCall (
+                    "System.Runtime.CompilerServices.MethodTable",
+                    "GetPrimitiveCorElementType"
+                )
+            ),
+            getPrimitiveCorElementType
+            NativeIdentity.CoreLib (
+                TabulatedNative.FCall ("System.RuntimeTypeHandle", "InternalAllocNoChecks_FastPath")
+            ),
+            internalAllocNoChecks_FastPath
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "GetUtf8NameInternal")),
+            getUtf8NameInternal
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "GetToken")), getToken
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "GetArrayRank")), getArrayRank
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "IsGenericVariable")),
+            isGenericVariable
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "GetGenericVariableIndex")),
+            getGenericVariableIndex
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "ContainsGenericVariables")),
+            containsGenericVariablesNative
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "GetAssemblyIfExists")),
+            getAssemblyIfExists
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "GetModuleIfExists")),
+            getModuleIfExists
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "GetElementTypeHandle")),
+            getElementTypeHandle
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "GetAttributes")), getAttributes
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "GetNumVirtuals")),
+            getNumVirtuals
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "GetFirstIntroducedMethod")),
+            getFirstIntroducedMethod
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeTypeHandle", "GetNextIntroducedMethod")),
+            getNextIntroducedMethod
+        ]

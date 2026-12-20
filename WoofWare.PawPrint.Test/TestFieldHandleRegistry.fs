@@ -691,7 +691,7 @@ public class GenericHolder<T>
         // wrapper has IL that pins its Span<IntPtr> argument and Conv_U's the resulting
         // byref into a ptr[intptr] before invoking the QCall stub (which takes three raw
         // pointers: MethodTable*, ptr[intptr], ptr[int32]). Find the stub by its NativeImport
-        // entry point so the matcher in NativeRuntimeType.tryExecuteQCall picks it up.
+        // entry point, which is what `NativeDispatch` keys it by.
         let rawMethod =
             runtimeTypeHandleType.Methods
             |> List.filter (fun method ->
@@ -961,7 +961,7 @@ public class GenericHolder<T>
             }
 
         let state =
-            match NativeRuntimeType.tryExecuteQCall "RuntimeTypeHandle_GetFields" ctx with
+            match NativeDispatch.tryExecute ctx with
             | Some (NativeHandlerResult.Completed (state, _)) -> state
             | Some result -> failwith $"unexpected RuntimeTypeHandle_GetFields execution result: %O{result}"
             | None -> failwith "RuntimeTypeHandle_GetFields did not match"
