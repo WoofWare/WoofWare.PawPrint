@@ -143,11 +143,6 @@ type NonCanceledPosixSignal =
 
 [<RequireQualifiedAccess>]
 module NativeSystemNative =
-    let private trySystemNativeEntryPoint (ctx : NativeCallContext) : string option =
-        match ctx.Instruction.ExecutingMethod.TryNativeImport with
-        | Some import when import.ModuleName = "libSystem.Native" -> Some import.EntryPointName
-        | _ -> None
-
     /// The OS thread id of the thread currently executing the native call.
     let private osThreadIdOf (_operation : string) (ctx : NativeCallContext) : OsThreadId =
         UnixThreadState.osThreadId (EmulatedKernel.taskOf ctx.Thread ctx.State.Kernel.Tasks)
@@ -377,7 +372,7 @@ module NativeSystemNative =
         (locals : NativeLocals option)
         (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         (state : IlMachineState)
-        : NativeHandlerResult option
+        : NativeHandlerResult
         =
         // Only the leader takes a signal (`SignalDispatch.poll`), so only the
         // leader returns to user mode before the call is made again; another
@@ -393,7 +388,7 @@ module NativeSystemNative =
                 state.ThreadState.[ctx.Thread].ActiveMethodState
                 (MethodState.withNativeLocals locals)
 
-        NativeHandlerResult.reenterRetainingFrame state |> Some
+        NativeHandlerResult.reenterRetainingFrame state
 
     /// `SystemNative_HandleNonCanceledPosixSignal(signo)`: apply `signo`'s
     /// default, which no managed handler cancelled, as System.Native does.
@@ -1265,7 +1260,7 @@ module NativeSystemNative =
         (status : FileStatus)
         (output : ManagedPointerSource)
         (state : IlMachineState)
-        : NativeHandlerResult option
+        : NativeHandlerResult
         =
         // How much room the guest gave us. Derived from the pointee handle
         // rather than assumed, because a too-small buffer would otherwise be
@@ -1328,7 +1323,6 @@ module NativeSystemNative =
         writeBytesThrough ctx operation output (ImmutableArray.CreateRange image) state
         |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
         |> NativeHandlerResult.completed
-        |> Some
 
     /// The PawPrint half of the message when a directory on an NFS mount is
     /// statted: the kernel has no size to give, and `ConvertFileStatus` has no
@@ -1422,7 +1416,7 @@ module NativeSystemNative =
                 -> UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
                 -> SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         (state : IlMachineState)
-        : NativeHandlerResult option
+        : NativeHandlerResult
         =
         let path =
             pathArgumentBytes ctx operation "path" ctx.Instruction.Arguments.[0] state
@@ -1438,12 +1432,10 @@ module NativeSystemNative =
             withErrno ctx error system state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
         | SyscallAnswer.Completed _, system ->
             withAnswered system state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
 
     /// `SystemNative_Rename`: the only syscall here that takes two pathnames,
     /// and so the only one where *when* each is read out of guest memory is
@@ -1455,7 +1447,7 @@ module NativeSystemNative =
     /// and both flavours have calls that finish without ever reading the
     /// destination. Reading it early turns those into a crash where the guest is
     /// owed the source's errno.
-    let private renameSyscall (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult option =
+    let private renameSyscall (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult =
         let operation = "SystemNative_Rename"
 
         let answer (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
@@ -1464,12 +1456,10 @@ module NativeSystemNative =
                 withErrno ctx error system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | SyscallAnswer.Completed _, system ->
                 withAnswered system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
         let source =
             pathArgumentBytes ctx operation "oldPath" ctx.Instruction.Arguments.[0] state
@@ -1497,7 +1487,7 @@ module NativeSystemNative =
     /// new one not until the kernel has resolved the source and reached the
     /// point of copying it in, since a source that fails, and on Darwin a
     /// directory source, finish the call without it ever being read.
-    let private linkSyscall (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult option =
+    let private linkSyscall (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult =
         let operation = "SystemNative_Link"
 
         let answer (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
@@ -1506,12 +1496,10 @@ module NativeSystemNative =
                 withErrno ctx error system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | SyscallAnswer.Completed _, system ->
                 withAnswered system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
         let source =
             pathArgumentBytes ctx operation "source" ctx.Instruction.Arguments.[0] state
@@ -1527,7 +1515,7 @@ module NativeSystemNative =
     /// the link's own pathname not until the kernel has copied the target in
     /// and reached the point of copying it, since an unreadable target, and
     /// Linux's empty one, finish the call without it ever being read.
-    let private symlinkSyscall (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult option =
+    let private symlinkSyscall (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult =
         let operation = "SystemNative_SymLink"
 
         let answer (outcome : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
@@ -1536,12 +1524,10 @@ module NativeSystemNative =
                 withErrno ctx error system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | SyscallAnswer.Completed _, system ->
                 withAnswered system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
         let target =
             pathArgumentBytes ctx operation "target" ctx.Instruction.Arguments.[0] state
@@ -1618,18 +1604,17 @@ module NativeSystemNative =
     ///
     /// A Darwin System.Native is one `fcopyfile(3)` with `COPYFILE_ALL`, which
     /// is refused.
-    let private copyFile (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult option =
+    let private copyFile (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult =
         let operation = "SystemNative_CopyFile"
         let instruction = ctx.Instruction
         let source = fdArgument operation instruction.Arguments.[0]
         let destination = fdArgument operation instruction.Arguments.[1]
         let sourceLength = NativeCall.int64Argument operation instruction.Arguments.[2]
 
-        let returning (value : int) (state : IlMachineState) : NativeHandlerResult option =
+        let returning (value : int) (state : IlMachineState) : NativeHandlerResult =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim value)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
 
         let system (state : IlMachineState) = state.Kernel.System
 
@@ -1931,17 +1916,16 @@ module NativeSystemNative =
         (policy : SymlinkPolicy)
         (fileStatusHandle : ConcreteTypeHandle)
         (state : IlMachineState)
-        : NativeHandlerResult option
+        : NativeHandlerResult
         =
         let instruction = ctx.Instruction
 
-        let fail (error : UnixError) : NativeHandlerResult option =
+        let fail (error : UnixError) : NativeHandlerResult =
             let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
 
             state.MapKernel (EmulatedKernel.withLastSystemError ctx.Thread (UnixError.toRawErrnoUnder numbering error))
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
 
         // Both pointers are dereferenced by the C on the success path, and
         // neither is inspected before the lookup — but the path is copied in
@@ -2087,23 +2071,25 @@ module NativeSystemNative =
                 (String.concat " " [ privilegedDarwinAdvice state.Kernel ; extendedRights ])
                 e
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private lChflagsCanSetHiddenFlag (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            trySystemNativeEntryPoint ctx,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | Some ("SystemNative_LChflagsCanSetHiddenFlag" | "SystemNative_CanGetHiddenFlag"),
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // PawPrint does not model Unix file flags. Report that hidden flags
             // are unsupported so CoreLib follows the portable attribute path.
-            pushInt32 0 ctx |> Some
-        | Some "SystemNative_GetSocketAddressSizes",
-          [ ConcretePointer _ ; ConcretePointer _ ; ConcretePointer _ ; ConcretePointer _ ],
+            pushInt32 0 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private getSocketAddressSizes (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ; ConcretePointer _ ; ConcretePointer _ ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             // `int32_t SystemNative_GetSocketAddressSizes(int32_t*, int32_t*,
             // int32_t*, int32_t*)` (pal_networking.c:700): four `sizeof`s of the
@@ -2141,7 +2127,6 @@ module NativeSystemNative =
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal UnixError.EFAULT)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             else
 
             let cells =
@@ -2168,9 +2153,15 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetAddressFamily",
-          [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
+        | _ -> NativeCall.refuseDeclaration ctx "Error (int*, int*, int*, int*)"
+
+    let private getAddressFamily (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             // `int32_t SystemNative_GetAddressFamily(const uint8_t* socketAddress,
             // int32_t socketAddressLen, int32_t* addressFamily)`
@@ -2188,13 +2179,12 @@ module NativeSystemNative =
             let familyOut =
                 bufferPointerArgument operation "addressFamily" instruction.Arguments.[2]
 
-            let fail (error : UnixError) : NativeHandlerResult option =
+            let fail (error : UnixError) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack'
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal error)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             if
                 blob = BufferPointer.RawAddress 0UL
@@ -2232,9 +2222,15 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_SetAddressFamily",
-          [ ConcretePointer _
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, int*)"
+
+    let private setAddressFamily (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
@@ -2256,13 +2252,12 @@ module NativeSystemNative =
             let socketAddressLen = NativeCall.int32Argument operation instruction.Arguments.[1]
             let palFamily = NativeCall.int32Argument operation instruction.Arguments.[2]
 
-            let fail (error : UnixError) : NativeHandlerResult option =
+            let fail (error : UnixError) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack'
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal error)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             if
                 blob = BufferPointer.RawAddress 0UL
@@ -2295,16 +2290,21 @@ module NativeSystemNative =
                     (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | None ->
                 state
                 |> IlMachineState.pushToEvalStack'
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal UnixError.EAFNOSUPPORT)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
-        | Some "SystemNative_GetPort",
-          [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, int)"
+
+    let private getPort (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             // `int32_t SystemNative_GetPort(const uint8_t* socketAddress,
             // int32_t socketAddressLen, uint16_t* port)` (pal_networking.c:752).
@@ -2323,11 +2323,10 @@ module NativeSystemNative =
             let socketAddressLen = NativeCall.int32Argument operation instruction.Arguments.[1]
             let portOut = bufferPointerArgument operation "port" instruction.Arguments.[2]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             if blob = BufferPointer.RawAddress 0UL then
                 complete (UnixErrorPal.toPal UnixError.EFAULT) state
@@ -2379,8 +2378,15 @@ module NativeSystemNative =
 
             writeBytesThrough ctx operation portStorage (ImmutableArray.CreateRange output) state
             |> complete UnixErrorPal.palSuccess
-        | Some "SystemNative_SetPort",
-          [ ConcretePointer _
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, ushort*)"
+
+    let private setPort (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16 ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
@@ -2394,11 +2400,10 @@ module NativeSystemNative =
             let socketAddressLen = NativeCall.int32Argument operation instruction.Arguments.[1]
             let port = NativeCall.uint16Argument operation instruction.Arguments.[2]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             if blob = BufferPointer.RawAddress 0UL then
                 complete (UnixErrorPal.toPal UnixError.EFAULT) state
@@ -2439,8 +2444,15 @@ module NativeSystemNative =
                 (ImmutableArray.CreateRange bytes)
                 state
             |> complete UnixErrorPal.palSuccess
-        | Some "SystemNative_GetIPv4Address",
-          [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, ushort)"
+
+    let private getIPv4Address (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             // `int32_t SystemNative_GetIPv4Address(const uint8_t* socketAddress,
             // int32_t socketAddressLen, uint32_t* address)`
@@ -2457,11 +2469,10 @@ module NativeSystemNative =
             let socketAddressLen = NativeCall.int32Argument operation instruction.Arguments.[1]
             let addressOut = bufferPointerArgument operation "address" instruction.Arguments.[2]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             let sizes = SocketShimPal.socketAddressSizes platform
 
@@ -2496,8 +2507,15 @@ module NativeSystemNative =
 
             writeBytesThrough ctx operation (requireStorage operation "address" addressOut) bytes state
             |> complete UnixErrorPal.palSuccess
-        | Some "SystemNative_SetIPv4Address",
-          [ ConcretePointer _
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, uint*)"
+
+    let private setIPv4Address (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
@@ -2510,11 +2528,10 @@ module NativeSystemNative =
             let socketAddressLen = NativeCall.int32Argument operation instruction.Arguments.[1]
             let address = NativeCall.uint32Argument operation instruction.Arguments.[2]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             let sizes = SocketShimPal.socketAddressSizes platform
 
@@ -2550,8 +2567,15 @@ module NativeSystemNative =
                 (ImmutableArray.CreateRange bytes)
                 state
             |> complete UnixErrorPal.palSuccess
-        | Some "SystemNative_GetIPv6Address",
-          [ ConcretePointer _
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, uint)"
+
+    let private getIPv6Address (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
@@ -2569,11 +2593,10 @@ module NativeSystemNative =
             let addressLen = NativeCall.int32Argument operation instruction.Arguments.[3]
             let scopeIdOut = bufferPointerArgument operation "scopeId" instruction.Arguments.[4]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             let sizes = SocketShimPal.socketAddressSizes platform
 
@@ -2633,8 +2656,15 @@ module NativeSystemNative =
             state
             |> writeBytesThrough ctx operation (requireStorage operation "scopeId" scopeIdOut) scopeIdBytes
             |> complete UnixErrorPal.palSuccess
-        | Some "SystemNative_SetIPv6Address",
-          [ ConcretePointer _
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, byte*, int, uint*)"
+
+    let private setIPv6Address (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
@@ -2652,11 +2682,10 @@ module NativeSystemNative =
             let addressLen = NativeCall.int32Argument operation instruction.Arguments.[3]
             let scopeId = NativeCall.uint32Argument operation instruction.Arguments.[4]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             let sizes = SocketShimPal.socketAddressSizes platform
 
@@ -2729,9 +2758,15 @@ module NativeSystemNative =
                 (bufferFieldAt ctx operation blobStorage InternetV6Sockaddr.scopeId.Offset state)
                 (ImmutableArray.CreateRange scopeIdBytes)
             |> complete UnixErrorPal.palSuccess
-        | Some "SystemNative_GetMaximumAddressSize",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, byte*, int, uint)"
+
+    let private getMaximumAddressSize (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_GetMaximumAddressSize(void)` (pal_networking.c)
             // is `return sizeof(struct sockaddr_storage);` — a compile-time
             // constant of the shim, with no socket, no errno and no state
@@ -2744,10 +2779,16 @@ module NativeSystemNative =
             // managed `SocketAddress` type uses come from a different entry point,
             // `SystemNative_GetSocketAddressSizes`, so serving this one says
             // nothing about those.
-            pushInt32 SimulatedUnixPlatform.maximumSocketAddressSize ctx |> Some
-        | Some "SystemNative_PlatformSupportsDualModeIPv4PacketInfo",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            pushInt32 SimulatedUnixPlatform.maximumSocketAddressSize ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private platformSupportsDualModeIPv4PacketInfo (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_PlatformSupportsDualModeIPv4PacketInfo(void)`
             // (pal_networking.c) is nothing but `return 1;` or `return 0;` under
             // an `#if` on how the shim was built — no socket, no errno and no
@@ -2781,9 +2822,16 @@ module NativeSystemNative =
             let supported =
                 SocketShimPal.supportsDualModeIPv4PacketInfo state.Kernel.UnixPlatform
 
-            pushInt32 (if supported then 1 else 0) ctx |> Some
-        | Some "SystemNative_SysLog",
-          [ SysLogPriorityParameter state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
+            pushInt32 (if supported then 1 else 0) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private sysLog (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ SysLogPriorityParameter state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
           MethodReturnType.Void ->
             // `void SystemNative_SysLog(SysLogPriority priority, const char*
             // message, const char* arg1)` (pal_process.c) is `syslog((int)(LOG_USER
@@ -2854,14 +2902,25 @@ module NativeSystemNative =
                     }
             )
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetErrNo",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+        | _ -> NativeCall.refuseDeclaration ctx "void (SysLogPriority, byte*, byte*)"
+
+    let private getErrNo (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             pushInt32 (EmulatedKernel.lastSystemErrorFor ctx.Thread state.Kernel) ctx
-            |> Some
-        | Some "SystemNative_ConvertErrorPlatformToPal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private convertErrorPlatformToPal (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             // `int32_t SystemNative_ConvertErrorPlatformToPal(int32_t platformErrno)`
             // (pal_errno.c:6) is a one-line wrapper around
@@ -2891,9 +2950,16 @@ module NativeSystemNative =
             // bare `UnixErrorPal.ofRawErrno` refuses to complete.
             let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
 
-            pushInt32 (UnixErrorPal.ofRawErrnoUnder numbering raw) ctx |> Some
-        | Some "SystemNative_ConvertErrorPalToPlatform",
-          [ PalErrorReturn state.TypeSystem.ConcreteTypes ],
+            pushInt32 (UnixErrorPal.ofRawErrnoUnder numbering raw) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "Error (int)"
+
+    let private convertErrorPalToPlatform (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ PalErrorReturn state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_ConvertErrorPalToPlatform(int32_t error)`
             // (pal_errno.c), the other direction: an `Interop.Error` value to the
@@ -2906,9 +2972,16 @@ module NativeSystemNative =
                 NativeCall.int32Argument "SystemNative_ConvertErrorPalToPlatform" instruction.Arguments.[0]
 
             let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
-            pushInt32 (UnixErrorPal.toRawErrnoUnder numbering pal) ctx |> Some
-        | Some "SystemNative_StrErrorR",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            pushInt32 (UnixErrorPal.toRawErrnoUnder numbering pal) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (Error)"
+
+    let private strErrorR (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePointer _) ->
@@ -2951,7 +3024,7 @@ module NativeSystemNative =
                     state
 
             match StrErrorR.answer library platformErrno bufferSize with
-            | StrErrorRAnswer.RefusedSize -> pushNull state |> NativeHandlerResult.completed |> Some
+            | StrErrorRAnswer.RefusedSize -> pushNull state |> NativeHandlerResult.completed
             | StrErrorRAnswer.LibraryText text ->
                 // A copy per call, where glibc hands out one read-only string
                 // per error: the bytes and the untouched buffer are what a
@@ -2966,17 +3039,21 @@ module NativeSystemNative =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer text) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | StrErrorRAnswer.Buffer written ->
                 // The caller's own pointer back, exactly as it was passed.
                 write written
                 |> IlMachineState.pushToEvalStack bufferArgument ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
-            | StrErrorRAnswer.NullAfterWriting written ->
-                write written |> pushNull |> NativeHandlerResult.completed |> Some
-        | Some "SystemNative_GetCpuUtilization",
-          [ ConcretePointer _ ],
+            | StrErrorRAnswer.NullAfterWriting written -> write written |> pushNull |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "byte* (int, byte*, int)"
+
+    let private getCpuUtilization (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Double) ->
             // `double SystemNative_GetCpuUtilization(ProcessCpuInformation* previous)`
             // (declared in `src/native/libs/System.Native/pal_time.h`, defined
@@ -3047,10 +3124,15 @@ module NativeSystemNative =
                 state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Float (EvalStackFloat.Double 0.0)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetLowResolutionTimestamp",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
+        | _ -> NativeCall.refuseDeclaration ctx "double (ProcessCpuInformation*)"
+
+    let private getLowResolutionTimestamp (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
             // PAL entry behind `Environment.TickCount64` on Unix: the kernel's
             // monotonic clock in milliseconds, read from whichever clock the
             // real shim reads on the simulated flavour (see `ClockPal`).
@@ -3064,10 +3146,15 @@ module NativeSystemNative =
                 ))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_SchedGetCpu",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+        | _ -> NativeCall.refuseDeclaration ctx "long ()"
+
+    let private schedGetCpu (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_SchedGetCpu(void)` lives in
             // pal_threading.c, not pal_process.c. It is `sched_getcpu()` under
             // `#if HAVE_SCHED_GETCPU` and a hard `-1` otherwise -- Linux has
@@ -3104,7 +3191,7 @@ module NativeSystemNative =
             // calling thread is not running, which would mean the driver
             // skipped that report.
             match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
-            | SimulatedUnixFlavour.Darwin -> pushInt32 (-1) ctx |> Some
+            | SimulatedUnixFlavour.Darwin -> pushInt32 (-1) ctx
             | SimulatedUnixFlavour.Linux ->
                 let answer =
                     try
@@ -3115,10 +3202,16 @@ module NativeSystemNative =
                             e
 
                 let (CpuId.CpuId cpu) = answer.Cpu
-                pushInt32 cpu ctx |> Some
-        | Some "SystemNative_TryGetUInt32OSThreadId",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
+                pushInt32 cpu ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private tryGetUInt32OSThreadId (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
             // `Lock.ThreadId.InitializeForCurrentThread` (Lock.NonNativeAot.cs) is
             // `#if`-split per target: a Linux CoreLib calls this, and a macOS one calls
             // `GetUInt64OSThreadId` below. `OsThreadIdPal` says what each reports of the
@@ -3134,20 +3227,30 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack (NativeCall.cliUInt32 id) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetUInt64OSThreadId",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64) ->
+        | _ -> NativeCall.refuseDeclaration ctx "uint ()"
+
+    let private getUInt64OSThreadId (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64) ->
             let id =
                 OsThreadIdPal.getUInt64 (osThreadIdOf "SystemNative_GetUInt64OSThreadId" ctx)
 
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int64 (Int64Source.Verbatim (int64 id))) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetTimestamp",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
+        | _ -> NativeCall.refuseDeclaration ctx "ulong ()"
+
+    let private getTimestamp (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
             // `int64_t SystemNative_GetTimestamp(void)` (pal_time.c) is a
             // one-line forward to `minipal_hires_ticks()`
             // (src/native/minipal/time.c): `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`
@@ -3185,10 +3288,15 @@ module NativeSystemNative =
                 ))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetSystemTimeAsTicks",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
+        | _ -> NativeCall.refuseDeclaration ctx "long ()"
+
+    let private getSystemTimeAsTicks (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
             // PAL entry behind `DateTime.UtcNow` on Unix: 100ns ticks since the
             // Unix epoch, which CoreLib offsets by `UnixEpochTicks` and stamps
             // `DateTimeKind.Utc` (DateTime.Unix.cs). Real CoreCLR reads
@@ -3206,8 +3314,15 @@ module NativeSystemNative =
                 ))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetUnixRelease", [], MethodReturnType.Returns (ConcretePointer _) ->
+        | _ -> NativeCall.refuseDeclaration ctx "long ()"
+
+    let private getUnixRelease (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePointer _) ->
             // `char* SystemNative_GetUnixRelease(void)` (pal_runtimeinformation.c)
             // is `uname(&u)` followed by `strdup(u.release)`, i.e. it hands the
             // caller an owned C string. CoreLib reaches it from
@@ -3241,8 +3356,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptr) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetProcessPath", [], MethodReturnType.Returns (ConcretePointer _) ->
+        | _ -> NativeCall.refuseDeclaration ctx "byte* ()"
+
+    let private getProcessPath (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePointer _) ->
             // `char* SystemNative_GetProcessPath(void)` (pal_process.c:898-901) has
             // no body of its own: it is `return minipal_getexepath();`, so
             // `src/native/minipal/getexepath.h` is the whole specification.
@@ -3281,7 +3403,6 @@ module NativeSystemNative =
                 withErrnoOnly ctx UnixError.ENOENT state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ManagedPointerSource.Null) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | Some path ->
                 // A fresh allocation per call, because the guest owns and frees
                 // each one. errno is left untouched, as on the C's success path.
@@ -3306,9 +3427,15 @@ module NativeSystemNative =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptr) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
-        | Some "SystemNative_GetCwd",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+        | _ -> NativeCall.refuseDeclaration ctx "byte* ()"
+
+    let private getCwd (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePointer _) ->
             // `char* SystemNative_GetCwd(char* buffer, int32_t bufferSize)`
@@ -3343,11 +3470,10 @@ module NativeSystemNative =
 
             /// Set errno and hand the guest a NULL `char*`, as the C does on
             /// every failure path.
-            let fail (error : UnixError) (state : IlMachineState) : NativeHandlerResult option =
+            let fail (error : UnixError) (state : IlMachineState) : NativeHandlerResult =
                 withErrnoOnly ctx error state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ManagedPointerSource.Null) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // Classifying the pointer inspects the argument's shape and
             // resolves nothing to storage, so it is safe this early. Both
@@ -3438,9 +3564,15 @@ module NativeSystemNative =
             writeBytesThrough ctx operation destination terminated state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer destination) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetHostName",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+        | _ -> NativeCall.refuseDeclaration ctx "byte* (byte*, int)"
+
+    let private getHostName (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_GetHostName(uint8_t* name, int32_t nameLength)`
@@ -3493,10 +3625,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim ret)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetPid",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int)"
+
+    let private getPid (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_GetPid(void)` (pal_process.c:684) is
             // `return getpid();`, infallible as `getpid(2)` is.
             let pid = UnixSystem.processId (state.Kernel.Caller ctx.Thread) state.Kernel.System
@@ -3506,9 +3643,15 @@ module NativeSystemNative =
                 (CliType.Numeric (CliNumericType.Int32 (ProcessId.toInt32 pid)))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_Kill",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; signalArgument ],
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private kill (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; signalArgument ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
             (match signalArgument with
              | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 -> true
@@ -3529,11 +3672,16 @@ module NativeSystemNative =
                 withErrnoOnly ctx UnixError.EINVAL state
                 |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
-            | Some signo -> NativeLibc.kill operation ctx pid signo |> Some
-        | Some "SystemNative_GetEUid",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
+            | Some signo -> NativeLibc.kill operation ctx pid signo
+        | _ -> NativeCall.refuseDeclaration ctx "int (int, Signals) or int (int, int)"
+
+    let private getEUid (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
             // `uint32_t SystemNative_GetEUid(void)` (pal_uid.c:91) is
             // `return geteuid();` — infallible, as `geteuid(2)` is.
             //
@@ -3547,10 +3695,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack (NativeCall.cliUInt32 uid) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetEGid",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
+        | _ -> NativeCall.refuseDeclaration ctx "uint ()"
+
+    let private getEGid (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
             // `uint32_t SystemNative_GetEGid(void)` (pal_uid.c:96) is
             // `return getegid();`, infallible as `getegid(2)` is. CoreLib's
             // `Interop.Sys.IsMemberOfGroup` asks it first, and asks `GetGroups`
@@ -3561,9 +3714,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack (NativeCall.cliUInt32 gid) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetGroups",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
+        | _ -> NativeCall.refuseDeclaration ctx "uint ()"
+
+    let private getGroups (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_GetGroups(int32_t ngroups, uint32_t* groups)`
             // (pal_uid.c:234) is `return getgroups(ngroups, groups);`. It also
@@ -3576,11 +3735,10 @@ module NativeSystemNative =
             let size = NativeCall.int32Argument operation instruction.Arguments.[0]
             let buffer = bufferPointerArgument operation "groups" instruction.Arguments.[1]
 
-            let answered (returned : int) (state : IlMachineState) : NativeHandlerResult option =
+            let answered (returned : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 returned)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             let groups =
                 try
@@ -3620,6 +3778,14 @@ module NativeSystemNative =
                 // A successful call leaves errno alone.
                 writeBytesThrough ctx operation destination (ImmutableArray.CreateRange bytes) state
                 |> answered (List.length groups)
+        | _ -> NativeCall.refuseDeclaration ctx "int (int, uint*)"
+
+    let private stat (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Stat(const char* path, FileStatus* output)` and
         // its `LStat` twin, from `pal_io.c`. CoreLib declares each of them
         // twice — `Interop.Stat.cs` takes a `string`, `Interop.Stat.Span.cs` a
@@ -3633,26 +3799,39 @@ module NativeSystemNative =
         // layout-identical struct, and a tight match would put the arm out of
         // its reach. The pointee handle is still bound, because it is what the
         // field layout is derived from.
-        | Some "SystemNative_Stat",
-          [ ConcretePointer _ ; ConcretePointer fileStatusHandle ],
+        | [ ConcretePointer _ ; ConcretePointer fileStatusHandle ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             statLike ctx "SystemNative_Stat" SymlinkPolicy.Follow fileStatusHandle state
-        | Some "SystemNative_LStat",
-          [ ConcretePointer _ ; ConcretePointer fileStatusHandle ],
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, FileStatus*)"
+
+    let private lStat (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ; ConcretePointer fileStatusHandle ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             statLike ctx "SystemNative_LStat" SymlinkPolicy.NoFollowFinal fileStatusHandle state
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, FileStatus*)"
+
+    let private openNative (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `intptr_t SystemNative_Open(const char* path, int32_t flags, int32_t mode)`
         // (pal_io.c:319). The flags parameter is matched loosely because
         // CoreLib declares it as the `Interop.Sys.OpenFlags` enum while a guest
         // hand-rolling the P/Invoke writes `int`; `int32Argument` peels enum
         // boxing, so both reach the same decode.
-        | Some "SystemNative_Open",
-          [ ConcretePointer _ ; _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+        | [ ConcretePointer _ ; _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_Open"
             let flags = NativeCall.int32Argument operation instruction.Arguments.[1]
 
-            let fail (error : UnixError) : NativeHandlerResult option =
+            let fail (error : UnixError) : NativeHandlerResult =
                 let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
 
                 state.MapKernel (
@@ -3660,7 +3839,6 @@ module NativeSystemNative =
                 )
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim -1L)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // `Interop.Sys.OpenFlags` is a **PAL** enum, which the shim's
             // `ConvertOpenFlags` screens and translates to the platform's own
@@ -3694,7 +3872,6 @@ module NativeSystemNative =
                 withErrno ctx error system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim -1L)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | OpenOutcome.Answered (DescriptorAnswer.Returned fd), system ->
 
             withAnswered system state
@@ -3702,7 +3879,14 @@ module NativeSystemNative =
                 (EvalStackValue.NativeInt (NativeIntSource.Verbatim (int64 fd)))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "nint (byte*, OpenFlags, int)"
+
+    let private mkDir (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_MkDir(const char* path, int32_t mode)`
         // (pal_io.c:696), an EINTR-retrying `mkdir(2)` and nothing else, which
         // is `mkdirat(2)` from `AT_FDCWD` (on Linux, glibc's `mkdir` is that
@@ -3711,8 +3895,7 @@ module NativeSystemNative =
         // `(int)UnixFileMode` while a guest hand-rolling the P/Invoke writes
         // `int`. Unlike `open`'s flags it is a *raw* mode rather than a PAL
         // value -- the C passes it straight to `mkdir`.
-        | Some "SystemNative_MkDir",
-          [ ConcretePointer _ ; _ ],
+        | [ ConcretePointer _ ; _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "SystemNative_MkDir"
             // Read before the path, and harmlessly so: it is an immediate rather
@@ -3731,14 +3914,21 @@ module NativeSystemNative =
                     UnixNamespace.mkdirat (state.Kernel.Caller ctx.Thread) atFdCwd path mode system
                 )
                 state
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int)"
+
+    let private unlink (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Unlink(const char* path)` (pal_io.c:368), an
         // EINTR-retrying `unlink(2)` and nothing else, which is `unlinkat(2)`
         // from `AT_FDCWD` with no flags (on Linux, glibc's `unlink` is that
         // very syscall). CoreLib declares it as `int Unlink(string)` under
         // UTF-8 marshalling, so the argument that arrives here is the same
         // NUL-terminated byte pointer `SystemNative_MkDir` takes.
-        | Some "SystemNative_Unlink",
-          [ ConcretePointer _ ],
+        | [ ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             pathSyscall
                 ctx
@@ -3751,12 +3941,19 @@ module NativeSystemNative =
                     UnixNamespace.unlinkat (state.Kernel.Caller ctx.Thread) atFdCwd path 0 system
                 )
                 state
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*)"
+
+    let private chDir (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_ChDir(const char* path)` (pal_io.c): `chdir(2)`
         // and nothing else. CoreLib declares it as `int ChDir(string)` under
         // UTF-8 marshalling, so what arrives is the same NUL-terminated byte
         // pointer `SystemNative_MkDir` takes.
-        | Some "SystemNative_ChDir",
-          [ ConcretePointer _ ],
+        | [ ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             pathSyscall
                 ctx
@@ -3764,12 +3961,19 @@ module NativeSystemNative =
                 ""
                 (fun path system -> UnixPathResolution.chdir (state.Kernel.Caller ctx.Thread) path system)
                 state
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*)"
+
+    let private rmDir (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_RmDir(const char* path)` (pal_io.c): an
         // EINTR-retrying `rmdir(2)` and nothing else, which is `unlinkat(2)`
         // from `AT_FDCWD` with `AT_REMOVEDIR`, taking a UTF-8 path exactly as
         // `SystemNative_Unlink` does.
-        | Some "SystemNative_RmDir",
-          [ ConcretePointer _ ],
+        | [ ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             pathSyscall
                 ctx
@@ -3786,6 +3990,14 @@ module NativeSystemNative =
                         system
                 )
                 state
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*)"
+
+    let private chMod (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_ChMod(const char* path, int32_t mode)`
         // (pal_io.c): an EINTR-retrying `chmod(2)` and nothing else, which is
         // `fchmodat` from the flavour's `AT_FDCWD` with no flags. The mode is
@@ -3793,8 +4005,7 @@ module NativeSystemNative =
         // no difference, since both kernels read only the low twelve. CoreLib
         // reaches it from `File.SetUnixFileMode`, `FileSystemInfo.UnixFileMode`'s
         // setter and `File.SetAttributes`, each given a path.
-        | Some "SystemNative_ChMod",
-          [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+        | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "SystemNative_ChMod"
             // Read before the path, harmlessly, as `SystemNative_MkDir`'s is.
@@ -3811,6 +4022,14 @@ module NativeSystemNative =
                     UnixPathResolution.fchmodat (state.Kernel.Caller ctx.Thread) atFdCwd path mode 0 system
                 )
                 state
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int)"
+
+    let private access (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Access(const char* path, int32_t mode)`
         // (pal_io.c): `access(2)` and nothing else. The shim's `AccessMode`
         // numbering is `<unistd.h>`'s, which it static-asserts, so the mode
@@ -3827,8 +4046,7 @@ module NativeSystemNative =
         // CoreLib declares the mode as its `Interop.Sys.AccessMode` enum, whose
         // underlying type is `int`, and a guest calling the shim by hand as an
         // `int`; either is read as the `int32_t` it is.
-        | Some "SystemNative_Access",
-          [ ConcretePointer _ ; _ ],
+        | [ ConcretePointer _ ; _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "SystemNative_Access"
             let mode = NativeCall.int32Argument operation instruction.Arguments.[1]
@@ -3838,12 +4056,18 @@ module NativeSystemNative =
                 withErrnoOnly ctx error state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | SyscallAnswer.Completed _ ->
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, AccessMode)"
+
+    let private forkAndExecProcess (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // .NET 10's `int32_t SystemNative_ForkAndExecProcess(const char* filename,
         // char* const argv[], char* const envp[], const char* cwd,
         // int32_t redirectStdin, int32_t redirectStdout, int32_t redirectStderr,
@@ -3857,8 +4081,7 @@ module NativeSystemNative =
         // Past that check the shim forks a child to `execve` the file, which
         // PawPrint does not model. (.NET 11's shim takes a different argument
         // list and has no such check: its child reports a failed `execve`.)
-        | Some "SystemNative_ForkAndExecProcess",
-          [ ConcretePointer _
+        | [ ConcretePointer _
             ConcretePointer _
             ConcretePointer _
             ConcretePointer _
@@ -3924,45 +4147,95 @@ module NativeSystemNative =
                 |> withErrnoOnly ctx error
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
+        | [ ConcretePointer _
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            failwith
+                "SystemNative_ForkAndExecProcess: .NET 11's System.Diagnostics.Process declares it as int (byte*, byte**, byte**, byte*, int, uint, uint, uint*, int, int*, int, int, int, int*, int, int, int, int), which PawPrint does not implement; it implements only .NET 10's declaration"
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (byte*, byte**, byte**, byte*, int, int, int, int, uint, uint, uint*, int, int*, int*, int*, int*)"
+
+    let private rename (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Rename(const char* oldPath, const char* newPath)`
         // (pal_io.c): `rename(2)` and nothing else -- not even an EINTR retry,
         // which `rename` cannot return. CoreLib declares both a UTF-8 `string`
         // overload and a `ref byte` one; the `ReadOnlySpan<char>` wrapper every
         // BCL caller reaches goes through the latter, so what arrives here is a
         // pair of NUL-terminated byte pointers.
-        | Some "SystemNative_Rename",
-          [ ConcretePointer _ ; ConcretePointer _ ],
+        | [ ConcretePointer _ ; ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             renameSyscall ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, byte*)"
+
+    let private link (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Link(const char* source, const char*
         // linkTarget)` (pal_io.c): an EINTR-retrying `link(2)` and nothing
         // else. CoreLib declares it as `int Link(string, string)` under UTF-8
         // marshalling, so what arrives is a pair of NUL-terminated byte
         // pointers, the existing name first.
-        | Some "SystemNative_Link",
-          [ ConcretePointer _ ; ConcretePointer _ ],
+        | [ ConcretePointer _ ; ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             linkSyscall ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, byte*)"
+
+    let private symLink (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_SymLink(const char* target, const char*
         // linkPath)` (pal_io.c): an EINTR-retrying `symlink(2)` and nothing
         // else. CoreLib declares it as `int SymLink(string, string)` under
         // UTF-8 marshalling, so what arrives is a pair of NUL-terminated byte
         // pointers, the target first.
-        | Some "SystemNative_SymLink",
-          [ ConcretePointer _ ; ConcretePointer _ ],
+        | [ ConcretePointer _ ; ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             symlinkSyscall ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, byte*)"
+
+    let private openDir (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `DIR* SystemNative_OpenDir(const char* path)` (pal_io.c:532), an
         // EINTR-retrying `opendir(3)` and nothing else. NULL with errno set on
         // failure; the handle is opaque to the guest, which only passes it back
         // to `ReadDir` and `CloseDir`.
-        | Some "SystemNative_OpenDir",
-          [ ConcretePointer _ ],
-          MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
+        | [ ConcretePointer _ ], MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_OpenDir"
 
-            let fail (error : UnixError) (state : IlMachineState) : NativeHandlerResult option =
+            let fail (error : UnixError) (state : IlMachineState) : NativeHandlerResult =
                 let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
 
                 state.MapKernel (
@@ -3970,7 +4243,6 @@ module NativeSystemNative =
                 )
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim 0L)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             let path = pathArgumentBytes ctx operation "path" instruction.Arguments.[0] state
 
@@ -3989,7 +4261,14 @@ module NativeSystemNative =
                     (EvalStackValue.NativeInt (NativeIntSource.ofManagedPointer handle))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "nint (byte*)"
+
+    let private readDir (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_ReadDir(DIR* dir, DirectoryEntry* outputEntry)`
         // (pal_io.c:506): 0 when an entry was retrieved, **-1 at end of stream**,
         // and a **raw** errno otherwise — this entry point does not use
@@ -4006,8 +4285,7 @@ module NativeSystemNative =
         // CoreLib, so a guest exercising this handler declares its own
         // layout-identical struct. The pointee handle is bound because the
         // field offsets are derived from it.
-        | Some "SystemNative_ReadDir",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer directoryEntryHandle ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer directoryEntryHandle ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "SystemNative_ReadDir"
 
@@ -4062,7 +4340,6 @@ module NativeSystemNative =
                     (withAnswered system state)
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | ReadDirectoryAnswer.Failed error ->
                 // "kernel set errno -> failure": the same zeroed entry, and the
                 // raw errno as the return value. Reachable only by a guest that
@@ -4075,7 +4352,6 @@ module NativeSystemNative =
                 |> writeDirectoryEntry ctx operation directoryEntryHandle output ManagedPointerSource.Null 0 0
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim raw)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | ReadDirectoryAnswer.Entry record ->
 
             let nameBytes =
@@ -4132,11 +4408,17 @@ module NativeSystemNative =
                 state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, DirectoryEntry*)"
+
+    let private closeDir (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_CloseDir(DIR* dir)` (pal_io.c:542), which is
         // `closedir(3)` with EINTR folded into success.
-        | Some "SystemNative_CloseDir",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "SystemNative_CloseDir"
 
@@ -4153,9 +4435,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim result)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetFileSystemType",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private getFileSystemType (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
             // `uint32_t SystemNative_GetFileSystemType(intptr_t fd)`
             // (pal_io.c:1700): `fstatfs(2)` behind an EINTR retry. **Every
@@ -4195,7 +4483,6 @@ module NativeSystemNative =
                 state
                 |> IlMachineState.pushToEvalStack (NativeCall.cliUInt32 answer) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | FileSystemStatisticsAnswer.Failed error ->
                 // CoreLib never reads this errno — its `LibraryImport` declares
                 // no `SetLastError`, so `TryGetFileSystemType` sees only the 0.
@@ -4205,7 +4492,14 @@ module NativeSystemNative =
                 withErrnoOnly ctx error state
                 |> IlMachineState.pushToEvalStack (NativeCall.cliUInt32 0u) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "uint (nint)"
+
+    let private fileSystemSupportsLocking (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `uint32_t SystemNative_FileSystemSupportsLocking(intptr_t fd, int32_t
         // lockOperation, int32_t accessWrite)` (.NET 11's pal_io.c:1720), which
         // .NET 11's `SafeFileHandle.CanLockTheFile` asks where .NET 10's asked
@@ -4216,8 +4510,7 @@ module NativeSystemNative =
         // `LibraryImport` reads it as an `int` `bool`, where a guest
         // transcribing the C declares `uint`; the evaluation stack holds either
         // as the same `int32`.
-        | Some "SystemNative_FileSystemSupportsLocking",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
@@ -4233,11 +4526,10 @@ module NativeSystemNative =
             let lockOperation = NativeCall.int32Argument operation instruction.Arguments.[1]
             let accessWrite = NativeCall.int32Argument operation instruction.Arguments.[2]
 
-            let push (answer : int32) (state : IlMachineState) : NativeHandlerResult option =
+            let push (answer : int32) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim answer)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             if not (FileLockingPal.asksFileSystem lockOperation accessWrite) then
                 push 1 state
@@ -4260,8 +4552,15 @@ module NativeSystemNative =
                     // Unread by CoreLib, which declares no `SetLastError`;
                     // recorded for a guest that reads errno itself.
                     push 0 (withErrnoOnly ctx error state)
-        | Some "SystemNative_CopyFile",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, LockOperations, int)"
+
+    let private copyFileNative (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -4269,8 +4568,15 @@ module NativeSystemNative =
             // read-only and the destination created (or opened, locked and
             // truncated) for writing, and the source's length as fstat gave it.
             copyFile ctx state
-        | Some "SystemNative_FTruncate",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, nint, long)"
+
+    let private fTruncate (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_FTruncate(intptr_t fd, int64_t length)`
@@ -4299,14 +4605,19 @@ module NativeSystemNative =
                 withErrno ctx error system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | SyscallAnswer.Completed _, system ->
                 withAnswered system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
-        | Some "SystemNative_FChMod",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, long)"
+
+    let private fChMod (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_FChMod(intptr_t fd, int32_t mode)`
@@ -4341,19 +4652,24 @@ module NativeSystemNative =
                 withErrno ctx error system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | SyscallAnswer.Completed _, system ->
                 withAnswered system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
+
+    let private posixFAdvise (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_PosixFAdvise(intptr_t fd, int64_t offset,
         // int64_t length, int32_t advice)` (pal_io.c:1114). The advice parameter
         // is matched loosely for the same reason `SystemNative_FLock`'s
         // operation is: CoreLib declares it as the `Interop.Sys.FileAdvice` enum
         // while a guest hand-rolling the P/Invoke writes `int`.
-        | Some "SystemNative_PosixFAdvise",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64
             _ ],
@@ -4417,9 +4733,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim returned)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_FStat",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer fileStatusHandle ],
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, long, long, FileAdvice)"
+
+    let private fStat (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer fileStatusHandle ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_FStat(intptr_t fd, FileStatus* output)`
             // (pal_io.c). The same struct `Stat`/`LStat` fill in, from a
@@ -4444,7 +4766,6 @@ module NativeSystemNative =
                 withErrnoOnly ctx error state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | FileStatusAnswer.Reported status ->
 
             // The output pointer is decoded only here, on the path that actually
@@ -4459,17 +4780,23 @@ module NativeSystemNative =
                 withErrnoOnly ctx UnixError.EFAULT state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | Some output ->
 
             writeFileStatus ctx operation fileStatusHandle status output state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, FileStatus*)"
+
+    let private fLock (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_FLock(intptr_t fd, int32_t operation)`
         // (pal_io.c:744). The operation parameter is matched loosely for the
         // same reason `SystemNative_Open`'s flags are: CoreLib declares it as
         // the `Interop.Sys.LockOperations` enum while a guest hand-rolling the
         // P/Invoke writes `int`.
-        | Some "SystemNative_FLock",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_FLock(intptr_t fd, int32_t operation)`
             // (pal_io.c). The operation bits are passed straight through to
@@ -4493,13 +4820,11 @@ module NativeSystemNative =
                 withAnswered system state
                 |> Scheduler.parkInSyscall ctx.Thread
                 |> NativeHandlerResult.blockedRetainingFrame
-                |> Some
 
             let granted (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>) =
                 withAnswered system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // The library says which measured divergence it will not answer
             // across; PawPrint says what would lift it. Every divergence it
@@ -4598,17 +4923,23 @@ module NativeSystemNative =
                 withErrno ctx error system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | SyscallOutcome.Answered (SyscallAnswer.Completed _), system -> granted system
             | SyscallOutcome.Interrupted, _ ->
                 failwith
                     $"%s{operation}: fd %d{fd}: a first `flock` was interrupted by a signal, which only a finishing call answers (this is an interpreter bug)."
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, LockOperations)"
+
+    let private pRead (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_PRead(intptr_t fd, void* buffer, int32_t
         // bufferSize, int64_t fileOffset)` (pal_io.c:1832): `pread(2)` verbatim,
         // with an EINTR retry and — unlike `SystemNative_Read`, which goes
         // through `Common_Read` — no argument validation of its own.
-        | Some "SystemNative_PRead",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64 ],
@@ -4665,7 +4996,6 @@ module NativeSystemNative =
                 withErrno ctx error system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | Moved bytes, system ->
 
             let state = withAnswered system state
@@ -4691,7 +5021,14 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim bytes.Length)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, long)"
+
+    let private pWrite (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_PWrite(intptr_t fd, void* buffer, int32_t
         // bufferSize, int64_t fileOffset)` (pal_io.c:1859): `pwrite(2)` verbatim
         // with an EINTR retry, and — like `SystemNative_PRead`, and unlike
@@ -4702,8 +5039,7 @@ module NativeSystemNative =
         // `RandomAccess.WriteAtOffset` prefers it for any handle that supports
         // random access, and falls back to `SystemNative_Write` only on ENXIO or
         // ESPIPE (RandomAccess.Unix.cs:113).
-        | Some "SystemNative_PWrite",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64 ],
@@ -4760,7 +5096,6 @@ module NativeSystemNative =
                 withErrnoOnly ctx error state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | CallProgress.Answered (WriteAnswer.Completed written, _) ->
                 // The zero-length no-op, and the buffer was never resolved.
                 let written = shimTransferCount operation bufferSize written
@@ -4768,7 +5103,6 @@ module NativeSystemNative =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim written)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | CallProgress.NeedsCopyIn paused ->
 
             let range = PausedPWrite.copyRange paused
@@ -4803,20 +5137,26 @@ module NativeSystemNative =
                 withErrno ctx error system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | WriteAnswer.Completed written, system ->
                 let written = shimTransferCount operation bufferSize written
 
                 withAnswered system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim written)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, long)"
+
+    let private iNotifyInit (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `intptr_t SystemNative_INotifyInit(void)` (pal_io.c:1461):
         // `inotify_init1(IN_CLOEXEC)`, whose descriptor or -1-and-errno it
         // returns. Built without inotify, as every Darwin shim is, it sets
         // errno to ENOTSUP and returns -1 without a syscall, which is the
         // Darwin flavour's answer here; the library is never asked.
-        | Some "SystemNative_INotifyInit", [], MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
+        | [], MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
             let fd, state =
                 match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
                 | SimulatedUnixFlavour.Darwin -> -1L, withErrnoOnly ctx UnixError.ENOTSUP state
@@ -4833,7 +5173,14 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim fd)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private iNotifyAddWatch (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_INotifyAddWatch(intptr_t fd, const char*
         // pathName, uint32_t mask)` (pal_io.c:1471): `inotify_add_watch(2)`,
         // whose watch descriptor or -1-and-errno it returns, with the mask
@@ -4846,8 +5193,7 @@ module NativeSystemNative =
         //
         // The mask is matched loosely: CoreLib declares it `uint`, and a guest
         // hand-rolling the P/Invoke may write `int`.
-        | Some "SystemNative_INotifyAddWatch",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "SystemNative_INotifyAddWatch"
 
@@ -4894,14 +5240,20 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim answer)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, uint)"
+
+    let private iNotifyRemoveWatch (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_INotifyRemoveWatch(intptr_t fd, int32_t wd)`
         // (pal_io.c:1488): `inotify_rm_watch(2)`, returning 0 or
         // -1-and-errno. Its asserts that neither argument is negative are
         // compiled out of the shipped build. Built without inotify it answers
         // ENOTSUP, as `SystemNative_INotifyInit` does.
-        | Some "SystemNative_INotifyRemoveWatch",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "SystemNative_INotifyRemoveWatch"
@@ -4921,7 +5273,14 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim answer)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
+
+    let private read (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Read(intptr_t fd, void* buffer, int32_t
         // bufferSize)` (pal_io.c:1178) forwards to `Common_Read`
         // (pal_io_common.h:36), which rejects a negative size itself and then
@@ -4951,8 +5310,7 @@ module NativeSystemNative =
         // This handler follows that factoring rather than deciding readability
         // and the file operation together, so that the screen appears exactly
         // once.
-        | Some "SystemNative_Read",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -4989,7 +5347,7 @@ module NativeSystemNative =
             let settle
                 (buffer : BufferPointer)
                 (outcome : ReadOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-                : NativeHandlerResult option
+                : NativeHandlerResult
                 =
                 match outcome with
                 | ReadOutcome.WouldBlock _, system ->
@@ -5001,7 +5359,6 @@ module NativeSystemNative =
                     state.MapKernel (EmulatedKernel.withUnix system)
                     |> Scheduler.parkInSyscall ctx.Thread
                     |> NativeHandlerResult.blockedRetainingFrame
-                    |> Some
                 // A signal ended the sleep. `Common_Read` calls `read` again after
                 // EINTR, and a restart calls again with no EINTR.
                 | ReadOutcome.Interrupted, system -> callAgainAfterSignal ctx operation None system state
@@ -5009,7 +5366,6 @@ module NativeSystemNative =
                     withErrno ctx error system state
                     |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                     |> NativeHandlerResult.completed
-                    |> Some
                 | ReadOutcome.Answered (Moved bytes), system ->
 
                 // Empty means the read moved nothing *and did not touch the buffer*,
@@ -5034,7 +5390,6 @@ module NativeSystemNative =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim bytes.Length)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // A re-entry is told apart from a first entry by the record, as for
             // `SystemNative_Accept`: the kernel finishes the read from the park,
@@ -5074,7 +5429,6 @@ module NativeSystemNative =
                 withErrno ctx UnixError.EINVAL state.Kernel.System state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             else
 
             let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
@@ -5091,6 +5445,14 @@ module NativeSystemNative =
                     refusing buffer e
 
             settle buffer outcome
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
+
+    let private lSeek (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int64_t SystemNative_LSeek(intptr_t fd, int64_t offset, int32_t
         // whence)` (pal_io.c:767): `lseek(2)`/`lseek64(2)` verbatim, with an
         // EINTR retry and no argument validation of its own.
@@ -5102,8 +5464,7 @@ module NativeSystemNative =
         // match a hand-rolled P/Invoke passing an `int` and silently miss every
         // call the BCL itself makes. `NativeCall.int32Argument` unwraps the
         // enum to its underlying value.
-        | Some "SystemNative_LSeek",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64
             _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
@@ -5135,15 +5496,19 @@ module NativeSystemNative =
                 withErrno ctx error system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int64 (Int64Source.Verbatim -1L)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | SyscallAnswer.Completed position, system ->
                 withAnswered system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int64 (Int64Source.Verbatim position)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "long (nint, long, SeekWhence)"
 
-        | Some "SystemNative_ReadLink",
-          [ ConcretePointer _ ; ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+    let private readLink (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ; ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_ReadLink(const char* path, char* buffer,
             // int32_t bufferSize)` (pal_io.c:1183): a `bufferSize <= 0` guard,
@@ -5170,7 +5535,7 @@ module NativeSystemNative =
             let bufferSize = NativeCall.int32Argument operation instruction.Arguments.[2]
 
             /// Set errno and return -1, as the C does on every failure path.
-            let fail (error : UnixError) : NativeHandlerResult option =
+            let fail (error : UnixError) : NativeHandlerResult =
                 let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
 
                 state.MapKernel (
@@ -5178,7 +5543,6 @@ module NativeSystemNative =
                 )
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             if bufferSize <= 0 then
                 // The shim's own guard, before `readlink` is called at all —
@@ -5235,19 +5599,29 @@ module NativeSystemNative =
             writeBytesThrough ctx operation storage written state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim written.Length)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_SetErrNo",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Void ->
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, byte*, int)"
+
+    let private setErrNo (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ], MethodReturnType.Void ->
             let error =
                 NativeCall.int32Argument "SystemNative_SetErrNo" instruction.Arguments.[0]
 
             state.MapKernel (EmulatedKernel.withLastSystemError ctx.Thread (error))
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_Malloc",
-          [ ConcreteUIntPtr state.TypeSystem.ConcreteTypes ],
-          MethodReturnType.Returns (ConcretePointer _) ->
+        | _ -> NativeCall.refuseDeclaration ctx "void (int)"
+
+    let private malloc (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteUIntPtr state.TypeSystem.ConcreteTypes ], MethodReturnType.Returns (ConcretePointer _) ->
             // C malloc returns an uninitialised block; mirror that here so guest
             // code that reads before writing sees the uninitialised fill rather
             // than luckily observing zeros. Sizes the
@@ -5267,9 +5641,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptrSrc) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_Calloc",
-          [ ConcreteUIntPtr state.TypeSystem.ConcreteTypes ; ConcreteUIntPtr state.TypeSystem.ConcreteTypes ],
+        | _ -> NativeCall.refuseDeclaration ctx "void* (nuint)"
+
+    let private calloc (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteUIntPtr state.TypeSystem.ConcreteTypes ; ConcreteUIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePointer _) ->
             // C calloc multiplies count * size and zero-fills the block. If
             // either argument is unrepresentable or the product overflows the
@@ -5299,9 +5679,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptrSrc) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_AlignedAlloc",
-          [ ConcreteUIntPtr state.TypeSystem.ConcreteTypes ; ConcreteUIntPtr state.TypeSystem.ConcreteTypes ],
+        | _ -> NativeCall.refuseDeclaration ctx "void* (nuint, nuint)"
+
+    let private alignedAlloc (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteUIntPtr state.TypeSystem.ConcreteTypes ; ConcreteUIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePointer _) ->
             // `void* SystemNative_AlignedAlloc(uintptr_t alignment, uintptr_t size)`
             // (pal_memory.c) is `aligned_alloc`, or `posix_memalign` where that is
@@ -5339,9 +5725,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptrSrc) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_Dup",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+        | _ -> NativeCall.refuseDeclaration ctx "void* (nuint, nuint)"
+
+    let private dup (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
             // `intptr_t SystemNative_Dup(intptr_t oldfd)` (pal_io.c:351):
             // `fcntl(oldfd, F_DUPFD_CLOEXEC, 0)`, retried on EINTR, which the
@@ -5372,9 +5764,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim resultFd)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_Close",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
+
+    let private close (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `close(2)`: remove the fd from the per-process table and return 0.
             // On EBADF (fd not currently live) return -1 and set errno=EBADF, so
@@ -5394,7 +5792,14 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim resultCode)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private isAtomicNonInheritablePipeCreationSupported (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_IsAtomicNonInheritablePipeCreationSupported(void)`
         // (.NET 11's pal_io.c) is nothing but `return 1;` or `return 0;` under
         // `#if HAVE_PIPE2`: no errno and no state. CoreLib's binding marshals it
@@ -5405,19 +5810,24 @@ module NativeSystemNative =
         // `ProcessUtils.s_processStartLock` for writing around its pipe creation
         // when this answers 0, so that no child started meanwhile inherits a
         // pipe before `FD_CLOEXEC` is set on it.
-        | Some "SystemNative_IsAtomicNonInheritablePipeCreationSupported",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let supported = PipeFlagsPal.atomicNonInheritableCreation state.Kernel.UnixPlatform
 
-            pushInt32 (if supported then 1 else 0) ctx |> Some
+            pushInt32 (if supported then 1 else 0) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private pipe (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Pipe(int32_t pipeFds[2], int32_t flags)`
         // (pal_io.c): the runtime's flag screen, `pipe2`, and then, on .NET 11,
         // `O_NONBLOCK` on each end the flags name. The flags parameter is
         // matched loosely for the reason `SystemNative_FLock`'s operation is:
         // CoreLib declares it as the `Interop.Sys.PipeFlags` enum.
-        | Some "SystemNative_Pipe",
-          [ ConcretePointer _ ; _ ],
+        | [ ConcretePointer _ ; _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "SystemNative_Pipe"
             let flags = NativeCall.int32Argument operation instruction.Arguments.[1]
@@ -5434,7 +5844,6 @@ module NativeSystemNative =
                 withErrnoOnly ctx UnixError.EINVAL state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | Some request ->
 
             let pipeFds = bufferPointerArgument operation "pipeFds" instruction.Arguments.[0]
@@ -5461,7 +5870,6 @@ module NativeSystemNative =
                 withErrno ctx error system state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | Pipe2Answer.Created (readFd, writeFd), system ->
 
             let destination =
@@ -5516,9 +5924,15 @@ module NativeSystemNative =
             |> writeBytesThrough ctx operation destination (ImmutableArray.Create<byte> bytes)
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim resultCode)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_FcntlSetFD",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ],
+        | _ -> NativeCall.refuseDeclaration ctx "int (int*, PipeFlags)"
+
+    let private fcntlSetFD (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_FcntlSetFD(intptr_t fd, int32_t flags)`
             // (pal_io.c:609): `fcntl(fd, F_SETFD, ConvertOpenFlags(flags))`,
@@ -5555,9 +5969,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim code)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_FcntlGetFD",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
+
+    let private fcntlGetFD (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_FcntlGetFD(intptr_t fd)` (pal_io.c:616):
             // `fcntl(fd, F_GETFD)`, the descriptor's flags, or -1-and-errno.
@@ -5586,9 +6006,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim code)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_FcntlSetIsNonBlocking",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ],
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private fcntlSetIsNonBlocking (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_FcntlSetIsNonBlocking(intptr_t fd,
             // int32_t isNonBlocking)` (pal_io.c:655): `fcntl(F_GETFL)`, toggle
@@ -5610,11 +6036,10 @@ module NativeSystemNative =
                 | CliType.Bool b -> b <> 0uy
                 | _ -> NativeCall.int32Argument operation instruction.Arguments.[1] <> 0
 
-            let complete (code : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (code : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim code)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             let answer, unix =
                 UnixDescriptor.setNonBlocking (state.Kernel.Caller ctx.Thread) fd isNonBlocking state.Kernel.System
@@ -5626,8 +6051,15 @@ module NativeSystemNative =
             match answer with
             | SetNonBlockingAnswer.Set -> complete 0 state
             | SetNonBlockingAnswer.Failed error -> withErrnoOnly ctx error state |> complete (-1)
-        | Some "SystemNative_FcntlGetIsNonBlocking",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
+
+    let private fcntlGetIsNonBlocking (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_FcntlGetIsNonBlocking(intptr_t fd,
             // int32_t* isNonBlocking)` (pal_io.c:677). A NULL out-pointer is
@@ -5641,11 +6073,10 @@ module NativeSystemNative =
             let outArgument =
                 bufferPointerArgument operation "isNonBlocking" instruction.Arguments.[1]
 
-            let complete (code : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (code : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim code)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // The NULL screen precedes everything, including any look at `fd`:
             // the C tests the pointer before its first `fcntl`, so a null
@@ -5669,6 +6100,14 @@ module NativeSystemNative =
                 // only failure the modelled targets can produce is EBADF.
                 withErrnoOnly ctx UnixError.EBADF state |> store 0 |> complete (-1)
             | Some isNonBlocking -> state |> store (if isNonBlocking then 1 else 0) |> complete 0
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int*)"
+
+    let private socket (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Socket(int32_t addressFamily, int32_t socketType,
         // int32_t protocolType, intptr_t* createdSocket)` (pal_networking.c:2812).
         //
@@ -5680,9 +6119,7 @@ module NativeSystemNative =
         // Returns a PAL `Interop.Error` rather than -1-and-errno. The C's own
         // pre-syscall screens set no errno; a failed `socket(2)` sets it, and
         // the shim leaves it set.
-        | Some "SystemNative_Socket",
-          [ _ ; _ ; _ ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
+        | [ _ ; _ ; _ ; ConcretePointer _ ], MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_Socket"
 
             let palAddressFamily = NativeCall.int32Argument operation instruction.Arguments.[0]
@@ -5702,7 +6139,6 @@ module NativeSystemNative =
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal UnixError.EFAULT)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | _ ->
 
             match BufferPointer.dereferenceable createdSocketArgument with
@@ -5723,11 +6159,10 @@ module NativeSystemNative =
                 BinaryPrimitives.WriteInt64LittleEndian (Span<byte> bytes, value)
                 writeBytesThrough ctx operation createdSocket (ImmutableArray.CreateRange bytes) state
 
-            let completeWith (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let completeWith (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match
                 SocketArgumentsPal.socketArguments
@@ -5789,6 +6224,14 @@ module NativeSystemNative =
             state.MapKernel (EmulatedKernel.withUnix unix)
             |> storeCreatedSocket (int64 fd)
             |> completeWith UnixErrorPal.palSuccess
+        | _ -> NativeCall.refuseDeclaration ctx "Error (int, int, int, nint*)"
+
+    let private bind (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Bind(intptr_t socket, int32_t protocolType,
         // uint8_t* socketAddress, int32_t socketAddressLen)`
         // (pal_networking.c:1760).
@@ -5798,8 +6241,7 @@ module NativeSystemNative =
         // `setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &1, sizeof(int))` and ignores
         // the answer, and then calls `bind(2)`. Both screens precede
         // `ToFileDescriptor`, so they beat EBADF.
-        | Some "SystemNative_Bind",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             _
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
@@ -5812,11 +6254,10 @@ module NativeSystemNative =
             let addressArgument =
                 bufferPointerArgument operation "socketAddress" instruction.Arguments.[2]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match addressArgument with
             | BufferPointer.RawAddress 0UL -> complete (UnixErrorPal.toPal UnixError.EFAULT) state
@@ -5828,7 +6269,7 @@ module NativeSystemNative =
 
             let platform = state.Kernel.UnixPlatform
 
-            let failFromSyscall (error : UnixError) (state : IlMachineState) : NativeHandlerResult option =
+            let failFromSyscall (error : UnixError) (state : IlMachineState) : NativeHandlerResult =
                 let raw =
                     UnixError.toRawErrnoUnder (SimulatedUnixPlatform.rawErrnoNumbering platform) error
 
@@ -5937,22 +6378,28 @@ module NativeSystemNative =
             match answer with
             | BindAnswer.Failed error -> failFromSyscall error state
             | BindAnswer.Bound _ -> complete UnixErrorPal.palSuccess state
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, ProtocolType, byte*, int)"
+
+    let private listen (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Listen(intptr_t socket, int32_t backlog)`
         // (pal_networking.c:1892). No screens of its own: it is `listen(2)`,
         // which is why this handler is nothing but the errno write.
-        | Some "SystemNative_Listen",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_Listen"
             let fd = fdArgument operation instruction.Arguments.[0]
             let backlog = NativeCall.int32Argument operation instruction.Arguments.[1]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             let answer, unix =
                 try
@@ -5986,11 +6433,18 @@ module NativeSystemNative =
 
                 state.MapKernel (EmulatedKernel.withLastSystemError ctx.Thread raw)
                 |> complete (UnixErrorPal.toPal error)
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, int)"
+
+    let private accept (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Accept(intptr_t socket, uint8_t* socketAddress,
         // int32_t* socketAddressLen, intptr_t* acceptedSocket)`
         // (pal_networking.c:1705).
-        | Some "SystemNative_Accept",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ; ConcretePointer _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_Accept"
 
@@ -6003,11 +6457,10 @@ module NativeSystemNative =
             let acceptedArgument =
                 bufferPointerArgument operation "acceptedSocket" instruction.Arguments.[3]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // Answer the call from the library's outcome. `declaredLength` is the
             // shim's own `socklen_t addrLen`, which it copies out of
@@ -6048,7 +6501,7 @@ module NativeSystemNative =
                 (fd : int)
                 (declaredLength : int)
                 (outcome : AcceptOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-                : NativeHandlerResult option
+                : NativeHandlerResult
                 =
                 // The C touches both of these only once `accept4` has returned,
                 // so a call that sleeps must not resolve them: a guest whose
@@ -6073,7 +6526,7 @@ module NativeSystemNative =
                 | AcceptOutcome.DroppedConnection _, _
                 | AcceptOutcome.Accepted _, _ -> acceptedCell.Force () |> ignore<ManagedPointerSource>
 
-                let failFromSyscall (error : UnixError) (state : IlMachineState) : NativeHandlerResult option =
+                let failFromSyscall (error : UnixError) (state : IlMachineState) : NativeHandlerResult =
                     let raw =
                         UnixError.toRawErrnoUnder
                             (SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform)
@@ -6118,7 +6571,6 @@ module NativeSystemNative =
                     state.MapKernel (EmulatedKernel.withUnix system)
                     |> Scheduler.parkInSyscall ctx.Thread
                     |> NativeHandlerResult.blockedRetainingFrame
-                    |> Some
                 | AcceptOutcome.Accepted (acceptedFd, address), unix ->
 
                 let copiedOut, reportedLength =
@@ -6308,6 +6760,14 @@ module NativeSystemNative =
                     refusing fd e
 
             settle fd declaredLength outcome
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int*, nint*)"
+
+    let private connect (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Connect(intptr_t socket, uint8_t* socketAddress,
         // int32_t socketAddressLen)` (pal_networking.c:1785):
         //
@@ -6317,8 +6777,7 @@ module NativeSystemNative =
         // so both screens precede even the fd decode, and everything else is
         // `connect(2)`'s own ladder — `UnixConnection.connect`, which holds the
         // measured per-flavour table.
-        | Some "SystemNative_Connect",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
@@ -6329,11 +6788,10 @@ module NativeSystemNative =
 
             let declaredLength = NativeCall.int32Argument operation instruction.Arguments.[2]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match addressArgument with
             | BufferPointer.RawAddress 0UL -> complete (UnixErrorPal.toPal UnixError.EFAULT) state
@@ -6346,7 +6804,7 @@ module NativeSystemNative =
             let fd = fdArgument operation instruction.Arguments.[0]
             let platform = state.Kernel.UnixPlatform
 
-            let failFromSyscall (error : UnixError) (state : IlMachineState) : NativeHandlerResult option =
+            let failFromSyscall (error : UnixError) (state : IlMachineState) : NativeHandlerResult =
                 let raw =
                     UnixError.toRawErrnoUnder (SimulatedUnixPlatform.rawErrnoNumbering platform) error
 
@@ -6372,7 +6830,7 @@ module NativeSystemNative =
                     (KernelRefusal.advising [ BufferPointer.unmodelledHint addressArgument ; reachedBy ])
                     e
 
-            let answer (outcome : SyscallOutcome) (state : IlMachineState) : NativeHandlerResult option =
+            let answer (outcome : SyscallOutcome) (state : IlMachineState) : NativeHandlerResult =
                 match outcome with
                 // A successful connect leaves errno alone.
                 | SyscallOutcome.Answered (SyscallAnswer.Completed _) -> complete UnixErrorPal.palSuccess state
@@ -6411,13 +6869,19 @@ module NativeSystemNative =
             // The system comes back on the failing arms too: several of
             // connect's failures latch a phase change first.
             answer outcome (state.MapKernel (EmulatedKernel.withUnix unix))
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int)"
 
+    let private getSockName (operation : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_GetSockName(intptr_t socket, uint8_t* socketAddress,
         // int32_t* socketAddressLen)` (pal_networking.c:1871), and
         // `SystemNative_GetPeerName` (pal_networking.c:1851), whose C is the same
         // but for the syscall it makes.
-        | Some ("SystemNative_GetSockName" | "SystemNative_GetPeerName" as operation),
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let fd = fdArgument operation instruction.Arguments.[0]
 
@@ -6433,11 +6897,10 @@ module NativeSystemNative =
             let lengthArgument =
                 bufferPointerArgument operation "socketAddressLen" instruction.Arguments.[2]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match addressArgument, lengthArgument with
             | BufferPointer.RawAddress 0UL, _
@@ -6461,7 +6924,7 @@ module NativeSystemNative =
                 complete (UnixErrorPal.toPal UnixError.EFAULT) state
             else
 
-            let failFromSyscall (error : UnixError) (state : IlMachineState) : NativeHandlerResult option =
+            let failFromSyscall (error : UnixError) (state : IlMachineState) : NativeHandlerResult =
                 state.MapKernel (
                     EmulatedKernel.withLastSystemError
                         ctx.Thread
@@ -6530,24 +6993,29 @@ module NativeSystemNative =
             state
             |> writeBytesThrough ctx operation lengthCell (ImmutableArray.CreateRange reported)
             |> complete UnixErrorPal.palSuccess
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int*)"
 
+    let private getSocketErrorOption (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_GetSocketErrorOption(intptr_t socket, int32_t* error)`
         // (pal_networking.c:1904): `getsockopt(SOL_SOCKET, SO_ERROR)` through the
         // shim's own stack `int` and `socklen_t`, with the error it reads stored
         // through `error` in the PAL's numbering.
-        | Some "SystemNative_GetSocketErrorOption",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_GetSocketErrorOption"
 
             let errorArgument =
                 bufferPointerArgument operation "error" instruction.Arguments.[1]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // The shim's own screen, ahead of the descriptor: no syscall, so no
             // errno either.
@@ -6623,6 +7091,14 @@ module NativeSystemNative =
             state.MapKernel (EmulatedKernel.withUnix unix)
             |> writeBytesThrough ctx operation errorCell (ImmutableArray.CreateRange bytes)
             |> complete UnixErrorPal.palSuccess
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, Error*)"
+
+    let private shutdown (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Shutdown(intptr_t socket, int32_t
         // socketShutdown)` (pal_networking.c), which is `Common_Shutdown`
         // (pal_networking_common.h):
@@ -6639,17 +7115,15 @@ module NativeSystemNative =
         // CoreLib reaches this from `Socket.Shutdown`, which ignores ENOTCONN
         // on a socket that was connected, and so from `NetworkStream`'s and
         // Kestrel's disposal of a connection.
-        | Some "SystemNative_Shutdown",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_Shutdown"
             let palHow = NativeCall.int32Argument operation instruction.Arguments.[1]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match SocketShutdownPal.toPlatform palHow with
             | None -> complete (UnixErrorPal.toPal UnixError.EINVAL) state
@@ -6680,15 +7154,30 @@ module NativeSystemNative =
             | ShutdownAnswer.Shut, system -> withAnswered system state |> complete UnixErrorPal.palSuccess
             | ShutdownAnswer.Failed error, system ->
                 withErrno ctx error system state |> complete (UnixErrorPal.toPal error)
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, SocketShutdown)"
+
+    let private disconnect (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Disconnect(intptr_t socket)` (pal_networking.c):
         // Linux's `connect(AF_UNSPEC)`, an abortive close, falling back to
         // `shutdown(SHUT_RDWR)`; Darwin's `disconnectx`, a FIN, falling back
         // likewise. Refused by name: neither is modelled, and CoreLib calls it
         // only from `SafeSocketHandle.TryUnblockSocket`, when a close races a
         // synchronous call that holds the socket.
-        | Some "SystemNative_Disconnect", _, _ ->
+        | _, _ ->
             failwith
                 "SystemNative_Disconnect: not modelled. The shim disconnects a socket with Linux's connect(AF_UNSPEC), which resets a TCP connection, or with Darwin's disconnectx, which sends a FIN, each falling back to shutdown(SHUT_RDWR); this kernel models neither the reset of an open socket nor disconnectx. CoreLib calls it only from SafeSocketHandle.TryUnblockSocket, when a Socket is closed while a synchronous call on another thread still holds it."
+
+    let private receive (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Receive(intptr_t socket, void* buffer, int32_t
         // bufferLen, int32_t flags, int32_t* received)` (pal_networking.c):
         //
@@ -6706,8 +7195,7 @@ module NativeSystemNative =
         // CoreLib reaches this from an asynchronous receive, and from a
         // receive on a socket whose `Blocking` is false; a synchronous receive
         // on a blocking socket goes through `SystemNative_ReceiveMessage`.
-        | Some "SystemNative_Receive",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             _
@@ -6721,11 +7209,10 @@ module NativeSystemNative =
             let receivedArgument =
                 bufferPointerArgument operation "received" instruction.Arguments.[4]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             let storeReceived (count : int) (state : IlMachineState) : IlMachineState =
                 let bytes = Array.zeroCreate<byte> 4
@@ -6765,7 +7252,6 @@ module NativeSystemNative =
                     state.MapKernel (EmulatedKernel.withUnix system)
                     |> Scheduler.parkInSyscall ctx.Thread
                     |> NativeHandlerResult.blockedRetainingFrame
-                    |> Some
                 // A signal ended the sleep: the shim calls `recv` again after
                 // EINTR, and a restart calls again with no EINTR.
                 | ReadOutcome.Interrupted, system -> callAgainAfterSignal ctx operation None system state
@@ -6841,6 +7327,14 @@ module NativeSystemNative =
                     refusing fd false e
 
             settle fd outcome
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int, SocketFlags, int*)"
+
+    let private send (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_Send(intptr_t socket, void* buffer, int32_t
         // bufferLen, int32_t flags, int32_t* sent)` (pal_networking.c): the
         // same screens as `SystemNative_Receive`, then
@@ -6854,8 +7348,7 @@ module NativeSystemNative =
         // as `SystemNative_Write`'s. A send to a connection that was reset
         // answers EPIPE and raises SIGPIPE, which the runtime ignores; CoreLib
         // passes no MSG_NOSIGNAL, the shim admitting none.
-        | Some "SystemNative_Send",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             _
@@ -6867,11 +7360,10 @@ module NativeSystemNative =
             let palFlags = NativeCall.int32Argument operation instruction.Arguments.[3]
             let sentArgument = bufferPointerArgument operation "sent" instruction.Arguments.[4]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             let storeSent (count : int) (state : IlMachineState) : IlMachineState =
                 let bytes = Array.zeroCreate<byte> 4
@@ -6927,7 +7419,6 @@ module NativeSystemNative =
                     state.MapKernel (EmulatedKernel.withUnix system)
                     |> Scheduler.parkInSyscall ctx.Thread
                     |> NativeHandlerResult.blockedRetainingFrame
-                    |> Some
                 | ProcessFate.Continues (WriteOutcome.Returns answer, system) -> answered answer system
                 | ProcessFate.Continues (WriteOutcome.ReturnsRaising (answer, raised), system) ->
                     // Delivered as `kill`'s are, through `SignalDispatch`,
@@ -6957,7 +7448,6 @@ module NativeSystemNative =
                             }
                         )
                         |> NativeHandlerResult.ofExecutionResult
-                        |> Some
                     | ProcessTermination.Exited _ ->
                         failwith
                             $"%s{operation}: fd %d{fd}: a send ended the process with an exit status (%O{EndedProcess.termination ended}), which only an exit can"
@@ -7057,6 +7547,14 @@ module NativeSystemNative =
                         refusing fd false e
 
                 finish fd fate
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int, SocketFlags, int*)"
+
+    let private sendMessage (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_SendMessage(intptr_t socket, MessageHeader*
         // messageHeader, int32_t flags, int64_t* sent)` (pal_networking.c):
         //
@@ -7077,8 +7575,7 @@ module NativeSystemNative =
         // and for a send with a destination (`Socket.SendTo`). A blocking send
         // with no room for all its bytes sleeps, and the kernel finishes it on a
         // later re-entry from the iovecs it was made with.
-        | Some "SystemNative_SendMessage",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; _ ; ConcretePointer _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; _ ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_SendMessage"
 
@@ -7088,11 +7585,10 @@ module NativeSystemNative =
             let palFlags = NativeCall.int32Argument operation instruction.Arguments.[2]
             let sentArgument = bufferPointerArgument operation "sent" instruction.Arguments.[3]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // `*sent = res`, as an `int64_t`.
             let storeSent (count : int64) (state : IlMachineState) : IlMachineState =
@@ -7248,7 +7744,6 @@ module NativeSystemNative =
                         (MethodState.withNativeLocals locals)
                     |> Scheduler.parkInSyscall ctx.Thread
                     |> NativeHandlerResult.blockedRetainingFrame
-                    |> Some
                 | ProcessFate.Continues (WriteOutcome.Returns answer, system) -> answered answer system
                 | ProcessFate.Continues (WriteOutcome.ReturnsRaising (answer, raised), system) ->
                     // Delivered as `kill`'s are, through `SignalDispatch`,
@@ -7278,7 +7773,6 @@ module NativeSystemNative =
                             }
                         )
                         |> NativeHandlerResult.ofExecutionResult
-                        |> Some
                     | ProcessTermination.Exited _ ->
                         failwith
                             $"%s{operation}: fd %d{fd}: a send ended the process with an exit status (%O{EndedProcess.termination ended}), which only an exit can"
@@ -7451,24 +7945,30 @@ module NativeSystemNative =
                 }
 
             send fd flags header
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, MessageHeader*, SocketFlags, long*)"
+
+    let private getBytesAvailable (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_GetBytesAvailable(intptr_t socket, int32_t*
         // available)` (pal_networking.c): `ioctl(FIONREAD)` into the shim's own
         // `int`, with an EINTR retry, stored through `available`, or 0 there
         // and the PAL error on failure. A null `available` is EFAULT before the
         // descriptor is looked at. CoreLib's `Socket.Available` calls it.
-        | Some "SystemNative_GetBytesAvailable",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_GetBytesAvailable"
 
             let availableArgument =
                 bufferPointerArgument operation "available" instruction.Arguments.[1]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             let store (count : int) (state : IlMachineState) : IlMachineState =
                 let bytes = Array.zeroCreate<byte> 4
@@ -7507,13 +8007,20 @@ module NativeSystemNative =
             | BytesAvailableAnswer.Failed error ->
                 withErrnoOnly ctx error state |> store 0 |> complete (UnixErrorPal.toPal error)
             | BytesAvailableAnswer.Reported count -> state |> store count |> complete UnixErrorPal.palSuccess
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, int*)"
+
+    let private setSockOpt (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_SetSockOpt(intptr_t socket, int32_t socketOptionLevel,
         // int32_t socketOptionName, uint8_t* optionValue, int32_t optionLen)`
         // (pal_networking.c:2397): the shim's screens, its own handling of
         // `SO_REUSEADDR`, then `setsockopt(2)` at the POSIX option
         // `TryGetPlatformSocketOption` names, through the caller's buffer.
-        | Some "SystemNative_SetSockOpt",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ; _ ; ConcretePointer _ ; _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ; _ ; ConcretePointer _ ; _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_SetSockOpt"
             let palLevel = NativeCall.int32Argument operation instruction.Arguments.[1]
@@ -7524,11 +8031,10 @@ module NativeSystemNative =
 
             let optionLength = NativeCall.int32Argument operation instruction.Arguments.[4]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // The shim's own screen, ahead of the descriptor: no syscall, so no
             // errno.
@@ -7624,14 +8130,20 @@ module NativeSystemNative =
                     >> EmulatedKernel.withLastSystemError ctx.Thread errno
                 )
                 |> complete (UnixErrorPal.toPal error)
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, SocketOptionLevel, SocketOptionName, byte*, int)"
 
+    let private getSockOpt (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_GetSockOpt(intptr_t socket, int32_t socketOptionLevel,
         // int32_t socketOptionName, uint8_t* optionValue, int32_t* optionLen)`
         // (pal_networking.c:2252): the shim's screens and special cases, then
         // `getsockopt(2)` through the caller's value buffer and a `socklen_t` of
         // the shim's own, copied back to `optionLen` on success.
-        | Some "SystemNative_GetSockOpt",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ; _ ; ConcretePointer _ ; ConcretePointer _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ; _ ; ConcretePointer _ ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_GetSockOpt"
             let palLevel = NativeCall.int32Argument operation instruction.Arguments.[1]
@@ -7643,11 +8155,10 @@ module NativeSystemNative =
             let lengthArgument =
                 bufferPointerArgument operation "optionLen" instruction.Arguments.[4]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match lengthArgument with
             | BufferPointer.RawAddress 0UL -> complete (UnixErrorPal.toPal UnixError.EFAULT) state
@@ -7762,23 +8273,28 @@ module NativeSystemNative =
             state
             |> writeBytesThrough ctx operation lengthCell (ImmutableArray.CreateRange length)
             |> complete UnixErrorPal.palSuccess
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, SocketOptionLevel, SocketOptionName, byte*, int*)"
 
+    let private setLingerOption (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_SetLingerOption(intptr_t socket, LingerOption* option)`
         // (pal_networking.c:1360): the shim's screens, then `setsockopt(2)` of a
         // `struct linger` of its own at `SocketOptionPal.lingerOptionNumbered`.
-        | Some "SystemNative_SetLingerOption",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_SetLingerOption"
 
             let optionArgument =
                 bufferPointerArgument operation "option" instruction.Arguments.[1]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match optionArgument with
             | BufferPointer.RawAddress 0UL -> complete (UnixErrorPal.toPal UnixError.EFAULT) state
@@ -7849,24 +8365,29 @@ module NativeSystemNative =
                     complete UnixErrorPal.palSuccess state
                 else
                     complete (UnixErrorPal.toPal error) state
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, LingerOption*)"
 
+    let private getLingerOption (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_GetLingerOption(intptr_t socket, LingerOption* option)`
         // (pal_networking.c:1331): `getsockopt(2)` of a `struct linger` of the
         // shim's own at `SocketOptionPal.lingerOptionNumbered`, copied into the
         // caller's `LingerOption`.
-        | Some "SystemNative_GetLingerOption",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_GetLingerOption"
 
             let optionArgument =
                 bufferPointerArgument operation "option" instruction.Arguments.[1]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match optionArgument with
             | BufferPointer.RawAddress 0UL -> complete (UnixErrorPal.toPal UnixError.EFAULT) state
@@ -7932,9 +8453,15 @@ module NativeSystemNative =
                 (requireStorage operation "option" optionArgument)
                 (ImmutableArray.CreateRange (SocketOptionPal.encodeLingerOption option))
             |> complete UnixErrorPal.palSuccess
-        | Some "SystemNative_CreateSocketEventPort",
-          [ ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, LingerOption*)"
+
+    let private createSocketEventPort (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ], MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             // `int32_t SystemNative_CreateSocketEventPort(intptr_t* port)`
             // (pal_networking.c:3429). `epoll_create1(EPOLL_CLOEXEC)` on Linux
             // and `kqueue()` on Darwin, both of which hand back an ordinary
@@ -7960,7 +8487,6 @@ module NativeSystemNative =
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal UnixError.EFAULT)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             | _ ->
 
             match BufferPointer.dereferenceable portArgument with
@@ -8003,9 +8529,15 @@ module NativeSystemNative =
             writeBytesThrough ctx operation port (ImmutableArray.CreateRange bytes) state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_CloseSocketEventPort",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint*)"
+
+    let private closeSocketEventPort (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             // `int32_t SystemNative_CloseSocketEventPort(intptr_t port)`
             // (pal_networking.c:3442), which is `close(2)` on the descriptor and
@@ -8035,9 +8567,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim error)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_CreateSocketEventBuffer",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint)"
+
+    let private createSocketEventBuffer (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             // `int32_t SystemNative_CreateSocketEventBuffer(int32_t count,
             // SocketEvent** buffer)` (pal_networking.c:3447):
@@ -8064,13 +8602,12 @@ module NativeSystemNative =
 
             // EFAULT is the wrapper's only answer, and it answers before the
             // allocation, so neither of the two arms below can leak a block.
-            let refuseBeforeAllocating () : NativeHandlerResult option =
+            let refuseBeforeAllocating () : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack'
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal UnixError.EFAULT)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match bufferArgument with
             | BufferPointer.RawAddress 0UL -> refuseBeforeAllocating ()
@@ -8152,7 +8689,6 @@ module NativeSystemNative =
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal UnixError.ENOMEM)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
             else
 
             // Uninitialised, as `malloc` hands it over: a guest that reads an element
@@ -8175,10 +8711,15 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_FreeSocketEventBuffer",
-          [ ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
+        | _ -> NativeCall.refuseDeclaration ctx "Error (int, SocketEvent**)"
+
+    let private freeSocketEventBuffer (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ], MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             // `int32_t SystemNative_FreeSocketEventBuffer(SocketEvent* buffer)`
             // (pal_networking.c:3464), which is `free(buffer)` and then
             // `return Error_SUCCESS` — no screen of any kind, so `free(NULL)`'s
@@ -8209,9 +8750,15 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_TryChangeSocketEventRegistration",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ; _ ; _ ],
+        | _ -> NativeCall.refuseDeclaration ctx "Error (SocketEvent*)"
+
+    let private tryChangeSocketEventRegistration (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcreteIntPtr state.TypeSystem.ConcreteTypes ; _ ; _ ; _ ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
             // `int32_t SystemNative_TryChangeSocketEventRegistration(intptr_t
             // port, intptr_t socket, int32_t currentEvents, int32_t newEvents,
@@ -8233,11 +8780,10 @@ module NativeSystemNative =
             let currentEvents = NativeCall.int32Argument operation instruction.Arguments.[2]
             let newEvents = NativeCall.int32Argument operation instruction.Arguments.[3]
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // The wrapper's two screens. Both answer in user space having run
             // no syscall — errno keeps whatever it held — and both precede any
@@ -8390,8 +8936,15 @@ module NativeSystemNative =
                 // before the next scheduling decision.
                 state.MapKernel (EmulatedKernel.withUnix system)
                 |> complete UnixErrorPal.palSuccess
-        | Some "SystemNative_WaitForSocketEvents",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, nint, SocketEvents, SocketEvents, nint)"
+
+    let private waitForSocketEvents (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ],
           MethodReturnType.Returns (PalErrorReturn state.TypeSystem.ConcreteTypes) ->
@@ -8434,13 +8987,12 @@ module NativeSystemNative =
             // The wrapper's own three rows. It answers them in user space, having
             // run no syscall — so `errno` keeps whatever it already held, and
             // `*count` is left exactly as the caller set it.
-            let refuseBeforeSyscall () : NativeHandlerResult option =
+            let refuseBeforeSyscall () : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack'
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal UnixError.EFAULT)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match buffer with
             | BufferPointer.RawAddress 0UL -> refuseBeforeSyscall ()
@@ -8470,7 +9022,7 @@ module NativeSystemNative =
             // through `count`, and the syscall set `errno` on the way past — which
             // a guest declaring this entry point `SetLastError = true` can read
             // back, exactly as for `SystemNative_CloseSocketEventPort`.
-            let failFromSyscallIn (state : IlMachineState) (error : UnixError) : NativeHandlerResult option =
+            let failFromSyscallIn (state : IlMachineState) (error : UnixError) : NativeHandlerResult =
                 let sentinel =
                     // `*count = 0` under epoll and `*count = -1` under kqueue,
                     // both unconditional in their own error branch.
@@ -8491,14 +9043,13 @@ module NativeSystemNative =
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal error)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
-            let failFromSyscall (error : UnixError) : NativeHandlerResult option = failFromSyscallIn state error
+            let failFromSyscall (error : UnixError) : NativeHandlerResult = failFromSyscallIn state error
 
             // What one `epoll_wait` returning does: write each event the kernel
             // delivered in the PAL's `SocketEvent` shape, which is
             // `SocketEventsPal.delivered`, and the count through `count`.
-            let deliver (delivered : (uint64 * uint32) list) (state : IlMachineState) : NativeHandlerResult option =
+            let deliver (delivered : (uint64 * uint32) list) (state : IlMachineState) : NativeHandlerResult =
                 let bufferPointer =
                     match BufferPointer.dereferenceable buffer with
                     | Some pointer -> pointer
@@ -8533,7 +9084,6 @@ module NativeSystemNative =
                     (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // Park re-entrantly: leave the native frame on the stack and the
             // caller's program counter naming the call, so that a wake —
@@ -8552,7 +9102,7 @@ module NativeSystemNative =
             let settle
                 (outcome : EpollWaitOutcome)
                 (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-                : NativeHandlerResult option
+                : NativeHandlerResult
                 =
                 match outcome with
                 // A signal ended the sleep, and the shim's `epoll_wait` and
@@ -8566,13 +9116,12 @@ module NativeSystemNative =
                     state.MapKernel (EmulatedKernel.withUnix system)
                     |> Scheduler.parkInSyscall ctx.Thread
                     |> NativeHandlerResult.blockedRetainingFrame
-                    |> Some
 
             // What one `kevent` returning does, as `settle` is for `epoll_wait`.
             let settleKevent
                 (outcome : KeventOutcome)
                 (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-                : NativeHandlerResult option
+                : NativeHandlerResult
                 =
                 match outcome with
                 | KeventOutcome.Interrupted ->
@@ -8597,7 +9146,6 @@ module NativeSystemNative =
                         (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                         ctx.Thread
                     |> NativeHandlerResult.completed
-                    |> Some
                 | KeventOutcome.Answered events ->
                     // `kevent` writes a 32-byte `struct kevent` per event from the
                     // start of the buffer, and the shim then converts each in place,
@@ -8654,7 +9202,6 @@ module NativeSystemNative =
                         (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                         ctx.Thread
                     |> NativeHandlerResult.completed
-                    |> Some
                 | KeventOutcome.Echoed changes
                 | KeventOutcome.FailedAfterEchoing (_, changes) ->
                     failwith
@@ -8663,7 +9210,6 @@ module NativeSystemNative =
                     state.MapKernel (EmulatedKernel.withUnix system)
                     |> Scheduler.parkInSyscall ctx.Thread
                     |> NativeHandlerResult.blockedRetainingFrame
-                    |> Some
 
             // A woken thread re-enters this handler from the top, but the
             // syscall was already *entered*: the port identity and maxevents
@@ -8785,8 +9331,15 @@ module NativeSystemNative =
                     refusing e
 
             settleKevent outcome system
-        | Some "SystemNative_Poll",
-          [ ConcretePointer _
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, SocketEvent*, int*)"
+
+    let private poll (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer _ ],
@@ -8809,11 +9362,10 @@ module NativeSystemNative =
             // never consulted.
             let operation = "SystemNative_Poll"
 
-            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult option =
+            let complete (palError : int) (state : IlMachineState) : NativeHandlerResult =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             // The wrapper's two screens, in its order. Both are answered in user
             // space having run no syscall, so `errno` keeps whatever it held and
@@ -8882,12 +9434,7 @@ module NativeSystemNative =
             // Write back only `TriggeredEvents`. The C leaves `FileDescriptor`
             // and `Events` alone (it asserts they are unchanged), so PawPrint
             // must not touch those bytes either.
-            let answer
-                (reported : int16 list)
-                (triggeredCount : int)
-                (state : IlMachineState)
-                : NativeHandlerResult option
-                =
+            let answer (reported : int16 list) (triggeredCount : int) (state : IlMachineState) : NativeHandlerResult =
                 let state =
                     match entriesStorage with
                     | None -> state
@@ -8974,7 +9521,7 @@ module NativeSystemNative =
             let settle
                 (entries : PollEntry list)
                 (outcome : PollOutcome * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
-                : NativeHandlerResult option
+                : NativeHandlerResult
                 =
                 match outcome with
                 | PollOutcome.Answered (reported, triggeredCount), system ->
@@ -9005,7 +9552,6 @@ module NativeSystemNative =
                     state.MapKernel (EmulatedKernel.withUnix system)
                     |> Scheduler.parkInSyscall ctx.Thread
                     |> NativeHandlerResult.blockedRetainingFrame
-                    |> Some
 
             // A re-entry is told apart from a first entry by the record, not by
             // anything about the frame: the wake leaves the call site exactly as
@@ -9151,8 +9697,15 @@ module NativeSystemNative =
                             milliseconds
                             system
                     ))
-        | Some "SystemNative_IsATty",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+        | _ -> NativeCall.refuseDeclaration ctx "Error (PollEvent*, uint, int, uint*)"
+
+    let private isATty (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_IsATty(intptr_t fd)` (pal_console.c:43)
             // delegates to libc `isatty(3)`, which is `tcgetattr` reduced to 1
@@ -9177,9 +9730,15 @@ module NativeSystemNative =
             withErrnoOnly ctx error state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_Write",
-          [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private write (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -9268,7 +9827,6 @@ module NativeSystemNative =
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim result)) ctx.Thread
                 |> NativeHandlerResult.completedWith effect
-                |> Some
 
             /// What `fate` leaves the guest with: the call's result and its
             /// effect; the thread asleep, or making the call again after a
@@ -9280,7 +9838,7 @@ module NativeSystemNative =
                     fate : ProcessFate<WriteOutcome<ThreadId>, ThreadId, NativeSignalHandler, KernelAddress>,
                     delivered : Delivery option
                 )
-                : NativeHandlerResult option
+                : NativeHandlerResult
                 =
                 // The host's own view of what the guest printed, which is
                 // PawPrint's business rather than the kernel's: the kernel
@@ -9319,7 +9877,6 @@ module NativeSystemNative =
                     state.MapKernel (EmulatedKernel.withUnix system)
                     |> Scheduler.parkInSyscall ctx.Thread
                     |> NativeHandlerResult.blockedRetainingFrame
-                    |> Some
                 | ProcessFate.Continues (WriteOutcome.Returns answer, system) ->
                     let result, state = answered answer system state
                     let effect, state = delivering state
@@ -9342,7 +9899,6 @@ module NativeSystemNative =
                             }
                         )
                         |> NativeHandlerResult.ofExecutionResult
-                        |> Some
                     | ProcessTermination.Exited _ ->
                         failwith
                             $"%s{operation}: fd %d{fd}: a write ended the process with an exit status (%O{EndedProcess.termination ended}), which only an exit can"
@@ -9456,8 +10012,15 @@ module NativeSystemNative =
                     refusing buffer e
 
             finish written
-        | Some "SystemNative_GetNonCryptographicallySecureRandomBytes",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
+
+    let private getNonCryptographicallySecureRandomBytes (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Void ->
             // minipal's non-secure path: see `MinipalRandom`.
@@ -9500,9 +10063,16 @@ module NativeSystemNative =
 
                     writeRandomBytes ctx operation buffer bytes state |> withErrnoOnly ctx error
 
-            state |> NativeHandlerResult.completed |> Some
-        | Some "SystemNative_GetCryptographicallySecureRandomBytes",
-          [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
+            state |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (byte*, int)"
+
+    let private getCryptographicallySecureRandomBytes (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Byte)
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // The shim is `minipal_get_cryptographically_secure_random_bytes`,
@@ -9553,10 +10123,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim result)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some ("SystemNative_Free" | "SystemNative_AlignedFree" as operation),
-          [ ConcretePointer _ ],
-          MethodReturnType.Void ->
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int)"
+
+    let private free (operation : string) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ], MethodReturnType.Void ->
             // Both are `free(ptr)` (pal_memory.c): an aligned block is freed like
             // any other.
             let ptr =
@@ -9571,10 +10146,16 @@ module NativeSystemNative =
                 | Ok (Some block) -> IlMachineState.freeNativeMemory block state
                 | Error reason -> failwith $"%s{operation}: %s{reason}"
 
-            NativeHandlerResult.completed state |> Some
-        | Some "SystemNative_InitializeTerminalAndSignalHandling",
-          [],
-          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void (void*)"
+
+    let private initializeTerminalAndSignalHandling (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // The real native side asks `tcgetattr(STDIN_FILENO)` whether
             // standard input is a terminal (`InitializeTerminalCore`), then
             // makes its signal pipe and starts a dedicated signal-dispatch
@@ -9612,9 +10193,15 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim result)) ctx.Thread
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_GetPlatformSignalNumber",
-          [ PosixSignalParam state.TypeSystem.ConcreteTypes ],
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private getPlatformSignalNumber (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ PosixSignalParam state.TypeSystem.ConcreteTypes ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // Real native code keys off the <signal.h> it was compiled
             // against; PawPrint keys off the configured platform's, so the
@@ -9635,9 +10222,15 @@ module NativeSystemNative =
             let runtime = EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
 
             pushInt32 (PosixSignalPal.platformSignalNumber runtime numbering raw) ctx
-            |> Some
-        | Some "SystemNative_EnablePosixSignalHandling",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+        | _ -> NativeCall.refuseDeclaration ctx "int (PosixSignal)"
+
+    let private enablePosixSignalHandling (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `InstallSignalHandler`, then the per-signo registration bit
             // (`PosixSignalShim.enable`). The handler dictionary itself lives
@@ -9661,11 +10254,10 @@ module NativeSystemNative =
             // mirror exactly that: leave the disposition alone, set errno,
             // push 0. Not a loud failure — this is a documented
             // BCL-observable failure mode, not a simulator bug.
-            let refused (error : UnixError) (state : IlMachineState) : NativeHandlerResult option =
+            let refused (error : UnixError) (state : IlMachineState) : NativeHandlerResult =
                 withErrnoOnly ctx error state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
 
             match signalWithinShimRange operation numbering signo with
             // Darwin's 32, which `sigaction` refuses as it refuses any number
@@ -9697,8 +10289,15 @@ module NativeSystemNative =
                 )
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) ctx.Thread
                 |> NativeHandlerResult.completed
-                |> Some
-        | Some "SystemNative_SetPosixSignalHandler", [ ConcreteFunctionPointer _ ], MethodReturnType.Void ->
+        | _ -> NativeCall.refuseDeclaration ctx "int (int)"
+
+    let private setPosixSignalHandler (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteFunctionPointer _ ], MethodReturnType.Void ->
             // The BCL calls this exactly once from
             // `PosixSignalRegistration.Initialize` with `&OnPosixSignal`,
             // a function-pointer-typed `delegate* unmanaged<int, PosixSignal, int>`.
@@ -9716,8 +10315,15 @@ module NativeSystemNative =
                 }
             )
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_RegisterForSigChld", [ ConcreteFunctionPointer _ ], MethodReturnType.Void ->
+        | _ -> NativeCall.refuseDeclaration ctx "void (delegate* unmanaged<int, PosixSignal, int>)"
+
+    let private registerForSigChld (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteFunctionPointer _ ], MethodReturnType.Void ->
             // System.Diagnostics.Process's one-time initialisation, with
             // `&OnSigChild`: the shim records the callback, which its
             // dispatcher calls for each SIGCHLD to reap the children the
@@ -9751,10 +10357,15 @@ module NativeSystemNative =
                     }
                 )
                 |> NativeHandlerResult.completed
-                |> Some
-        | Some "SystemNative_SetDelayedSigChildConsoleConfigurationHandler",
-          [ ConcreteFunctionPointer _ ],
-          MethodReturnType.Void ->
+        | _ -> NativeCall.refuseDeclaration ctx "void (delegate* unmanaged<int, int, int>)"
+
+    let private setDelayedSigChildConsoleConfigurationHandler (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcreteFunctionPointer _ ], MethodReturnType.Void ->
             // The terminal reconfiguration that the shim runs on a SIGCHLD's
             // non-cancelled handling when the child-reaping callback asked
             // for it; it never runs here, because that callback never does.
@@ -9772,10 +10383,15 @@ module NativeSystemNative =
                 }
             )
             |> NativeHandlerResult.completed
-            |> Some
-        | Some "SystemNative_HandleNonCanceledPosixSignal",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Void ->
+        | _ -> NativeCall.refuseDeclaration ctx "void (delegate* unmanaged<void>)"
+
+    let private handleNonCanceledPosixSignalNative (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ], MethodReturnType.Void ->
             // The BCL's managed `OnPosixSignal` calls this from a
             // thread-pool worker after all registered handlers have run and
             // none called `PosixSignalContext.Cancel = true`.
@@ -9783,16 +10399,21 @@ module NativeSystemNative =
             let signo = NativeCall.int32Argument operation instruction.Arguments.[0]
 
             match handleNonCanceledPosixSignal operation ctx.Thread signo state with
-            | NonCanceledPosixSignal.Continues state -> NativeHandlerResult.completed state |> Some
+            | NonCanceledPosixSignal.Continues state -> NativeHandlerResult.completed state
             | NonCanceledPosixSignal.ContinuesWithErrno (state, error) ->
-                withErrnoOnly ctx error state |> NativeHandlerResult.completed |> Some
+                withErrnoOnly ctx error state |> NativeHandlerResult.completed
             | NonCanceledPosixSignal.Terminated (state, ended) ->
                 ExecutionResult.SignalTerminated (state, ended)
                 |> NativeHandlerResult.ofExecutionResult
-                |> Some
-        | Some "SystemNative_DisablePosixSignalHandling",
-          [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Void ->
+        | _ -> NativeCall.refuseDeclaration ctx "void (int)"
+
+    let private disablePosixSignalHandling (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ], MethodReturnType.Void ->
             // Mirror image of `SystemNative_EnablePosixSignalHandling`: clear
             // the per-signo registration bit and `RestoreSignalHandler`, which
             // puts back the disposition the shim saved when it installed its
@@ -9812,9 +10433,7 @@ module NativeSystemNative =
             | ValueNone ->
                 // Darwin's 32: nothing can have enabled it, so there is
                 // nothing to restore.
-                withErrnoOnly ctx UnixError.EINVAL state
-                |> NativeHandlerResult.completed
-                |> Some
+                withErrnoOnly ctx UnixError.EINVAL state |> NativeHandlerResult.completed
             | ValueSome signal ->
                 let system, shim, refused =
                     PosixSignalShim.disable
@@ -9835,5 +10454,143 @@ module NativeSystemNative =
                 | None -> state
                 | Some error -> withErrnoOnly ctx error state
                 |> NativeHandlerResult.completed
-                |> Some
-        | _ -> None
+        | _ -> NativeCall.refuseDeclaration ctx "void (int)"
+
+    /// The `libSystem.Native` entry points this module implements, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LChflagsCanSetHiddenFlag"),
+            lChflagsCanSetHiddenFlag
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CanGetHiddenFlag"), lChflagsCanSetHiddenFlag
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSocketAddressSizes"), getSocketAddressSizes
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetAddressFamily"), getAddressFamily
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetAddressFamily"), setAddressFamily
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetPort"), getPort
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetPort"), setPort
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetIPv4Address"), getIPv4Address
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetIPv4Address"), setIPv4Address
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetIPv6Address"), getIPv6Address
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetIPv6Address"), setIPv6Address
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetMaximumAddressSize"), getMaximumAddressSize
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_PlatformSupportsDualModeIPv4PacketInfo"),
+            platformSupportsDualModeIPv4PacketInfo
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SysLog"), sysLog
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetErrNo"), getErrNo
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ConvertErrorPlatformToPal"),
+            convertErrorPlatformToPal
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ConvertErrorPalToPlatform"),
+            convertErrorPalToPlatform
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_StrErrorR"), strErrorR
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetCpuUtilization"), getCpuUtilization
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetLowResolutionTimestamp"),
+            getLowResolutionTimestamp
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SchedGetCpu"), schedGetCpu
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_TryGetUInt32OSThreadId"), tryGetUInt32OSThreadId
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetUInt64OSThreadId"), getUInt64OSThreadId
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetTimestamp"), getTimestamp
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSystemTimeAsTicks"), getSystemTimeAsTicks
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetUnixRelease"), getUnixRelease
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetProcessPath"), getProcessPath
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetCwd"), getCwd
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetHostName"), getHostName
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetPid"), getPid
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Kill"), kill
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetEUid"), getEUid
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetEGid"), getEGid
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetGroups"), getGroups
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Stat"), stat
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LStat"), lStat
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Open"), openNative
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkDir"), mkDir
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Unlink"), unlink
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ChDir"), chDir
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_RmDir"), rmDir
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ChMod"), chMod
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Access"), access
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ForkAndExecProcess"), forkAndExecProcess
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Rename"), rename
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Link"), link
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SymLink"), symLink
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_OpenDir"), openDir
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReadDir"), readDir
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CloseDir"), closeDir
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetFileSystemType"), getFileSystemType
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FileSystemSupportsLocking"),
+            fileSystemSupportsLocking
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CopyFile"), copyFileNative
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FTruncate"), fTruncate
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FChMod"), fChMod
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_PosixFAdvise"), posixFAdvise
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FStat"), fStat
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FLock"), fLock
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_PRead"), pRead
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_PWrite"), pWrite
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_INotifyInit"), iNotifyInit
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_INotifyAddWatch"), iNotifyAddWatch
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_INotifyRemoveWatch"), iNotifyRemoveWatch
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Read"), read
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LSeek"), lSeek
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReadLink"), readLink
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetErrNo"), setErrNo
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Malloc"), malloc
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Calloc"), calloc
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_AlignedAlloc"), alignedAlloc
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Dup"), dup
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Close"), close
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_IsAtomicNonInheritablePipeCreationSupported"),
+            isAtomicNonInheritablePipeCreationSupported
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Pipe"), pipe
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FcntlSetFD"), fcntlSetFD
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FcntlGetFD"), fcntlGetFD
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FcntlSetIsNonBlocking"), fcntlSetIsNonBlocking
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FcntlGetIsNonBlocking"), fcntlGetIsNonBlocking
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Socket"), socket
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Bind"), bind
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Listen"), listen
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Accept"), accept
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Connect"), connect
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSockName"),
+            getSockName "SystemNative_GetSockName"
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetPeerName"),
+            getSockName "SystemNative_GetPeerName"
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSocketErrorOption"), getSocketErrorOption
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Shutdown"), shutdown
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Disconnect"), disconnect
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Receive"), receive
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Send"), send
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SendMessage"), sendMessage
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetBytesAvailable"), getBytesAvailable
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetSockOpt"), setSockOpt
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSockOpt"), getSockOpt
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetLingerOption"), setLingerOption
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetLingerOption"), getLingerOption
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CreateSocketEventPort"), createSocketEventPort
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CloseSocketEventPort"), closeSocketEventPort
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CreateSocketEventBuffer"), createSocketEventBuffer
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FreeSocketEventBuffer"), freeSocketEventBuffer
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_TryChangeSocketEventRegistration"),
+            tryChangeSocketEventRegistration
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_WaitForSocketEvents"), waitForSocketEvents
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Poll"), poll
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_IsATty"), isATty
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Write"), write
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetNonCryptographicallySecureRandomBytes"),
+            getNonCryptographicallySecureRandomBytes
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetCryptographicallySecureRandomBytes"),
+            getCryptographicallySecureRandomBytes
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Free"), free "SystemNative_Free"
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_AlignedFree"), free "SystemNative_AlignedFree"
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_InitializeTerminalAndSignalHandling"),
+            initializeTerminalAndSignalHandling
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetPlatformSignalNumber"), getPlatformSignalNumber
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_EnablePosixSignalHandling"),
+            enablePosixSignalHandling
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetPosixSignalHandler"), setPosixSignalHandler
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_RegisterForSigChld"), registerForSigChld
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetDelayedSigChildConsoleConfigurationHandler"),
+            setDelayedSigChildConsoleConfigurationHandler
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_HandleNonCanceledPosixSignal"),
+            handleNonCanceledPosixSignalNative
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_DisablePosixSignalHandling"),
+            disablePosixSignalHandling
+        ]
