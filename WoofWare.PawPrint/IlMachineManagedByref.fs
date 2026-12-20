@@ -3267,14 +3267,16 @@ module IlMachineManagedByref =
     /// What a field declared `fieldType` holds once `newValue`, which is exactly as wide as the
     /// field, is stored over the whole of it: the value itself, when that is of the field's type or
     /// has no byte image and so can be stored no other way, and otherwise the field's type rebuilt
-    /// from the value's bytes. Without `baseClassTypes` nothing says what the field declares, and the
-    /// caller's word that the value is of the field's type is taken.
+    /// from the value's bytes. `ValueNone` when the field's type has no byte image to rebuild, being
+    /// a pointer, an object reference or a struct that holds one, and the value is bytes of another
+    /// type. Without `baseClassTypes` nothing says what the field declares, and the caller's word
+    /// that the value is of the field's type is taken.
     let private fieldCellReplacedBy
         (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
         (state : IlMachineState)
         (fieldType : ConcreteTypeHandle)
         (newValue : CliType)
-        : CliType
+        : CliType voption
         =
         let valueIsByteRenderable : bool =
             match CliType.ByteAddressability newValue with
@@ -3283,9 +3285,9 @@ module IlMachineManagedByref =
             | CliByteAddressability.Rejected _ -> false
 
         match newValue, baseClassTypes with
-        | CliType.ValueType stored, _ when stored.Declared = fieldType -> newValue
-        | _, _ when not valueIsByteRenderable -> newValue
-        | _, None -> newValue
+        | CliType.ValueType stored, _ when stored.Declared = fieldType -> ValueSome newValue
+        | _, _ when not valueIsByteRenderable -> ValueSome newValue
+        | _, None -> ValueSome newValue
         | _, Some baseClassTypes ->
             // The shape the field declares, and not the cell it holds now: a store of a pointer
             // leaves a `double` field holding a pointer, and the next store to the field must not
@@ -3296,7 +3298,7 @@ module IlMachineManagedByref =
                 // A value of the declared type, which a primitive-like wrapper may be missing from
                 // or added to: `stind.i` stores an `IntPtr` field as the native int alone, and the
                 // field holds either.
-                newValue
+                ValueSome newValue
             else
                 match CliType.ByteAddressability declared with
                 | CliByteAddressability.ByteAddressable ->
@@ -3304,9 +3306,15 @@ module IlMachineManagedByref =
                     // bytes and keeps its type. Built from the declared shape, so that what the
                     // cell held is not read, and a pointer it held, which has no bytes, is simply
                     // replaced.
-                    CliType.ofBytesLike declared (CliType.ToBytes newValue)
+                    ValueSome (CliType.ofBytesLike declared (CliType.ToBytes newValue))
                 | CliByteAddressability.SymbolicallyAddressable _
-                | CliByteAddressability.Rejected _ -> newValue
+                | CliByteAddressability.Rejected _ ->
+                    match declared, CliType.unwrapPrimitiveLikeDeep newValue with
+                    | CliType.RuntimePointer _, CliType.Numeric (CliNumericType.NativeInt _) ->
+                        // A native int is what `stind.i` stores in a pointer field, and what
+                        // `ldind.i` reads back from one.
+                        ValueSome newValue
+                    | _, _ -> ValueNone
 
     let private writeManagedByrefBytesOrTypedCellCore
         (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
@@ -3642,8 +3650,9 @@ module IlMachineManagedByref =
             // of `Field` steps alone does not say what type it stores at. The one such store there
             // is an answer for is of exactly the field's width, where the struct the field is in
             // says what the field is declared as: the field becomes that, holding the value's
-            // bytes. What the cell holds is no guide, because a pointer can be held in a field
-            // declared a `double`, and a native int stored over it must leave a `double`.
+            // bytes, if what it is declared as has a byte image. What the cell holds is no guide,
+            // because a pointer can be held in a field declared a `double`, and a native int
+            // stored over it must leave a `double`.
             let replacedField : IlMachineState voption =
                 match outerRoot, List.tryLast outerProjs with
                 | (ByrefRoot.PeByteRange _ | ByrefRoot.StackMemoryByte _ | ByrefRoot.NativeMemoryByte _ | ByrefRoot.StringCharAt _),
@@ -3659,7 +3668,9 @@ module IlMachineManagedByref =
                     | CliByteAddressability.ByteAddressable -> ValueNone
                     | CliByteAddressability.SymbolicallyAddressable _
                     | CliByteAddressability.Rejected _ ->
-                        let installed = fieldCellReplacedBy baseClassTypes state fieldType newValue
+                        match fieldCellReplacedBy baseClassTypes state fieldType newValue with
+                        | ValueNone -> ValueNone
+                        | ValueSome installed ->
 
                         match applyProjectionsForWriteIfChanged state rootValue outerProjs installed with
                         | None -> ValueSome state
@@ -4676,7 +4687,12 @@ module IlMachineManagedByref =
                     if newSize <> cellSize then
                         ValueNone
                     else
-                        ValueSome (fieldCellReplacedBy baseClassTypes state fieldType newValue)
+
+                    match fieldCellReplacedBy baseClassTypes state fieldType newValue with
+                    | ValueSome installed -> ValueSome installed
+                    | ValueNone ->
+                        failwith
+                            $"TODO: storing %O{newValue} through %O{src} would write its bytes over a field declared %O{fieldType}, which is a pointer, an object reference or a struct holding one and has no byte image"
 
                 let writeBack (updatedRoot : CliType option) : IlMachineState =
                     match updatedRoot with
