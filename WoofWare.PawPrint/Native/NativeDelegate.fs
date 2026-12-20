@@ -700,23 +700,13 @@ module NativeDelegate =
 
         if returnMatches then state, Some shape else state, None
 
-    let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private getInvokeMethod (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "System.Private.CoreLib",
-          "System",
-          "Delegate",
-          "GetInvokeMethod",
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics)) ],
           MethodReturnType.Returns (ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)) when
@@ -774,12 +764,16 @@ module NativeDelegate =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | "System.Private.CoreLib",
-          "System",
-          "Delegate",
-          "GetMulticastInvoke",
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void* (MethodTable*)"
+
+    let private getMulticastInvoke (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodTable",
                                                                          methodTableGenerics)) ],
           MethodReturnType.Returns (ConcretePointer (ConcreteVoid state.TypeSystem.ConcreteTypes)) when
@@ -808,8 +802,8 @@ module NativeDelegate =
                     ctx.Thread
                     state
 
-            NativeHandlerResult.completed state |> Some
-        | _ -> None
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "void* (MethodTable*)"
 
     /// The parameters of `Delegate_BindToMethodInfo`'s interop stub, as one of the signatures
     /// `BindToMethodInfoSignature` names.
@@ -937,7 +931,7 @@ module NativeDelegate =
         (result : ManagedPointerSource)
         (registryId : int64)
         (state : IlMachineState)
-        : NativeHandlerResult option
+        : NativeHandlerResult
         =
         match MethodHandleRegistry.resolveMethodFromId registryId state.MethodHandles with
         | Some (MethodHandle.FromMetadata _) -> ()
@@ -985,25 +979,15 @@ module NativeDelegate =
                 (ManagedPointerSource.requireAddressed result)
                 (CliType.ObjectRef (Some stubAddress))
 
-        NativeHandlerResult.completed state |> Some
+        NativeHandlerResult.completed state
 
-    let tryExecuteQCall (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult option =
+    let private bindToMethodInfo (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-        match
-            entryPoint,
-            ctx.TargetAssembly.Name.Name,
-            ctx.TargetType.Namespace,
-            ctx.TargetType.Name,
-            instruction.ExecutingMethod.Signature.ParameterTypes,
-            instruction.ExecutingMethod.Signature.ReturnType
-        with
-        | "Delegate_BindToMethodInfo",
-          "System.Private.CoreLib",
-          "System",
-          "Delegate",
-          BindToMethodInfoParameters state.TypeSystem.ConcreteTypes signature,
+        match signature.ParameterTypes, signature.ReturnType with
+        | BindToMethodInfoParameters state.TypeSystem.ConcreteTypes signature,
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `Delegate_BindToMethodInfo` (comdelegate.cpp:1110): decide whether `method` can back
             // the delegate `d`, and if so point `d` at it. The BOOL it returns is a *semantic*
@@ -1164,7 +1148,6 @@ module NativeDelegate =
                     (Some
                         "Cannot bind to the target method because its signature is not compatible with that of the delegate type.")
                     state
-                |> Some
             | _ ->
 
             let state, targetSignature, bindTarget =
@@ -1684,7 +1667,6 @@ module NativeDelegate =
             | Error (exceptionType, message) ->
                 // Raised by the QCall, so whatever `throwOnBindFailure` said, the guest sees it.
                 NativeHandlerResult.raiseExceptionWithMessage exceptionType message state
-                |> Some
             | Ok state ->
 
             // The QCall's managed declaration is `[return: MarshalAs(UnmanagedType.Bool)] bool`,
@@ -1694,13 +1676,19 @@ module NativeDelegate =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 result)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
+            NativeHandlerResult.completed state
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (ObjectHandleOnStack, ObjectHandleOnStack, RuntimeMethodHandleInternal, QCallTypeHandle, DelegateBindingFlags) or int (MethodTable*, MethodTable*, RuntimeMethodHandleInternal, QCallTypeHandle, DelegateBindingFlags, ObjectHandleOnStack, BindToMethodDetails*)"
 
-        | "Delegate_FindMethodHandle",
-          "System.Private.CoreLib",
-          "System",
-          "Delegate",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+    let private findMethodHandle (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         delegateHandleGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1742,12 +1730,15 @@ module NativeDelegate =
                 result
                 registryId
                 state
+        | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack, ObjectHandleOnStack)"
 
-        | "Delegate_CreateMethodInfo",
-          "System.Private.CoreLib",
-          "System",
-          "Delegate",
-          [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+    let private createMethodInfo (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer (CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                                          "MethodDesc",
                                                                          methodDescGenerics))
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1783,12 +1774,15 @@ module NativeDelegate =
                 result
                 registryId
                 state
+        | _ -> NativeCall.refuseDeclaration ctx "void (MethodDesc*, ObjectHandleOnStack)"
 
-        | "Delegate_InternalEqualMethodHandles",
-          "System.Private.CoreLib",
-          "System",
-          "Delegate",
-          [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+    let private internalEqualMethodHandles (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
                                                         "ObjectHandleOnStack",
                                                         leftGenerics)
             CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
@@ -1833,6 +1827,17 @@ module NativeDelegate =
             let state =
                 IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 result)) ctx.Thread state
 
-            NativeHandlerResult.completed state |> Some
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (ObjectHandleOnStack, ObjectHandleOnStack)"
 
-        | _ -> None
+    /// `System.Delegate`'s natives, keyed by the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        [
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Delegate", "GetInvokeMethod")), getInvokeMethod
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Delegate", "GetMulticastInvoke")), getMulticastInvoke
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Delegate_BindToMethodInfo"), bindToMethodInfo
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Delegate_FindMethodHandle"), findMethodHandle
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Delegate_CreateMethodInfo"), createMethodInfo
+            NativeIdentity.CoreLib (TabulatedNative.QCall "Delegate_InternalEqualMethodHandles"),
+            internalEqualMethodHandles
+        ]
