@@ -288,26 +288,32 @@ module LayoutFacts =
             kind = System.Reflection.Metadata.SignatureTypeKind.ValueType
         | _ -> false
 
-    /// Whether some instance field of `typeInfo`, a value type, names its exact instantiation
-    /// (`isExactSelf`) among the type arguments CoreCLR searches: those of the field's type, and of
-    /// each value type's instantiation among them, at any depth.
+    /// Whether `spelling`, the type of a field of the value type `typeInfo`, names `typeInfo`'s exact
+    /// instantiation (`isExactSelf`) among the type arguments CoreCLR searches: those of the field's
+    /// type, and of each value type's instantiation among them, at any depth.
+    let rec private namesExactSelf
+        (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+        (spelling : TypeDefn)
+        : bool
+        =
+        let spelling = TypeDefn.stripCustomModifiers spelling
+
+        instantiatesValueType spelling
+        && (
+            match spelling with
+            | TypeDefn.GenericInstantiation (_, args) ->
+                args
+                |> Seq.exists (fun arg -> isExactSelf typeInfo arg || namesExactSelf typeInfo arg)
+            | _ -> false
+        )
+
+    /// Whether some instance field of `typeInfo`, a value type, `namesExactSelf`.
     let private hasSelfSubstitutedField (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>) : bool =
-        let rec namesSelf (spelling : TypeDefn) : bool =
-            let spelling = TypeDefn.stripCustomModifiers spelling
-
-            instantiatesValueType spelling
-            && (
-                match spelling with
-                | TypeDefn.GenericInstantiation (_, args) ->
-                    args |> Seq.exists (fun arg -> isExactSelf typeInfo arg || namesSelf arg)
-                | _ -> false
-            )
-
         typeInfo.Fields
         |> List.exists (fun field ->
             not field.IsStatic
             && not (field.Attributes.HasFlag FieldAttributes.Literal)
-            && namesSelf field.Signature
+            && namesExactSelf typeInfo field.Signature
         )
 
     /// The element type a field of `primitive` is judged as.
@@ -350,13 +356,16 @@ module LayoutFacts =
 
     /// The facts of `handle`, a value type other than an enum, whose row is `typeInfo`, reached
     /// `depth` value types deep, as `reached` says. The handles `InProgress` in `seen` are those
-    /// whose fields the walk is inside.
+    /// whose fields the walk is inside. Those in `substituted` are types whose fields the walk is
+    /// inside, and which a field on the way named as its exact self-instantiation, so that CoreCLR
+    /// loaded what the walk is now inside over `__Canon` in their place.
     let rec private factsIn
         (loggerFactory : ILoggerFactory)
         (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (seen : ImmutableDictionary<ConcreteTypeHandle, Status>)
+        (substituted : ImmutableHashSet<ConcreteTypeHandle>)
         (depth : int)
         (reached : Reached)
         (handle : ConcreteTypeHandle)
@@ -418,13 +427,16 @@ module LayoutFacts =
         // instantiation in its spelling, those within it first (`SigPointer::GetTypeHandleThrowing`,
         // siginfo.cpp), except an `isExactSelf` one, which it loads as `__Canon`, and one of a class,
         // which it never loads. A type argument it loads builds that type's `MethodTable`, and so
-        // loads its fields' types in turn. Where an `isExactSelf` argument is nested in another, the
-        // walk loads the outer one over this type where CoreCLR loads it over `__Canon`; the two lay
-        // out alike or CoreCLR refuses the field, so the walk's choice can only refuse more, where
-        // the exact instantiation reaches a type the walk is still inside.
+        // loads its fields' types in turn.
+        //
+        // The walk follows the exact instantiations where CoreCLR loads some over `__Canon`. Below a
+        // type CoreCLR so loaded, a type parameter forwarding the `substituted` type is `__Canon`
+        // there, and loads nothing; a spelling naming that type outright still loads it. The exact
+        // instantiation and the one over `__Canon` lay out alike, or CoreCLR refuses the field.
         let rec loadArguments
             (state : TypeSystemState)
             (seen : ImmutableDictionary<ConcreteTypeHandle, Status>)
+            (substituted : ImmutableHashSet<ConcreteTypeHandle>)
             (spelling : TypeDefn)
             : TypeSystemState * Result<ImmutableDictionary<ConcreteTypeHandle, Status>, TypeBindingFailure>
             =
@@ -436,7 +448,7 @@ module LayoutFacts =
                         state, Ok seen
                     else
 
-                    match loadArguments state seen arg with
+                    match loadArguments state seen substituted arg with
                     | state, Error failure -> state, Error failure
                     | state, Ok seen ->
 
@@ -444,12 +456,22 @@ module LayoutFacts =
                     | state, Error failure -> state, Error failure
                     | state, Ok argHandle ->
 
+                    let forwardsCanon =
+                        match TypeDefn.stripCustomModifiers arg with
+                        | TypeDefn.GenericTypeParameter _ -> substituted.Contains argHandle
+                        | _ -> false
+
+                    if forwardsCanon then
+                        state, Ok seen
+                    else
+
                     fieldElementIn
                         loggerFactory
                         dotnetRuntimeDirs
                         baseClassTypes
                         state
                         seen
+                        substituted
                         (depth + 1)
                         Reached.TypeArgument
                         argHandle
@@ -471,13 +493,21 @@ module LayoutFacts =
                 | Some element -> state, Ok (seen, (field.MarshallingDescriptor, element) :: acc)
                 | None ->
 
-                match loadArguments state seen field.Signature with
-                | state, Error failure -> state, Error failure
-                | state, Ok seen ->
-
+                // Binding the field's type binds its generic type before its arguments, as CoreCLR
+                // does, so that a missing assembly is the one CoreCLR reports.
                 match concretize state field.Signature with
                 | state, Error failure -> state, Error failure
                 | state, Ok fieldHandle ->
+
+                let substituted =
+                    if namesExactSelf typeInfo field.Signature then
+                        substituted.Add handle
+                    else
+                        substituted
+
+                match loadArguments state seen substituted field.Signature with
+                | state, Error failure -> state, Error failure
+                | state, Ok seen ->
 
                 match
                     fieldElementIn
@@ -486,6 +516,7 @@ module LayoutFacts =
                         baseClassTypes
                         state
                         seen
+                        substituted
                         (depth + 1)
                         Reached.HeldByValue
                         fieldHandle
@@ -561,6 +592,7 @@ module LayoutFacts =
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
         (seen : ImmutableDictionary<ConcreteTypeHandle, Status>)
+        (substituted : ImmutableHashSet<ConcreteTypeHandle>)
         (depth : int)
         (reached : Reached)
         (handle : ConcreteTypeHandle)
@@ -628,7 +660,18 @@ module LayoutFacts =
         else
 
         match
-            factsIn loggerFactory dotnetRuntimeDirs baseClassTypes state seen depth reached handle concrete typeInfo
+            factsIn
+                loggerFactory
+                dotnetRuntimeDirs
+                baseClassTypes
+                state
+                seen
+                substituted
+                depth
+                reached
+                handle
+                concrete
+                typeInfo
         with
         | state, Error failure -> state, Error failure
         | state, Ok (seen, facts) ->
@@ -641,37 +684,61 @@ module LayoutFacts =
 
     /// Load `handle`'s type arguments as CoreCLR does before loading `handle`: each value type
     /// among them, its own type arguments first.
-    let rec private loadTypeArguments
+    let private loadTypeArguments
         (loggerFactory : ILoggerFactory)
         (dotnetRuntimeDirs : AssemblySource)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : TypeSystemState)
-        (seen : ImmutableDictionary<ConcreteTypeHandle, Status>)
-        (depth : int)
         (handle : ConcreteTypeHandle)
         : TypeSystemState * Result<ImmutableDictionary<ConcreteTypeHandle, Status>, TypeBindingFailure>
         =
-        match TypeSystemState.tryGetConcreteTypeInfo state handle with
-        | None -> state, Ok seen
-        | Some (concrete, _) ->
+        // `loaded` holds the handles whose type arguments are loaded, so that an argument shared
+        // across a nesting is walked once.
+        let rec go
+            (state : TypeSystemState)
+            (seen : ImmutableDictionary<ConcreteTypeHandle, Status>, loaded : ImmutableHashSet<ConcreteTypeHandle>)
+            (depth : int)
+            (handle : ConcreteTypeHandle)
+            : TypeSystemState *
+              Result<
+                  ImmutableDictionary<ConcreteTypeHandle, Status> * ImmutableHashSet<ConcreteTypeHandle>,
+                  TypeBindingFailure
+               >
+            =
+            match TypeSystemState.tryGetConcreteTypeInfo state handle with
+            | None -> state, Ok (seen, loaded)
+            | Some (concrete, _) ->
 
-        (state, seen, concrete.Generics)
-        |||> StateResult.fold (fun state seen arg ->
-            match loadTypeArguments loggerFactory dotnetRuntimeDirs baseClassTypes state seen (depth + 1) arg with
-            | state, Error failure -> state, Error failure
-            | state, Ok seen ->
+            (state, (seen, loaded), concrete.Generics)
+            |||> StateResult.fold (fun state (seen, loaded) arg ->
+                if loaded.Contains arg then
+                    state, Ok (seen, loaded)
+                else
 
-            fieldElementIn
-                loggerFactory
-                dotnetRuntimeDirs
-                baseClassTypes
-                state
-                seen
-                (depth + 1)
-                Reached.TypeArgument
-                arg
-            |> fun (state, result) -> state, Result.map fst result
-        )
+                match go state (seen, loaded) (depth + 1) arg with
+                | state, Error failure -> state, Error failure
+                | state, Ok (seen, loaded) ->
+
+                match
+                    fieldElementIn
+                        loggerFactory
+                        dotnetRuntimeDirs
+                        baseClassTypes
+                        state
+                        seen
+                        ImmutableHashSet.Empty
+                        (depth + 1)
+                        Reached.TypeArgument
+                        arg
+                with
+                | state, Error failure -> state, Error failure
+                | state, Ok (seen, _) -> state, Ok (seen, loaded.Add arg)
+            )
+
+        let state, result =
+            go state (ImmutableDictionary.Empty, ImmutableHashSet.Empty) 0 handle
+
+        state, Result.map fst result
 
     /// The layout facts of `handle`, or `None` where it is not a value type: a class, an
     /// interface, an array, a pointer or a byref. A type on the way that does not bind is the
@@ -697,16 +764,7 @@ module LayoutFacts =
         | state, Error failure -> state, Error failure
         | state, Ok Category.Reference -> state, Ok None
         | state, Ok Category.Enum ->
-            match
-                loadTypeArguments
-                    loggerFactory
-                    dotnetRuntimeDirs
-                    baseClassTypes
-                    state
-                    ImmutableDictionary.Empty
-                    0
-                    handle
-            with
+            match loadTypeArguments loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
             | state, Error failure -> state, Error failure
             | state, Ok _ ->
 
@@ -715,13 +773,22 @@ module LayoutFacts =
             | state, Ok _ -> state, Ok (Some ValueTypeLayoutFacts.Enum)
         | state, Ok Category.Struct ->
 
-        match
-            loadTypeArguments loggerFactory dotnetRuntimeDirs baseClassTypes state ImmutableDictionary.Empty 0 handle
-        with
+        match loadTypeArguments loggerFactory dotnetRuntimeDirs baseClassTypes state handle with
         | state, Error failure -> state, Error failure
         | state, Ok seen ->
 
         let state, result =
-            factsIn loggerFactory dotnetRuntimeDirs baseClassTypes state seen 0 Reached.Asked handle concrete typeInfo
+            factsIn
+                loggerFactory
+                dotnetRuntimeDirs
+                baseClassTypes
+                state
+                seen
+                ImmutableHashSet.Empty
+                0
+                Reached.Asked
+                handle
+                concrete
+                typeInfo
 
         state, result |> Result.map (snd >> ofStructFacts >> Some)
