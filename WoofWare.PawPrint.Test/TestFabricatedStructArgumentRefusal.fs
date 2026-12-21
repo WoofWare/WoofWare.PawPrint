@@ -39,64 +39,89 @@ module TestFabricatedStructArgumentRefusal =
         /// The callee returns its argument, which the probe returns as an int.
         | Returns of int
 
-    /// One fabricated method each, calling a managed method that takes `Parameter` and returns it.
+    /// One fabricated method each, calling a method that takes `Parameter`.
     type private Scenario =
         {
             Name : string
             Parameter : Type
             Argument : Argument
             Expected : Expected
+            /// CoreLib's method to call, or `None` to call a managed method of the fabricated assembly
+            /// that returns its argument.
+            CoreLibCallee : MethodInfo option
         }
 
     let private scenarios : Scenario list =
         [
             {
+                Name = "NativeDouble"
+                Parameter = typeof<double>
+                Argument = Argument.Struct (typeof<double>, "Value")
+                Expected = Expected.Refused
+                CoreLibCallee = Some (typeof<Math>.GetMethod ("Cos", [| typeof<double> |]))
+            }
+            {
+                Name = "NativeSingle"
+                Parameter = typeof<float32>
+                Argument = Argument.Struct (typeof<float32>, "Value")
+                Expected = Expected.Refused
+                CoreLibCallee = Some (typeof<MathF>.GetMethod ("Cos", [| typeof<float32> |]))
+            }
+            {
                 Name = "ManagedDouble"
                 Parameter = typeof<double>
                 Argument = Argument.Struct (typeof<double>, "Value")
                 Expected = Expected.Refused
+                CoreLibCallee = None
             }
             {
                 Name = "ManagedInt32"
                 Parameter = typeof<int>
                 Argument = Argument.Struct (typeof<int>, "Value")
                 Expected = Expected.Refused
+                CoreLibCallee = None
             }
             {
                 Name = "ManagedInt64"
                 Parameter = typeof<int64>
                 Argument = Argument.Struct (typeof<int64>, "Value")
                 Expected = Expected.Refused
+                CoreLibCallee = None
             }
             {
                 Name = "ManagedIntPtr"
                 Parameter = typeof<nativeint>
                 Argument = Argument.Struct (typeof<nativeint>, "_value")
                 Expected = Expected.Refused
+                CoreLibCallee = None
             }
             {
                 Name = "ManagedUIntPtr"
                 Parameter = typeof<unativeint>
                 Argument = Argument.Struct (typeof<unativeint>, "_value")
                 Expected = Expected.Refused
+                CoreLibCallee = None
             }
             {
                 Name = "ManagedInt32Enum"
                 Parameter = typeof<DayOfWeek>
                 Argument = Argument.Struct (typeof<int>, "value__")
                 Expected = Expected.Refused
+                CoreLibCallee = None
             }
             {
                 Name = "BoolEnum"
                 Parameter = typeof<bool>
                 Argument = Argument.Enum (typeof<bool>, 1)
                 Expected = Expected.Returns 1
+                CoreLibCallee = None
             }
             {
                 Name = "CharEnum"
                 Parameter = typeof<char>
                 Argument = Argument.Enum (typeof<char>, 65)
                 Expected = Expected.Returns 65
+                CoreLibCallee = None
             }
         ]
 
@@ -114,18 +139,23 @@ module TestFabricatedStructArgumentRefusal =
         let argumentTypes =
             [
                 for scenario in scenarios do
-                    // Returns its argument.
-                    let callee =
-                        probes.DefineMethod (
-                            $"Identity%s{scenario.Name}",
-                            MethodAttributes.Public ||| MethodAttributes.Static,
-                            scenario.Parameter,
-                            [| scenario.Parameter |]
-                        )
+                    let callee : MethodInfo =
+                        match scenario.CoreLibCallee with
+                        | Some callee -> callee
+                        | None ->
+                            // Returns its argument.
+                            let identity =
+                                probes.DefineMethod (
+                                    $"Identity%s{scenario.Name}",
+                                    MethodAttributes.Public ||| MethodAttributes.Static,
+                                    scenario.Parameter,
+                                    [| scenario.Parameter |]
+                                )
 
-                    let calleeIl = callee.GetILGenerator ()
-                    calleeIl.Emit OpCodes.Ldarg_0
-                    calleeIl.Emit OpCodes.Ret
+                            let calleeIl = identity.GetILGenerator ()
+                            calleeIl.Emit OpCodes.Ldarg_0
+                            calleeIl.Emit OpCodes.Ret
+                            identity :> MethodInfo
 
                     let probe =
                         probes.DefineMethod (
