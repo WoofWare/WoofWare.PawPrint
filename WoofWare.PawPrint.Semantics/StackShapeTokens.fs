@@ -23,7 +23,9 @@ type GenericSubstitution =
 /// The shapes of the generic parameters of the method being analysed, from its instantiation:
 /// what `!n` and `!!n` mean where no token binds them. CoreCLR compiles each value-type
 /// instantiation of a generic method separately, so an argument of type `T` is a float32 in
-/// `M<float>` and the analysis sees it as one.
+/// `M<float>` and the analysis sees it as one. Each function answers every index, one the
+/// instantiation does not have included: IL may name a parameter its method does not have, and
+/// only executing the instruction refuses it.
 type GenericBinding =
     {
         TypeParameter : int -> SlotShape
@@ -36,6 +38,48 @@ type GenericBinding =
             TypeParameter = fun _ -> SlotShape.Other
             MethodParameter = fun _ -> SlotShape.Other
         }
+
+/// What the return type of a `calli` signature is, as far as its leading type code says without
+/// decoding a type.
+[<RequireQualifiedAccess>]
+type CalliReturn =
+    /// `void`, under any custom modifiers.
+    | Void
+    /// `!n`, the generic parameter of the caller's type.
+    | GenericTypeParameter of index : int
+    /// `!!n`, the generic parameter of the caller's method.
+    | GenericMethodParameter of index : int
+    /// A type named by a type token, `class` and `valuetype` alike, or `None` for a token that
+    /// names no type.
+    | Token of TypeDefn option
+    /// Any other type, by its leading code.
+    | Code of SignatureTypeCode
+
+/// The types a token-bearing instruction's token names, in the context of the module that owns the
+/// body, as far as the instruction's stack effect depends on them.
+[<RequireQualifiedAccess>]
+type TokenTypes =
+    /// A call through a token that names a method, with the generic arguments the token supplies.
+    | Method of signature : TypeMethodSignature<TypeDefn> * substitution : GenericSubstitution
+    /// `newobj` of a constructor a token names, with the generic arguments the token supplies, and
+    /// the type that declares it, which is the type of the object or value `newobj` makes, or
+    /// `None` where the token does not lead to one. The constructor's `this` is the object being
+    /// made, not an argument on the stack.
+    | Constructor of
+        signature : TypeMethodSignature<TypeDefn> *
+        substitution : GenericSubstitution *
+        declaring : TypeDefn option
+    /// A call through a token that names a standalone signature: how many values it takes from the
+    /// stack, `this`
+    /// included and the function pointer excluded, and its return type. Its parameter types are
+    /// not decoded: they may use an encoding the type provider refuses, and a call that never
+    /// executes must not be refused for that.
+    | Calli of arguments : int * returns : CalliReturn
+    /// The type of the field `ldfld` or `ldsfld` loads, with the generic arguments the token
+    /// supplies.
+    | Field of TypeDefn * GenericSubstitution
+    /// The type `ldobj`, `unbox.any` or `ldelem` loads.
+    | Type of TypeDefn
 
 /// The stack effects of a body's token-bearing instructions, read from the metadata of the module
 /// that owns the body. Every signature a token leads to is a blob in that same module, so nothing
@@ -270,19 +314,81 @@ module StackShapeTokens =
             | false, _ -> None
         | _ -> None
 
-    /// What a `calli` through this method-signature blob takes from the stack and leaves on it,
-    /// read from the blob's header, its parameter count and its return type's leading code alone:
-    /// a float's width, a generic parameter's binding, a type token's name and scope, `void`
-    /// under any custom modifiers, and `Other` for anything else, without decoding a type. The
-    /// parameter types may use an encoding the type provider refuses, and a call that never
-    /// executes must not be refused for that. `None` for a blob that is not a method signature
-    /// or that ends early.
-    let calliShapeOfBlob
+    /// The type a type handle read from a signature blob names, or `None` for one that names no row
+    /// of a type table of `assembly`: a blob that ends early reads as a nil handle. The reader folds
+    /// a coded index whose row does not fit in 24 bits into the table and row it builds, so such a
+    /// blob may name another table, no row, or an unrelated row of a type table.
+    let private typeOfHandle (assembly : DumpedAssembly) (handle : EntityHandle) : TypeDefn option =
+        match handle.Kind with
+        | HandleKind.TypeDefinition
+        | HandleKind.TypeReference
+        | HandleKind.TypeSpecification when not handle.IsNil ->
+            typeOfToken assembly (MetadataToken.ofInt (Ecma335.MetadataTokens.GetToken handle))
+        | _ -> None
+
+    /// The type that declares the method a call token names, or `None` for a token that leads to
+    /// none: a member reference's parent that names no type, such as a module's global method.
+    let rec private declaringType (assembly : DumpedAssembly) (token : MetadataToken) : TypeDefn option =
+        match token with
+        | MetadataToken.MethodDef handle ->
+            match assembly.Methods.TryGetValue handle with
+            | true, definition ->
+                definition.TryDeclaringType
+                |> Option.map (fun declaring -> TypeDefn.FromDefinition (declaring.Identity, SignatureTypeKind.Unknown))
+            | false, _ -> None
+        | MetadataToken.MemberReference handle ->
+            match assembly.Members.TryGetValue handle with
+            | true, reference ->
+                match reference.Parent with
+                // A call with a vararg tail names the method definition it calls through a member
+                // reference whose parent is that definition.
+                | MetadataToken.MethodDef _ as definition -> declaringType assembly definition
+                | parent -> typeOfToken assembly parent
+            | false, _ -> None
+        | MetadataToken.MethodSpecification handle ->
+            match assembly.MethodSpecs.TryGetValue handle with
+            | true, spec -> declaringType assembly spec.Method
+            | false, _ -> None
+        | _ -> None
+
+    /// The shape of a value a `calli` returns: a float's width, a generic parameter's binding, a
+    /// type token's name and scope, and `Other` for anything else.
+    let private calliReturnShape
         (assembly : DumpedAssembly)
         (binding : GenericBinding)
-        (blob : BlobReader)
-        : TokenShape option
+        (returns : CalliReturn)
+        : SlotShape option
         =
+        match returns with
+        | CalliReturn.Void -> None
+        | CalliReturn.GenericTypeParameter index -> Some (binding.TypeParameter index)
+        | CalliReturn.GenericMethodParameter index -> Some (binding.MethodParameter index)
+        // `valuetype System.Single` names the primitive by token rather than by code; the name
+        // and scope decide, as they do for any other type.
+        | CalliReturn.Token ty ->
+            ty
+            |> Option.map (shapeOfTypeDefn assembly binding)
+            |> Option.defaultValue SlotShape.Other
+            |> Some
+        | CalliReturn.Code SignatureTypeCode.Single -> Some (SlotShape.Float FloatWidth.Single)
+        | CalliReturn.Code SignatureTypeCode.Double -> Some (SlotShape.Float FloatWidth.Double)
+        | CalliReturn.Code _ -> Some SlotShape.Other
+
+    /// What the instruction whose token names these types takes from the stack and leaves on it,
+    /// under the instantiation `binding`.
+    let shapeOfTokenTypes (assembly : DumpedAssembly) (binding : GenericBinding) (types : TokenTypes) : TokenShape =
+        match types with
+        | TokenTypes.Method (signature, substitution) -> calleeShape assembly binding substitution signature
+        | TokenTypes.Constructor (signature, _, _) -> TokenShape.Callee (signature.ParameterTypes.Length, None)
+        | TokenTypes.Calli (arguments, returns) ->
+            TokenShape.Callee (arguments, calliReturnShape assembly binding returns)
+        | TokenTypes.Field (ty, substitution) -> TokenShape.Field (shapeOfTypeDefnWith assembly binding substitution ty)
+        | TokenTypes.Type ty -> TokenShape.Type (shapeOfTypeDefn assembly binding ty)
+
+    /// What a `calli` through this method-signature blob takes from the stack and the type it
+    /// returns, read from the blob's header, its parameter count and its return type's leading
+    /// code alone. `None` for a blob that is not a method signature or that ends early.
+    let calliTypesOfBlob (assembly : DumpedAssembly) (blob : BlobReader) : TokenTypes option =
         let mutable blob = blob
 
         // The metadata reader answers a blob that ends early with an exception; that is a token
@@ -300,35 +406,27 @@ module StackShapeTokens =
 
                 // The reader reports a type code it cannot read, a blob that ends early included,
                 // as `Invalid` rather than by throwing.
-                let rec returns () : Result<SlotShape option, unit> =
+                let rec returns () : CalliReturn option =
                     match blob.ReadSignatureTypeCode () with
-                    | SignatureTypeCode.Invalid -> Error ()
+                    | SignatureTypeCode.Invalid -> None
                     | SignatureTypeCode.OptionalModifier
                     | SignatureTypeCode.RequiredModifier ->
                         blob.ReadTypeHandle () |> ignore
                         returns ()
-                    | SignatureTypeCode.Void -> Ok None
-                    | SignatureTypeCode.Single -> Ok (Some (SlotShape.Float FloatWidth.Single))
-                    | SignatureTypeCode.Double -> Ok (Some (SlotShape.Float FloatWidth.Double))
+                    | SignatureTypeCode.Void -> Some CalliReturn.Void
                     | SignatureTypeCode.GenericTypeParameter ->
-                        Ok (Some (binding.TypeParameter (blob.ReadCompressedInteger ())))
+                        Some (CalliReturn.GenericTypeParameter (blob.ReadCompressedInteger ()))
                     | SignatureTypeCode.GenericMethodParameter ->
-                        Ok (Some (binding.MethodParameter (blob.ReadCompressedInteger ())))
+                        Some (CalliReturn.GenericMethodParameter (blob.ReadCompressedInteger ()))
                     | SignatureTypeCode.TypeHandle ->
-                        // `valuetype System.Single` names the primitive by token rather than by
-                        // code; the name and scope decide, as they do for any other type.
-                        let handle : EntityHandle = blob.ReadTypeHandle ()
-
-                        typeOfToken assembly (MetadataToken.ofInt (Ecma335.MetadataTokens.GetToken handle))
-                        |> Option.map (shapeOfTypeDefn assembly binding)
-                        |> Option.defaultValue SlotShape.Other
-                        |> Some
-                        |> Ok
-                    | _ -> Ok (Some SlotShape.Other)
+                        Some (CalliReturn.Token (typeOfHandle assembly (blob.ReadTypeHandle ())))
+                    // An instantiation is left at its leading code: its generic type and arguments
+                    // are not decoded.
+                    | code -> Some (CalliReturn.Code code)
 
                 match returns () with
-                | Error () -> None
-                | Ok returns ->
+                | None -> None
+                | Some returns ->
 
                 // An explicit `this` (ECMA-335 II.15.3) is already the first parameter type, so
                 // only an implicit one adds a slot.
@@ -339,23 +437,29 @@ module StackShapeTokens =
                        else
                            0)
 
-                Some (TokenShape.Callee (arguments, returns))
+                Some (TokenTypes.Calli (arguments, returns))
         with
         | :? System.BadImageFormatException
         | :? System.ArgumentOutOfRangeException -> None
 
-    /// `calliShapeOfBlob` for the standalone signature a `calli` token names; `None` also for a
-    /// row the table lacks.
-    let private calliShape
+    /// What a `calli` through this method-signature blob takes from the stack and leaves on it
+    /// (`calliTypesOfBlob`), under the instantiation `binding`.
+    let calliShapeOfBlob
         (assembly : DumpedAssembly)
         (binding : GenericBinding)
-        (handle : StandaloneSignatureHandle)
+        (blob : BlobReader)
         : TokenShape option
         =
+        calliTypesOfBlob assembly blob
+        |> Option.map (shapeOfTokenTypes assembly binding)
+
+    /// `calliTypesOfBlob` for the standalone signature a `calli` token names; `None` also for a
+    /// row the table lacks.
+    let private calliTypes (assembly : DumpedAssembly) (handle : StandaloneSignatureHandle) : TokenTypes option =
         let reader = assembly.PeReader.GetMetadataReader ()
 
         try
-            calliShapeOfBlob assembly binding (reader.GetBlobReader (reader.GetStandaloneSignature(handle).Signature))
+            calliTypesOfBlob assembly (reader.GetBlobReader (reader.GetStandaloneSignature(handle).Signature))
         with
         | :? System.BadImageFormatException
         | :? System.ArgumentOutOfRangeException -> None
@@ -387,39 +491,32 @@ module StackShapeTokens =
             | false, _ -> None
         | _ -> None
 
-    /// The effect of one token-bearing instruction, or `None` for an opcode whose effect does not
-    /// depend on its token or a token that does not name what the opcode needs.
-    let ofMetadataToken
+    /// The types one token-bearing instruction's token names, or `None` for an opcode whose effect
+    /// does not depend on its token or a token that does not name what the opcode needs. Nothing
+    /// here depends on the instantiation the body runs under: a generic parameter stays one.
+    let typesOfMetadataToken
         (assembly : DumpedAssembly)
-        (binding : GenericBinding)
         (op : UnaryMetadataTokenIlOp)
         (token : MetadataToken)
-        : TokenShape option
+        : TokenTypes option
         =
         match op with
         | UnaryMetadataTokenIlOp.Call
         | UnaryMetadataTokenIlOp.Callvirt
         | UnaryMetadataTokenIlOp.Calli ->
             match token with
-            | MetadataToken.StandaloneSignature handle -> calliShape assembly binding handle
-            | _ ->
-                methodSignature assembly token
-                |> Option.map (fun (signature, substitution) -> calleeShape assembly binding substitution signature)
+            | MetadataToken.StandaloneSignature handle -> calliTypes assembly handle
+            | _ -> methodSignature assembly token |> Option.map TokenTypes.Method
         | UnaryMetadataTokenIlOp.Newobj ->
-            // The constructor's `this` is the object being made, not an argument on the stack.
             methodSignature assembly token
-            |> Option.map (fun (signature, _) -> TokenShape.Callee (signature.ParameterTypes.Length, None))
-        | UnaryMetadataTokenIlOp.Ldfld
-        | UnaryMetadataTokenIlOp.Ldsfld ->
-            fieldType assembly token
-            |> Option.map (fun (ty, substitution) ->
-                TokenShape.Field (shapeOfTypeDefnWith assembly binding substitution ty)
+            |> Option.map (fun (signature, substitution) ->
+                TokenTypes.Constructor (signature, substitution, declaringType assembly token)
             )
+        | UnaryMetadataTokenIlOp.Ldfld
+        | UnaryMetadataTokenIlOp.Ldsfld -> fieldType assembly token |> Option.map TokenTypes.Field
         | UnaryMetadataTokenIlOp.Ldobj
         | UnaryMetadataTokenIlOp.Unbox_Any
-        | UnaryMetadataTokenIlOp.Ldelem ->
-            typeOfToken assembly token
-            |> Option.map (fun ty -> TokenShape.Type (shapeOfTypeDefn assembly binding ty))
+        | UnaryMetadataTokenIlOp.Ldelem -> typeOfToken assembly token |> Option.map TokenTypes.Type
         | UnaryMetadataTokenIlOp.Jmp
         | UnaryMetadataTokenIlOp.Castclass
         | UnaryMetadataTokenIlOp.Isinst
@@ -443,26 +540,37 @@ module StackShapeTokens =
         | UnaryMetadataTokenIlOp.Mkrefany
         | UnaryMetadataTokenIlOp.Refanyval -> None
 
-    /// The token effects of the instructions at `offsets` in a body whose operands are all
-    /// metadata tokens of `assembly`, under the instantiation `binding`. Only what control can
+    /// The effect of one token-bearing instruction under the instantiation `binding`
+    /// (`typesOfMetadataToken`).
+    let ofMetadataToken
+        (assembly : DumpedAssembly)
+        (binding : GenericBinding)
+        (op : UnaryMetadataTokenIlOp)
+        (token : MetadataToken)
+        : TokenShape option
+        =
+        typesOfMetadataToken assembly op token
+        |> Option.map (shapeOfTokenTypes assembly binding)
+
+    /// The types the tokens of the instructions at `offsets` name, in a body whose operands are all
+    /// metadata tokens of `assembly` (`typesOfMetadataToken`). Only what control can
     /// reach need be read (`StackFlow.reachable`): CoreCLR's importer reads only what it
     /// imports, and a token on dead code may name what cannot be resolved. A body minted by
     /// `Reflection.Emit` has `DynamicScope` operands instead, which only something holding the
     /// scope can read.
-    let ofBody
+    let typesOfBody
         (assembly : DumpedAssembly)
-        (binding : GenericBinding)
         (offsets : Set<int>)
         (body : MethodInstructions)
-        : Map<int, TokenShape>
+        : Map<int, TokenTypes>
         =
         body.Instructions
         |> List.choose (fun (instruction, offset) ->
             match instruction with
             | _ when not (offsets.Contains offset) -> None
             | IlOp.UnaryMetadataToken (op, MetadataOperand.FromMetadata sourced) ->
-                ofMetadataToken assembly binding op sourced.Token
-                |> Option.map (fun shape -> offset, shape)
+                typesOfMetadataToken assembly op sourced.Token
+                |> Option.map (fun types -> offset, types)
             | IlOp.UnaryMetadataToken (op, MetadataOperand.FromDynamicScope index) ->
                 failwith
                     $"stack shape: %O{op} at offset %d{offset} names DynamicScope entry %d{index}, which metadata alone cannot read"
@@ -475,3 +583,15 @@ module StackShapeTokens =
             | IlOp.Switch _ -> None
         )
         |> Map.ofList
+
+    /// The token effects of the instructions at `offsets` (`typesOfBody`), under the instantiation
+    /// `binding`.
+    let ofBody
+        (assembly : DumpedAssembly)
+        (binding : GenericBinding)
+        (offsets : Set<int>)
+        (body : MethodInstructions)
+        : Map<int, TokenShape>
+        =
+        typesOfBody assembly offsets body
+        |> Map.map (fun _ types -> shapeOfTokenTypes assembly binding types)

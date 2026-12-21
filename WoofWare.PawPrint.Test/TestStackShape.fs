@@ -1194,6 +1194,67 @@ module TestStackShape =
         shape.Promotions |> shouldEqual Map.empty
 
     [<Test>]
+    let ``a token's types name what a vararg constructor makes, and a calli's generic return only by its code``
+        ()
+        : unit
+        =
+        let source =
+            """
+public unsafe class X
+{
+    public X(__arglist) { }
+    public static int? F() => 1;
+    public static X Make() => new X(__arglist(0));
+    public static int? Call() { delegate*<int?> f = &F; return f(); }
+}
+"""
+
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        let image =
+            Roslyn.compileAssembly "TokenTypes" Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary [] [ source ]
+
+        let assembly =
+            Assembly.read loggerFactory (Some "TokenTypes.dll") (new System.IO.MemoryStream (image))
+
+        let typesAt (methodName : string) (op : UnaryMetadataTokenIlOp) : TokenTypes option =
+            let body =
+                assembly.Methods.Values
+                |> Seq.filter (fun method -> method.Name = methodName)
+                |> Seq.exactlyOne
+                |> fun method ->
+                    match method.Body with
+                    | MethodBody.Il body -> body
+                    | other -> failwith $"%s{methodName} has no IL body: %O{other}"
+
+            body.Instructions
+            |> List.pick (fun (instruction, _) ->
+                match instruction with
+                | IlOp.UnaryMetadataToken (found, MetadataOperand.FromMetadata sourced) when found = op ->
+                    Some sourced.Token
+                | _ -> None
+            )
+            |> StackShapeTokens.typesOfMetadataToken assembly op
+
+        let x =
+            assembly.TypeDefs.Values
+            |> Seq.filter (fun ty -> ty.Name = "X")
+            |> Seq.exactlyOne
+
+        // The vararg call names the constructor through a member reference whose parent is the
+        // constructor's own definition.
+        match typesAt "Make" UnaryMetadataTokenIlOp.Newobj with
+        | Some (TokenTypes.Constructor (_, _, Some (TypeDefn.FromDefinition (identity, _)))) ->
+            identity |> shouldEqual x.Identity
+        | other -> failwith $"expected a constructor declared by X, got %O{other}"
+
+        match typesAt "Call" UnaryMetadataTokenIlOp.Calli with
+        | Some (TokenTypes.Calli (0, CalliReturn.Code System.Reflection.Metadata.SignatureTypeCode.GenericTypeInstance)) ->
+            ()
+        | other -> failwith $"expected a calli returning a generic instantiation, got %O{other}"
+
+    [<Test>]
     let ``a calli return encoded as a type token is judged like any other type`` () : unit =
         // `valuetype System.Single` (ELEMENT_TYPE_VALUETYPE then a TypeDefOrRef) is a valid way
         // to return the primitive; the arity reader judges the token by name and scope.
@@ -1241,6 +1302,25 @@ module TestStackShape =
 
         // A blob that ends before its return type is no call.
         shapeOf [| 0uy ; 1uy |] |> shouldEqual None
+
+        // An instantiation is never a float, even of a generic type named `System.Single`.
+        let genericInstance (builder : System.Reflection.Metadata.BlobBuilder) : unit =
+            builder.WriteByte 0x15uy // ELEMENT_TYPE_GENERICINST
+            typeDef builder
+            builder.WriteCompressedInteger 1 // one type argument
+            builder.WriteByte 0x08uy // ELEMENT_TYPE_I4
+
+        shapeOf (blob genericInstance)
+        |> shouldEqual (Some (TokenShape.Callee (1, Some other)))
+
+        // An instantiation whose generic type the blob ends before reads as no type, not as a
+        // failure.
+        shapeOf [| 0uy ; 0uy ; 0x15uy ; 0x11uy |]
+        |> shouldEqual (Some (TokenShape.Callee (0, Some other)))
+
+        // A coded index too large for its table names no type.
+        shapeOf [| 0uy ; 0uy ; 0x15uy ; 0x11uy ; 0xC4uy ; 0uy ; 0uy ; 4uy ; 1uy ; 8uy |]
+        |> shouldEqual (Some (TokenShape.Callee (0, Some other)))
 
     [<Test>]
     let ``a sibling is unknown whichever order the conflict and the branch arrive in`` () : unit =
