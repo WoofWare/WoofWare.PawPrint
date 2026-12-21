@@ -1,7 +1,7 @@
 # Name each native by what the runtime binds it to, and dispatch by that name
 
-Status: stage 1 done (#2452). Stage 2 under way: the keyed path is in place, and handler modules move to it
-one at a time.
+Status: done. Stage 3's survey is the `[<Explicit>]` test `survey of the natives PawPrint does not implement` in
+`TestNativeDispatch`, whose docstring says how to run it.
 
 Measured 2026-12-18 on `origin/main` at `4e2706051`, inside the Nix devshell, against the pinned linux-x64 packs of
 .NET 10.0.15 and 11.0.0. Each claim is marked *read* (from the pinned source, `$DOTNET_RUNTIME_SRC_NET10`, or from
