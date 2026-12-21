@@ -126,7 +126,7 @@ fi
 cat <<OUT
 OpenAI Codex v0.0.0-fake
 --------
-workdir: $root
+workdir: $([[ "$mode" == other-workdir ]] && echo /elsewhere || echo "$root")
 model: fake-model
 reasoning effort: $effort
 $([[ "$mode" == headerless ]] || echo "session id: $session")
@@ -286,6 +286,7 @@ refuses "the rollout holds two verdicts" FAKE_MODE=two-verdicts
 # The only session id in the transcript is one its body quotes, and that
 # session's review said "patch is correct".
 refuses "the header names no session" FAKE_MODE=headerless
+refuses "codex reviewed another directory" FAKE_MODE=other-workdir
 refuses "the review moves HEAD" FAKE_MODE=moves-head
 refuses "the checkout is edited during the review" FAKE_MODE=edits-tree
 
@@ -341,6 +342,14 @@ w="$(world nodiff)"
 git -C "$w/work" checkout --quiet -b empty main
 assert_eq "a branch with no change is not reviewed" 2 "$(status_of "$(review "$w")")"
 assert_eq "and codex is not run for it" no "$([[ -e "$w/codex-home/count" ]] && echo yes || echo no)"
+
+w="$(world symlinklog)"
+ln -s "$w/work/f.txt" "$w/linklog"
+review_args=(--log "$w/linklog")
+out="$(review "$w")"
+review_args=()
+assert_eq "a symlinked transcript is refused" 2 "$(status_of "$out")"
+assert_eq "and the file it points at is untouched" "l1" "$(sed -n 1p "$w/work/f.txt")"
 
 # --- two writers ---------------------------------------------------------------
 

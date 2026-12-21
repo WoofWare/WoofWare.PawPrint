@@ -94,7 +94,7 @@ tree_of() { # commit
 replayed_tree() { # base changed onto
   local out no_attributes
   no_attributes="$(git hash-object -t tree /dev/null)"
-  out="$(git --attr-source="$no_attributes" merge-tree --write-tree --merge-base="$1" "$3" "$2" 2>/dev/null)" ||
+  out="$(GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null --attr-source="$no_attributes" merge-tree --write-tree --merge-base="$1" "$3" "$2" 2>/dev/null)" ||
     return 1
   printf '%s\n' "${out%%$'\n'*}"
 }
@@ -147,6 +147,16 @@ header_session() { # log
   awk '
     /^--------$/ { rules++; next }
     rules == 1 && /^session id: / { print $3; exit }
+    rules >= 2 { exit }
+  ' "$1"
+}
+
+# The working directory `codex review` prints in its header, before the
+# session id.
+header_workdir() { # log
+  awk '
+    /^--------$/ { rules++; next }
+    rules == 1 && /^workdir: / { sub(/^workdir: /, ""); print; exit }
     rules >= 2 { exit }
   ' "$1"
 }
@@ -279,11 +289,12 @@ cmd_run() {
   elif [[ "$log" != /* ]]; then
     log="$invoked_from/$log"
   fi
+  [[ ! -L "$log" ]] || die "the transcript's file, $log, is a symlink"
   local new_log=no
   [[ -e "$log" ]] || new_log=yes
   : >>"$log" || die "cannot write the transcript to $log"
   if git ls-files --error-unmatch -- "$log" >/dev/null 2>&1 ||
-    [[ -n "$(git status --porcelain -- "$log" 2>/dev/null)" ]]; then
+    [[ -n "$(git status --porcelain --untracked-files=all -- "$log" 2>/dev/null)" ]]; then
     if [[ "$new_log" == yes ]]; then
       rm -f -- "$log"
     fi
@@ -295,7 +306,7 @@ cmd_run() {
   [[ -n "$branch" ]] || die "HEAD is detached: a round is recorded against a branch"
   [[ "$branch" != main ]] || die "on main: review a branch"
   # codex reviews the working tree, and the record names a commit.
-  [[ -z "$(git status --porcelain)" ]] || die "the working tree is not clean: commit first"
+  [[ -z "$(git status --porcelain --untracked-files=all)" ]] || die "the working tree is not clean: commit first"
   head="$(git rev-parse HEAD)"
   root="$(pwd -P)"
 
@@ -322,6 +333,8 @@ cmd_run() {
   local session rollout
   session="$(header_session "$log")"
   [[ "$session" =~ ^[0-9a-f-]+$ ]] || die "no session id in the header of $log"
+  [[ "$(header_workdir "$log")" == "$root" ]] ||
+    die "codex reviewed another directory than $root (see the workdir line of $log), so the round is not recorded"
   rollout="$(find_rollout "$session" "$work/before" "$work/after")" || exit 2
   jq -n \
     --arg branch "$branch" --arg head "$head" --arg base "$base" \
@@ -335,7 +348,7 @@ cmd_run() {
   # Whatever changed the checkout meanwhile, the reviewer's own experiments or
   # an edit made beside it, codex may have read it as part of the change.
   local left
-  left="$(git status --porcelain)"
+  left="$(git status --porcelain --untracked-files=all)"
   [[ "$(git rev-parse HEAD)" == "$head" && -z "$left" ]] || {
     printf '%s\n' "$left" >&2
     die "the checkout changed during the review, so the round reviewed no one commit and is not recorded"
@@ -402,20 +415,21 @@ cmd_check() {
 
   # TARGET is the record's parent, the reviewed commit; a commit with another
   # number of parents leaves it something other than one sha.
-  local ref type object target round record rbase effort seen=0
+  local ref type object target round record rbase rhead effort seen=0
   while read -r ref type object target; do
     round="${ref#"$prefix"}"
     [[ "$round" =~ ^[1-9][0-9]{0,8}$ ]] || continue
     seen=$((seen + 1))
     record=""
     if [[ "$type" == commit ]]; then
-      record="$(commit_message "$object" | jq -c 'select(type == "object" and .schema == 1)' 2>/dev/null)" ||
+      record="$(commit_message "$object" | jq -c 'select(type == "object" and .schema == 1 and (.verdict.findings | type) == "array")' 2>/dev/null)" ||
         record=""
     fi
     rbase="$(jq -r '.base | strings' <<<"$record" 2>/dev/null)" || rbase=""
     effort="$(jq -r '.effort | strings' <<<"$record" 2>/dev/null)" || effort=""
+    rhead="$(jq -r '.head | strings' <<<"$record" 2>/dev/null)" || rhead=""
     if [[ -z "$record" ]] || ! is_sha "$rbase" || ! is_sha "$target" ||
-      ! git cat-file -e "$rbase^{commit}" 2>/dev/null; then
+      [[ "$rhead" != "$target" ]] || ! git cat-file -e "$rbase^{commit}" 2>/dev/null; then
       echo "round $round: not a readable record"
       continue
     fi
