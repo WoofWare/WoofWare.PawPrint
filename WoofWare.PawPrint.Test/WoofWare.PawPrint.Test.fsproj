@@ -536,6 +536,7 @@
     <Compile Include="TestStaticVirtualOverrideOrder.fs" />
     <Compile Include="TestNextCallReturnAddressRefusal.fs" />
     <Compile Include="TestFabricatedCallArgumentCoercion.fs" />
+    <Compile Include="TestFabricatedStructArgumentRefusal.fs" />
     <Compile Include="TestFabricatedTypedReferenceInstantiation.fs" />
     <Compile Include="TestTypedReferenceArgumentPerRuntime.fs" />
     <Compile Include="TestFabricatedEntryPoint.fs" />

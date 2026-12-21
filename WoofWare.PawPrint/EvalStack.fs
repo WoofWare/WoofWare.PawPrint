@@ -1234,6 +1234,22 @@ module EvalStackValue =
     /// parameter, a wider value narrows into one of int32 width or less, and `ldnull` is zero ("We also allow an
     /// implicit conversion of a ldnull into a TYP_I_IMPL(0)"). Narrowing a value whose bits
     /// PawPrint does not model is refused rather than synthesising them.
+    ///
+    /// A value the stack keeps as a value type, passed to a parameter of a primitive type or of an enum
+    /// other than its own, is refused. That includes an enum over `bool`, `char`, a native int or a
+    /// floating-point type, which real .NET takes as its underlying type; the stack keeps no other
+    /// enum as a value type. A struct passed to a parameter of another struct type is not refused
+    /// here for that.
+    ///
+    /// A struct passed to a primitive or enum parameter arises in two ways, which are not told apart:
+    ///
+    /// * The IL passes a struct, which is invalid. CoreCLR's JIT rejects the calling method with
+    ///   `InvalidProgramException` when it compiles it with `NoOptimization`, but without that flag
+    ///   a call passing one to `Math.Cos` returned, so real .NET's answer depends on how it compiled
+    ///   the caller.
+    /// * The IL passes a location of the primitive type, which is valid, but unsafe code last stored
+    ///   a struct of the same size over the whole of it (`int x; *(S*)&x = s;`), and PawPrint's
+    ///   location then holds the struct. Real .NET passes the struct's bytes.
     let toArgumentCoerced (target : CliType) (popped : EvalStackValue) : CliType =
         // A parameter of int32 width or narrower takes the int32 the narrowing gives, and is then
         // stored as any int32 argument is: truncated to its own width.
@@ -1249,6 +1265,26 @@ module EvalStackValue =
             | _ -> false
 
         match target, popped with
+        // `EvalStack.Push'` keeps every value type it flattens (`System.Double`, `IntPtr`, an enum
+        // over a fixed-width integer, ...) off the stack as a value type, so a value type here is
+        // not a primitive. An enum over any other type is the exception, refused all the same:
+        // which conversion it needs depends on the declared type of the location it was loaded from
+        // (a `char` enum stored over an `int16` local widens as an `int16`), which is not known
+        // here.
+        // A parameter of a value type the stack flattens (`IntPtr`, an enum, `RuntimeTypeHandle`,
+        // ...) is held to the same rule: no value of that type reaches the stack wrapped. An enum the
+        // stack keeps wrapped takes only itself.
+        | CliType.Numeric _, EvalStackValue.UserDefinedValueType vt
+        | CliType.Bool _, EvalStackValue.UserDefinedValueType vt
+        | CliType.Char _, EvalStackValue.UserDefinedValueType vt ->
+            failwith
+                $"refusing to pass a value of a value type (%O{vt.Declared}) as an argument of the primitive type %O{target}: either the IL is invalid, and whether real .NET rejects it depends on how its JIT compiled the caller; or it passes an enum over `bool`, `char`, a native int or a floating-point type, which PawPrint does not convert; or the argument came from a location over which a value type was stored through a pointer or byref of another type"
+        | CliType.ValueType parameter, EvalStackValue.UserDefinedValueType vt when
+            parameter.PrimitiveLikeKind.IsSome
+            || (parameter.IsEnum && parameter.Declared <> vt.Declared)
+            ->
+            failwith
+                $"refusing to pass a value of a value type (%O{vt.Declared}) as an argument of the type %O{parameter.Declared}, which is an enum or which the eval stack flattens to a primitive: either the IL is invalid, and whether real .NET rejects it depends on how its JIT compiled the caller; or it passes an enum over `bool`, `char`, a native int or a floating-point type, which PawPrint does not convert; or the argument came from a location over which a value type was stored through a pointer or byref of another type"
         | _, EvalStackValue.NativeInt _
         | _, EvalStackValue.Int64 _
         | _, EvalStackValue.ManagedPointer _
