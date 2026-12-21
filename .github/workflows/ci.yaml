@@ -294,6 +294,37 @@ jobs:
           fi
           exit "$status"
 
+  # A pull request's diff must be one that a recorded `codex review` round reviewed, at high or
+  # xhigh reasoning effort (`scripts/codex-review.sh`; rounds are recorded by its `run`). The merge
+  # queue's entry is a pull request this already passed, and a push to the pull request takes it
+  # out of the queue, so only the pull_request event is checked. The steps are skipped rather than
+  # the job, because all-required-checks-complete counts a skipped job as a failure.
+  codex-review:
+    name: Codex review recorded
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          # The gate replays each recorded round's change, from that round's base, onto the pull
+          # request's merge base with main. A shallow checkout has neither base.
+          fetch-depth: 0
+      - name: Check that a recorded round reviewed this diff
+        env:
+          GITHUB_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        if: github.event_name == 'pull_request'
+        run: bash scripts/codex-review.sh check
+
+  test-codex-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - name: Test the codex review record and its gate
+        run: bash scripts/codex-review.test.sh
+
   # Each package's pathFilters and the test footprint are generated from what the projects say
   # they read (scripts/footprint.py). `check` fails unless the committed ones are what the projects
   # say now. `verify packages` packs each package from a checkout of its footprint alone and
@@ -449,7 +480,7 @@ jobs:
 
   all-required-checks-complete:
     if: ${{ always() }}
-    needs: [check-dotnet-format, check-nix-format, check-agent-doc-refs, check-docstring-attachment, check-footprints, build, test-guest, build-nix, flake-check, nuget-pack, expected-pack, github-release-dry-run]
+    needs: [check-dotnet-format, check-nix-format, check-agent-doc-refs, check-docstring-attachment, codex-review, test-codex-review, check-footprints, build, test-guest, build-nix, flake-check, nuget-pack, expected-pack, github-release-dry-run]
     runs-on: ubuntu-latest
     steps:
       - uses: G-Research/common-actions/check-required-lite@2b7dc49cb14f3344fbe6019c14a31165e258c059
