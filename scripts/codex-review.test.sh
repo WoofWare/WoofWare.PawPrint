@@ -177,10 +177,12 @@ world() { # name
 
 # Run `run` in the world W with the extra environment given; print its output,
 # then its exit status on a last line. `review_args` are `run`'s arguments.
+# The transcript goes to W/log, which `run` creates afresh.
 review_args=()
 review() { # w [VAR=value...]
   local w="$1"
   shift
+  rm -f "$w/log"
   (
     cd "$w/work" &&
       env -u GITHUB_EVENT_NAME HOME="$w/home" CODEX_HOME="$w/codex-home" PAWPRINT_CODEX="$w/bin/codex" \
@@ -195,20 +197,18 @@ status_of() { # output-with-status
 
 # Run `check` for the world's branch as CI would: in a fresh clone of origin,
 # against origin's `main` and the pushed branch head. Print the exit status.
-# `check_driver`, when set, is a merge driver named `mine` which that clone has
-# configured.
-check_driver=""
+# `check_setup`, when set, is a command run in that clone first, to give it
+# state of its own; `check_env` is extra environment for `check`.
+check_setup=""
+check_env=()
 check() { # w
   local w="$1" ci
   ci="$(mktemp -d "$w/ci.XXXXXX")"
   git -C "$w/work" push --quiet --force origin "$BRANCH" 2>/dev/null
   git clone --quiet "$w/origin.git" "$ci" 2>/dev/null
-  if [[ -n "$check_driver" ]]; then
-    git -C "$ci" config merge.mine.driver "$check_driver"
-  fi
   (
-    cd "$ci" && git checkout --quiet --detach "origin/$BRANCH" &&
-      env -u GITHUB_EVENT_NAME HOME="$w/home" bash "$script" check \
+    cd "$ci" && git checkout --quiet --detach "origin/$BRANCH" && eval "${check_setup:-:}" &&
+      env -u GITHUB_EVENT_NAME HOME="$w/home" "${check_env[@]}" bash "$script" check \
         "$BRANCH" "$(git rev-parse origin/main)" "$(git rev-parse "origin/$BRANCH")" >"$w/check.out" 2>&1
     echo "$?"
   )
@@ -351,6 +351,36 @@ review_args=()
 assert_eq "a symlinked transcript is refused" 2 "$(status_of "$out")"
 assert_eq "and the file it points at is untouched" "l1" "$(sed -n 1p "$w/work/f.txt")"
 
+# Other names for a file in the checkout, or for a place in it, are refused
+# too, before codex runs; and no file which exists is ever overwritten.
+ran() { [[ -e "$1/codex-home/count" ]] && echo ran || echo "not run"; }
+w="$(world aliases)"
+ln -s "$w/work" "$w/checkout-link"
+review_args=(--log "$w/checkout-link/g.txt")
+out="$(review "$w")"
+assert_eq "a transcript through a symlinked directory to a tracked file is refused" "2 not run other" \
+  "$(status_of "$out") $(ran "$w") $(cat "$w/work/g.txt")"
+review_args=(--log "$w/checkout-link/new.log")
+out="$(review "$w")"
+assert_eq "so is a new file through a symlinked directory into the checkout" "2 not run" \
+  "$(status_of "$out") $(ran "$w")"
+assert_eq "which is not created" "" "$(git -C "$w/work" status --porcelain --untracked-files=all --ignored)"
+ln "$w/work/g.txt" "$w/hardlink"
+review_args=(--log "$w/hardlink")
+out="$(review "$w")"
+assert_eq "a hard link outside the checkout to a tracked file is refused" "2 not run other" \
+  "$(status_of "$out") $(ran "$w") $(cat "$w/work/g.txt")"
+printf 'keep\n' >"$w/existing"
+review_args=(--log "$w/existing")
+out="$(review "$w")"
+assert_eq "an existing file outside the checkout is not overwritten" "2 not run keep" \
+  "$(status_of "$out") $(ran "$w") $(cat "$w/existing")"
+review_args=(--log "$w/missing-directory/new.log")
+out="$(review "$w")"
+assert_eq "a transcript in a directory which does not exist is refused" "2 not run" \
+  "$(status_of "$out") $(ran "$w")"
+review_args=()
+
 # --- two writers ---------------------------------------------------------------
 
 # Another writer takes round 1 between this writer's listing and its push: the
@@ -466,10 +496,78 @@ printf 'l%s\n' 1 2 3 4 5 6 7 8 9 '    ten' 11 12 >"$w/work/f.txt"
 git -C "$w/work" add f.txt
 GIT_EDITOR=true git -C "$w/work" rebase --continue >/dev/null 2>&1
 without="$(check "$w")"
-check_driver='cp %B %A'
+check_setup="git config merge.mine.driver 'cp %B %A'"
 with="$(check "$w")"
-check_driver=""
+check_setup=""
 assert_eq "a clone's merge driver does not change the gate's answer" "1 1" "$without $with"
+
+# A world whose reviewed branch was rebased onto a `main` which changed the
+# reviewed line, its conflict resolved to the reviewed version. The reviewed
+# change does not replay onto the new base, but a merge driver which takes the
+# change's side would make it.
+conflicted() { # name
+  local w
+  w="$(world "$1")"
+  review "$w" >/dev/null
+  git -C "$w/work" checkout --quiet main
+  printf 'l%s\n' 1 2 3 4 5 6 7 8 9 TEN 11 12 >"$w/work/f.txt"
+  commit "$w/work" "main changes the same line"
+  git -C "$w/work" push --quiet origin main
+  git -C "$w/work" checkout --quiet "$BRANCH"
+  git -C "$w/work" rebase --quiet main >/dev/null 2>&1
+  printf 'l%s\n' 1 2 3 4 5 6 7 8 9 '    ten' 11 12 >"$w/work/f.txt"
+  git -C "$w/work" add f.txt
+  GIT_EDITOR=true git -C "$w/work" rebase --continue >/dev/null 2>&1
+  printf '%s\n' "$w"
+}
+w="$(conflicted isolation)"
+assert_eq "a conflicted rebase fails the gate" 1 "$(check "$w")"
+assert_eq "which says the change did not replay" yes \
+  "$(mentions "$(cat "$w/check.out")" "does not replay without conflict")"
+check_setup="git config merge.mine.driver 'cp %B %A' && echo 'f.txt merge=mine' >.git/info/attributes"
+assert_eq "the clone's own attributes do not change the gate's answer" 1 "$(check "$w")"
+check_setup="git config merge.mine.driver 'cp %B %A' && git config merge.default mine"
+assert_eq "nor does its merge.default" 1 "$(check "$w")"
+check_setup=""
+check_env=(GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=merge.mine.driver "GIT_CONFIG_VALUE_0=cp %B %A"
+  GIT_CONFIG_KEY_1=merge.default GIT_CONFIG_VALUE_1=mine)
+assert_eq "nor configuration from the environment" 1 "$(check "$w")"
+check_env=()
+printf '[merge "mine"]\n\tdriver = cp %%B %%A\n[merge]\n\tdefault = mine\n' >"$w/home/.gitconfig"
+assert_eq "nor the user's configuration" 1 "$(check "$w")"
+rm "$w/home/.gitconfig"
+
+# A clone's replacement objects do not change which tree a commit has.
+w="$(world replaced)"
+review "$w" >/dev/null
+echo more >>"$w/work/g.txt"
+git -C "$w/work" commit --quiet --amend -a -m "another change"
+# shellcheck disable=SC2016
+check_setup='git fetch --quiet origin "+refs/reviews/*:refs/reviews/*" &&
+  git replace "$(git rev-parse "origin/$BRANCH")" "$(git rev-parse "refs/reviews/$BRANCH/1^")"'
+assert_eq "a clone's replacement of the head by the reviewed commit does not pass the gate" 1 "$(check "$w")"
+check_setup=""
+
+# A replay git cannot perform is an error, not a change needing a review.
+w="$(world brokengit)"
+review "$w" >/dev/null
+mkdir "$w/fakebin"
+cat >"$w/fakebin/git" <<FAKEGIT
+#!/bin/sh
+for a in "\$@"; do
+  if [ "\$a" = merge-tree ]; then
+    echo "fatal: simulated merge-tree failure" >&2
+    exit 128
+  fi
+done
+exec $(command -v git) "\$@"
+FAKEGIT
+chmod +x "$w/fakebin/git"
+check_env=(PATH="$w/fakebin:$PATH")
+assert_eq "a replay which git cannot perform is an error" 2 "$(check "$w")"
+check_env=()
+assert_eq "which shows git's own complaint" yes \
+  "$(mentions "$(cat "$w/check.out")" "simulated merge-tree failure")"
 
 # A round deleted from origin is gone from a clone which had fetched it.
 w="$(world pruned)"
@@ -539,6 +637,47 @@ assert_eq "a pull_request event without its head is an error" 2 "$(event_check G
 assert_eq "an unknown base is an error" 2 \
   "$(event_check GITHUB_PR_BASE_SHA=0123456789012345678901234567890123456789)"
 assert_eq "another event has no pull request" 2 "$(event_check GITHUB_EVENT_NAME=merge_group)"
+
+# --- check reads only what it can report -----------------------------------------
+
+# Every record one edit away from a good one: each value, at every path, removed
+# or replaced by one of several others. `check` either finds the record
+# unreadable or reports it in full; it never fails, and never reports a field
+# that is not there.
+w="$(world mutants)"
+review "$w" >/dev/null
+git -C "$w/work" push --quiet origin "$BRANCH"
+reviewed="$(git -C "$w/work" rev-parse HEAD)"
+good="$(record "$w" 1 | jq -c .)"
+check_here() { (cd "$w/work" && env -u GITHUB_EVENT_NAME HOME="$w/home" bash "$script" check 2>&1); }
+accepted=0 rejected=0 bad=0
+while IFS= read -r mutant; do
+  [[ "$mutant" != "$good" ]] || continue
+  commit="$(printf '%s\n' "$mutant" |
+    git -C "$w/origin.git" -c user.name=t -c user.email=t@example.invalid commit-tree "$reviewed^{tree}" -p "$reviewed")"
+  git -C "$w/origin.git" update-ref "refs/reviews/$BRANCH/1" "$commit"
+  out="$(check_here)"
+  status=$?
+  if ((status == 0)) &&
+    awk 'NR == 1 && !/^round 1 reviewed this change at (high|xhigh) reasoning effort:$/ { bad = 1 }
+      NR == 2 && !/^  patch is (in)?correct, [0-9]+ finding\(s\)$/ { bad = 1 }
+      NR > 2 && !/^  - / { bad = 1 }
+      /null/ { bad = 1 }
+      END { exit bad }' <<<"$out"; then
+    accepted=$((accepted + 1))
+  elif ((status == 1)) && grep -q '^round 1: ' <<<"$out" && ! grep -q null <<<"$out"; then
+    rejected=$((rejected + 1))
+  else
+    bad=$((bad + 1))
+    if ((bad <= 3)); then
+      printf '    mutant: %s\n    status %s, output:\n%s\n' "$mutant" "$status" "$out"
+    fi
+  fi
+done < <(jq -c '[paths] as $ps | $ps[] as $p
+  | (delpaths([$p]), setpath($p; null, 0, "x", [], {}, [0]))' <<<"$good" | sort -u)
+assert_eq "no record one edit from a good one breaks or misleads the report" 0 "$bad"
+assert_eq "and the sweep both accepts and rejects some" "yes yes" \
+  "$( ((accepted > 0)) && echo yes || echo no) $( ((rejected > 0)) && echo yes || echo no)"
 
 # --- CI runs it -----------------------------------------------------------------
 

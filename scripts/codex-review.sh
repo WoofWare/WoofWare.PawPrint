@@ -34,6 +34,14 @@
 # does not judge it: whether a finding is in the change's domain is the
 # author's call.
 #
+# Every question either command asks of the history (which tree a commit has,
+# a merge base, a replay) is put to a scratch repository which has no refs,
+# configuration, attributes, hooks or replacement objects of its own, and
+# reads this one's objects through an alternate, by a git whose environment
+# names nothing of the user's. So the answer depends only on the objects
+# named: not on this clone's merge drivers or `.git/info/attributes`, nor on
+# the user's configuration, which CI's clone does not share.
+#
 # Records are read from, and written to, the repository itself. A round
 # recorded in a fork is not seen, so a fork's pull request passes only when
 # the repository holds a round for the same change.
@@ -48,7 +56,8 @@
 #     remote's `main`, at the given reasoning effort (default: high), and
 #     record the round. The working tree must be clean before and after: codex
 #     reviews the working tree, and the record names a commit. The transcript
-#     goes to FILE (default: a new temporary file); the verdict is printed.
+#     goes to FILE, which must not exist and must be outside the checkout
+#     (default: a new temporary file); the verdict is printed.
 #   codex-review.sh check [BRANCH BASE HEAD]
 #     Without arguments: in CI, the pull request's (GITHUB_HEAD_REF,
 #     GITHUB_PR_BASE_SHA, GITHUB_PR_HEAD_SHA); otherwise the current branch,
@@ -64,6 +73,7 @@
 
 set -euo pipefail
 export LC_ALL=C
+unset CDPATH
 
 remote=origin
 ref_root=refs/reviews
@@ -79,24 +89,55 @@ command -v jq >/dev/null || die "jq is not on PATH"
 invoked_from="$PWD"
 cd "$(git rev-parse --show-toplevel 2>/dev/null)" || die "not in a git repository"
 
+scratch="$(mktemp -d)" || die "cannot make a scratch directory"
+trap 'rm -rf -- "$scratch"' EXIT
+
+# git with nothing of the user's: no system or user configuration, no system
+# attributes, no replacement objects, and an environment of PATH alone. Run
+# in the scratch repository, it has no repository configuration, attributes
+# or refs of the user's either.
+pure_env=(env -i PATH="$PATH" LC_ALL=C HOME="$scratch/home"
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1)
+pure_dir="$scratch/pure.git"
+mkdir "$scratch/home"
+objects="$(git rev-parse --path-format=absolute --git-path objects)" ||
+  die "cannot find this repository's objects"
+object_format="$(git rev-parse --show-object-format)" || die "cannot read this repository's object format"
+"${pure_env[@]}" git init --quiet --bare --template= --object-format="$object_format" "$pure_dir" ||
+  die "cannot make a scratch repository"
+printf '%s\n' "$objects" >"$pure_dir/objects/info/alternates"
+
+# git in the scratch repository: this one's objects, and nothing else of it.
+pure_git() {
+  "${pure_env[@]}" GIT_DIR="$pure_dir" git "$@"
+}
+
 is_sha() {
   [[ "$1" =~ ^[0-9a-f]{40}$ ]]
 }
 
 tree_of() { # commit
-  git rev-parse --verify --quiet "$1^{tree}"
+  pure_git rev-parse --verify --quiet "$1^{tree}"
 }
 
 # The tree which the change from BASE to CHANGED makes of ONTO, as a three-way
-# merge; fails when the change does not replay there without conflict. The
-# merge reads no attributes, so it is the same merge in every clone: one with
-# the manifest merge driver configured (if any) replays as CI's does.
+# merge. Returns 1 when the change does not replay there without conflict, and
+# dies when git cannot perform the merge. The scratch repository holds no
+# attributes, and none are read from the trees merged, so no merge driver is
+# ever chosen.
 replayed_tree() { # base changed onto
-  local out no_attributes
-  no_attributes="$(git hash-object -t tree /dev/null)"
-  out="$(GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null --attr-source="$no_attributes" merge-tree --write-tree --merge-base="$1" "$3" "$2" 2>/dev/null)" ||
-    return 1
-  printf '%s\n' "${out%%$'\n'*}"
+  local out status=0 no_attributes
+  no_attributes="$(pure_git hash-object -t tree /dev/null)" || die "cannot name the empty tree"
+  out="$(pure_git --attr-source="$no_attributes" merge-tree --write-tree --merge-base="$1" "$3" "$2" 2>"$scratch/replay.err")" ||
+    status=$?
+  case "$status" in
+    0) printf '%s\n' "${out%%$'\n'*}" ;;
+    1) return 1 ;;
+    *)
+      cat "$scratch/replay.err" >&2
+      die "git cannot replay the change from $1 to $2 onto $3 (merge-tree exited $status)"
+      ;;
+  esac
 }
 
 # The tip of the remote's `main`.
@@ -133,10 +174,38 @@ next_round() { # branch
   printf '%s\n' "$((max + 1))"
 }
 
-# The message of the commit OBJECT: everything after its first blank line.
-commit_message() { # object
-  git cat-file commit "$1" | awk 'body { print; next } /^$/ { body = 1 }'
+# Of a raw commit object on stdin: its parents, one a line.
+commit_parents() {
+  awk '/^$/ { exit } $1 == "parent" { print $2 }'
 }
+
+# Of a raw commit object on stdin: its message, everything after its first
+# blank line.
+commit_message() {
+  awk 'body { print; next } /^$/ { body = 1 }'
+}
+
+# What a record is: the writer refuses to push anything else, and the reader
+# reads nothing else, so every field a report prints is there and of its type.
+read -r -d '' record_defs <<'JQ' || true
+def is_text: type == "string";
+def is_sha: is_text and test("^[0-9a-f]{40}$");
+def is_finding:
+  type == "object"
+  and (.title | is_text) and (.body | is_text) and (.path | is_text)
+  and (.line_range | type == "object"
+       and (.start | type == "number") and (.end | type == "number"));
+def is_unnumbered_record:
+  type == "object" and .schema == 1
+  and (.branch | is_text) and (.head | is_sha) and (.base | is_sha)
+  and (.model | is_text) and (.effort | is_text)
+  and (.verdict | type == "object"
+       and (.overall_correctness | IN("patch is correct", "patch is incorrect"))
+       and (.overall_explanation | is_text)
+       and (.findings | type == "array" and all(.[]; is_finding)));
+def is_record:
+  is_unnumbered_record and (.round | type == "number" and . >= 1 and . == floor);
+JQ
 
 # --- run ----------------------------------------------------------------------
 
@@ -246,6 +315,7 @@ reduce inputs as $r (
       ]
     }
   }
+| if is_unnumbered_record then . else error("the verdict does not make a well-formed record") end
 JQ
 
 read -r -d '' summary_program <<'JQ' || true
@@ -258,6 +328,18 @@ read -r -d '' summary_program <<'JQ' || true
    "- \(.title) — \(.path):\(.line_range.start)-\(.line_range.end)",
    "  \(.body)")
 JQ
+
+# Whether DIR, a physical path, is ROOT or beneath it. Each ancestor is
+# compared with ROOT by identity, not by name, so another spelling of the
+# checkout's path (letter case, on a case-insensitive file system) is caught.
+in_checkout() { # dir root
+  local d="$1"
+  while :; do
+    [[ ! "$d" -ef "$2" ]] || return 0
+    [[ "$d" != / ]] || return 1
+    d="$(dirname -- "$d")"
+  done
+}
 
 cmd_run() {
   local log="" effort=high
@@ -281,52 +363,50 @@ cmd_run() {
   local codex="${PAWPRINT_CODEX:-$HOME/.local/bin/codex}"
   local sessions="${CODEX_HOME:-$HOME/.codex}/sessions"
   [[ -x "$codex" ]] || die "no codex at $codex"
+  local root
+  root="$(pwd -P)"
 
-  # The transcript is written while codex reads the working tree, so its file
-  # must be one the checkout does not see.
+  # The transcript is written while codex reads the working tree, so it goes
+  # in a directory outside the checkout. Its file is created here, and fd 3,
+  # which created it, is what codex writes to: so no file which existed is
+  # truncated, whatever names lead to it.
   if [[ -z "$log" ]]; then
-    log="$(mktemp "${TMPDIR:-/tmp}/codex-review.XXXXXX")"
+    log="$(mktemp -d "${TMPDIR:-/tmp}/codex-review.XXXXXX")/transcript" ||
+      die "cannot make a directory for the transcript"
   elif [[ "$log" != /* ]]; then
     log="$invoked_from/$log"
   fi
-  [[ ! -L "$log" ]] || die "the transcript's file, $log, is a symlink"
-  local new_log=no
-  [[ -e "$log" ]] || new_log=yes
-  : >>"$log" || die "cannot write the transcript to $log"
-  if git ls-files --error-unmatch -- "$log" >/dev/null 2>&1 ||
-    [[ -n "$(git status --porcelain --untracked-files=all -- "$log" 2>/dev/null)" ]]; then
-    if [[ "$new_log" == yes ]]; then
-      rm -f -- "$log"
-    fi
-    die "the transcript's file, $log, is in the checkout and not ignored: codex would review it"
-  fi
+  local log_dir
+  log_dir="$(cd -- "$(dirname -- "$log")" 2>/dev/null && pwd -P)" ||
+    die "the transcript's directory, $(dirname -- "$log"), does not exist"
+  ! in_checkout "$log_dir" "$root" ||
+    die "the transcript's file, $log, is in the checkout: codex would review it"
+  log="$log_dir/$(basename -- "$log")"
+  set -o noclobber
+  { exec 3>"$log"; } 2>/dev/null || die "cannot create the transcript's file, $log: it must not already exist"
+  set +o noclobber
 
-  local branch head root
+  local branch head
   branch="$(git branch --show-current)"
   [[ -n "$branch" ]] || die "HEAD is detached: a round is recorded against a branch"
   [[ "$branch" != main ]] || die "on main: review a branch"
   # codex reviews the working tree, and the record names a commit.
   [[ -z "$(git status --porcelain --untracked-files=all)" ]] || die "the working tree is not clean: commit first"
   head="$(git rev-parse HEAD)"
-  root="$(pwd -P)"
 
   local main_tip base
   main_tip="$(remote_main)" || exit 2
-  base="$(git merge-base "$head" "$main_tip")" || die "no merge base of HEAD and $remote's main"
+  base="$(pure_git merge-base "$head" "$main_tip")" || die "no merge base of HEAD and $remote's main"
   [[ "$(tree_of "$base")" != "$(tree_of "$head")" ]] ||
     die "HEAD does not differ from its merge base with main: nothing to review"
 
-  local work
-  work="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$work'" EXIT
-
+  local work="$scratch"
   rollout_files "$sessions" >"$work/before"
   echo "codex-review: reviewing $branch ($head) against $base; transcript in $log" >&2
   echo "codex-review: REMINDER: leave this checkout alone until the review finishes (several minutes)." \
     "Do not edit, stash, commit or switch branches here: codex reads the working tree," \
     "and a round during which it changed is printed but not recorded." >&2
-  "$codex" -C "$root" -p nix-review review -c "model_reasoning_effort=\"$effort\"" --base "$base" >"$log" 2>&1 ||
+  "$codex" -C "$root" -p nix-review review -c "model_reasoning_effort=\"$effort\"" --base "$base" >&3 2>&1 ||
     die "codex review failed; its transcript is $log"
   rollout_files "$sessions" >"$work/after"
 
@@ -339,7 +419,7 @@ cmd_run() {
   jq -n \
     --arg branch "$branch" --arg head "$head" --arg base "$base" \
     --arg session "$session" --arg root "$root" --arg home "$HOME" \
-    "$record_program" "$rollout" >"$work/verdict.json" ||
+    "$record_defs $record_program" "$rollout" >"$work/verdict.json" ||
     die "cannot read a verdict from $rollout"
   # The review is paid for by now: print it before anything else can fail.
   jq -r "$summary_program" "$work/verdict.json"
@@ -358,7 +438,9 @@ cmd_run() {
   for ((attempt = 1; attempt <= max_push_attempts; attempt++)); do
     round="$(next_round "$branch")" || exit 2
     ref="$ref_root/$branch/$round"
-    jq --argjson round "$round" '.round = $round' "$work/verdict.json" >"$work/record.json"
+    jq --argjson round "$round" "$record_defs"' .round = $round
+      | if is_record then . else error("the numbered record is malformed") end' \
+      "$work/verdict.json" >"$work/record.json" || die "cannot number the record"
     commit="$(git commit-tree "$head^{tree}" -p "$head" -F "$work/record.json")" ||
       die "cannot write the record's commit"
     # The empty expected value makes the push create-only.
@@ -401,39 +483,59 @@ cmd_check() {
     esac
   fi
   git check-ref-format "refs/heads/$branch" || die "not a branch name: $branch"
-  git cat-file -e "$base^{commit}" 2>/dev/null ||
+  pure_git cat-file -e "$base^{commit}" 2>/dev/null ||
     die "the base $base is not a commit in this clone (a shallow checkout needs fetch-depth: 0)"
-  git cat-file -e "$head^{commit}" 2>/dev/null || die "the head $head is not a commit in this clone"
+  pure_git cat-file -e "$head^{commit}" 2>/dev/null || die "the head $head is not a commit in this clone"
 
   local merge_base want
-  merge_base="$(git merge-base "$base" "$head")" || die "no merge base of $base and $head"
+  merge_base="$(pure_git merge-base "$base" "$head")" || die "no merge base of $base and $head"
   want="$(tree_of "$head")"
   [[ "$want" != "$(tree_of "$merge_base")" ]] || die "$head does not differ from its merge base with $base"
 
   local prefix="$ref_root/$branch/"
   git fetch --quiet --prune "$remote" "+$prefix*:$prefix*" || die "cannot fetch $prefix* from $remote"
 
-  # TARGET is the record's parent, the reviewed commit; a commit with another
-  # number of parents leaves it something other than one sha.
-  local ref type object target round record rbase rhead effort seen=0
-  while read -r ref type object target; do
+  # TARGET is the record's one parent, the reviewed commit.
+  local ref object type raw target round record rbase rhead effort replayed status seen=0
+  while read -r ref object; do
     round="${ref#"$prefix"}"
     [[ "$round" =~ ^[1-9][0-9]{0,8}$ ]] || continue
     seen=$((seen + 1))
-    record=""
+    record="" target=""
+    type="$(pure_git cat-file -t "$object")" || die "cannot read $object, which $ref names"
     if [[ "$type" == commit ]]; then
-      record="$(commit_message "$object" | jq -c 'select(type == "object" and .schema == 1 and (.verdict.findings | type) == "array")' 2>/dev/null)" ||
+      raw="$(pure_git cat-file commit "$object")" || die "cannot read the commit $object"
+      target="$(commit_parents <<<"$raw")"
+      record="$(commit_message <<<"$raw" |
+        jq -c -s "$record_defs"' if length == 1 and (.[0] | is_record) then .[0] else empty end' 2>/dev/null)" ||
         record=""
     fi
-    rbase="$(jq -r '.base | strings' <<<"$record" 2>/dev/null)" || rbase=""
-    effort="$(jq -r '.effort | strings' <<<"$record" 2>/dev/null)" || effort=""
-    rhead="$(jq -r '.head | strings' <<<"$record" 2>/dev/null)" || rhead=""
-    if [[ -z "$record" ]] || ! is_sha "$rbase" || ! is_sha "$target" ||
-      [[ "$rhead" != "$target" ]] || ! git cat-file -e "$rbase^{commit}" 2>/dev/null; then
+    if [[ -z "$record" ]] || ! is_sha "$target"; then
       echo "round $round: not a readable record"
       continue
     fi
-    if [[ "$(replayed_tree "$rbase" "$target" "$merge_base")" != "$want" ]]; then
+    rbase="$(jq -r .base <<<"$record")"
+    rhead="$(jq -r .head <<<"$record")"
+    effort="$(jq -r .effort <<<"$record")"
+    if [[ "$rhead" != "$target" ]]; then
+      echo "round $round: not a readable record: it names the head $rhead, but its commit's parent is $target"
+      continue
+    fi
+    if ! pure_git cat-file -e "$rbase^{commit}" 2>/dev/null; then
+      echo "round $round: reviewed from $rbase, which this clone does not have"
+      continue
+    fi
+    status=0
+    replayed="$(replayed_tree "$rbase" "$target" "$merge_base")" || status=$?
+    case "$status" in
+      0) ;;
+      1)
+        echo "round $round: reviewed $target, whose change does not replay without conflict onto $merge_base"
+        continue
+        ;;
+      *) exit 2 ;;
+    esac
+    if [[ "$replayed" != "$want" ]]; then
       echo "round $round: reviewed $target, a different change"
       continue
     fi
@@ -445,8 +547,7 @@ cmd_check() {
     jq -r '"  \(.verdict.overall_correctness), \(.verdict.findings | length) finding(s)",
       (.verdict.findings[] | "  - \(.title)")' <<<"$record"
     return 0
-  done < <(git for-each-ref --sort=version:refname \
-    --format='%(refname) %(objecttype) %(objectname) %(parent)' "$prefix")
+  done < <(git for-each-ref --sort=version:refname --format='%(refname) %(objectname)' "$prefix")
 
   echo "codex-review: none of the $seen recorded round(s) of $branch reviewed the change from $merge_base to $head." >&2
   echo "Run \`bash scripts/codex-review.sh run\` on the branch's head, then rerun this check." >&2
