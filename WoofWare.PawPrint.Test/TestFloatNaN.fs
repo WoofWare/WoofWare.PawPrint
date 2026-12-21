@@ -10,7 +10,7 @@ open WoofWare.PawPrint
 
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
-module TestDeterministicMath =
+module TestFloatNaN =
 
     let private propertyConfig : Config = Config.QuickThrowOnFailure.WithMaxTest 500
 
@@ -30,7 +30,7 @@ module TestDeterministicMath =
         // quiet double NaN with the same sign whose payload is the float32's, shifted to the top.
         let property (bits : uint32) : bool =
             let x = BitConverter.UInt32BitsToSingle bits
-            let widened = BitConverter.DoubleToUInt64Bits (DeterministicMath.widenSingle x)
+            let widened = BitConverter.DoubleToUInt64Bits (FloatNaN.widenSingle x)
 
             if Single.IsNaN x then
                 let sign = uint64 (bits >>> 31) <<< 63
@@ -78,7 +78,7 @@ module TestDeterministicMath =
         let property (a : float, b : float) : unit =
             for name, op in binaryOps do
                 let hostResult = op a b
-                let actual = DeterministicMath.binaryOpcodeNaN a b hostResult
+                let actual = FloatNaN.binaryOpcodeNaN a b hostResult
                 let actualBits = BitConverter.DoubleToInt64Bits actual
 
                 let expectedBits =
@@ -122,7 +122,7 @@ module TestDeterministicMath =
                 1.0, 0.0, 1.0 % 0.0
                 inf, 1.0, inf % 1.0
             ] do
-            BitConverter.DoubleToInt64Bits (DeterministicMath.binaryOpcodeNaN a b result)
+            BitConverter.DoubleToInt64Bits (FloatNaN.binaryOpcodeNaN a b result)
             |> shouldEqual canonical
 
     [<Test>]
@@ -130,10 +130,10 @@ module TestDeterministicMath =
         let first = BitConverter.Int64BitsToDouble 0xFFF0000000000AAAL
         let second = BitConverter.Int64BitsToDouble 0x7FF8000000000BBBL
 
-        BitConverter.DoubleToInt64Bits (DeterministicMath.binaryOpcodeNaN first second (first + second))
+        BitConverter.DoubleToInt64Bits (FloatNaN.binaryOpcodeNaN first second (first + second))
         |> shouldEqual 0xFFF8000000000AAAL
 
-        BitConverter.DoubleToInt64Bits (DeterministicMath.binaryOpcodeNaN second first (second + first))
+        BitConverter.DoubleToInt64Bits (FloatNaN.binaryOpcodeNaN second first (second + first))
         |> shouldEqual 0x7FF8000000000BBBL
 
     /// Every float32 bit pattern, so NaNs of both signs, signalling and quiet, with payloads,
@@ -170,7 +170,7 @@ module TestDeterministicMath =
         let property (a : float32, b : float32) : unit =
             for name, op in binaryOps32 do
                 let hostResult = op a b
-                let actual = DeterministicMath.binaryOpcodeNaN32 a b hostResult
+                let actual = FloatNaN.binaryOpcodeNaN32 a b hostResult
                 let actualBits = BitConverter.SingleToInt32Bits actual
 
                 let expectedBits =
@@ -213,7 +213,7 @@ module TestDeterministicMath =
                 1.0f, 0.0f, 1.0f % 0.0f
                 inf, 1.0f, inf % 1.0f
             ] do
-            BitConverter.SingleToInt32Bits (DeterministicMath.binaryOpcodeNaN32 a b result)
+            BitConverter.SingleToInt32Bits (FloatNaN.binaryOpcodeNaN32 a b result)
             |> shouldEqual 0x7FC00000
 
     [<Test>]
@@ -221,10 +221,10 @@ module TestDeterministicMath =
         let first = BitConverter.Int32BitsToSingle (int 0xFF800AAAu)
         let second = BitConverter.Int32BitsToSingle 0x7FC00BBB
 
-        BitConverter.SingleToInt32Bits (DeterministicMath.binaryOpcodeNaN32 first second (first + second))
+        BitConverter.SingleToInt32Bits (FloatNaN.binaryOpcodeNaN32 first second (first + second))
         |> shouldEqual (int 0xFFC00AAAu)
 
-        BitConverter.SingleToInt32Bits (DeterministicMath.binaryOpcodeNaN32 second first (second + first))
+        BitConverter.SingleToInt32Bits (FloatNaN.binaryOpcodeNaN32 second first (second + first))
         |> shouldEqual 0x7FC00BBB
 
     /// A double NaN of either sign, signalling or quiet, its 52-bit payload drawn uniformly from the non-zero ones.
@@ -243,7 +243,7 @@ module TestDeterministicMath =
         // A number narrows as IEEE 754 rounds it, to nearest, ties to even; a NaN to the quiet float32 NaN with the
         // same sign whose payload is the top 22 bits of the double's.
         let property (x : float) : bool =
-            let narrowed = BitConverter.SingleToUInt32Bits (DeterministicMath.narrowDouble x)
+            let narrowed = BitConverter.SingleToUInt32Bits (FloatNaN.narrowDouble x)
 
             if Double.IsNaN x then
                 let bits = BitConverter.DoubleToUInt64Bits x

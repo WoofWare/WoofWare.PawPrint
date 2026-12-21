@@ -1802,10 +1802,10 @@ module BinaryArithmetic =
         | EvalStackValue.Float val1, EvalStackValue.Float val2 ->
             // The host CPU computes the operation; the payload of a NaN result is then
             // PawPrint's choice rather than the CPU's, at either width; see
-            // `DeterministicMath.binaryOpcodeNaN`.
+            // `FloatNaN.binaryOpcodeNaN`.
             EvalStackFloat.map2
-                (fun a b -> op.Float32Float32 a b |> DeterministicMath.binaryOpcodeNaN32 a b)
-                (fun a b -> op.Float64Float64 a b |> DeterministicMath.binaryOpcodeNaN a b)
+                (fun a b -> op.Float32Float32 a b |> FloatNaN.binaryOpcodeNaN32 a b)
+                (fun a b -> op.Float64Float64 a b |> FloatNaN.binaryOpcodeNaN a b)
                 val1
                 val2
             |> EvalStackValue.Float

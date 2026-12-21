@@ -25,7 +25,7 @@
     <Compile Include="ImmutableArray.fs" />
     <Compile Include="PersistentVector.fs" />
     <Compile Include="Result.fs" />
-    <Compile Include="DeterministicMath.fs" />
+    <Compile Include="FloatNaN.fs" />
     <Compile Include="FloatToInteger.fs" />
     <Compile Include="Corelib.fs" />
     <Compile Include="TaggedPointerBits.fs" />

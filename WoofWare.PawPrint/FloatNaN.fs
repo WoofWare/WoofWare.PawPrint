@@ -6,7 +6,7 @@ open System
 /// delivers one, made independent of the host CPU: each is built from bits, so that a NaN's sign and payload do not
 /// depend on how the host converts or computes it.
 [<RequireQualifiedAccess>]
-module DeterministicMath =
+module FloatNaN =
 
     /// `x` narrowed to float32 as CoreCLR narrows a double (`conv.r4`, or a store to a float32 location)
     /// on every target it supports: a number rounded to nearest, ties to even, and a NaN to the quiet
