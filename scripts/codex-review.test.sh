@@ -28,7 +28,13 @@ mentions() { # haystack needle
   if grep -qF -- "$2" <<<"$1"; then echo yes; else echo no; fi
 }
 
-tmp="$(cd "$(mktemp -d)" && pwd -P)"
+# The cleanup is installed only once the directory it removes is known to be
+# a new one.
+tmp="$(mktemp -d)" && [[ -d "$tmp" ]] || {
+  echo "cannot make a temporary directory" >&2
+  exit 2
+}
+tmp="$(cd "$tmp" && pwd -P)" || exit 2
 trap 'rm -rf "$tmp"' EXIT
 
 BRANCH=feat/one
@@ -59,6 +65,8 @@ echo "$n" >"$CODEX_HOME/count"
 session="$(printf '%08x-0000-0000' "$n")"
 decoy="$(printf '%08x-dec0-0000' "$n")"
 root="$(pwd -P)"
+# What the reviewer would see of the change.
+git diff --name-only "$base" >"$CODEX_HOME/diffed"
 
 verdict() { # correctness
   if [[ "$1" == "patch is correct" ]]; then
@@ -379,7 +387,33 @@ review_args=(--log "$w/missing-directory/new.log")
 out="$(review "$w")"
 assert_eq "a transcript in a directory which does not exist is refused" "2 not run" \
   "$(status_of "$out") $(ran "$w")"
+review_args=(--log /dev/null)
+out="$(review "$w")"
+assert_eq "an existing device is refused" "2 not run" "$(status_of "$out") $(ran "$w")"
 review_args=()
+
+# Recording a round pushes its ref and nothing else, whatever the clone's
+# push configuration.
+w="$(world onlyref)"
+git -C "$w/work" config push.followTags true
+git -C "$w/work" tag -a -m "work in progress" wip
+out="$(review "$w")"
+assert_eq "a round is recorded with push.followTags set" 0 "$(status_of "$out")"
+assert_eq "and no tag is pushed with it" "" "$(git -C "$w/origin.git" for-each-ref refs/tags)"
+
+# The reviewer sees the change as a fresh clone has it, whatever replacement
+# objects the checkout holds: here one which makes the base's tree look like
+# it already had one of the two files changed.
+w="$(world replacedbase)"
+echo changed >"$w/work/g.txt"
+commit "$w/work" "change the other file too"
+base_tree="$(git -C "$w/work" rev-parse "main^{tree}")"
+disguise="$(git -C "$w/work" ls-tree main | sed "s/$(git -C "$w/work" rev-parse main:g.txt)/$(git -C "$w/work" rev-parse HEAD:g.txt)/" |
+  git -C "$w/work" mktree)"
+git -C "$w/work" replace "$base_tree" "$disguise"
+out="$(review "$w")"
+assert_eq "a checkout's replacement objects do not hide a file from the reviewer" "0 f.txt g.txt" \
+  "$(status_of "$out") $(tr '\n' ' ' <"$w/codex-home/diffed" | sed 's/ $//')"
 
 # --- two writers ---------------------------------------------------------------
 
@@ -697,7 +731,7 @@ assert_eq "the job passes the pull request's head" yes \
   "$(mentions "$job" 'GITHUB_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}')"
 assert_eq "the job is required" yes \
   "$(awk '/^  all-required-checks-complete:$/ { on = 1 } on' "$ci" |
-    grep -E '^    needs: \[.*\bcodex-review\b' >/dev/null && echo yes || echo no)"
+    grep -E '^    needs: \[(.*, )?codex-review(, .*)?\]$' >/dev/null && echo yes || echo no)"
 assert_eq "a job runs this test" yes \
   "$(mentions "$(cat "$ci")" "run: bash scripts/codex-review.test.sh")"
 

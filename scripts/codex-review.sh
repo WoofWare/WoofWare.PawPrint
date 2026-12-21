@@ -74,6 +74,10 @@
 set -euo pipefail
 export LC_ALL=C
 unset CDPATH
+# A replacement object (`git replace`) is the clone's alone, and would show
+# this script, and codex, which it runs, a history that CI's clone does not
+# have.
+export GIT_NO_REPLACE_OBJECTS=1
 
 remote=origin
 ref_root=refs/reviews
@@ -382,6 +386,8 @@ cmd_run() {
   ! in_checkout "$log_dir" "$root" ||
     die "the transcript's file, $log, is in the checkout: codex would review it"
   log="$log_dir/$(basename -- "$log")"
+  # noclobber refuses only an existing regular file.
+  [[ ! -e "$log" && ! -L "$log" ]] || die "the transcript's file, $log, already exists"
   set -o noclobber
   { exec 3>"$log"; } 2>/dev/null || die "cannot create the transcript's file, $log: it must not already exist"
   set +o noclobber
@@ -443,8 +449,11 @@ cmd_run() {
       "$work/verdict.json" >"$work/record.json" || die "cannot number the record"
     commit="$(git commit-tree "$head^{tree}" -p "$head" -F "$work/record.json")" ||
       die "cannot write the record's commit"
-    # The empty expected value makes the push create-only.
-    if git push --quiet "$remote" "--force-with-lease=$ref:" "$commit:$ref" 2>"$work/push.err"; then
+    # The empty expected value makes the push create-only. Only the record's
+    # ref is pushed: no tags it reaches, whatever push.followTags says, and no
+    # submodule's commits.
+    if git push --quiet --no-follow-tags --no-recurse-submodules \
+      "$remote" "--force-with-lease=$ref:" "$commit:$ref" 2>"$work/push.err"; then
       echo "recorded as round $round of $branch at $ref on $remote; transcript in $log"
       return 0
     fi
