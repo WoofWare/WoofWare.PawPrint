@@ -1,11 +1,11 @@
 using System;
 
 // MathF.Floor(float) is [Intrinsic] + InternalCall in CoreCLR, as Math.Floor(double) is: it has no IL body, and the
-// JIT lowers it to `roundss`/`frintm`. PawPrint implements it in-tree instead (DeterministicMath.floorSingle).
+// JIT lowers it to `roundss`/`frintm`. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead (CorrectlyRounded.floorSingle).
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so it may only assert
 // things *both* must agree on. roundToIntegralTowardNegative is an exact operation (IEEE 754 clause 5.9), so that is
-// everything but the bits of a NaN, which the NaN case leaves to TestDeterministicMath.fs: every answer below is the
+// everything but the bits of a NaN, which the NaN case leaves to WoofWare.CorrectlyRoundedMath's tests: every answer below is the
 // single float the standard names, the sign of a zero included.
 //
 // Every failure code below is distinct and stays under 128.

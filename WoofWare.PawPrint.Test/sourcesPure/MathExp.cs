@@ -1,8 +1,8 @@
 using System;
 
 // Math.Exp(double) is [Intrinsic] + InternalCall in CoreCLR: it has no IL body, and the JIT lowers
-// it to a call into the platform C library's `exp`. PawPrint implements it in-tree instead
-// (DeterministicMath.exp), so that a replay cannot depend on which libm the recording machine had.
+// it to a call into the platform C library's `exp`. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.exp), so that a replay cannot depend on which libm the recording machine had.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so
 // it may only assert things *both* must agree on. `exp` is not correctly rounded by mainstream
@@ -13,7 +13,7 @@ using System;
 // approximation to within a slack far wider than an ulp.
 //
 // The NaN case checks double.IsNaN; the bit-exact specification of NaN sign, payload and
-// quietening lives in TestDeterministicMath.fs.
+// quietening lives in WoofWare.CorrectlyRoundedMath's tests.
 // Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs
 // fails it rather than passing every ordered comparison.
 //

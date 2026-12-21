@@ -1,8 +1,8 @@
 using System;
 
 // Math.Atanh(double) is [Intrinsic] + InternalCall in CoreCLR: it has no IL body, and the JIT lowers
-// it to a call into the platform C library's `atanh`. PawPrint implements it in-tree instead
-// (DeterministicMath.atanh), so that a replay cannot depend on which libm the recording machine had.
+// it to a call into the platform C library's `atanh`. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.atanh), so that a replay cannot depend on which libm the recording machine had.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so
 // it may only assert things *both* must agree on. `atanh` is not correctly rounded by every libm,
@@ -12,7 +12,7 @@ using System;
 // arguments so small that atanh x - x is a vanishing fraction of an ulp.
 //
 // The NaN cases check double.IsNaN and never the bits; the bit-exact specification of PawPrint's
-// own answer, including which NaN a domain error gives, lives in TestDeterministicMath.fs.
+// own answer, including which NaN a domain error gives, lives in WoofWare.CorrectlyRoundedMath's tests.
 // Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs
 // fails it rather than passing every ordered comparison.
 //

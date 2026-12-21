@@ -1,8 +1,8 @@
 using System;
 
 // Math.Atan2(double, double) is [Intrinsic] + InternalCall in CoreCLR: it has no IL body, and the JIT
-// lowers it to a call into the platform C library's `atan2`. PawPrint implements it in-tree instead
-// (DeterministicMath.atan2), so that a replay cannot depend on which libm the recording machine had.
+// lowers it to a call into the platform C library's `atan2`. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.atan2), so that a replay cannot depend on which libm the recording machine had.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so
 // it may only assert things *both* must agree on. `atan2` is not correctly rounded by every libm
@@ -12,7 +12,7 @@ using System;
 //
 // The NaN cases check double.IsNaN and never the bits: which NaN comes back when both arguments are
 // NaNs differs between libms. The bit-exact specification of PawPrint's own answer lives in
-// TestDeterministicMath.fs.
+// WoofWare.CorrectlyRoundedMath's tests.
 // Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs
 // fails it rather than passing every ordered comparison.
 //

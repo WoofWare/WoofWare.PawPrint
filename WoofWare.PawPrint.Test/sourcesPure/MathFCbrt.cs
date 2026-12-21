@@ -2,7 +2,7 @@ using System;
 
 // MathF.Cbrt(float) is [Intrinsic] + InternalCall in CoreCLR, as Math.Cbrt(double) is: it has no IL
 // body, and the JIT lowers it to a call into the platform C library's `cbrtf`. PawPrint implements it
-// in-tree instead (DeterministicMath.cbrtSingle), rounding once, straight to float.
+// with WoofWare.CorrectlyRoundedMath instead (CorrectlyRounded.cbrtSingle), rounding once, straight to float.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so
 // it may only assert things *both* must agree on: the special cases C17 F.10.4.1 fixes exactly
@@ -14,7 +14,7 @@ using System;
 // PawPrint does.
 //
 // The NaN case checks float.IsNaN; the bit-exact specification of PawPrint's own answer lives in
-// TestDeterministicMath.fs.
+// WoofWare.CorrectlyRoundedMath's tests.
 // Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs
 // fails it rather than passing every ordered comparison.
 //

@@ -475,6 +475,11 @@
     "hash": "sha256-V50xAOzzyUJrY+MYPRxtnqW5MVeATXCes89wPprv1r4="
   },
   {
+    "pname": "WoofWare.CorrectlyRoundedMath",
+    "version": "0.1.1",
+    "hash": "sha256-RlQg5Rx3zfImj3P3rlmfeUPUReb2lQhfZCXaT45DBys="
+  },
+  {
     "pname": "WoofWare.DotnetRuntimeLocator",
     "version": "0.6.1",
     "hash": "sha256-/PwBvYDrCjQKJzcaQ+cHnXKj1bU6k0oHfUa1EboBQ1w="

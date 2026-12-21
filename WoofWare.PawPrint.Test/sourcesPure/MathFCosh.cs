@@ -2,7 +2,7 @@ using System;
 
 // MathF.Cosh(float) is [Intrinsic] + InternalCall in CoreCLR, as Math.Cosh(double) is: it has no IL
 // body, and the JIT lowers it to a call into the platform C library's `coshf`. PawPrint implements it
-// in-tree instead (DeterministicMath.coshSingle), rounding once, straight to float.
+// with WoofWare.CorrectlyRoundedMath instead (CorrectlyRounded.coshSingle), rounding once, straight to float.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so
 // it may only assert things *both* must agree on. Nothing below pins a last bit that is not forced:
@@ -12,7 +12,7 @@ using System;
 // hold to within a slack far wider than an ulp.
 //
 // The NaN case checks float.IsNaN; the bit-exact specification of NaN sign, payload and quietening
-// lives in TestDeterministicMath.fs.
+// lives in WoofWare.CorrectlyRoundedMath's tests.
 // Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs
 // fails it rather than passing every ordered comparison.
 //

@@ -4,7 +4,7 @@ using System;
 // *does* have an IL body, but that body is a managed emulation of the instruction the JIT
 // actually emits (roundsd with mode 0 on x86, frintn on Arm): it leans on the add-and-subtract
 // trick `(a + 2^52) - 2^52`, which is only ties-to-even because the ambient rounding mode is.
-// PawPrint implements the operation itself instead (DeterministicMath.round), so that the
+// PawPrint implements the operation itself instead (CorrectlyRounded.round), so that the
 // semantics are named rather than inherited from the rounding mode of whatever performed the
 // addition.
 //
@@ -18,7 +18,7 @@ using System;
 // The one thing left out is the bits of a NaN, as in MathCeiling.cs: this operation generates no
 // NaN of its own, but a NaN *argument* comes back carrying its payload, and a guest cannot write
 // a NaN payload in C# anyway. The bit-exact specification of that lives in
-// TestDeterministicMath.fs.
+// WoofWare.CorrectlyRoundedMath's tests.
 //
 // Every failure code below is distinct and stays under 128. A process exit code is eight bits,
 // so a code of 256 would reach the harness as 0 and a wrong answer would read as success; and

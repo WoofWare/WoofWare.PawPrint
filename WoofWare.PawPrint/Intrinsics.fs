@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint
 open System
 open System.Collections.Immutable
 open Microsoft.Extensions.Logging
+open WoofWare.CorrectlyRoundedMath
 
 [<RequireQualifiedAccess>]
 module Intrinsics =
@@ -2176,8 +2177,8 @@ module Intrinsics =
             // The host's `System.Math.Pow` is deliberately *not* what we call here. `pow` is not
             // correctly rounded and libm implementations are not required to agree bit-for-bit,
             // so forwarding to the host would make a replay depend on the machine that recorded
-            // it. `DeterministicMath.pow` computes the same function from integer arithmetic
-            // alone; see its comments for the accuracy argument.
+            // it. `CorrectlyRounded.pow`, from WoofWare.CorrectlyRoundedMath, computes it correctly rounded and
+            // independent of the host.
             //
             // Reached from ordinary guest code, and also from `PortableThreadPool`'s
             // hill-climbing controller, which is what bounds how many blocking thread-pool
@@ -2197,7 +2198,7 @@ module Intrinsics =
                 | _ -> failwith $"Math.Pow: unexpected eval stack value for %s{name}: %O{value}"
 
             let result =
-                DeterministicMath.pow (asFloat "base" baseValue) (asFloat "exponent" exponent)
+                CorrectlyRounded.pow (asFloat "base" baseValue) (asFloat "exponent" exponent)
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2205,7 +2206,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Pow" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Pow(float, float)` is declared as `Math.Pow` above is (MathF.CoreCLR.cs in the pinned runtime
-            // source), and lowered to the C library's `powf`. `DeterministicMath.powSingle` rounds the exact power once,
+            // source), and lowered to the C library's `powf`. `CorrectlyRounded.powSingle` rounds the exact power once,
             // straight to binary32, rather than narrowing the double `Math.Pow` would give. The arguments are taken at
             // their own width, as for `MathF.Log` below.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2223,7 +2224,7 @@ module Intrinsics =
                 | _ -> failwith $"MathF.Pow: unexpected eval stack value for %s{name}: %O{value}"
 
             let result =
-                DeterministicMath.powSingle (asSingle "base" baseValue) (asSingle "exponent" exponent)
+                CorrectlyRounded.powSingle (asSingle "base" baseValue) (asSingle "exponent" exponent)
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2235,8 +2236,8 @@ module Intrinsics =
             // https://github.com/dotnet/runtime/blob/7706f546bac1a99b3d891afe3591dc88c67f0cc4/src/coreclr/System.Private.CoreLib/src/System/Math.CoreCLR.cs#L56-L57
             //
             // `cos` is likewise not correctly rounded and libms differ in the last bit, so the
-            // host's is deliberately not what we call; `DeterministicMath.cos` computes it from
-            // integer arithmetic alone.
+            // host's is deliberately not what we call; `CorrectlyRounded.cos` computes it
+            // independent of the host.
             //
             // Reached from ordinary guest code, and also from `PortableThreadPool`'s
             // hill-climbing controller, whose `GetWaveComponent`
@@ -2254,7 +2255,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Cos: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.cos argument
+            let result = CorrectlyRounded.cos argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2262,7 +2263,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Cos" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Cos(float)` is declared as `Math.Cos(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `cosf`. `DeterministicMath.cosSingle`
+            // runtime source), and lowered to the C library's `cosf`. `CorrectlyRounded.cosSingle`
             // rounds the exact cosine once, straight to binary32, rather than narrowing the double
             // `Math.Cos` would give. The argument is taken at its own width, as for `MathF.Exp` below.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2277,7 +2278,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Cos: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.cosSingle argument
+            let result = CorrectlyRounded.cosSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2308,7 +2309,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Sin: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.sin argument
+            let result = CorrectlyRounded.sin argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2316,7 +2317,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Sin" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Sin(float)` is declared as `Math.Sin(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `sinf`. `DeterministicMath.sinSingle`
+            // runtime source), and lowered to the C library's `sinf`. `CorrectlyRounded.sinSingle`
             // rounds the exact sine once, straight to binary32, rather than narrowing the double
             // `Math.Sin` would give. The argument is taken at its own width, as for `MathF.Exp` below.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2331,7 +2332,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Sin: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.sinSingle argument
+            let result = CorrectlyRounded.sinSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2346,7 +2347,7 @@ module Intrinsics =
             // https://github.com/dotnet/runtime/blob/4271d88e0aebf3d04f188f1334c2220d80555ef6/src/coreclr/System.Private.CoreLib/src/System/Math.CoreCLR.cs#L75-L77
             //
             // `log` is not correctly rounded by mainstream libms either, so the host's is
-            // deliberately not what we call; `DeterministicMath.log` computes it from integer
+            // deliberately not what we call; `CorrectlyRounded.log` computes it from integer
             // arithmetic alone.
             //
             // The guard on `ParameterShapes` keeps this arm off `Math.Log(double, double)`,
@@ -2364,7 +2365,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Log: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.log argument
+            let result = CorrectlyRounded.log argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2375,7 +2376,7 @@ module Intrinsics =
             && intrinsicKey.ParameterShapes = [ "System.Single" ]
             ->
             // `MathF.Log(float)` is declared as `Math.Log(double)` is (MathF.CoreCLR.cs in the pinned runtime source),
-            // and lowered to the C library's `logf`. `DeterministicMath.logSingle` rounds the exact logarithm once,
+            // and lowered to the C library's `logf`. `CorrectlyRounded.logSingle` rounds the exact logarithm once,
             // straight to binary32, rather than narrowing the double `Math.Log` would give. The argument is taken at
             // its own width, as for `MathF.Exp` below.
             //
@@ -2393,7 +2394,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Log: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.logSingle argument
+            let result = CorrectlyRounded.logSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2403,7 +2404,7 @@ module Intrinsics =
             // Declared as `Math.Log` above is, `[Intrinsic]` + `MethodImplOptions.InternalCall`
             // with no IL body (Math.CoreCLR.cs in the pinned runtime source), and lowered by the
             // JIT to the platform C library's `log10`. That is not correctly rounded everywhere
-            // either, so `DeterministicMath.log10` computes it from integer arithmetic alone. It is
+            // either, so `CorrectlyRounded.log10` computes it independent of the host. It is
             // not `Math.Log` divided by ln 10, whose quotient misses exact answers such as
             // log10(1000) = 3.
             //
@@ -2421,7 +2422,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Log10: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.log10 argument
+            let result = CorrectlyRounded.log10 argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2429,7 +2430,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Log10" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Log10(float)` is declared as `Math.Log10(double)` is (MathF.CoreCLR.cs in the pinned runtime
-            // source), and lowered to the C library's `log10f`. `DeterministicMath.log10Single` rounds the exact
+            // source), and lowered to the C library's `log10f`. `CorrectlyRounded.log10Single` rounds the exact
             // logarithm once, straight to binary32, rather than narrowing the double `Math.Log10` would give. The
             // argument is taken at its own width, as for `MathF.Exp` below.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2444,7 +2445,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Log10: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.log10Single argument
+            let result = CorrectlyRounded.log10Single argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2454,7 +2455,7 @@ module Intrinsics =
             // Declared as `Math.Log` above is: `[Intrinsic]` + `MethodImplOptions.InternalCall`
             // with no IL body (Math.CoreCLR.cs in the pinned runtime source), and lowered by the
             // JIT to the platform C library's `tanh`. That is not correctly rounded everywhere
-            // either, so `DeterministicMath.tanh` computes it from integer arithmetic alone.
+            // either, so `CorrectlyRounded.tanh` computes it independent of the host.
             //
             // Reached from Polly's jittered exponential backoff (`DecorrelatedJitterBackoffV2`),
             // which shapes the backoff curve with `Math.Tanh`.
@@ -2470,7 +2471,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Tanh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.tanh argument
+            let result = CorrectlyRounded.tanh argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2478,7 +2479,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Tanh" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Tanh(float)` is declared as `Math.Tanh(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `tanhf`. `DeterministicMath.tanhSingle`
+            // runtime source), and lowered to the C library's `tanhf`. `CorrectlyRounded.tanhSingle`
             // rounds the exact hyperbolic tangent once, straight to binary32, rather than narrowing the
             // double `Math.Tanh` would give. The argument is taken at its own width, as for `MathF.Exp` below.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2493,7 +2494,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Tanh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.tanhSingle argument
+            let result = CorrectlyRounded.tanhSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2503,7 +2504,7 @@ module Intrinsics =
             // Declared as `Math.Log` above is: `[Intrinsic]` + `MethodImplOptions.InternalCall` with no
             // IL body (Math.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to the
             // platform C library's `exp`, which is not correctly rounded everywhere either; so
-            // `DeterministicMath.exp` computes it from integer arithmetic alone.
+            // `CorrectlyRounded.exp` computes it independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -2516,7 +2517,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Exp: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.exp argument
+            let result = CorrectlyRounded.exp argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2524,7 +2525,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Exp" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Exp(float)` is declared as `Math.Exp(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `expf`. `DeterministicMath.expSingle`
+            // runtime source), and lowered to the C library's `expf`. `CorrectlyRounded.expSingle`
             // rounds the exact exponential once, straight to binary32, rather than narrowing the double
             // `Math.Exp` would give.
             //
@@ -2544,7 +2545,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Exp: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.expSingle argument
+            let result = CorrectlyRounded.expSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2554,7 +2555,7 @@ module Intrinsics =
             // Declared as `Math.Log` above is: `[Intrinsic]` + `MethodImplOptions.InternalCall` with no
             // IL body (Math.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to the
             // platform C library's `log2`, which is not correctly rounded everywhere either; so
-            // `DeterministicMath.log2` computes it from integer arithmetic alone.
+            // `CorrectlyRounded.log2` computes it independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -2567,7 +2568,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Log2: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.log2 argument
+            let result = CorrectlyRounded.log2 argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2575,7 +2576,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Log2" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Log2(float)` is declared as `Math.Log2(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `log2f`. `DeterministicMath.log2Single`
+            // runtime source), and lowered to the C library's `log2f`. `CorrectlyRounded.log2Single`
             // rounds the exact logarithm once, straight to binary32, rather than narrowing the double
             // `Math.Log2` would give. The argument is taken at its own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2590,7 +2591,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Log2: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.log2Single argument
+            let result = CorrectlyRounded.log2Single argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2600,7 +2601,7 @@ module Intrinsics =
             // Declared as `Math.Log` above is: `[Intrinsic]` + `MethodImplOptions.InternalCall` with no
             // IL body (Math.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to the
             // platform C library's `sinh`, which is not correctly rounded everywhere either; so
-            // `DeterministicMath.sinh` computes it from integer arithmetic alone.
+            // `CorrectlyRounded.sinh` computes it independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -2613,7 +2614,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Sinh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.sinh argument
+            let result = CorrectlyRounded.sinh argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2621,7 +2622,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Sinh" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Sinh(float)` is declared as `Math.Sinh(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `sinhf`. `DeterministicMath.sinhSingle`
+            // runtime source), and lowered to the C library's `sinhf`. `CorrectlyRounded.sinhSingle`
             // rounds the exact hyperbolic sine once, straight to binary32, rather than narrowing the double
             // `Math.Sinh` would give. The argument is taken at its own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2636,7 +2637,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Sinh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.sinhSingle argument
+            let result = CorrectlyRounded.sinhSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2644,8 +2645,8 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Cosh" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Sinh` above is, and lowered by the JIT to the platform C library's `cosh`,
-            // which is not correctly rounded everywhere either; so `DeterministicMath.cosh` computes it from
-            // integer arithmetic alone.
+            // which is not correctly rounded everywhere either; so `CorrectlyRounded.cosh` computes it
+            // independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -2658,7 +2659,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Cosh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.cosh argument
+            let result = CorrectlyRounded.cosh argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2666,7 +2667,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Cosh" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Cosh(float)` is declared as `Math.Cosh(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `coshf`. `DeterministicMath.coshSingle`
+            // runtime source), and lowered to the C library's `coshf`. `CorrectlyRounded.coshSingle`
             // rounds the exact hyperbolic cosine once, straight to binary32, rather than narrowing the
             // double `Math.Cosh` would give. The argument is taken at its own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2681,7 +2682,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Cosh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.coshSingle argument
+            let result = CorrectlyRounded.coshSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2689,8 +2690,8 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Tan" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Cos` above is, and lowered by the JIT to the platform C library's `tan`,
-            // which is not correctly rounded everywhere either; so `DeterministicMath.tan` computes it from
-            // integer arithmetic alone, sharing `cos` and `sin`'s reduction modulo pi/2.
+            // which is not correctly rounded everywhere either; so `CorrectlyRounded.tan` computes it
+            // independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -2703,7 +2704,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Tan: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.tan argument
+            let result = CorrectlyRounded.tan argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2711,7 +2712,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Tan" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Tan(float)` is declared as `Math.Tan(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `tanf`. `DeterministicMath.tanSingle`
+            // runtime source), and lowered to the C library's `tanf`. `CorrectlyRounded.tanSingle`
             // rounds the exact tangent once, straight to binary32, rather than narrowing the double
             // `Math.Tan` would give. The argument is taken at its own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2726,7 +2727,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Tan: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.tanSingle argument
+            let result = CorrectlyRounded.tanSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2734,8 +2735,8 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Atan" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Cos` above is, and lowered by the JIT to the platform C library's `atan`,
-            // which is not correctly rounded everywhere either; so `DeterministicMath.atan` computes it from
-            // integer arithmetic alone.
+            // which is not correctly rounded everywhere either; so `CorrectlyRounded.atan` computes it
+            // independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -2748,7 +2749,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Atan: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.atan argument
+            let result = CorrectlyRounded.atan argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2756,7 +2757,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Atan" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Atan(float)` is declared as `Math.Atan(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `atanf`. `DeterministicMath.atanSingle`
+            // runtime source), and lowered to the C library's `atanf`. `CorrectlyRounded.atanSingle`
             // rounds the exact arctangent once, straight to binary32, rather than narrowing the double
             // `Math.Atan` would give. The argument is taken at its own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2771,7 +2772,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Atan: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.atanSingle argument
+            let result = CorrectlyRounded.atanSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2779,7 +2780,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Atan2" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Pow` above is, and lowered by the JIT to the platform C library's `atan2`, which is not
-            // correctly rounded everywhere either; so `DeterministicMath.atan2` computes it from integer arithmetic alone.
+            // correctly rounded everywhere either; so `CorrectlyRounded.atan2` computes it independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ; ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -2794,7 +2795,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Atan2: unexpected eval stack value for %s{name}: %O{value}"
 
-            let result = DeterministicMath.atan2 (asFloat "y" y) (asFloat "x" x)
+            let result = CorrectlyRounded.atan2 (asFloat "y" y) (asFloat "x" x)
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2802,7 +2803,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Atan2" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Atan2(float, float)` is declared as `Math.Atan2(double, double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `atan2f`. `DeterministicMath.atan2Single` rounds the exact
+            // runtime source), and lowered to the C library's `atan2f`. `CorrectlyRounded.atan2Single` rounds the exact
             // angle once, straight to binary32, rather than narrowing the double `Math.Atan2` would give. The arguments
             // are taken at their own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2819,7 +2820,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Atan2: unexpected eval stack value for %s{name}: %O{value}"
 
-            let result = DeterministicMath.atan2Single (asSingle "y" y) (asSingle "x" x)
+            let result = CorrectlyRounded.atan2Single (asSingle "y" y) (asSingle "x" x)
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2827,8 +2828,8 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Asin" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Cos` above is, and lowered by the JIT to the platform C library's `asin`,
-            // which is not correctly rounded everywhere either; so `DeterministicMath.asin` computes it from
-            // integer arithmetic alone.
+            // which is not correctly rounded everywhere either; so `CorrectlyRounded.asin` computes it
+            // independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -2841,7 +2842,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Asin: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.asin argument
+            let result = CorrectlyRounded.asin argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2849,7 +2850,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Asin" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Asin(float)` is declared as `Math.Asin(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `asinf`. `DeterministicMath.asinSingle`
+            // runtime source), and lowered to the C library's `asinf`. `CorrectlyRounded.asinSingle`
             // rounds the exact arcsine once, straight to binary32, rather than narrowing the double
             // `Math.Asin` would give. The argument is taken at its own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2864,7 +2865,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Asin: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.asinSingle argument
+            let result = CorrectlyRounded.asinSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2872,8 +2873,8 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Acos" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Cos` above is, and lowered by the JIT to the platform C library's `acos`,
-            // which is not correctly rounded everywhere either; so `DeterministicMath.acos` computes it from
-            // integer arithmetic alone.
+            // which is not correctly rounded everywhere either; so `CorrectlyRounded.acos` computes it
+            // independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -2886,7 +2887,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Acos: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.acos argument
+            let result = CorrectlyRounded.acos argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2894,7 +2895,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Acos" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Acos(float)` is declared as `Math.Acos(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `acosf`. `DeterministicMath.acosSingle`
+            // runtime source), and lowered to the C library's `acosf`. `CorrectlyRounded.acosSingle`
             // rounds the exact arccosine once, straight to binary32, rather than narrowing the double
             // `Math.Acos` would give. The argument is taken at its own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2909,7 +2910,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Acos: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.acosSingle argument
+            let result = CorrectlyRounded.acosSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2917,8 +2918,8 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Asinh" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Cos` above is, and lowered by the JIT to the platform C library's `asinh`,
-            // which is not correctly rounded everywhere either; so `DeterministicMath.asinh` computes it from
-            // integer arithmetic alone.
+            // which is not correctly rounded everywhere either; so `CorrectlyRounded.asinh` computes it
+            // independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -2931,7 +2932,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Asinh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.asinh argument
+            let result = CorrectlyRounded.asinh argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2939,7 +2940,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Asinh" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Asinh(float)` is declared as `Math.Asinh(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `asinhf`. `DeterministicMath.asinhSingle`
+            // runtime source), and lowered to the C library's `asinhf`. `CorrectlyRounded.asinhSingle`
             // rounds the exact inverse hyperbolic sine once, straight to binary32, rather than narrowing the
             // double `Math.Asinh` would give. The argument is taken at its own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2954,7 +2955,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Asinh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.asinhSingle argument
+            let result = CorrectlyRounded.asinhSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -2962,8 +2963,8 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Acosh" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Cos` above is, and lowered by the JIT to the platform C library's `acosh`,
-            // which is not correctly rounded everywhere either; so `DeterministicMath.acosh` computes it from
-            // integer arithmetic alone.
+            // which is not correctly rounded everywhere either; so `CorrectlyRounded.acosh` computes it
+            // independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -2976,7 +2977,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Acosh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.acosh argument
+            let result = CorrectlyRounded.acosh argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -2984,7 +2985,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Acosh" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Acosh(float)` is declared as `Math.Acosh(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `acoshf`. `DeterministicMath.acoshSingle`
+            // runtime source), and lowered to the C library's `acoshf`. `CorrectlyRounded.acoshSingle`
             // rounds the exact inverse hyperbolic cosine once, straight to binary32, rather than narrowing the
             // double `Math.Acosh` would give. The argument is taken at its own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -2999,7 +3000,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Acosh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.acoshSingle argument
+            let result = CorrectlyRounded.acoshSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -3007,8 +3008,8 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "Math", "Atanh" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Cos` above is, and lowered by the JIT to the platform C library's `atanh`,
-            // which is not correctly rounded everywhere either; so `DeterministicMath.atanh` computes it from
-            // integer arithmetic alone.
+            // which is not correctly rounded everywhere either; so `CorrectlyRounded.atanh` computes it
+            // independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -3021,7 +3022,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Atanh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.atanh argument
+            let result = CorrectlyRounded.atanh argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -3029,7 +3030,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Atanh" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Atanh(float)` is declared as `Math.Atanh(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `atanhf`. `DeterministicMath.atanhSingle`
+            // runtime source), and lowered to the C library's `atanhf`. `CorrectlyRounded.atanhSingle`
             // rounds the exact inverse hyperbolic tangent once, straight to binary32, rather than narrowing the
             // double `Math.Atanh` would give. The argument is taken at its own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -3044,7 +3045,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Atanh: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.atanhSingle argument
+            let result = CorrectlyRounded.atanhSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -3053,7 +3054,7 @@ module Intrinsics =
         | CorelibAssembly, "Math", "Cbrt" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Cos` above is, and lowered by the JIT to the platform C library's `cbrt`,
             // which is not correctly rounded everywhere either, and on glibc misses even exact cubes; so
-            // `DeterministicMath.cbrt` computes it from integer arithmetic alone.
+            // `CorrectlyRounded.cbrt` computes it independent of the host.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteDouble state.TypeSystem.ConcreteTypes ],
               MethodReturnType.Returns (ConcreteDouble state.TypeSystem.ConcreteTypes) -> ()
@@ -3066,7 +3067,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Cbrt: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.cbrt argument
+            let result = CorrectlyRounded.cbrt argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -3074,7 +3075,7 @@ module Intrinsics =
             |> IntrinsicResult.Completed
         | CorelibAssembly, "MathF", "Cbrt" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Cbrt(float)` is declared as `Math.Cbrt(double)` is (MathF.CoreCLR.cs in the pinned
-            // runtime source), and lowered to the C library's `cbrtf`. `DeterministicMath.cbrtSingle`
+            // runtime source), and lowered to the C library's `cbrtf`. `CorrectlyRounded.cbrtSingle`
             // rounds the exact cube root once, straight to binary32, rather than narrowing the double
             // `Math.Cbrt` would give. The argument is taken at its own width, as for `MathF.Exp` above.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -3089,7 +3090,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Cbrt: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.cbrtSingle argument
+            let result = CorrectlyRounded.cbrtSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -3098,8 +3099,8 @@ module Intrinsics =
         | CorelibAssembly, "Math", "FusedMultiplyAdd" when intrinsicKey.DeclaringTypeFullName = "System.Math" ->
             // Declared as `Math.Pow` above is, and expanded by the JIT to Arm's `fmadd` or, with AVX2, x86's `vfmadd`,
             // and otherwise called through to the platform C library's `fma`. Every route is correctly rounded, as IEEE
-            // 754 requires, so hosts disagree only about NaNs; `DeterministicMath.fusedMultiplyAdd` computes it from
-            // integer arithmetic alone, so that the answer depends on the operands alone. A NaN operand is refused: real
+            // 754 requires, so hosts disagree only about NaNs; `CorrectlyRounded.fusedMultiplyAdd` computes it
+            // independent of the host, so that the answer depends on the operands alone. A NaN operand is refused: real
             // .NET returns a NaN there, but its sign depends on whether the JIT folded a negation of an operand into the
             // call, which the operands' values do not show.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -3127,7 +3128,7 @@ module Intrinsics =
                 failwith
                     $"Math.FusedMultiplyAdd refuses a NaN operand, at bits %016x{BitConverter.DoubleToUInt64Bits x}, %016x{BitConverter.DoubleToUInt64Bits y}, %016x{BitConverter.DoubleToUInt64Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
 
-            let result = DeterministicMath.fusedMultiplyAdd x y z
+            let result = CorrectlyRounded.fusedMultiplyAdd x y z
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -3136,7 +3137,7 @@ module Intrinsics =
         | CorelibAssembly, "MathF", "FusedMultiplyAdd" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.FusedMultiplyAdd(float, float, float)` is declared as the double overload is (MathF.CoreCLR.cs in the
             // pinned runtime source), and computed as single-precision `fmadd`/`vfmadd` or the C library's `fmaf`.
-            // `DeterministicMath.fusedMultiplyAddSingle` rounds the exact sum once, straight to binary32, rather than
+            // `CorrectlyRounded.fusedMultiplyAddSingle` rounds the exact sum once, straight to binary32, rather than
             // narrowing the double `Math.FusedMultiplyAdd` would give, which would round twice. The arguments are taken
             // at their own width, as for `MathF.Exp` above. A NaN operand is refused, as by `Math.FusedMultiplyAdd`.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -3164,7 +3165,7 @@ module Intrinsics =
                 failwith
                     $"MathF.FusedMultiplyAdd refuses a NaN operand, at bits %08x{BitConverter.SingleToUInt32Bits x}, %08x{BitConverter.SingleToUInt32Bits y}, %08x{BitConverter.SingleToUInt32Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
 
-            let result = DeterministicMath.fusedMultiplyAddSingle x y z
+            let result = CorrectlyRounded.fusedMultiplyAddSingle x y z
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -3175,15 +3176,13 @@ module Intrinsics =
             // `MethodImplOptions.InternalCall`, no IL body -- so it likewise has no IL to run.
             // https://github.com/dotnet/runtime/blob/7706f546bac1a99b3d891afe3591dc88c67f0cc4/src/coreclr/System.Private.CoreLib/src/System/Math.CoreCLR.cs#L112-L114
             //
-            // The reason for computing it in-tree is different from theirs, though. The JIT
+            // The reason for not forwarding it to the host is different from theirs, though. The JIT
             // lowers this one to a hardware square-root instruction rather than to a libm call,
             // and IEEE 754 clause 5.4.1 *requires* squareRoot to be correctly rounded -- so
             // unlike the transcendental functions, the host's answer does not vary between
-            // machines and forwarding to it would not have cost determinism. `DeterministicMath.sqrt`
-            // exists so that the guarantee is this runtime's own rather than a property of the
-            // host we happen to be running on, and so that the tests have an exact oracle.
-            // `TestDeterministicMath` asserts the two agree bit-for-bit on every finite
-            // argument, which is an assertion none of the transcendental functions can make.
+            // machines and forwarding to it would not have cost determinism. `CorrectlyRounded.sqrt`
+            // makes the guarantee this runtime's own rather than a property of the host we happen
+            // to be running on.
             //
             // Reached from ordinary guest code, and from `PortableThreadPool`'s hill-climbing
             // controller, which takes the magnitude of the wave components that its `Math.Sin`
@@ -3201,7 +3200,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Sqrt: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.sqrt argument
+            let result = CorrectlyRounded.sqrt argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -3210,7 +3209,7 @@ module Intrinsics =
         | CorelibAssembly, "MathF", "Sqrt" when intrinsicKey.DeclaringTypeFullName = "System.MathF" ->
             // `MathF.Sqrt(float)` is declared as `Math.Sqrt(double)` is, `[Intrinsic]` + `InternalCall` with no IL body
             // (MathF.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to `sqrtss` or `fsqrt`, which
-            // IEEE 754 requires to be correctly rounded. `DeterministicMath.sqrtSingle` rounds the exact root once,
+            // IEEE 754 requires to be correctly rounded. `CorrectlyRounded.sqrtSingle` rounds the exact root once,
             // straight to binary32, for the reason `Math.Sqrt` above gives. The argument is taken at its own width, as
             // for `MathF.Exp`.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
@@ -3225,7 +3224,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Sqrt: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.sqrtSingle argument
+            let result = CorrectlyRounded.sqrtSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -3240,10 +3239,9 @@ module Intrinsics =
             //
             // This is the `Math.Sqrt` situation taken further: `roundToIntegralTowardPositive`
             // is not merely correctly rounded but exact, so there is one right answer for
-            // every argument and every conforming implementation returns it. Computing it
-            // in-tree therefore changes nothing about the result, and is about the guarantee
-            // being this runtime's own; `DeterministicMath.ceiling` also gives the tests an
-            // exact oracle, which the `pow`/`sin`/`cos` arms above lack.
+            // every argument and every conforming implementation returns it. Computing it with
+            // `CorrectlyRounded.ceiling` rather than the host therefore changes nothing about the
+            // result, and is about the guarantee being this runtime's own.
             //
             // The `decimal` overload of `Math.Ceiling` never arrives here: it is not marked
             // `[Intrinsic]` and has an ordinary IL body, so it runs as managed code. The guard
@@ -3261,7 +3259,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Ceiling: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.ceiling argument
+            let result = CorrectlyRounded.ceiling argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -3271,7 +3269,7 @@ module Intrinsics =
             // `MathF.Ceiling(float)` is declared as `Math.Ceiling(double)` is, `[Intrinsic]` + `InternalCall` with no
             // IL body (MathF.CoreCLR.cs in the pinned runtime source), and lowered by the JIT to `roundss`/`frintp`, or
             // to the C library's `ceilf` where SSE4.2 is absent. Every route computes the exact
-            // `roundToIntegralTowardPositive`, so `DeterministicMath.ceilingSingle` names it in-tree for the reason
+            // `roundToIntegralTowardPositive`, so `CorrectlyRounded.ceilingSingle` computes it for the reason
             // `Math.Ceiling` above gives. The argument is taken at its own width, as for `MathF.Exp`.
             match methodToCall.Signature.ParameterTypes, methodToCall.Signature.ReturnType with
             | [ ConcreteSingle state.TypeSystem.ConcreteTypes ],
@@ -3285,7 +3283,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Ceiling: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.ceilingSingle argument
+            let result = CorrectlyRounded.ceilingSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -3299,8 +3297,8 @@ module Intrinsics =
             // https://github.com/dotnet/runtime/blob/7706f546bac1a99b3d891afe3591dc88c67f0cc4/src/coreclr/System.Private.CoreLib/src/System/Math.CoreCLR.cs#L67-L69
             //
             // `roundToIntegralTowardNegative` is exact, so as with `Math.Ceiling` computing it
-            // in-tree changes no answer; it keeps the guarantee this runtime's own and gives the
-            // tests an exact oracle.
+            // with `CorrectlyRounded.floor` changes no answer; it keeps the guarantee this
+            // runtime's own.
             //
             // The `decimal` overload of `Math.Floor` never arrives here: it is not marked
             // `[Intrinsic]` and has an ordinary IL body, so it runs as managed code. The guard
@@ -3318,7 +3316,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Floor: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.floor argument
+            let result = CorrectlyRounded.floor argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -3340,7 +3338,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toSingle f
                 | _ -> failwith $"MathF.Floor: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.floorSingle argument
+            let result = CorrectlyRounded.floorSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread
@@ -3360,9 +3358,9 @@ module Intrinsics =
             // Arm -- and it gets ties-to-even out of the ambient rounding mode by computing
             // `(a + 2^52) - 2^52`. Running it would make the answer a property of whatever
             // performed that addition rather than of this runtime, which is the class of
-            // dependency `DeterministicMath` exists to remove; so, as with `Math.Ceiling` above,
-            // the operation is named in-tree. `roundToIntegralTiesToEven` is exact, so this
-            // changes nothing about the result and gives the tests an exact oracle.
+            // dependency this runtime exists to remove; so, as with `Math.Ceiling` above, the
+            // operation is computed by `CorrectlyRounded.round`. `roundToIntegralTiesToEven` is
+            // exact, so this changes nothing about the result.
             //
             // The three other `double` overloads -- `Round(double, int)`,
             // `Round(double, MidpointRounding)` and `Round(double, int, MidpointRounding)` --
@@ -3385,7 +3383,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Round: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.round argument
+            let result = CorrectlyRounded.round argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -3408,8 +3406,8 @@ module Intrinsics =
             // exception (codegenxarch.cpp:7873) -- or to `frintz` on Arm64
             // (codegenarmarch.cpp:695), falling back to the managed body only where SSE4.2 is
             // absent (importercalls.cpp:8336). All three routes compute IEEE 754's
-            // `roundToIntegralTowardZero`, which is exact, so naming the operation in-tree
-            // changes nothing about the result and gives the tests an exact oracle.
+            // `roundToIntegralTowardZero`, which is exact, so computing it with
+            // `CorrectlyRounded.truncate` changes nothing about the result.
             //
             // The `decimal` overload never arrives here: it is not marked `[Intrinsic]` and has
             // an ordinary IL body, so it runs as managed code. The guard on
@@ -3429,7 +3427,7 @@ module Intrinsics =
                 | EvalStackValue.Float f -> EvalStackFloat.toDouble f
                 | _ -> failwith $"Math.Truncate: unexpected eval stack value: %O{argument}"
 
-            let result = DeterministicMath.truncate argument
+            let result = CorrectlyRounded.truncate argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) currentThread
@@ -3443,7 +3441,7 @@ module Intrinsics =
             // the IL body `ModF(x, &x); return x;`, where the private `MathF.ModF` is an `InternalCall` forwarding to
             // the C library's `modff`. The JIT lowers the call to `roundss`/`frintz`, and runs that body instead at
             // tier 0, under MinOpts, and on x64 without SSE4.2. Both compute the exact `roundToIntegralTowardZero`,
-            // which `DeterministicMath.truncateSingle` names in-tree, so `ModF` is never reached, except at a
+            // which `CorrectlyRounded.truncateSingle` computes, so `ModF` is never reached, except at a
             // signalling NaN: the instruction quietens it, and macOS's `modff` returns it unchanged. Which of the two
             // a guest sees depends on how its call site was compiled, so that argument is refused. The guard on
             // `ParameterShapes` is `Math.Truncate`'s.
@@ -3465,7 +3463,7 @@ module Intrinsics =
                 failwith
                     $"MathF.Truncate: refusing the signalling NaN with bits %08x{bits}, whose truncation depends on how CoreCLR compiled the call: the JIT's `frintz`/`roundss` quietens it, and the managed body's `modff` returns it unchanged on macOS"
 
-            let result = DeterministicMath.truncateSingle argument
+            let result = CorrectlyRounded.truncateSingle argument
 
             state
             |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) currentThread

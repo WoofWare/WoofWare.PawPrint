@@ -2,7 +2,7 @@ using System;
 
 // MathF.Atan2(float, float) is [Intrinsic] + InternalCall in CoreCLR, as Math.Atan2(double, double) is:
 // it has no IL body, and the JIT lowers it to a call into the platform C library's `atan2f`. PawPrint
-// implements it in-tree instead (DeterministicMath.atan2Single), rounding once, straight to float.
+// implements it with WoofWare.CorrectlyRoundedMath instead (CorrectlyRounded.atan2Single), rounding once, straight to float.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so
 // it may only assert things *both* must agree on. Nothing below pins a last bit that is not forced:
@@ -12,7 +12,7 @@ using System;
 // pi a ulp below MathF.PI, which is pi correctly rounded.
 //
 // The NaN cases check float.IsNaN; the bit-exact specification of NaN sign, payload and quietening
-// lives in TestDeterministicMath.fs.
+// lives in WoofWare.CorrectlyRoundedMath's tests.
 // Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs
 // fails it rather than passing every ordered comparison.
 //

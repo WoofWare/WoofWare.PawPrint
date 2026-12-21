@@ -1,8 +1,8 @@
 using System;
 
 // MathF.Pow is [Intrinsic] + InternalCall in CoreCLR, as Math.Pow is: it has no IL body, and the JIT
-// lowers it to a call into the platform C library's `powf`. PawPrint implements it in-tree instead
-// (DeterministicMath.powSingle), rounding once, straight to float.
+// lowers it to a call into the platform C library's `powf`. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.powSingle), rounding once, straight to float.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so
 // it may only assert things *both* must agree on. Neither glibc's `powf` nor macOS/Arm's is
@@ -14,7 +14,7 @@ using System;
 // subnormal, from a power-of-two base: every libm measured rounds those to the even zero.
 //
 // The NaN cases check float.IsNaN; the bit-exact specification of NaN sign, payload and quietening
-// lives in TestDeterministicMath.fs.
+// lives in WoofWare.CorrectlyRoundedMath's tests.
 //
 // Every failure code below is distinct within its method.
 public static class MathFPow

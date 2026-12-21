@@ -2,7 +2,7 @@ using System;
 
 // MathF.Atanh(float) is [Intrinsic] + InternalCall in CoreCLR, as Math.Atanh(double) is: it has no IL
 // body, and the JIT lowers it to a call into the platform C library's `atanhf`. PawPrint implements it
-// in-tree instead (DeterministicMath.atanhSingle), rounding once, straight to float.
+// with WoofWare.CorrectlyRoundedMath instead (CorrectlyRounded.atanhSingle), rounding once, straight to float.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so
 // it may only assert things *both* must agree on. Nothing below pins a last bit that is not forced:
@@ -12,7 +12,7 @@ using System;
 // `atanhf` is correctly rounded: glibc 2.40's misses even some tiny arguments' answer, the argument itself.
 //
 // The NaN cases check float.IsNaN; the bit-exact specification of PawPrint's own answer, including
-// which NaN a domain error gives, lives in TestDeterministicMath.fs.
+// which NaN a domain error gives, lives in WoofWare.CorrectlyRoundedMath's tests.
 // Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs
 // fails it rather than passing every ordered comparison.
 //

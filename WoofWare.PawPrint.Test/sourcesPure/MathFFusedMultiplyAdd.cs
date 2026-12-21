@@ -2,7 +2,7 @@ using System;
 
 // MathF.FusedMultiplyAdd(float, float, float) is [Intrinsic] + InternalCall in CoreCLR, as the double overload is:
 // the JIT expands it to Arm's `fmadd` or, with AVX2, x86's `vfmadd`, and otherwise calls the C library's `fmaf`.
-// PawPrint implements it in-tree instead (DeterministicMath.fusedMultiplyAddSingle), rounding once, straight to
+// PawPrint implements it with WoofWare.CorrectlyRoundedMath instead (CorrectlyRounded.fusedMultiplyAddSingle), rounding once, straight to
 // float.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so it may only

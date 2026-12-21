@@ -1,8 +1,10 @@
 namespace WoofWare.PawPrint
 
+open WoofWare.CorrectlyRoundedMath
+
 /// The `System.Math` and `System.MathF` FCalls that CoreCLR binds by name rather than as JIT intrinsics, so that a call
-/// reaches them through `NativeDispatch` and not through `Intrinsics.call`. Their values come from `DeterministicMath`,
-/// as the intrinsics' do, never from the host's C library.
+/// reaches them through `NativeDispatch` and not through `Intrinsics.call`. Their values come from WoofWare.CorrectlyRoundedMath's
+/// `CorrectlyRounded`, as the intrinsics' do, never from the host's C library.
 [<RequireQualifiedAccess>]
 module NativeMath =
     /// The non-null destination that the pointer argument `argName` of `operation` names.
@@ -72,7 +74,7 @@ module NativeMath =
                 | CliType.Numeric (CliNumericType.Float64 x) -> x
                 | other -> failwith $"%s{operation}: expected a double argument, got %O{other}"
 
-            let sine, cosine = DeterministicMath.sinCos x
+            let sine, cosine = CorrectlyRounded.sinCos x
 
             storeSinCos
                 ctx
@@ -105,7 +107,7 @@ module NativeMath =
                 | CliType.Numeric (CliNumericType.Float32 x) -> x
                 | other -> failwith $"%s{operation}: expected a float argument, got %O{other}"
 
-            let sine, cosine = DeterministicMath.sinCosSingle x
+            let sine, cosine = CorrectlyRounded.sinCosSingle x
 
             storeSinCos
                 ctx

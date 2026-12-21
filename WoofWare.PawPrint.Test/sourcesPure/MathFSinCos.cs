@@ -2,7 +2,7 @@ using System;
 
 // MathF.SinCos(float) has an IL body of its own: unless the JIT can see its argument is a constant, it calls a private
 // InternalCall, SinCos(float, float*, float*), which stores the platform C library's `sincosf` through the two
-// pointers. PawPrint implements that InternalCall in-tree (DeterministicMath.sinCosSingle), as exactly the sine and
+// pointers. PawPrint implements that InternalCall with WoofWare.CorrectlyRoundedMath (CorrectlyRounded.sinCosSingle), as exactly the sine and
 // cosine MathF.Sin and MathF.Cos give, each rounded once, straight to float.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so it may only assert
@@ -13,7 +13,7 @@ using System;
 // cosine is 1 under any implementation within an ulp of the truth.
 //
 // The NaN cases check float.IsNaN and never the bits; the bit-exact specification of PawPrint's own answer, NaN
-// payloads included, lives in TestDeterministicMath.fs.
+// payloads included, lives in WoofWare.CorrectlyRoundedMath's tests.
 // Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs fails it rather than
 // passing every ordered comparison.
 //

@@ -2,11 +2,11 @@ using System;
 
 // MathF.Truncate(float) is [Intrinsic] in CoreCLR, as Math.Truncate(double) is. Its IL body, `ModF(x, &x); return x;`,
 // only names the C library's `modff` through a private InternalCall; the JIT lowers the call to `roundss`/`frintz`
-// instead. PawPrint implements it in-tree (DeterministicMath.truncateSingle).
+// instead. PawPrint implements it with WoofWare.CorrectlyRoundedMath (CorrectlyRounded.truncateSingle).
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so it may only assert
 // things *both* must agree on. roundToIntegralTowardZero is an exact operation (IEEE 754 clause 5.9), so that is
-// everything but the bits of a NaN, which the NaN case leaves to TestDeterministicMath.fs: every answer below is the
+// everything but the bits of a NaN, which the NaN case leaves to WoofWare.CorrectlyRoundedMath's tests: every answer below is the
 // single float the standard names, the sign of a zero included.
 //
 // Every failure code below is distinct and stays under 128.

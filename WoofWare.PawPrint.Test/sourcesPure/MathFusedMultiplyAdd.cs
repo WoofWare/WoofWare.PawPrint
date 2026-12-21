@@ -2,7 +2,7 @@ using System;
 
 // Math.FusedMultiplyAdd(double, double, double) is [Intrinsic] + InternalCall in CoreCLR: it has no IL body, and
 // the JIT expands it to Arm's `fmadd` or, with AVX2, x86's `vfmadd`, and otherwise calls the platform C library's
-// `fma`. PawPrint implements it in-tree instead (DeterministicMath.fusedMultiplyAdd).
+// `fma`. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead (CorrectlyRounded.fusedMultiplyAdd).
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so it may only
 // assert things *both* must agree on -- and, as for Math.Sqrt, that is nearly everything: IEEE 754-2019 clause
