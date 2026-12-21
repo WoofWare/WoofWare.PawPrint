@@ -159,6 +159,7 @@ If you find you really do need to implement a dependency, implement the dependen
 If you're in a sandbox (e.g. you're performing a code review task), `dotnet test` needs the flags `--disable-build-servers -m:1` to run.
 
 When you've completed a change to the point where you think it can be PR'ed, please commit it.
+CI's `codex-review` job fails a pull request whose change no recorded Codex review round covers, so also record one, as the repository's `CLAUDE.md` describes: `bash scripts/codex-review.sh run` from your worktree, outside any sandbox (it runs `codex review`, which needs the Nix daemon and the network, and pushes the record to `origin`), then address its findings as you would Claude's. The round must cover the final head, so record it after the Claude review below, and again after any change.
 Then invoke Claude for a review: `claude --effort max --print "Please review this branch against main. The branch intends to..."` (for example).
 This will take many minutes, and can easily take at least ten minutes if Claude decides to run tests; do not assume it has hung just because it is silent for a long time.
 It must be run with network permissions.

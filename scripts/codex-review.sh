@@ -54,7 +54,9 @@
 #   codex-review.sh run [--effort high|xhigh] [--log FILE]
 #     Review the current branch's commits since its merge base with the
 #     remote's `main`, at the given reasoning effort (default: high), and
-#     record the round. The working tree must be clean before and after: codex
+#     record the round against the branch's name on the remote: its
+#     upstream's, if it tracks a branch there other than `main`, and
+#     otherwise its own. The working tree must be clean before and after: codex
 #     reviews the working tree, and the record names a commit. Only the state
 #     before and after is compared, so a change made during the review and
 #     undone before it ends (a checkout of another commit and back, by codex
@@ -64,8 +66,9 @@
 #     (default: a new temporary file); the verdict is printed.
 #   codex-review.sh check [BRANCH BASE HEAD]
 #     Without arguments: in CI, the pull request's (GITHUB_HEAD_REF,
-#     GITHUB_PR_BASE_SHA, GITHUB_PR_HEAD_SHA); otherwise the current branch,
-#     the remote's `main` and HEAD.
+#     GITHUB_PR_BASE_SHA, GITHUB_PR_HEAD_SHA); otherwise the current branch's
+#     name on the remote (as `run` names it), the remote's `main` and HEAD.
+#     BASE and HEAD may be any revisions this clone can resolve.
 #
 # Environment:
 #   PAWPRINT_CODEX  the codex binary (default: ~/.local/bin/codex)
@@ -157,6 +160,21 @@ remote_main() {
     die "the fetch of main from $remote left no commit"
 }
 
+# The name the local branch LOCAL has on the remote, which is the name of a
+# pull request's branch: its upstream's, when it tracks a branch of the remote
+# other than main, and otherwise its own. A branch made from the remote's main
+# tracks the base it will be merged into, not where it is pushed.
+remote_name() { # local
+  local tracked_remote tracked
+  tracked_remote="$(git config --get "branch.$1.remote" || true)"
+  tracked="$(git config --get "branch.$1.merge" || true)"
+  if [[ "$tracked_remote" == "$remote" && "$tracked" == refs/heads/* && "$tracked" != refs/heads/main ]]; then
+    printf '%s\n' "${tracked#refs/heads/}"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 # The round numbers BRANCH has on the remote, one a line. A ref under the
 # prefix whose remainder is not a round number belongs to another branch
 # (`a/b` beside `a`).
@@ -243,7 +261,7 @@ header_workdir() { # log
 # its first session.
 rollout_files() { # sessions-dir
   [[ -d "$1" ]] || return 0
-  find "$1" -type f -name 'rollout-*.jsonl' | sort
+  find -H "$1" -type f -name 'rollout-*.jsonl' | sort
 }
 
 # The rollout file of the review subagent the session SESSION started: the one
@@ -398,9 +416,11 @@ cmd_run() {
   fi
 
   local branch head
-  branch="$(git branch --show-current)"
-  [[ -n "$branch" ]] || die "HEAD is detached: a round is recorded against a branch"
-  [[ "$branch" != main ]] || die "on main: review a branch"
+  local current
+  current="$(git branch --show-current)"
+  [[ -n "$current" ]] || die "HEAD is detached: a round is recorded against a branch"
+  [[ "$current" != main ]] || die "on main: review a branch"
+  branch="$(remote_name "$current")"
   # codex reviews the working tree, and the record names a commit.
   [[ -z "$(git status --porcelain --untracked-files=all)" ]] || die "the working tree is not clean: commit first"
   head="$(git rev-parse HEAD)"
@@ -424,7 +444,7 @@ cmd_run() {
 
   local work="$scratch"
   rollout_files "$sessions" >"$work/before"
-  echo "codex-review: reviewing $branch ($head) against $base; transcript in $log" >&2
+  echo "codex-review: reviewing $current ($head), as $remote's $branch, against $base; transcript in $log" >&2
   echo "codex-review: REMINDER: leave this checkout alone until the review finishes (several minutes)." \
     "Do not edit, stash, commit or switch branches here: codex reads the working tree," \
     "and a round after which it differs is printed but not recorded, while one changed and restored meanwhile" \
@@ -490,7 +510,10 @@ cmd_run() {
 cmd_check() {
   local branch base head
   if (($# == 3)); then
-    branch="$1" base="$2" head="$3"
+    branch="$1"
+    # The scratch repository which answers the questions below has no refs.
+    base="$(git rev-parse --verify --quiet "$2^{commit}")" || die "$2 is not a commit in this clone"
+    head="$(git rev-parse --verify --quiet "$3^{commit}")" || die "$3 is not a commit in this clone"
   elif (($# != 0)); then
     die "check takes BRANCH BASE HEAD, or nothing"
   else
@@ -503,6 +526,7 @@ cmd_check() {
       "")
         branch="$(git branch --show-current)"
         [[ -n "$branch" ]] || die "HEAD is detached; pass BRANCH BASE HEAD"
+        branch="$(remote_name "$branch")"
         base="$(remote_main)" || exit 2
         head="$(git rev-parse HEAD)"
         ;;

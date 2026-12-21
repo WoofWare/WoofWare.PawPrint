@@ -305,6 +305,12 @@ out="$(review "$w" FAKE_MODE=edits-tree)"
 assert_eq "an unrecorded round's verdict is printed" yes "$(mentions "$out" "- [P2] Fix the thing — crates/x.rs:3-4")"
 assert_eq "with the change that unmade it" yes "$(mentions "$out" " M f.txt")"
 
+# A sessions directory which is a symlink to one is searched all the same.
+w="$(world linkedsessions)"
+mv "$w/codex-home/sessions" "$w/sessions-elsewhere"
+ln -s "$w/sessions-elsewhere" "$w/codex-home/sessions"
+assert_eq "a review is found through a symlinked sessions directory" "0 1" "$(status_of "$(review "$w")") $(records "$w")"
+
 # codex creates its sessions directory with its first session.
 w="$(world freshhome)"
 rmdir "$w/codex-home/sessions"
@@ -746,6 +752,43 @@ done < <(jq -c '[paths] as $ps | $ps[] as $p
 assert_eq "no record one edit from a good one breaks or misleads the report" 0 "$bad"
 assert_eq "and the sweep both accepts and rejects some" "yes yes" \
   "$( ((accepted > 0)) && echo yes || echo no) $( ((rejected > 0)) && echo yes || echo no)"
+
+# --- the branch a round is recorded against --------------------------------------
+
+# A pull request's branch is the one on the remote, which may have another name
+# than the local branch pushed to it.
+w="$(world renamed)"
+git -C "$w/work" push --quiet -u origin "$BRANCH:remote-pr" 2>/dev/null
+out="$(review "$w")"
+assert_eq "a branch pushed under another name is reviewed" 0 "$(status_of "$out")"
+assert_eq "and recorded under its remote name" "1 remote-pr" \
+  "$(git -C "$w/origin.git" cat-file commit refs/reviews/remote-pr/1 2>/dev/null |
+    awk 'body { print; next } /^$/ { body = 1 }' | jq -r '"\(.round) \(.branch)"')"
+git clone --quiet "$w/origin.git" "$w/ci" 2>/dev/null
+assert_eq "so the pull request's check finds it" 0 \
+  "$(cd "$w/ci" && env HOME="$w/home" GITHUB_EVENT_NAME=pull_request GITHUB_HEAD_REF=remote-pr \
+    GITHUB_PR_BASE_SHA="$(git rev-parse origin/main)" GITHUB_PR_HEAD_SHA="$(git rev-parse origin/remote-pr)" \
+    bash "$script" check >/dev/null 2>&1; echo "$?")"
+assert_eq "and so does a check in the local checkout" 0 \
+  "$(cd "$w/work" && env -u GITHUB_EVENT_NAME HOME="$w/home" bash "$script" check >/dev/null 2>&1; echo "$?")"
+
+# A branch made from the remote's main tracks the base it will be merged
+# into, not where it is pushed.
+w="$(world fromorigin)"
+git -C "$w/work" fetch --quiet origin
+git -C "$w/work" branch --quiet --set-upstream-to=origin/main
+out="$(review "$w")"
+assert_eq "a branch tracking main is recorded under its own name" "0 $BRANCH" \
+  "$(status_of "$out") $(record "$w" 1 | jq -r .branch)"
+
+# The arguments of `check` may name revisions as git does anywhere.
+w="$(world revnames)"
+review "$w" >/dev/null
+git -C "$w/work" push --quiet origin "$BRANCH"
+git clone --quiet "$w/origin.git" "$w/ci" 2>/dev/null
+assert_eq "check takes revision names for its base and head" 0 \
+  "$(cd "$w/ci" && env -u GITHUB_EVENT_NAME HOME="$w/home" bash "$script" check "$BRANCH" origin/main "origin/$BRANCH" \
+    >/dev/null 2>&1; echo "$?")"
 
 # --- CI runs it -----------------------------------------------------------------
 
