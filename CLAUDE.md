@@ -1,10 +1,11 @@
 @AGENTS.md
 
 Once you think you're finished making a change, please commit it (not to `main`; create a branch if necessary to leave `main`).
-Then invoke OpenAI Codex to perform a review of your work, and address any of its findings that you think are appropriate: `~/.local/bin/codex -C <worktree> -p nix-review review --base origin/main` (this can take many minutes, and produces a huge amount of text, so redirect output to a file).
-Codex needs exclusive access to the working directory (it reads files, may run code, etc.), so never run two `codex review` invocations concurrently in the same worktree, and do not switch branches while one is running; run them sequentially instead.
-(The `-p nix-review` is necessary to pick up my local ~/.codex/nix-review.config.toml which grants access to the Nix daemon from Codex's sandbox.)
-The `-C <worktree>` must be the absolute path of the worktree you are working in. codex-cli 0.156.1 does not honour the shell's working directory: launched with `cd <worktree> && codex ...`, it ran in the main checkout and reviewed `main`'s diff instead of your branch's. Before trusting a verdict, check that the log's `workdir:` line names your worktree.
+Then get a review from OpenAI Codex with `bash scripts/codex-review.sh run` from your worktree (this can take many minutes), and address any of its findings that you think are appropriate.
+The script runs `codex review` on the branch's commits since its merge base with `origin`'s `main` (with `-C <worktree>` and `-p nix-review`, which picks up my local ~/.codex/nix-review.config.toml granting access to the Nix daemon from Codex's sandbox), prints the verdict and findings, keeps the full transcript (a huge amount of text) in a local file whose path it prints, and records the round on `origin` at `refs/reviews/<branch>/<n>`.
+CI's `codex-review` job fails a pull request whose change no recorded round reviewed, so don't call `codex review` directly: a round which is not recorded does not count.
+Review the final head before pushing it, and review again after any change to it (a rebase which the change survives without conflict keeps its review; `bash scripts/codex-review.sh check` says whether the current head is covered).
+Codex needs exclusive access to the working directory (it reads files, may run code, etc.): leave the checkout alone while the review runs, never run two reviews concurrently in the same worktree, and do not switch branches while one is running. A round during which the tree changed is printed but not recorded.
 
 When you're reviewing code, please only say things like "None of these are blockers; ship it" if your findings really are pretty trivial.
 We're trying for a high standard of correctness in this project, and latent bugs or error-prone phrasings *are* bad.
