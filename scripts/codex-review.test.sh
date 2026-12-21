@@ -325,6 +325,11 @@ echo uncommitted >>"$w/work/g.txt"
 out="$(review "$w")"
 assert_eq "a dirty working tree is an error" 2 "$(status_of "$out")"
 assert_eq "and codex is not run" no "$([[ -e "$w/codex-home/count" ]] && echo yes || echo no)"
+assert_eq "and the transcript's file is not created" no "$([[ -e "$w/log" || -L "$w/log" ]] && echo yes || echo no)"
+git -C "$w/work" checkout --quiet -- g.txt
+out="$(cd "$w/work" && env -u GITHUB_EVENT_NAME HOME="$w/home" CODEX_HOME="$w/codex-home" PAWPRINT_CODEX="$w/bin/codex" \
+  NOISE="$NOISE" bash "$script" run --log "$w/log" 2>&1; echo "$?")"
+assert_eq "so the same command succeeds once the tree is clean" 0 "$(status_of "$out")"
 
 # A transcript written into the checkout would be part of what codex reviews.
 w="$(world loginside)"

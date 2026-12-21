@@ -55,7 +55,11 @@
 #     Review the current branch's commits since its merge base with the
 #     remote's `main`, at the given reasoning effort (default: high), and
 #     record the round. The working tree must be clean before and after: codex
-#     reviews the working tree, and the record names a commit. The transcript
+#     reviews the working tree, and the record names a commit. Only the state
+#     before and after is compared, so a change made during the review and
+#     undone before it ends (a checkout of another commit and back, by codex
+#     or anyone else) is not seen: codex may then have reviewed something
+#     else, and the round is recorded all the same. The transcript
 #     goes to FILE, which must not exist and must be outside the checkout
 #     (default: a new temporary file); the verdict is printed.
 #   codex-review.sh check [BRANCH BASE HEAD]
@@ -346,6 +350,21 @@ in_checkout() { # dir root
   done
 }
 
+# The physical path of the transcript's file LOG. The transcript is written
+# while codex reads the working tree, so its directory must be outside the
+# checkout ROOT; and the file must not exist, since `run` creates it.
+transcript_path() { # log root
+  local dir path
+  dir="$(cd -- "$(dirname -- "$1")" 2>/dev/null && pwd -P)" ||
+    die "the transcript's directory, $(dirname -- "$1"), does not exist"
+  ! in_checkout "$dir" "$2" ||
+    die "the transcript's file, $1, is in the checkout: codex would review it"
+  path="$dir/$(basename -- "$1")"
+  # noclobber, which creates the file, refuses only an existing regular file.
+  [[ ! -e "$path" && ! -L "$path" ]] || die "the transcript's file, $path, already exists"
+  printf '%s\n' "$path"
+}
+
 cmd_run() {
   local log="" effort=high
   while (($# > 0)); do
@@ -371,27 +390,12 @@ cmd_run() {
   local root
   root="$(pwd -P)"
 
-  # The transcript is written while codex reads the working tree, so it goes
-  # in a directory outside the checkout. Its file is created here, and fd 3,
-  # which created it, is what codex writes to: so no file which existed is
-  # truncated, whatever names lead to it.
-  if [[ -z "$log" ]]; then
-    log="$(mktemp -d "${TMPDIR:-/tmp}/codex-review.XXXXXX")/transcript" ||
-      die "cannot make a directory for the transcript"
-  elif [[ "$log" != /* ]]; then
-    log="$invoked_from/$log"
+  # A transcript's path is checked before anything else, and its file created
+  # only once the review is going ahead, so a refusal leaves nothing behind.
+  if [[ -n "$log" ]]; then
+    [[ "$log" == /* ]] || log="$invoked_from/$log"
+    log="$(transcript_path "$log" "$root")" || exit 2
   fi
-  local log_dir
-  log_dir="$(cd -- "$(dirname -- "$log")" 2>/dev/null && pwd -P)" ||
-    die "the transcript's directory, $(dirname -- "$log"), does not exist"
-  ! in_checkout "$log_dir" "$root" ||
-    die "the transcript's file, $log, is in the checkout: codex would review it"
-  log="$log_dir/$(basename -- "$log")"
-  # noclobber refuses only an existing regular file.
-  [[ ! -e "$log" && ! -L "$log" ]] || die "the transcript's file, $log, already exists"
-  set -o noclobber
-  { exec 3>"$log"; } 2>/dev/null || die "cannot create the transcript's file, $log: it must not already exist"
-  set +o noclobber
 
   local branch head
   branch="$(git branch --show-current)"
@@ -407,12 +411,24 @@ cmd_run() {
   [[ "$(tree_of "$base")" != "$(tree_of "$head")" ]] ||
     die "HEAD does not differ from its merge base with main: nothing to review"
 
+  # fd 3, which created the transcript's file, is what codex writes to: so no
+  # file which existed is truncated, whatever names lead to it.
+  if [[ -z "$log" ]]; then
+    log="$(mktemp -d "${TMPDIR:-/tmp}/codex-review.XXXXXX")/transcript" ||
+      die "cannot make a directory for the transcript"
+    log="$(transcript_path "$log" "$root")" || exit 2
+  fi
+  set -o noclobber
+  { exec 3>"$log"; } 2>/dev/null || die "cannot create the transcript's file, $log: it must not already exist"
+  set +o noclobber
+
   local work="$scratch"
   rollout_files "$sessions" >"$work/before"
   echo "codex-review: reviewing $branch ($head) against $base; transcript in $log" >&2
   echo "codex-review: REMINDER: leave this checkout alone until the review finishes (several minutes)." \
     "Do not edit, stash, commit or switch branches here: codex reads the working tree," \
-    "and a round during which it changed is printed but not recorded." >&2
+    "and a round after which it differs is printed but not recorded, while one changed and restored meanwhile" \
+    "is recorded though codex may have reviewed something else." >&2
   "$codex" -C "$root" -p nix-review review -c "model_reasoning_effort=\"$effort\"" --base "$base" >&3 2>&1 ||
     die "codex review failed; its transcript is $log"
   rollout_files "$sessions" >"$work/after"
@@ -433,7 +449,8 @@ cmd_run() {
   echo
 
   # Whatever changed the checkout meanwhile, the reviewer's own experiments or
-  # an edit made beside it, codex may have read it as part of the change.
+  # an edit made beside it, codex may have read it as part of the change. A
+  # change undone before this point is not seen (see the usage above).
   local left
   left="$(git status --porcelain --untracked-files=all)"
   [[ "$(git rev-parse HEAD)" == "$head" && -z "$left" ]] || {
