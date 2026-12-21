@@ -68,6 +68,13 @@ An advantage of a .NET runtime as a project is that it's unusually easy to test,
 WoofWare.PawPrint has [quite a lot of tests](./WoofWare.PawPrint.Test/sourcesPure) that "some C# code has the same observable result under PawPrint and the CLR", and a couple of [F# tests](./WoofWare.PawPrint.Test.FSharpPureCases/Main.fs/) too.
 (This makes me much happier about the rampant LLM usage than I would otherwise have been!)
 
+## Contributing
+
+The current vibe-coded state of the codebase means I strongly recommend raising GH Issues rather than attempting to fix bugs with your human eyes.
+
+I would also prefer that if you wish to spend LLM tokens vibing on this project, you do so by raising Issues or verifying correctness of the existing code, rather than contributing PRs.
+I somewhat trust my own vibecoding setup, but I don't necessarily trust someone else's, and it's frequently faster for my own industrial grinder to close an Issue than it is for me to review your PR.
+
 ## Licence
 
 [MIT](./LICENCE.md).
