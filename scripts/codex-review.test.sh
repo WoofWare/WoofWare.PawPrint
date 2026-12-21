@@ -194,7 +194,7 @@ review() { # w [VAR=value...]
   (
     cd "$w/work" &&
       env -u GITHUB_EVENT_NAME HOME="$w/home" CODEX_HOME="$w/codex-home" PAWPRINT_CODEX="$w/bin/codex" \
-        NOISE="$NOISE" "$@" bash "$script" run --log "$w/log" "${review_args[@]}" 2>&1
+        NOISE="$NOISE" "$@" bash "$script" run --log "$w/log" ${review_args[@]+"${review_args[@]}"} 2>&1
     echo "$?"
   )
 }
@@ -216,7 +216,7 @@ check() { # w
   git clone --quiet "$w/origin.git" "$ci" 2>/dev/null
   (
     cd "$ci" && git checkout --quiet --detach "origin/$BRANCH" && eval "${check_setup:-:}" &&
-      env -u GITHUB_EVENT_NAME HOME="$w/home" "${check_env[@]}" bash "$script" check \
+      env -u GITHUB_EVENT_NAME HOME="$w/home" ${check_env[@]+"${check_env[@]}"} bash "$script" check \
         "$BRANCH" "$(git rev-parse origin/main)" "$(git rev-parse "origin/$BRANCH")" >"$w/check.out" 2>&1
     echo "$?"
   )
@@ -582,25 +582,54 @@ check_setup='git fetch --quiet origin "+refs/reviews/*:refs/reviews/*" &&
 assert_eq "a clone's replacement of the head by the reviewed commit does not pass the gate" 1 "$(check "$w")"
 check_setup=""
 
+# A git, first on PATH in W/fakebin, whose merge-tree fails when any of its
+# arguments is FAIL_ON (or always, when FAIL_ON is empty). It hands everything
+# else to the real git with the PATH it had, since git may itself search PATH
+# (macOS's /usr/bin/git does) and would find this one again. The scratch
+# repository's git has an environment of PATH alone, so FAIL_ON is written
+# into the script.
+broken_git() { # w fail_on
+  mkdir -p "$1/fakebin"
+  cat >"$1/fakebin/git" <<FAKEGIT
+#!/bin/sh
+fail_on='$2'
+tree=no fail=no
+for a in "\$@"; do
+  [ "\$a" != merge-tree ] || tree=yes
+  [ -z "\$fail_on" ] || [ "\$a" != "\$fail_on" ] || fail=yes
+done
+[ -n "\$fail_on" ] || fail=yes
+if [ \$tree = yes ] && [ \$fail = yes ]; then
+  echo "fatal: simulated merge-tree failure" >&2
+  exit 128
+fi
+PATH='$PATH'
+export PATH
+exec '$(command -v git)' "\$@"
+FAKEGIT
+  chmod +x "$1/fakebin/git"
+}
+
 # A replay git cannot perform is an error, not a change needing a review.
 w="$(world brokengit)"
 review "$w" >/dev/null
-mkdir "$w/fakebin"
-cat >"$w/fakebin/git" <<FAKEGIT
-#!/bin/sh
-for a in "\$@"; do
-  if [ "\$a" = merge-tree ]; then
-    echo "fatal: simulated merge-tree failure" >&2
-    exit 128
-  fi
-done
-exec $(command -v git) "\$@"
-FAKEGIT
-chmod +x "$w/fakebin/git"
+broken_git "$w" ""
 check_env=(PATH="$w/fakebin:$PATH")
 assert_eq "a replay which git cannot perform is an error" 2 "$(check "$w")"
 check_env=()
 assert_eq "which shows git's own complaint" yes \
+  "$(mentions "$(cat "$w/check.out")" "simulated merge-tree failure")"
+# But a round which can be checked, and reviewed the change, still passes the
+# gate when an earlier one cannot be checked.
+first="$(git -C "$w/work" rev-parse HEAD)"
+echo more >>"$w/work/g.txt"
+commit "$w/work" "a change after the first review"
+review "$w" >/dev/null
+broken_git "$w" "$first"
+check_env=(PATH="$w/fakebin:$PATH")
+assert_eq "a later round passes the gate when an earlier round's replay fails" 0 "$(check "$w")"
+check_env=()
+assert_eq "which reports the round it could not check" yes \
   "$(mentions "$(cat "$w/check.out")" "simulated merge-tree failure")"
 
 # A round deleted from origin is gone from a clone which had fetched it.

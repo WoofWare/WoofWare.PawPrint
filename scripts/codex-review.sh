@@ -69,7 +69,8 @@
 #
 # Exit status: 0 when the round is recorded (`run`) or the change is reviewed
 # (`check`); 1 when `check` finds no round for the change; 2 when the command
-# cannot do its job, in which case `run` has recorded nothing.
+# cannot do its job, in which case `run` has recorded nothing, and `check`
+# found no round for the change but could not check some round.
 
 set -euo pipefail
 export LC_ALL=C
@@ -504,16 +505,28 @@ cmd_check() {
   local prefix="$ref_root/$branch/"
   git fetch --quiet --prune "$remote" "+$prefix*:$prefix*" || die "cannot fetch $prefix* from $remote"
 
-  # TARGET is the record's one parent, the reviewed commit.
-  local ref object type raw target round record rbase rhead effort replayed status seen=0
+  # TARGET is the record's one parent, the reviewed commit. A round which git
+  # cannot check (an object this clone lacks, in a partial clone) is counted
+  # in UNCHECKED, and the gate goes on to the next: any round which reviewed
+  # the change passes it, and only when none did is an unchecked round an
+  # error rather than a missing review.
+  local ref object type raw target round record rbase rhead effort replayed status seen=0 unchecked=0
   while read -r ref object; do
     round="${ref#"$prefix"}"
     [[ "$round" =~ ^[1-9][0-9]{0,8}$ ]] || continue
     seen=$((seen + 1))
     record="" target=""
-    type="$(pure_git cat-file -t "$object")" || die "cannot read $object, which $ref names"
+    type="$(pure_git cat-file -t "$object")" || {
+      echo "round $round: cannot be checked: git cannot read $object"
+      unchecked=$((unchecked + 1))
+      continue
+    }
     if [[ "$type" == commit ]]; then
-      raw="$(pure_git cat-file commit "$object")" || die "cannot read the commit $object"
+      raw="$(pure_git cat-file commit "$object")" || {
+        echo "round $round: cannot be checked: git cannot read the commit $object"
+        unchecked=$((unchecked + 1))
+        continue
+      }
       target="$(commit_parents <<<"$raw")"
       record="$(commit_message <<<"$raw" |
         jq -c -s "$record_defs"' if length == 1 and (.[0] | is_record) then .[0] else empty end' 2>/dev/null)" ||
@@ -542,7 +555,11 @@ cmd_check() {
         echo "round $round: reviewed $target, whose change does not replay without conflict onto $merge_base"
         continue
         ;;
-      *) exit 2 ;;
+      *)
+        echo "round $round: cannot be checked: git cannot replay its change (above)"
+        unchecked=$((unchecked + 1))
+        continue
+        ;;
     esac
     if [[ "$replayed" != "$want" ]]; then
       echo "round $round: reviewed $target, a different change"
@@ -558,6 +575,8 @@ cmd_check() {
     return 0
   done < <(git for-each-ref --sort=version:refname --format='%(refname) %(objectname)' "$prefix")
 
+  ((unchecked == 0)) ||
+    die "$unchecked of the $seen recorded round(s) of $branch could not be checked, and none of the others reviewed the change from $merge_base to $head"
   echo "codex-review: none of the $seen recorded round(s) of $branch reviewed the change from $merge_base to $head." >&2
   echo "Run \`bash scripts/codex-review.sh run\` on the branch's head, then rerun this check." >&2
   return 1
