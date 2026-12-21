@@ -1234,7 +1234,21 @@ module EvalStackValue =
     /// parameter, a wider value narrows into one of int32 width or less, and `ldnull` is zero ("We also allow an
     /// implicit conversion of a ldnull into a TYP_I_IMPL(0)"). Narrowing a value whose bits
     /// PawPrint does not model is refused rather than synthesising them.
-    let toArgumentCoerced (target : CliType) (popped : EvalStackValue) : CliType =
+    ///
+    /// A value type's value passed to a parameter of a primitive type is refused, unless the value
+    /// type is an enum, which passes as its underlying type would. An enum passed to a
+    /// floating-point parameter, which is invalid IL, is refused; so is one the stack keeps wrapped
+    /// passed to `IntPtr` or `UIntPtr`, which is valid. A value type that is not an enum arises here
+    /// in two ways, which are not told apart:
+    ///
+    /// * The IL passes a struct, which is invalid. CoreCLR's JIT rejects the calling method with
+    ///   `InvalidProgramException` when it compiles it with `NoOptimization`, but without that flag
+    ///   a call passing one to `Math.Cos` returned, so real .NET's answer depends on how it compiled
+    ///   the caller.
+    /// * The IL passes a location of the primitive type, which is valid, but unsafe code last stored
+    ///   a struct of the same size over the whole of it (`int x; *(S*)&x = s;`), and PawPrint's
+    ///   location then holds the struct. Real .NET passes the struct's bytes.
+    let rec toArgumentCoerced (target : CliType) (popped : EvalStackValue) : CliType =
         // A parameter of int32 width or narrower takes the int32 the narrowing gives, and is then
         // stored as any int32 argument is: truncated to its own width.
         let int32Width =
@@ -1249,6 +1263,36 @@ module EvalStackValue =
             | _ -> false
 
         match target, popped with
+        // `EvalStack.Push'` keeps every value type it flattens (`System.Double`, `IntPtr`, an enum
+        // over a fixed-width integer, ...) off the stack as a value type, so a value type here is
+        // not a primitive. An enum over `bool`, `char` or a native int stays wrapped, although the
+        // CLI's stack has it as its underlying type, so it is unwrapped here.
+        // A parameter of a value type the stack flattens (`IntPtr`, an enum, `RuntimeTypeHandle`,
+        // ...) is held to the same rule: no value of that type reaches the stack wrapped.
+        | CliType.Numeric (CliNumericType.Float32 _), EvalStackValue.UserDefinedValueType vt
+        | CliType.Numeric (CliNumericType.Float64 _), EvalStackValue.UserDefinedValueType vt
+        | CliType.Numeric (CliNumericType.NativeFloat _), EvalStackValue.UserDefinedValueType vt when vt.IsEnum ->
+            failwith
+                $"refusing to pass a value of a value type (%O{vt.Declared}, an enum) as an argument of the floating-point type %O{target}: the IL is invalid, and whether real .NET rejects it depends on how its JIT compiled the caller"
+        | CliType.Numeric _, EvalStackValue.UserDefinedValueType vt
+        | CliType.Bool _, EvalStackValue.UserDefinedValueType vt
+        | CliType.Char _, EvalStackValue.UserDefinedValueType vt ->
+            if vt.IsEnum then
+                toArgumentCoerced target (ofCliType (CliValueType.EnumValueField vt).Contents)
+            else
+                failwith
+                    $"refusing to pass a value of a value type (%O{vt.Declared}) as an argument of the primitive type %O{target}: either the IL is invalid, and whether real .NET rejects it depends on how its JIT compiled the caller, or the argument came from a location over which a struct was stored through a pointer or byref of another type"
+        | CliType.ValueType parameter, EvalStackValue.UserDefinedValueType vt when parameter.PrimitiveLikeKind.IsSome ->
+            if not vt.IsEnum then
+                failwith
+                    $"refusing to pass a value of a value type (%O{vt.Declared}) as an argument of the type %O{parameter.Declared}, which the eval stack flattens to a primitive: either the IL is invalid, and whether real .NET rejects it depends on how its JIT compiled the caller, or the argument came from a location over which a struct was stored through a pointer or byref of another type"
+            elif parameter.IsEnum then
+                toArgumentCoerced target (ofCliType (CliValueType.EnumValueField vt).Contents)
+            else
+                // `IntPtr` takes such an enum, and a handle type (`RuntimeArgumentHandle`, ...) does
+                // not; the two have the same shape here.
+                failwith
+                    $"TODO: refusing to pass a value of a value type (%O{vt.Declared}, an enum) as an argument of the type %O{parameter.Declared}: real .NET allows it only where the parameter is a native int, which is not told apart here from a handle type"
         | _, EvalStackValue.NativeInt _
         | _, EvalStackValue.Int64 _
         | _, EvalStackValue.ManagedPointer _
