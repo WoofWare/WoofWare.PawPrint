@@ -1,8 +1,8 @@
 using System;
 
 // Math.Log2(double) is [Intrinsic] + InternalCall in CoreCLR: it has no IL body, and the JIT lowers
-// it to a call into the platform C library's `log2`. PawPrint implements it in-tree instead
-// (DeterministicMath.log2), so that a replay cannot depend on which libm the recording machine had.
+// it to a call into the platform C library's `log2`. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.log2), so that a replay cannot depend on which libm the recording machine had.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so
 // it may only assert things *both* must agree on. `log2` is not correctly rounded by every libm,
@@ -13,7 +13,7 @@ using System;
 //
 // The NaN cases check double.IsNaN and never the bits: hosts differ on the payload and the sign of
 // both a generated NaN and a propagated one. The bit-exact specification of PawPrint's own answer
-// lives in TestDeterministicMath.fs.
+// lives in WoofWare.CorrectlyRoundedMath's tests.
 // Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs
 // fails it rather than passing every ordered comparison.
 //

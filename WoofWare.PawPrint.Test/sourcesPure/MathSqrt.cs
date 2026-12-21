@@ -1,8 +1,8 @@
 using System;
 
 // Math.Sqrt is [Intrinsic] + InternalCall in CoreCLR: it has no IL body, and the JIT lowers it
-// to the platform's hardware square-root instruction. PawPrint implements it in-tree instead
-// (DeterministicMath.sqrt).
+// to the platform's hardware square-root instruction. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.sqrt).
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared,
 // so it may only assert things *both* must agree on -- and here that is very nearly everything,
@@ -17,7 +17,7 @@ using System;
 // x86's `sqrtsd` yields the negative quiet NaN and Arm's `fsqrt` the positive one. So the NaN
 // cases below check double.IsNaN and never the bits. (A NaN *argument* is propagated with its
 // sign and payload intact by both, but a guest cannot write a NaN payload in C# anyway; the
-// bit-exact specification of that lives in TestDeterministicMath.fs.)
+// bit-exact specification of that lives in WoofWare.CorrectlyRoundedMath's tests.)
 public static class MathSqrt
 {
     // A spread covering the whole exponent range, including both ends where the argument's

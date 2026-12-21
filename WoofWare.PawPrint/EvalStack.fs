@@ -26,19 +26,19 @@ type EvalStackFloat =
 
 [<RequireQualifiedAccess>]
 module EvalStackFloat =
-    /// `conv.r8`: a `Double` is unchanged, and a `Single` widens as `DeterministicMath.widenSingle` says:
+    /// `conv.r8`: a `Double` is unchanged, and a `Single` widens as `FloatNaN.widenSingle` says:
     /// a number exactly, and a NaN quieted, keeping its sign and payload.
     let toDouble (f : EvalStackFloat) : float =
         match f with
-        | EvalStackFloat.Single f -> DeterministicMath.widenSingle f
+        | EvalStackFloat.Single f -> FloatNaN.widenSingle f
         | EvalStackFloat.Double f -> f
 
-    /// `conv.r4`: a `Single` is unchanged, and a `Double` narrows as `DeterministicMath.narrowDouble` says:
+    /// `conv.r4`: a `Single` is unchanged, and a `Double` narrows as `FloatNaN.narrowDouble` says:
     /// a number to the nearest float32, and a NaN quieted, keeping its sign and the top of its payload.
     let toSingle (f : EvalStackFloat) : float32 =
         match f with
         | EvalStackFloat.Single f -> f
-        | EvalStackFloat.Double f -> DeterministicMath.narrowDouble f
+        | EvalStackFloat.Double f -> FloatNaN.narrowDouble f
 
     /// Apply a unary operation at the value's own width.
     let map (onSingle : float32 -> float32) (onDouble : float -> float) (f : EvalStackFloat) : EvalStackFloat =

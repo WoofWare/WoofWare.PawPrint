@@ -1,14 +1,14 @@
 using System;
 
 // MathF.Sqrt(float) is [Intrinsic] + InternalCall in CoreCLR, as Math.Sqrt(double) is: it has no IL body, and the JIT
-// lowers it to the hardware square-root instruction (`sqrtss`, `fsqrt`). PawPrint implements it in-tree instead
-// (DeterministicMath.sqrtSingle), rounding the exact root once, straight to float.
+// lowers it to the hardware square-root instruction (`sqrtss`, `fsqrt`). PawPrint implements it with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.sqrtSingle), rounding the exact root once, straight to float.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so it may only assert
 // things *both* must agree on. squareRoot is an IEEE 754 clause 5.4.1 operation and must be correctly rounded, so that
 // is nearly everything: the irrational roots below are pinned exactly, not to within a tolerance. The one thing left
 // open is the NaN made for a negative argument, which is x86's negative quiet NaN and Arm's positive one, so the NaN
-// cases check float.IsNaN and never the bits; the bit-exact specification lives in TestDeterministicMath.fs.
+// cases check float.IsNaN and never the bits; the bit-exact specification lives in WoofWare.CorrectlyRoundedMath's tests.
 //
 // Every failure code below is distinct and stays under 128.
 public static class MathFSqrt

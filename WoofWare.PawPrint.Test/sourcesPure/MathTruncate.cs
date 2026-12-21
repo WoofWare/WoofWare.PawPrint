@@ -4,8 +4,8 @@ using System;
 // machine instruction (roundsd with mode 3 on x86, frintz on Arm). Unlike Math.Ceiling it is not
 // also InternalCall: it has an IL body. That body is not a definition either, though -- it is
 // `ModF(d, &d); return d;`, and ModF *is* InternalCall with no IL, bottoming out in the platform
-// C library's modf. PawPrint implements the operation in-tree instead
-// (DeterministicMath.truncate).
+// C library's modf. PawPrint implements the operation with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.truncate).
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared,
 // so it may only assert things *both* must agree on. Here that is everything except a NaN
@@ -18,7 +18,7 @@ using System;
 // The one thing left out is the bits of a NaN, as in MathCeiling.cs: this operation generates no
 // NaN of its own, but a NaN *argument* comes back carrying its payload, and a guest cannot write
 // a NaN payload in C# anyway. The bit-exact specification of that lives in
-// TestDeterministicMath.fs.
+// WoofWare.CorrectlyRoundedMath's tests.
 //
 // Every failure code below is distinct and stays under 128. A process exit code is eight bits,
 // so a code of 256 would reach the harness as 0 and a wrong answer would read as success; and
@@ -212,7 +212,7 @@ public static class MathTruncate
     {
         // Truncation is the ceiling below zero and the floor above it. PawPrint already
         // implements Math.Ceiling, so the negative column can be cross-checked against a second
-        // in-tree implementation rather than only against the tables above; and above zero the
+        // implementation rather than only against the tables above; and above zero the
         // complementary relationship holds, `ceil(x) - trunc(x)` being 1 exactly when x is
         // fractional.
         double[] negatives =

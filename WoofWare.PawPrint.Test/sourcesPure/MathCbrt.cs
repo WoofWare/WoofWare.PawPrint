@@ -1,8 +1,8 @@
 using System;
 
 // Math.Cbrt(double) is [Intrinsic] + InternalCall in CoreCLR: it has no IL body, and the JIT lowers
-// it to a call into the platform C library's `cbrt`. PawPrint implements it in-tree instead
-// (DeterministicMath.cbrt), so that a replay cannot depend on which libm the recording machine had.
+// it to a call into the platform C library's `cbrt`. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.cbrt), so that a replay cannot depend on which libm the recording machine had.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so
 // it may only assert things *both* must agree on. `cbrt` is not correctly rounded by every libm:
@@ -12,7 +12,7 @@ using System;
 // which IEEE 754-2019 clause 9.2 requires of an odd function under roundTiesToEven.
 //
 // The NaN case checks double.IsNaN and never the bits; the bit-exact specification of PawPrint's
-// own answer lives in TestDeterministicMath.fs.
+// own answer lives in WoofWare.CorrectlyRoundedMath's tests.
 // Every tolerance check is written as `!(error <= slack)`, so that a NaN where a number belongs
 // fails it rather than passing every ordered comparison.
 //

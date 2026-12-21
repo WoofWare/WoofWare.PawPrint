@@ -1,8 +1,8 @@
 using System;
 
 // Math.Tanh(double) is [Intrinsic] + InternalCall in CoreCLR: it has no IL body, and the JIT
-// lowers it to a call into the platform C library's `tanh`. PawPrint implements it in-tree
-// instead (DeterministicMath.tanh), so that a replay cannot depend on which libm the recording
+// lowers it to a call into the platform C library's `tanh`. PawPrint implements it with WoofWare.CorrectlyRoundedMath
+// instead (CorrectlyRounded.tanh), so that a replay cannot depend on which libm the recording
 // machine had.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared, so
@@ -13,7 +13,7 @@ using System;
 // and saturation to ±1.0 well past the 1 - 2^-54 crossover near 19.06.
 //
 // The NaN case checks double.IsNaN; the bit-exact specification of NaN sign, payload, and
-// quietening lives in TestDeterministicMath.fs.
+// quietening lives in WoofWare.CorrectlyRoundedMath's tests.
 //
 // Every failure code below is distinct and stays under 128.
 public static class MathTanh

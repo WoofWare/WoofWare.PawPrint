@@ -2,8 +2,8 @@ using System;
 
 // Math.Ceiling(double) is [Intrinsic] + InternalCall in CoreCLR: it has no IL body, and the JIT
 // lowers it to a round-toward-positive machine instruction (roundsd on x86, frintp on Arm) or to
-// the platform C library's ceil. PawPrint implements it in-tree instead
-// (DeterministicMath.ceiling).
+// the platform C library's ceil. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.ceiling).
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared,
 // so it may only assert things *both* must agree on. Here that is everything except a NaN
@@ -16,7 +16,7 @@ using System;
 // The one thing left out is the bits of a NaN, as in MathSqrt.cs: this operation generates no
 // NaN of its own, but a NaN *argument* comes back carrying its payload, and a guest cannot write
 // a NaN payload in C# anyway. The bit-exact specification of that lives in
-// TestDeterministicMath.fs.
+// WoofWare.CorrectlyRoundedMath's tests.
 //
 // Every failure code below is distinct and stays under 128. A process exit code is eight bits,
 // so a code of 256 would reach the harness as 0 and a wrong answer would read as success; and

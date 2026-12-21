@@ -1,8 +1,8 @@
 using System;
 
 // Math.Pow is [Intrinsic] + InternalCall in CoreCLR: it has no IL body, and the JIT lowers it
-// to a call into the platform C library's `pow`. PawPrint implements it in-tree instead
-// (DeterministicMath.pow), so that a replay cannot depend on which libm the recording machine
+// to a call into the platform C library's `pow`. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.pow), so that a replay cannot depend on which libm the recording machine
 // had.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared,
@@ -47,7 +47,7 @@ public static class MathPow
 
         // Roots whose exact value is representable, so every correct implementation returns
         // them bit-for-bit. (The stronger statement -- that x^0.5 equals Math.Sqrt(x) for
-        // *every* x -- is asserted as a property in TestDeterministicMath.fs instead. It
+        // *every* x -- is asserted as a property in WoofWare.CorrectlyRoundedMath's tests instead. It
         // cannot be checked from here, because it is a claim about PawPrint rather than about
         // both runtimes: IEEE 754 mandates a correctly rounded sqrt, so both agree on the
         // right-hand side, but nothing obliges the *host's* pow to hit it. See MathSqrt.cs

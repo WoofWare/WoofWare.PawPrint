@@ -1,8 +1,8 @@
 using System;
 
 // Math.Sin is [Intrinsic] + InternalCall in CoreCLR: it has no IL body, and the JIT lowers it
-// to a call into the platform C library's `sin`. PawPrint implements it in-tree instead
-// (DeterministicMath.sin), so that a replay cannot depend on which libm the recording machine
+// to a call into the platform C library's `sin`. PawPrint implements it with WoofWare.CorrectlyRoundedMath instead
+// (CorrectlyRounded.sin), so that a replay cannot depend on which libm the recording machine
 // had.
 //
 // This file runs under both PawPrint and the real runtime and the two exit codes are compared,
@@ -19,7 +19,7 @@ using System;
 // payload and the sign. So the NaN cases below check double.IsNaN and never the bits.
 //
 // The bit-exact specification of PawPrint's own answer, including the NaN payloads, lives in
-// TestDeterministicMath.fs, which can assert it because it is not comparing against a host.
+// WoofWare.CorrectlyRoundedMath's tests, which can assert it because it is not comparing against a host.
 public static class MathSin
 {
     // A spread of arguments covering every regime of the range reduction: below a quarter turn,
