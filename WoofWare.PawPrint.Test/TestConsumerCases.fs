@@ -366,8 +366,8 @@ module ConsumerGuest =
         (RealRuntime.captureAssemblyInPlace appContext environment [| scenario |] published.Dll).Result
         |> GuestEnding.assertReal scenario expected
 
-/// Scenarios from the mocking libraries of issue #2092, from the C# guest project
-/// `WoofWare.PawPrint.Test.ConsumerCases`, run by the `ConsumerGuest` harness.
+/// Scenarios from the mocking libraries of issue #2092 and from Newtonsoft.Json (issue #958), from
+/// the C# guest project `WoofWare.PawPrint.Test.ConsumerCases`, run by the `ConsumerGuest` harness.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 // Runs guests under the interpreter; `Explicit` keeps it out of a bare `dotnet test`, and CI
@@ -397,6 +397,11 @@ module TestConsumerCases =
                     "fie-mhhfail"
                     "fie-generic"
                     "fie-wrap"
+                    "newtonsoft-poco"
+                    "newtonsoft-collections"
+                    "newtonsoft-linq"
+                    "newtonsoft-property-settings"
+                    "newtonsoft-required"
                 ]
             Libraries =
                 let witnessedBy (scenario : string) (generatedType : string) : GeneratedTypeWitnessing =
@@ -408,6 +413,8 @@ module TestConsumerCases =
                     "moq", witnessedBy "moq-basic" "Castle.Proxies.IThingProxy"
                     "nsub", witnessedBy "nsub-basic" "Castle.Proxies.ObjectProxy"
                     "fie", witnessedBy "fie-generic" "Castle.Proxies.ObjectProxy"
+                    // It compiles its accessors to dynamic methods, but defines no type.
+                    "newtonsoft", GeneratedTypeWitnessing.NotApplicable
                 ]
                 |> Map.ofList
             ExpectedPublishEntries =
@@ -417,6 +424,7 @@ module TestConsumerCases =
                         "FakeItEasy.dll"
                         "Moq.dll"
                         "NSubstitute.dll"
+                        "Newtonsoft.Json.dll"
                         "System.Diagnostics.EventLog.dll"
                         $"%s{projectName}.deps.json"
                         $"%s{projectName}.dll"
@@ -431,6 +439,7 @@ module TestConsumerCases =
                         "FakeItEasy/8.0.0"
                         "Moq/4.20.72"
                         "NSubstitute/5.1.0"
+                        "Newtonsoft.Json/13.0.4"
                         "System.Diagnostics.EventLog/6.0.0"
                     ]
             ExpectedFileVersions =
@@ -439,6 +448,7 @@ module TestConsumerCases =
                     "FakeItEasy.dll", Version (8, 0, 0, 0)
                     "Moq.dll", Version (4, 20, 72, 0)
                     "NSubstitute.dll", Version (5, 1, 0, 0)
+                    "Newtonsoft.Json.dll", Version (13, 0, 4, 30916)
                     "System.Diagnostics.EventLog.dll", Version (6, 0, 21, 52210)
                 ]
                 |> Map.ofList
