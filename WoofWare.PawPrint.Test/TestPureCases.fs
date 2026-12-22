@@ -803,8 +803,8 @@ module TestPureCases =
         (sourceName : string)
         (image : byte array)
         (kernelConfig : KernelConfig)
-        (oracle : byte array -> RealRuntimeResult)
-        (assertResult : RealRuntimeResult -> RunEnd -> unit)
+        (oracle : byte array -> 'answer)
+        (assertResult : 'answer -> RunEnd -> unit)
         : unit
         =
         withGuestLog
@@ -823,8 +823,8 @@ module TestPureCases =
         (sourceName : string)
         (source : string)
         (kernelConfig : KernelConfig)
-        (oracle : byte array -> RealRuntimeResult)
-        (assertResult : RealRuntimeResult -> RunEnd -> unit)
+        (oracle : byte array -> 'answer)
+        (assertResult : 'answer -> RunEnd -> unit)
         : unit
         =
         runPawPrintImageAgainstOracle sourceName (Roslyn.compile [ source ]) kernelConfig oracle assertResult
@@ -853,6 +853,7 @@ module TestPureCases =
         DifferentialOracle.assertComparable case
 
         let source = Assembly.getEmbeddedResourceAsString case.FileName assy
+        let skipped : string option ref = ref None
 
         runPawPrintSourceAgainstOracle
             case.FileName
@@ -863,21 +864,39 @@ module TestPureCases =
             // filesystem and of the variables the case names. An unseeded
             // case passes `FileSystemSeed.empty` and an empty overlay, which
             // materialise nothing and leave the oracle exactly as it was.
-            (RealRuntime.executeWithSeed
-                case.KernelConfig.FileSystem
-                case.KernelConfig.Environment
-                case.KernelConfig.StandardStreams
-                [||])
-            (fun realResult pawPrintResult ->
-                DifferentialOracle.compareOutcomes
+            (fun image ->
+                HostSocketFilter.runOracle
                     case.FileName
-                    case.ExpectedReturnCode
-                    case.ExpectsUnhandledException
-                    realResult
-                    pawPrintResult
+                    (fun () ->
+                        RealRuntime.executeWithSeed
+                            case.KernelConfig.FileSystem
+                            case.KernelConfig.Environment
+                            case.KernelConfig.StandardStreams
+                            [||]
+                            image
+                    )
+            )
+            (fun realResult pawPrintResult ->
+                match realResult with
+                | Ok realResult ->
+                    DifferentialOracle.compareOutcomes
+                        case.FileName
+                        case.ExpectedReturnCode
+                        case.ExpectsUnhandledException
+                        realResult
+                        pawPrintResult
+                | Error reason ->
+                    skipped.Value <- Some reason
+
+                    DifferentialOracle.assertExitedAlone case.FileName case.ExpectedReturnCode pawPrintResult
 
                 assertTasksMatchThreads pawPrintResult
             )
+
+        // Last, so that a skip says PawPrint's own run passed everything above.
+        match skipped.Value with
+        | None -> ()
+        | Some reason -> Assert.Ignore reason
 
     /// A synchronized static method of a type whose initialiser failed, whose `finally` round the
     /// whole body begins at the method's first instruction. Its type-initialisation check runs

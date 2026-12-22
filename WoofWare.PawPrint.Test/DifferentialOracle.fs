@@ -132,6 +132,24 @@ module DifferentialOracle =
                 $"PawPrint guest was terminated by POSIX signal %O{signal} for %s{fileName}; this test does not exercise signal-driven termination"
         | _, RunOutcome.ProcessExit _ -> failwith "unreachable: normalised away above"
 
+    /// Assert that the guest exited under PawPrint with the code its case declares, where there is
+    /// no real run to compare it with.
+    let assertExitedAlone (fileName : string) (expectedReturnCode : int) (pawPrintResult : RunEnd) : unit =
+        match ExpectRun.ended pawPrintResult with
+        | RunOutcome.NormalExit (state, _, _)
+        | RunOutcome.ProcessExit (state, _, _) ->
+            if state.LatchedExitCode <> expectedReturnCode then
+                failwith
+                    $"PawPrint exited with code %d{state.LatchedExitCode} for %s{fileName}, but ExpectedReturnCode = %d{expectedReturnCode}."
+        | RunOutcome.GuestUnhandledException (finalState, _, exn, _) ->
+            failwith
+                $"PawPrint threw an unhandled exception for %s{fileName}:\n%s{UnhandledExceptionReport.describe finalState exn}"
+        | RunOutcome.Aborted (_, _, fatal, _) ->
+            let m = fatal.Message |> Option.defaultValue "<no message>"
+            failwith $"PawPrint guest aborted (%O{fatal.Code}) for %s{fileName}: %s{m}"
+        | RunOutcome.SignalTerminated (_, signal, _) ->
+            failwith $"PawPrint guest was terminated by POSIX signal %O{signal} for %s{fileName}"
+
     /// Refuse a case whose configuration the oracle cannot reproduce, so that
     /// comparing it would dress a PawPrint-only fact up as a cross-runtime one.
     ///

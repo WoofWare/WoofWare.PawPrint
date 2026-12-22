@@ -9425,6 +9425,8 @@ module TestImpureCases =
 
         use peImage = new MemoryStream (image)
 
+        let skipped : string option ref = ref None
+
         try
             let interpretGuest () =
                 BoundedRun.run
@@ -9452,16 +9454,24 @@ module TestImpureCases =
                     let realResult, pawPrintResult =
                         DifferentialOracle.alongsideInterpreted
                             (fun () ->
-                                RealRuntime.executeWithSeed
-                                    case.KernelConfig.FileSystem
-                                    case.KernelConfig.Environment
-                                    case.KernelConfig.StandardStreams
-                                    [||]
-                                    image
+                                HostSocketFilter.runOracle
+                                    case.FileName
+                                    (fun () ->
+                                        RealRuntime.executeWithSeed
+                                            case.KernelConfig.FileSystem
+                                            case.KernelConfig.Environment
+                                            case.KernelConfig.StandardStreams
+                                            [||]
+                                            image
+                                    )
                             )
                             interpretGuest
 
-                    Some realResult, pawPrintResult
+                    match realResult with
+                    | Ok realResult -> Some realResult, pawPrintResult
+                    | Error reason ->
+                        skipped.Value <- Some reason
+                        None, pawPrintResult
                 else
                     None, interpretGuest ()
 
@@ -9499,6 +9509,11 @@ module TestImpureCases =
             LoggerFactory.writeToTestOutput messages
 
             reraise ()
+
+        // Last, so that a skip says PawPrint's own run passed everything above.
+        match skipped.Value with
+        | None -> ()
+        | Some reason -> Assert.Ignore reason
 
     let runTest (case : EndToEndTestCase) : unit =
         runTestOn
