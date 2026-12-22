@@ -11,10 +11,10 @@ open System.Collections.Immutable
 /// `Interop.Crypto` member is preceded by that class constructor), and
 /// `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`.
 ///
-/// The digests modelled are the cases of `EvpDigestAlgorithm`. Both of the opaque pointers
-/// OpenSSL hands out are tagged `NativeIntSource` cases rather than numbers, so a guest cannot
-/// invent one: the `const EVP_MD*` is `NativeIntSource.EvpMdPtr`, naming the algorithm and
-/// nothing else, and each `EVP_MD_CTX` is a `NativeIntSource.EvpMdCtxPtr` naming an entry in
+/// The digests modelled are the cases of `EvpDigestAlgorithm`. The opaque pointers
+/// OpenSSL hands out are `NativeIntSource.OpenSslPtr`s rather than numbers, so a guest cannot
+/// invent one: the `const EVP_MD*` is `OpenSslPointer.EvpMd`, naming the algorithm and
+/// nothing else, and each `EVP_MD_CTX` is an `OpenSslPointer.EvpMdCtx` naming an entry in
 /// `IlMachineState.EvpDigests`.
 ///
 /// The contracts here are the shim's own C (`pal_evp.c`), whose digest entry points are the same
@@ -62,44 +62,54 @@ module NativeCryptoNative =
     /// and an `EVP_MD_CTX` are addresses of libcrypto's own allocations, and a `(nint)1` is not
     /// the address of anything.
     [<RequireQualifiedAccess>]
-    type private EvpPointerArgument =
+    type private OpenSslPointerArgument =
         | Null
-        | Md of EvpDigestAlgorithm
-        | MdCtx of EvpMdCtxHandle
+        | Pointer of OpenSslPointer
 
-    let private evpPointerArgument (operation : string) (argName : string) (arg : CliType) : EvpPointerArgument =
+    let private openSslPointerArgument
+        (operation : string)
+        (argName : string)
+        (arg : CliType)
+        : OpenSslPointerArgument
+        =
         match CliType.unwrapPrimitiveLikeDeep arg with
-        | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.EvpMdPtr algorithm)) ->
-            EvpPointerArgument.Md algorithm
-        | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.EvpMdCtxPtr handle)) ->
-            EvpPointerArgument.MdCtx handle
-        | CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null) -> EvpPointerArgument.Null
+        | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.OpenSslPtr pointer)) ->
+            OpenSslPointerArgument.Pointer pointer
+        | CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null) -> OpenSslPointerArgument.Null
         | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
-        | CliType.RuntimePointer (CliRuntimePointer.Verbatim 0L) -> EvpPointerArgument.Null
+        | CliType.RuntimePointer (CliRuntimePointer.Verbatim 0L) -> OpenSslPointerArgument.Null
         | other ->
             failwith
                 $"%s{operation}: %s{argName} is %O{other}, which is not a pointer this shim handed out. Pass the EVP_MD an accessor such as CryptoNative_EvpSha256 returns, or an EVP_MD_CTX from CryptoNative_EvpMdCtxCreate/CopyEx; libcrypto's allocations have no numeric address a guest can compute, so an invented one names nothing on a real run."
 
-    /// The algorithm a `const EVP_MD*` argument names.
+    /// The algorithm a `const EVP_MD*` argument names, for an entry point whose C screens a null one,
+    /// which is `None`.
+    let private screenedEvpMd (operation : string) (argName : string) (arg : CliType) : EvpDigestAlgorithm option =
+        match openSslPointerArgument operation argName arg with
+        | OpenSslPointerArgument.Pointer (OpenSslPointer.EvpMd algorithm) -> Some algorithm
+        | OpenSslPointerArgument.Null -> None
+        | OpenSslPointerArgument.Pointer other ->
+            failwith
+                $"%s{operation}: %s{argName} is %O{other} rather than an EVP_MD. Pass the EVP_MD an accessor such as CryptoNative_EvpSha256 returns."
+
+    /// The algorithm a `const EVP_MD*` argument names, for an entry point that hands it to OpenSSL
+    /// unscreened.
     let private algorithmOfEvpMd (operation : string) (argName : string) (arg : CliType) : EvpDigestAlgorithm =
-        match evpPointerArgument operation argName arg with
-        | EvpPointerArgument.Md algorithm -> algorithm
-        | EvpPointerArgument.Null ->
+        match screenedEvpMd operation argName arg with
+        | Some algorithm -> algorithm
+        | None ->
             failwith
                 $"%s{operation}: %s{argName} is a null EVP_MD. CoreLib never passes one, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model. Pass an EVP_MD from one of the CryptoNative_Evp<Algorithm> accessors."
-        | EvpPointerArgument.MdCtx handle ->
-            failwith
-                $"%s{operation}: %s{argName} is %O{handle}, which is an EVP_MD_CTX rather than an EVP_MD. Pass the EVP_MD an accessor such as CryptoNative_EvpSha256 returns."
 
     /// The context an `EVP_MD_CTX*` argument names, for an entry point whose C screens a null one,
     /// which is `None`.
     let private screenedCtxArgument (operation : string) (argName : string) (arg : CliType) : EvpMdCtxHandle option =
-        match evpPointerArgument operation argName arg with
-        | EvpPointerArgument.MdCtx handle -> Some handle
-        | EvpPointerArgument.Null -> None
-        | EvpPointerArgument.Md algorithm ->
+        match openSslPointerArgument operation argName arg with
+        | OpenSslPointerArgument.Pointer (OpenSslPointer.EvpMdCtx handle) -> Some handle
+        | OpenSslPointerArgument.Null -> None
+        | OpenSslPointerArgument.Pointer other ->
             failwith
-                $"%s{operation}: %s{argName} is the EVP_MD for %O{algorithm} rather than an EVP_MD_CTX. Pass a context from CryptoNative_EvpMdCtxCreate/CopyEx."
+                $"%s{operation}: %s{argName} is %O{other} rather than an EVP_MD_CTX. Pass a context from CryptoNative_EvpMdCtxCreate/CopyEx."
 
     /// The context an `EVP_MD_CTX*` argument names, for an entry point that hands it to OpenSSL
     /// unscreened.
@@ -177,7 +187,7 @@ module NativeCryptoNative =
 
         match signature.ParameterTypes, signature.ReturnType with
         | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
-            pushNativeInt (NativeIntSource.EvpMdPtr algorithm) ctx state
+            pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.EvpMd algorithm)) ctx state
         | _ -> NativeCall.refuseDeclaration ctx "nint ()"
 
     let private evpSha3_256 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
@@ -256,7 +266,7 @@ module NativeCryptoNative =
             let handle, registry = EvpDigestRegistry.create algorithm state.EvpDigests
 
             withRegistry registry state
-            |> pushNativeInt (NativeIntSource.EvpMdCtxPtr handle) ctx
+            |> pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.EvpMdCtx handle)) ctx
         | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
 
     let private evpMdCtxCopyEx (ctx : NativeCallContext) : NativeHandlerResult =
@@ -277,7 +287,7 @@ module NativeCryptoNative =
                 let handle, registry = EvpDigestRegistry.copy operation source state.EvpDigests
 
                 withRegistry registry state
-                |> pushNativeInt (NativeIntSource.EvpMdCtxPtr handle) ctx
+                |> pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.EvpMdCtx handle)) ctx
         | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
 
     let private evpMdCtxDestroy (ctx : NativeCallContext) : NativeHandlerResult =
@@ -291,12 +301,9 @@ module NativeCryptoNative =
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ], MethodReturnType.Void ->
             let operation = "CryptoNative_EvpMdCtxDestroy"
 
-            match evpPointerArgument operation "ctx" instruction.Arguments.[0] with
-            | EvpPointerArgument.Null -> NativeHandlerResult.completed state
-            | EvpPointerArgument.Md algorithm ->
-                failwith
-                    $"%s{operation}: ctx is the EVP_MD for %O{algorithm} rather than an EVP_MD_CTX. EVP_MD_CTX_free would free libcrypto's own static digest description."
-            | EvpPointerArgument.MdCtx handle ->
+            match screenedCtxArgument operation "ctx" instruction.Arguments.[0] with
+            | None -> NativeHandlerResult.completed state
+            | Some handle ->
                 let registry = EvpDigestRegistry.destroy operation handle state.EvpDigests
 
                 withRegistry registry state |> NativeHandlerResult.completed
@@ -460,12 +467,9 @@ module NativeCryptoNative =
                 pushInt32 0 ctx state
             else
 
-            match evpPointerArgument operation "type" instruction.Arguments.[0] with
-            | EvpPointerArgument.MdCtx handle ->
-                failwith
-                    $"%s{operation}: type is %O{handle}, which is an EVP_MD_CTX rather than an EVP_MD. Pass an EVP_MD from one of the CryptoNative_Evp<Algorithm> accessors."
-            | EvpPointerArgument.Null -> pushInt32 0 ctx state
-            | EvpPointerArgument.Md algorithm ->
+            match screenedEvpMd operation "type" instruction.Arguments.[0] with
+            | None -> pushInt32 0 ctx state
+            | Some algorithm ->
 
             // An empty `ReadOnlySpan` pins to a null reference, so `source` is null exactly
             // when `sourceSize` is 0 on CoreLib's own path; nothing is read in that case.

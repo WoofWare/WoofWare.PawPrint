@@ -768,8 +768,7 @@ module NativeSystemNative =
             | NativeIntSource.EventPipeEventPtr _
             | NativeIntSource.LowLevelMonitorPtr _
             | NativeIntSource.WaitHandlePtr _
-            | NativeIntSource.EvpMdPtr _
-            | NativeIntSource.EvpMdCtxPtr _
+            | NativeIntSource.OpenSslPtr _
             | NativeIntSource.AssemblyBinderPtr _ -> BufferPointer.Symbolic (operation, argName, arg)
             // Not an address at all, but classification must stay total: an
             // entry point that never inspects its buffer has to keep answering,

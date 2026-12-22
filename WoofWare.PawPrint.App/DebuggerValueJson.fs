@@ -492,10 +492,11 @@ module internal DebuggerValueJson =
         | NativeIntSource.WaitHandlePtr (WaitHandleId.WaitHandleId id) ->
             writer.WriteString ("kind", "waitHandle")
             writer.WriteNumber ("id", id)
-        | NativeIntSource.EvpMdPtr algorithm ->
+        | NativeIntSource.OpenSslPtr (OpenSslPointer.EvpMd algorithm) ->
             writer.WriteString ("kind", "evpMd")
             writer.WriteString ("algorithm", string algorithm)
-        | NativeIntSource.EvpMdCtxPtr (EvpMdCtxHandle.EvpMdCtxHandle id) -> writeIdSource writer "evpMdCtx" id
+        | NativeIntSource.OpenSslPtr (OpenSslPointer.EvpMdCtx (EvpMdCtxHandle.EvpMdCtxHandle id)) ->
+            writeIdSource writer "evpMdCtx" id
         | NativeIntSource.AssemblyBinderPtr binder ->
             writer.WriteString ("kind", "assemblyBinder")
 

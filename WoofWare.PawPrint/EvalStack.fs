@@ -154,9 +154,7 @@ module EvalStackValue =
             failwith $"%s{operation}: refusing to convert low-level monitor handle %O{id} to a float"
         | NativeIntSource.WaitHandlePtr id ->
             failwith $"%s{operation}: refusing to convert wait handle %O{id} to a float"
-        | NativeIntSource.EvpMdPtr algorithm ->
-            failwith $"%s{operation}: refusing to convert EVP_MD for %O{algorithm} to a float"
-        | NativeIntSource.EvpMdCtxPtr handle -> failwith $"%s{operation}: refusing to convert %O{handle} to a float"
+        | NativeIntSource.OpenSslPtr pointer -> failwith $"%s{operation}: refusing to convert %O{pointer} to a float"
         | NativeIntSource.AssemblyBinderPtr binder ->
             failwith $"%s{operation}: refusing to convert %O{binder} to a float"
         | NativeIntSource.AssemblyHandle assemblyName ->
@@ -311,10 +309,8 @@ module EvalStackValue =
                 failwith $"Conv_U: refusing to convert low-level monitor handle %O{id} to unsigned native int"
             | NativeIntSource.WaitHandlePtr id ->
                 failwith $"Conv_U: refusing to convert wait handle %O{id} to unsigned native int"
-            | NativeIntSource.EvpMdPtr algorithm ->
-                failwith $"Conv_U: refusing to convert EVP_MD for %O{algorithm} to unsigned native int"
-            | NativeIntSource.EvpMdCtxPtr handle ->
-                failwith $"Conv_U: refusing to convert %O{handle} to unsigned native int"
+            | NativeIntSource.OpenSslPtr pointer ->
+                failwith $"Conv_U: refusing to convert %O{pointer} to unsigned native int"
             | NativeIntSource.AssemblyBinderPtr binder ->
                 failwith $"Conv_U: refusing to convert %O{binder} to unsigned native int"
             | NativeIntSource.AssemblyHandle assemblyName ->
@@ -858,9 +854,7 @@ module EvalStackValue =
                     | NativeIntSource.LowLevelMonitorPtr id ->
                         failwith $"refusing to coerce low-level monitor handle %O{id} to int64"
                     | NativeIntSource.WaitHandlePtr id -> failwith $"refusing to coerce wait handle %O{id} to int64"
-                    | NativeIntSource.EvpMdPtr algorithm ->
-                        failwith $"refusing to coerce EVP_MD for %O{algorithm} to int64"
-                    | NativeIntSource.EvpMdCtxPtr handle -> failwith $"refusing to coerce %O{handle} to int64"
+                    | NativeIntSource.OpenSslPtr pointer -> failwith $"refusing to coerce %O{pointer} to int64"
                     | NativeIntSource.AssemblyBinderPtr binder -> failwith $"refusing to coerce %O{binder} to int64"
                     | NativeIntSource.AssemblyHandle f -> failwith $"TODO: {f}"
                     | NativeIntSource.ModuleHandle f -> failwith $"TODO: {f}"
@@ -1019,8 +1013,7 @@ module EvalStackValue =
                 | NativeIntSource.LowLevelMonitorPtr _ ->
                     failwith "refusing to interpret low-level monitor handle as an object ref"
                 | NativeIntSource.WaitHandlePtr _ -> failwith "refusing to interpret wait handle as an object ref"
-                | NativeIntSource.EvpMdPtr _ -> failwith "refusing to interpret EVP_MD as an object ref"
-                | NativeIntSource.EvpMdCtxPtr _ -> failwith "refusing to interpret EVP_MD_CTX handle as an object ref"
+                | NativeIntSource.OpenSslPtr pointer -> failwith $"refusing to interpret %O{pointer} as an object ref"
                 | NativeIntSource.AssemblyBinderPtr _ ->
                     failwith "refusing to interpret assembly binder as an object ref"
                 | NativeIntSource.AssemblyHandle _ -> failwith "refusing to interpret assembly handle as an object ref"
@@ -1095,12 +1088,9 @@ module EvalStackValue =
                 | NativeIntSource.WaitHandlePtr id ->
                     failwith
                         $"refusing to coerce wait handle %O{id} to runtime pointer: wait handles are opaque, not addresses"
-                | NativeIntSource.EvpMdPtr algorithm ->
+                | NativeIntSource.OpenSslPtr pointer ->
                     failwith
-                        $"refusing to coerce EVP_MD for %O{algorithm} to runtime pointer: an EVP_MD is opaque, not an address"
-                | NativeIntSource.EvpMdCtxPtr handle ->
-                    failwith
-                        $"refusing to coerce %O{handle} to runtime pointer: an EVP_MD_CTX is opaque, not an address"
+                        $"refusing to coerce %O{pointer} to runtime pointer: OpenSSL's pointers are opaque here, not addresses"
                 | NativeIntSource.AssemblyBinderPtr binder ->
                     failwith
                         $"refusing to coerce %O{binder} to runtime pointer: an assembly binder is opaque, not an address"
