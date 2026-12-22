@@ -152,55 +152,6 @@ module NativeSystemNative =
         |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim value)) ctx.Thread
         |> NativeHandlerResult.completed
 
-    /// Matches the parameter type that `Interop.Sys.GetPlatformSignalNumber`
-    /// declares. The BCL's LibraryImport source generator preserves the
-    /// `PosixSignal` enum in the P/Invoke stub signature (the enum is
-    /// blittable, so no conversion thunk is emitted), so PawPrint sees the
-    /// enum-typed parameter — not a plain `Int32`. The C-side stub
-    /// `static partial extern int __PInvoke(PosixSignal signal)` is what
-    /// PawPrint dispatches on. Other guests may take the same entry point
-    /// via a hand-rolled `[DllImport]` declaring `int` directly (e.g. the
-    /// unit-test stub in `sourcesPure/SystemNativeGetPlatformSignalNumber.cs`),
-    /// so we accept either shape — the underlying `int32Argument` decode
-    /// peels enum boxing via `unwrapPrimitiveLikeDeep` and produces the same
-    /// raw value either way.
-    let private (|PosixSignalParam|_|) (concreteTypes : AllConcreteTypes) (handle : ConcreteTypeHandle) : unit option =
-        match handle with
-        | ConcretePrimitive concreteTypes PrimitiveType.Int32 -> Some ()
-        | CorelibType concreteTypes ("System.Runtime.InteropServices", "PosixSignal", generics) when generics.IsEmpty ->
-            Some ()
-        | _ -> None
-
-    /// The `int32_t` by which the shim passes a PAL error: an `int`, or an enum over it named `Error`.
-    let private (|PalErrorReturn|_|) (ctx : NativeCallContext) (handle : ConcreteTypeHandle) : unit option =
-        // CoreLib's is `Interop.Error`, nested in a class in the global namespace, so its own namespace is empty.
-        // Not assembly-qualified, unlike `PosixSignalParam` above: `Interop.Error` is `internal`, and each BCL
-        // assembly that uses it compiles its own copy.
-        match handle with
-        | NativeCall.Int32Or ctx "Error" -> Some ()
-        | _ -> None
-
-    /// The `name` parameter of `SystemNative_SysConf`: `int32_t` in the C, `Interop.Sys.SysConfName`
-    /// in CoreLib's import. Matched by shape for the reason `PalErrorReturn` gives.
-    let private (|SysConfNameParameter|_|)
-        (concreteTypes : AllConcreteTypes)
-        (handle : ConcreteTypeHandle)
-        : unit option
-        =
-        match handle with
-        | ConcretePrimitive concreteTypes PrimitiveType.Int32 -> Some ()
-        | NamedType concreteTypes ("", "SysConfName", generics) when generics.IsEmpty -> Some ()
-        | _ -> None
-
-    /// What `SystemNative_MapTcpState` returns: `int32_t` in the C, and the public `TcpState` enum in
-    /// `System.Net.NetworkInformation`'s import.
-    let private (|TcpStateReturn|_|) (concreteTypes : AllConcreteTypes) (handle : ConcreteTypeHandle) : unit option =
-        match handle with
-        | ConcretePrimitive concreteTypes PrimitiveType.Int32 -> Some ()
-        | NamedType concreteTypes ("System.Net.NetworkInformation", "TcpState", generics) when generics.IsEmpty ->
-            Some ()
-        | _ -> None
-
     /// What a read did: the bytes it moved into the caller's buffer, not yet
     /// built, or the errno it failed with.
     let private (|Moved|ReadFailed|) (answer : ReadAnswer) : Choice<CopyOutBytes, UnixError> =
@@ -2197,7 +2148,7 @@ module NativeSystemNative =
 
         match signature.ParameterTypes, signature.ReturnType with
         | [ ConcretePointer _ ; ConcretePointer _ ; ConcretePointer _ ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_GetSocketAddressSizes(int32_t*, int32_t*,
             // int32_t*, int32_t*)` (pal_networking.c:700): four `sizeof`s of the
             // shim's own compile, with no socket, no errno and no state involved.
@@ -2260,7 +2211,7 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (int*, int*, int*, int*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (int*, int*, int*, int*), which may return an enum over int"
 
     let private getAddressFamily (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2269,7 +2220,7 @@ module NativeSystemNative =
 
         match signature.ParameterTypes, signature.ReturnType with
         | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_GetAddressFamily(const uint8_t* socketAddress,
             // int32_t socketAddressLen, int32_t* addressFamily)`
             // (pal_networking.c:714). Reads the family out of a blob the guest
@@ -2329,7 +2280,7 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, int*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, int*), which may return an enum over int"
 
     let private setAddressFamily (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2340,7 +2291,7 @@ module NativeSystemNative =
         | [ ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_SetAddressFamily(uint8_t* socketAddress,
             // int32_t socketAddressLen, int32_t addressFamily)`
             // (pal_networking.c:735).
@@ -2403,7 +2354,7 @@ module NativeSystemNative =
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal UnixError.EAFNOSUPPORT)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, int), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, int), which may return an enum over int"
 
     let private getPort (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2412,7 +2363,7 @@ module NativeSystemNative =
 
         match signature.ParameterTypes, signature.ReturnType with
         | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_GetPort(const uint8_t* socketAddress,
             // int32_t socketAddressLen, uint16_t* port)` (pal_networking.c:752).
             //
@@ -2485,7 +2436,7 @@ module NativeSystemNative =
 
             writeBytesThrough ctx operation portStorage (ImmutableArray.CreateRange output) state
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, ushort*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, ushort*), which may return an enum over int"
 
     let private setPort (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2496,7 +2447,7 @@ module NativeSystemNative =
         | [ ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt16 ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_SetPort(uint8_t* socketAddress, int32_t
             // socketAddressLen, uint16_t port)` (pal_networking.c:794): the mirror
             // of `SystemNative_GetPort` above, screen for screen.
@@ -2551,7 +2502,7 @@ module NativeSystemNative =
                 (ImmutableArray.CreateRange bytes)
                 state
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, ushort), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, ushort), which may return an enum over int"
 
     let private getIPv4Address (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2560,7 +2511,7 @@ module NativeSystemNative =
 
         match signature.ParameterTypes, signature.ReturnType with
         | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_GetIPv4Address(const uint8_t* socketAddress,
             // int32_t socketAddressLen, uint32_t* address)`
             // (pal_networking.c:836).
@@ -2614,7 +2565,7 @@ module NativeSystemNative =
 
             writeBytesThrough ctx operation (requireStorage operation "address" addressOut) bytes state
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, uint*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, uint*), which may return an enum over int"
 
     let private setIPv4Address (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2625,7 +2576,7 @@ module NativeSystemNative =
         | [ ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_SetIPv4Address(uint8_t* socketAddress,
             // int32_t socketAddressLen, uint32_t address)` (pal_networking.c:861).
             let operation = "SystemNative_SetIPv4Address"
@@ -2674,7 +2625,7 @@ module NativeSystemNative =
                 (ImmutableArray.CreateRange bytes)
                 state
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, uint), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, uint), which may return an enum over int"
 
     let private getIPv6Address (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2687,7 +2638,7 @@ module NativeSystemNative =
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_GetIPv6Address(const uint8_t* socketAddress,
             // int32_t socketAddressLen, uint8_t* address, int32_t addressLen,
             // uint32_t* scopeId)` (pal_networking.c:882).
@@ -2763,7 +2714,7 @@ module NativeSystemNative =
             state
             |> writeBytesThrough ctx operation (requireStorage operation "scopeId" scopeIdOut) scopeIdBytes
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, byte*, int, uint*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, byte*, int, uint*), which may return an enum over int"
 
     let private setIPv6Address (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2776,7 +2727,7 @@ module NativeSystemNative =
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_SetIPv6Address(uint8_t* socketAddress,
             // int32_t socketAddressLen, uint8_t* address, int32_t addressLen,
             // uint32_t scopeId)` (pal_networking.c:912).
@@ -2865,7 +2816,7 @@ module NativeSystemNative =
                 (bufferFieldAt ctx operation blobStorage InternetV6Sockaddr.scopeId.Offset state)
                 (ImmutableArray.CreateRange scopeIdBytes)
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, byte*, int, uint), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, byte*, int, uint), which may return an enum over int"
 
     let private getMaximumAddressSize (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2939,13 +2890,13 @@ module NativeSystemNative =
 
         match signature.ParameterTypes, signature.ReturnType with
         | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Returns (TcpStateReturn state.TypeSystem.ConcreteTypes) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_MapTcpState(int32_t tcpState)` (pal_tcpstate.c:16).
             let tcpState =
                 NativeCall.int32Argument "SystemNative_MapTcpState" instruction.Arguments.[0]
 
             pushInt32 (TcpStatePal.ofPlatform state.Kernel.UnixPlatform tcpState) ctx
-        | _ -> NativeCall.refuseDeclaration ctx "TcpState (int)"
+        | _ -> NativeCall.refuseDeclaration ctx "int (int tcpState), which may return an enum over int"
 
     let private fcntlCanGetSetPipeSz (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -3000,7 +2951,7 @@ module NativeSystemNative =
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        | [ SysConfNameParameter state.TypeSystem.ConcreteTypes ],
+        | [ NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
             // `int64_t SystemNative_SysConf(int32_t name)` (pal_io.c:1082), over the shim's own
             // numbering of the two names it knows. Any other fails an `assert_msg`, which the shipped
@@ -3022,7 +2973,7 @@ module NativeSystemNative =
 
                 push (int64<int> pageSize) state
             | _ -> withErrnoOnly ctx UnixError.EINVAL state |> push -1L
-        | _ -> NativeCall.refuseDeclaration ctx "long (SysConfName)"
+        | _ -> NativeCall.refuseDeclaration ctx "long (int name), where name may be an enum over int"
 
     let private sysLog (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -3030,7 +2981,8 @@ module NativeSystemNative =
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        | [ NativeCall.Int32Or ctx "SysLogPriority" ; ConcretePointer _ ; ConcretePointer _ ], MethodReturnType.Void ->
+        | [ NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ; ConcretePointer _ ; ConcretePointer _ ],
+          MethodReturnType.Void ->
             // `void SystemNative_SysLog(SysLogPriority priority, const char*
             // message, const char* arg1)` (pal_process.c) is `syslog((int)(LOG_USER
             // | priority), message, arg1)`. CoreLib calls it only from
@@ -3103,7 +3055,7 @@ module NativeSystemNative =
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
-                "void (SysLogPriority, byte*, byte*), where SysLogPriority is an enum over int"
+                "void (int priority, byte* message, byte* arg1), where priority may be an enum over int"
 
     let private getErrNo (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -3122,7 +3074,7 @@ module NativeSystemNative =
 
         match signature.ParameterTypes, signature.ReturnType with
         | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_ConvertErrorPlatformToPal(int32_t platformErrno)`
             // (pal_errno.c:6) is a one-line wrapper around
             // `ConvertErrorPlatformToPal` in `pal_error_common.h:146`, a pure
@@ -3152,7 +3104,7 @@ module NativeSystemNative =
             let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
 
             pushInt32 (UnixErrorPal.ofRawErrnoUnder numbering raw) ctx
-        | _ -> NativeCall.refuseDeclaration ctx "Error (int), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (int platformErrno), which may return an enum over int"
 
     let private convertErrorPalToPlatform (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -3160,7 +3112,7 @@ module NativeSystemNative =
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        | [ PalErrorReturn ctx ],
+        | [ NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_ConvertErrorPalToPlatform(int32_t error)`
             // (pal_errno.c), the other direction: an `Interop.Error` value to the
@@ -3174,7 +3126,7 @@ module NativeSystemNative =
 
             let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
             pushInt32 (UnixErrorPal.toRawErrnoUnder numbering pal) ctx
-        | _ -> NativeCall.refuseDeclaration ctx "int (Error), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (int error), where error may be an enum over int"
 
     let private strErrorR (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -3853,7 +3805,8 @@ module NativeSystemNative =
 
         match signature.ParameterTypes, signature.ReturnType with
         // `Process.Kill` passes `Interop.Sys.Signals`.
-        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; NativeCall.Int32Or ctx "Signals" ],
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // `int32_t SystemNative_Kill(int32_t pid, int32_t signal)`
             // (pal_process.c:659): screen the PAL signal, then `kill(pid, signo)`.
@@ -3868,8 +3821,7 @@ module NativeSystemNative =
                 |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 -1)) ctx.Thread
                 |> NativeHandlerResult.completed
             | Some signo -> NativeLibc.kill operation ctx pid signo
-        | _ ->
-            NativeCall.refuseDeclaration ctx "int (int, Signals) or int (int, int), where Signals is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (int pid, int signal), where signal may be an enum over int"
 
     let private getEUid (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -6669,7 +6621,7 @@ module NativeSystemNative =
             NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
             NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
             ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_Socket"
 
             let palAddressFamily = NativeCall.int32Argument operation instruction.Arguments.[0]
@@ -6777,7 +6729,7 @@ module NativeSystemNative =
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
-                "Error (int addressFamily, int socketType, int protocolType, nint* createdSocket), where Error is an enum over int, and addressFamily, socketType and protocolType may each be an enum over int"
+                "int (int addressFamily, int socketType, int protocolType, nint* createdSocket), which may return an enum over int, and where addressFamily, socketType and protocolType may each be an enum over int"
 
     let private bind (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -6798,7 +6750,7 @@ module NativeSystemNative =
             NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_Bind"
             let fd = fdArgument operation instruction.Arguments.[0]
             let palProtocolType = NativeCall.int32Argument operation instruction.Arguments.[1]
@@ -6934,7 +6886,7 @@ module NativeSystemNative =
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
-                "Error (nint socket, int protocolType, byte* socketAddress, int socketAddressLen), where Error is an enum over int, and protocolType may be an enum over int"
+                "int (nint socket, int protocolType, byte* socketAddress, int socketAddressLen), which may return an enum over int, and where protocolType may be an enum over int"
 
     let private listen (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -6947,7 +6899,7 @@ module NativeSystemNative =
         // which is why this handler is nothing but the errno write.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_Listen"
             let fd = fdArgument operation instruction.Arguments.[0]
             let backlog = NativeCall.int32Argument operation instruction.Arguments.[1]
@@ -6989,7 +6941,7 @@ module NativeSystemNative =
 
                 state.MapKernel (EmulatedKernel.withLastSystemError ctx.Thread raw)
                 |> complete (UnixErrorPal.toPal error)
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, int), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int), which may return an enum over int"
 
     let private accept (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7001,7 +6953,7 @@ module NativeSystemNative =
         // int32_t* socketAddressLen, intptr_t* acceptedSocket)`
         // (pal_networking.c:1705).
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_Accept"
 
             let addressArgument =
@@ -7316,7 +7268,7 @@ module NativeSystemNative =
                     refusing fd e
 
             settle fd declaredLength outcome
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int*, nint*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int*, nint*), which may return an enum over int"
 
     let private connect (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7336,7 +7288,7 @@ module NativeSystemNative =
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_Connect"
 
             let addressArgument =
@@ -7425,7 +7377,7 @@ module NativeSystemNative =
             // The system comes back on the failing arms too: several of
             // connect's failures latch a phase change first.
             answer outcome (state.MapKernel (EmulatedKernel.withUnix unix))
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int), which may return an enum over int"
 
     let private getSockName (operation : string) (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7438,7 +7390,7 @@ module NativeSystemNative =
         // `SystemNative_GetPeerName` (pal_networking.c:1851), whose C is the same
         // but for the syscall it makes.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let fd = fdArgument operation instruction.Arguments.[0]
 
             let syscall =
@@ -7549,7 +7501,7 @@ module NativeSystemNative =
             state
             |> writeBytesThrough ctx operation lengthCell (ImmutableArray.CreateRange reported)
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int*), which may return an enum over int"
 
     let private getSocketErrorOption (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7562,7 +7514,7 @@ module NativeSystemNative =
         // shim's own stack `int` and `socklen_t`, with the error it reads stored
         // through `error` in the PAL's numbering.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_GetSocketErrorOption"
 
             let errorArgument =
@@ -7647,7 +7599,7 @@ module NativeSystemNative =
             state.MapKernel (EmulatedKernel.withUnix unix)
             |> writeBytesThrough ctx operation errorCell (ImmutableArray.CreateRange bytes)
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, Error*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int*), which may return an enum over int"
 
     let private shutdown (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7672,7 +7624,7 @@ module NativeSystemNative =
         // on a socket that was connected, and so from `NetworkStream`'s and
         // Kestrel's disposal of a connection.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_Shutdown"
             let palHow = NativeCall.int32Argument operation instruction.Arguments.[1]
 
@@ -7713,7 +7665,7 @@ module NativeSystemNative =
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
-                "Error (nint socket, int socketShutdown), where Error is an enum over int, and socketShutdown may be an enum over int"
+                "int (nint socket, int socketShutdown), which may return an enum over int, and where socketShutdown may be an enum over int"
 
     let private disconnect (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7758,7 +7710,7 @@ module NativeSystemNative =
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
             ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_Receive"
             let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
             let bufferLen = NativeCall.int32Argument operation instruction.Arguments.[2]
@@ -7888,7 +7840,7 @@ module NativeSystemNative =
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
-                "Error (nint socket, byte* buffer, int bufferLen, int flags, int* received), where Error is an enum over int, and flags may be an enum over int"
+                "int (nint socket, byte* buffer, int bufferLen, int flags, int* received), which may return an enum over int, and where flags may be an enum over int"
 
     let private send (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7914,7 +7866,7 @@ module NativeSystemNative =
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
             ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_Send"
             let buffer = bufferPointerArgument operation "buffer" instruction.Arguments.[1]
             let bufferLen = NativeCall.int32Argument operation instruction.Arguments.[2]
@@ -8111,7 +8063,7 @@ module NativeSystemNative =
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
-                "Error (nint socket, byte* buffer, int bufferLen, int flags, int* sent), where Error is an enum over int, and flags may be an enum over int"
+                "int (nint socket, byte* buffer, int bufferLen, int flags, int* sent), which may return an enum over int, and where flags may be an enum over int"
 
     let private sendMessage (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8143,7 +8095,7 @@ module NativeSystemNative =
             ConcretePointer _
             NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
             ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_SendMessage"
 
             let headerArgument =
@@ -8515,7 +8467,7 @@ module NativeSystemNative =
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
-                "Error (nint socket, MessageHeader* messageHeader, int flags, long* sent), where Error is an enum over int, and flags may be an enum over int"
+                "int (nint socket, MessageHeader* messageHeader, int flags, long* sent), which may return an enum over int, and where flags may be an enum over int"
 
     let private getBytesAvailable (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8529,7 +8481,7 @@ module NativeSystemNative =
         // and the PAL error on failure. A null `available` is EFAULT before the
         // descriptor is looked at. CoreLib's `Socket.Available` calls it.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_GetBytesAvailable"
 
             let availableArgument =
@@ -8577,7 +8529,7 @@ module NativeSystemNative =
             | BytesAvailableAnswer.Failed error ->
                 withErrnoOnly ctx error state |> store 0 |> complete (UnixErrorPal.toPal error)
             | BytesAvailableAnswer.Reported count -> state |> store count |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, int*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int*), which may return an enum over int"
 
     let private setSockOpt (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8595,7 +8547,7 @@ module NativeSystemNative =
             NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
             ConcretePointer _
             NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_SetSockOpt"
             let palLevel = NativeCall.int32Argument operation instruction.Arguments.[1]
             let palName = NativeCall.int32Argument operation instruction.Arguments.[2]
@@ -8707,7 +8659,7 @@ module NativeSystemNative =
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
-                "Error (nint socket, int socketOptionLevel, int socketOptionName, byte* optionValue, int optionLen), where Error is an enum over int, and socketOptionLevel, socketOptionName and optionLen may each be an enum over int"
+                "int (nint socket, int socketOptionLevel, int socketOptionName, byte* optionValue, int optionLen), which may return an enum over int, and where socketOptionLevel, socketOptionName and optionLen may each be an enum over int"
 
     let private getSockOpt (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8725,7 +8677,7 @@ module NativeSystemNative =
             NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
             ConcretePointer _
             ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_GetSockOpt"
             let palLevel = NativeCall.int32Argument operation instruction.Arguments.[1]
             let palName = NativeCall.int32Argument operation instruction.Arguments.[2]
@@ -8857,7 +8809,7 @@ module NativeSystemNative =
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
-                "Error (nint socket, int socketOptionLevel, int socketOptionName, byte* optionValue, int* optionLen), where Error is an enum over int, and socketOptionLevel and socketOptionName may each be an enum over int"
+                "int (nint socket, int socketOptionLevel, int socketOptionName, byte* optionValue, int* optionLen), which may return an enum over int, and where socketOptionLevel and socketOptionName may each be an enum over int"
 
     let private setLingerOption (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8869,7 +8821,7 @@ module NativeSystemNative =
         // (pal_networking.c:1360): the shim's screens, then `setsockopt(2)` of a
         // `struct linger` of its own at `SocketOptionPal.lingerOptionNumbered`.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_SetLingerOption"
 
             let optionArgument =
@@ -8949,7 +8901,7 @@ module NativeSystemNative =
                     complete UnixErrorPal.palSuccess state
                 else
                     complete (UnixErrorPal.toPal error) state
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, LingerOption*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, LingerOption*), which may return an enum over int"
 
     let private getLingerOption (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8962,7 +8914,7 @@ module NativeSystemNative =
         // shim's own at `SocketOptionPal.lingerOptionNumbered`, copied into the
         // caller's `LingerOption`.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             let operation = "SystemNative_GetLingerOption"
 
             let optionArgument =
@@ -9037,7 +8989,7 @@ module NativeSystemNative =
                 (requireStorage operation "option" optionArgument)
                 (ImmutableArray.CreateRange (SocketOptionPal.encodeLingerOption option))
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, LingerOption*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, LingerOption*), which may return an enum over int"
 
     let private createSocketEventPort (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -9045,7 +8997,7 @@ module NativeSystemNative =
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        | [ ConcretePointer _ ], MethodReturnType.Returns (PalErrorReturn ctx) ->
+        | [ ConcretePointer _ ], MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_CreateSocketEventPort(intptr_t* port)`
             // (pal_networking.c:3429). `epoll_create1(EPOLL_CLOEXEC)` on Linux
             // and `kqueue()` on Darwin, both of which hand back an ordinary
@@ -9113,7 +9065,7 @@ module NativeSystemNative =
             writeBytesThrough ctx operation port (ImmutableArray.CreateRange bytes) state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint*), which may return an enum over int"
 
     let private closeSocketEventPort (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -9121,7 +9073,8 @@ module NativeSystemNative =
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ], MethodReturnType.Returns (PalErrorReturn ctx) ->
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_CloseSocketEventPort(intptr_t port)`
             // (pal_networking.c:3442), which is `close(2)` on the descriptor and
             // nothing else. It does *not* check that the descriptor names a
@@ -9150,7 +9103,7 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim error)) ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint), which may return an enum over int"
 
     let private createSocketEventBuffer (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -9159,7 +9112,7 @@ module NativeSystemNative =
 
         match signature.ParameterTypes, signature.ReturnType with
         | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ; ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_CreateSocketEventBuffer(int32_t count,
             // SocketEvent** buffer)` (pal_networking.c:3447):
             //
@@ -9294,7 +9247,7 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (int, SocketEvent**), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (int, SocketEvent**), which may return an enum over int"
 
     let private freeSocketEventBuffer (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -9302,7 +9255,7 @@ module NativeSystemNative =
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        | [ ConcretePointer _ ], MethodReturnType.Returns (PalErrorReturn ctx) ->
+        | [ ConcretePointer _ ], MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_FreeSocketEventBuffer(SocketEvent* buffer)`
             // (pal_networking.c:3464), which is `free(buffer)` and then
             // `return Error_SUCCESS` — no screen of any kind, so `free(NULL)`'s
@@ -9333,7 +9286,7 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (SocketEvent*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (SocketEvent*), which may return an enum over int"
 
     let private tryChangeSocketEventRegistration (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -9346,7 +9299,7 @@ module NativeSystemNative =
             NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
             NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
             (ConcreteIntPtr state.TypeSystem.ConcreteTypes | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UIntPtr | ConcretePointer _) ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_TryChangeSocketEventRegistration(intptr_t
             // port, intptr_t socket, int32_t currentEvents, int32_t newEvents,
             // uintptr_t data)` (pal_networking.c:3471):
@@ -9524,7 +9477,7 @@ module NativeSystemNative =
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
-                "Error (nint port, nint socket, int currentEvents, int newEvents, nint data), where Error is an enum over int, currentEvents and newEvents may each be an enum over int, and data may be nuint or a pointer"
+                "int (nint port, nint socket, int currentEvents, int newEvents, nint data), which may return an enum over int, and where currentEvents and newEvents may each be an enum over int, and data may be nuint or a pointer"
 
     let private waitForSocketEvents (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -9535,7 +9488,7 @@ module NativeSystemNative =
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePointer (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_WaitForSocketEvents(intptr_t port,
             // SocketEvent* buffer, int32_t* count)` (pal_networking.c:3492):
             //
@@ -9919,7 +9872,7 @@ module NativeSystemNative =
                     refusing e
 
             settleKevent outcome system
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, SocketEvent*, int*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, SocketEvent*, int*), which may return an enum over int"
 
     let private poll (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -9931,7 +9884,7 @@ module NativeSystemNative =
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
             ConcretePointer _ ],
-          MethodReturnType.Returns (PalErrorReturn ctx) ->
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
             // `int32_t SystemNative_Poll(PollEvent* pollEvents, uint32_t
             // eventCount, int32_t milliseconds, uint32_t* triggered)`
             // (pal_io.c:1109), whose whole body is `Common_Poll`
@@ -10285,7 +10238,7 @@ module NativeSystemNative =
                             milliseconds
                             system
                     ))
-        | _ -> NativeCall.refuseDeclaration ctx "Error (PollEvent*, uint, int, uint*), where Error is an enum over int"
+        | _ -> NativeCall.refuseDeclaration ctx "int (PollEvent*, uint, int, uint*), which may return an enum over int"
 
     let private isATty (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -10789,7 +10742,7 @@ module NativeSystemNative =
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        | [ PosixSignalParam state.TypeSystem.ConcreteTypes ],
+        | [ NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             // Real native code keys off the <signal.h> it was compiled
             // against; PawPrint keys off the configured platform's, so the
@@ -10810,7 +10763,7 @@ module NativeSystemNative =
             let runtime = EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
 
             pushInt32 (PosixSignalPal.platformSignalNumber runtime numbering raw) ctx
-        | _ -> NativeCall.refuseDeclaration ctx "int (PosixSignal)"
+        | _ -> NativeCall.refuseDeclaration ctx "int (int signal), where signal may be an enum over int"
 
     let private enablePosixSignalHandling (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
