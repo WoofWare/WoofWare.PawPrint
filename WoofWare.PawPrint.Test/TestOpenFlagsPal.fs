@@ -239,38 +239,25 @@ module TestOpenFlagsPal =
             openUnreadable (OpenFlagsPal.Create ||| OpenFlagsPal.Directory)
             |> shouldEqual (OpenOutcome.Answered (DescriptorAnswer.Failed UnixError.EINVAL))
 
-    /// Every word .NET 10's shim can hand the kernel is one the kernel library
-    /// answers, and so is every word .NET 11's can but those that ask for
-    /// `O_DIRECTORY` with a write access mode, `O_TRUNC` or `O_NOFOLLOW`, which
-    /// the kernel library refuses. (With `O_CREAT` as well it answers EINVAL.)
     [<Test>]
-    let ``the kernel refuses no word the shim can pass but some with O_DIRECTORY`` () : unit =
+    let ``the kernel refuses no word the shim can pass`` () : unit =
         for platform in platforms do
             let system = bootedOn platform
 
-            let refused (flags : int) : bool =
-                let has (bit : int) : bool = flags &&& bit <> 0
-
-                has OpenFlagsPal.Directory
-                && not (has OpenFlagsPal.Create)
-                && (flags &&& OpenFlagsPal.AccessModeMask <> OpenFlagsPal.ReadOnly
-                    || has OpenFlagsPal.Truncate
-                    || has OpenFlagsPal.NoFollow)
-
             let words =
                 [
-                    yield OpenFlagsPal.directoryStream platform, false
+                    yield OpenFlagsPal.directoryStream platform
                     for runtime in EmulatedRuntime.supported do
                         for flags in 0..0x1FFF do
                             match OpenFlagsPal.openWord runtime platform flags with
-                            | Some word -> yield word, refused flags
+                            | Some word -> yield word
                             | None -> ()
                 ]
 
             // Three access modes and the six bits, or .NET 11's seven.
             words.Length |> shouldEqual (1 + 3 * 64 + 3 * 128)
 
-            for word, refused in words do
+            for word in words do
                 let opened =
                     try
                         UnixNamespace.openPath
@@ -280,11 +267,9 @@ module TestOpenFlagsPal =
                             0o644
                             system
                         |> fst
-                        |> Some
-                    with :? UnmodelledException ->
-                        None
+                    with :? UnmodelledException as e ->
+                        failwith $"%O{platform} 0x%x{word}: the kernel refused it: %s{e.Message}"
 
-                match opened, refused with
-                | Some (OpenOutcome.Answered _), false
-                | None, true -> ()
-                | outcome, _ -> failwith $"%O{platform} 0x%x{word}: expected refused = %b{refused}, got %A{outcome}"
+                match opened with
+                | OpenOutcome.Answered _ -> ()
+                | OpenOutcome.WouldBlock condition -> failwith $"%O{platform} 0x%x{word}: would wait for %A{condition}"
