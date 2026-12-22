@@ -69,11 +69,10 @@ type ConsumerGuest =
 /// lines, so the comparison claims the same lines, not the same bytes: it cannot see a missing
 /// final newline.
 ///
-/// Both sides run with the AppContext properties `appContext` and the environment entries
-/// `environment`. Of the two statements of invariant globalisation, the environment variable
-/// decides: CoreLib reads `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT` in preference to the
-/// `System.Globalization.Invariant` property. Every variable `environment` does not name reaches
-/// the real runtime from the test host (issue #2334).
+/// Both sides run with the AppContext properties `appContext` and the kernel's default
+/// environment. Of the two statements of invariant globalisation, the environment variable
+/// decides: CoreLib reads `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT`, which the kernel sets by
+/// default, in preference to the `System.Globalization.Invariant` property.
 ///
 /// A guest's exit codes: 0 when the scenario ran as expected; 1 when a value it computed was
 /// wrong; 2 for an argument that names no scenario; 3 when a scenario threw. The argument `list`
@@ -97,26 +96,8 @@ module ConsumerGuest =
         |> Map.ofList
         |> AppContextProperties.ofMap
 
-    /// The environment entries of both sides: `KernelConfig.Environment` under PawPrint, and the
-    /// entries laid over the test host's environment for the real runtime.
-    ///
-    /// PawPrint's kernel seeds `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` by default; it is stated
-    /// here so that a reader sees what both sides ran with, and a change to that default cannot
-    /// separate them. `DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY=1` is what invariant
-    /// mode already defaults to, so it changes nothing under PawPrint; it is stated so that a test
-    /// host which sets it to `0` cannot let the real runtime construct cultures that PawPrint's
-    /// guest cannot.
-    let environment : string list =
-        [
-            EnvironmentPal.nameValueEntry "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT" "1"
-            EnvironmentPal.nameValueEntry "DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY" "1"
-        ]
-
     /// The kernel PawPrint runs every scenario on, whose flavour decides which CoreLib pack it runs.
-    let private kernel : KernelConfig =
-        { KernelConfig.Default with
-            Environment = environment
-        }
+    let private kernel : KernelConfig = KernelConfig.Default
 
     /// Which of `guest`'s scenarios are parked on `runtime`, and how each is expected to end there.
     let onRuntime (guest : ConsumerGuest) (runtime : EmulatedRuntime) : GuestCasesOnRuntime<string> =
@@ -268,7 +249,7 @@ module ConsumerGuest =
         try
             let real, pawPrint =
                 DifferentialOracle.alongsideInterpreted
-                    (fun () -> RealRuntime.captureAssemblyInPlace appContext environment [| scenario |] published.Dll)
+                    (fun () -> RealRuntime.captureAssemblyInPlace appContext [] [| scenario |] published.Dll)
                     (fun () ->
                         BoundedRun.run
                             loggerFactory
@@ -329,7 +310,7 @@ module ConsumerGuest =
     /// scenario added to the guest and not to the fixture would never run.
     let checkListsScenarios (guest : ConsumerGuest) (published : PublishedGuest) : unit =
         let run =
-            RealRuntime.captureAssemblyInPlace appContext environment [| "list" |] published.Dll
+            RealRuntime.captureAssemblyInPlace appContext [] [| "list" |] published.Dll
 
         GuestEnding.assertReal "list" (GuestEnding.ExitCode 0) run.Result
 
@@ -345,7 +326,7 @@ module ConsumerGuest =
     /// code is what makes each scenario's expected ending catch it.
     let checkRefusesUnknownScenario (published : PublishedGuest) : unit =
         let run =
-            RealRuntime.captureAssemblyInPlace appContext environment [| "no-such-scenario" |] published.Dll
+            RealRuntime.captureAssemblyInPlace appContext [] [| "no-such-scenario" |] published.Dll
 
         GuestEnding.assertReal "no-such-scenario" (GuestEnding.ExitCode 2) run.Result
 
@@ -353,7 +334,7 @@ module ConsumerGuest =
     let checkParkedOnRealRuntime (guest : ConsumerGuest) (published : PublishedGuest) (scenario : string) : unit =
         let expected = (onRuntime guest (FrameworkUnderTest.runtime ())).Ending scenario
 
-        (RealRuntime.captureAssemblyInPlace appContext environment [| scenario |] published.Dll).Result
+        (RealRuntime.captureAssemblyInPlace appContext [] [| scenario |] published.Dll).Result
         |> GuestEnding.assertReal scenario expected
 
 /// Scenarios from the mocking libraries of issue #2092, from the C# guest project
