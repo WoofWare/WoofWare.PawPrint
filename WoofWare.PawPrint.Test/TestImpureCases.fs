@@ -9425,7 +9425,7 @@ module TestImpureCases =
 
         use peImage = new MemoryStream (image)
 
-        let oracleDiscarded = ref false
+        let skipped : string option ref = ref None
 
         try
             let interpretGuest () =
@@ -9467,10 +9467,11 @@ module TestImpureCases =
                             )
                             interpretGuest
 
-                    if realResult.IsNone then
-                        oracleDiscarded.Value <- true
-
-                    realResult, pawPrintResult
+                    match realResult with
+                    | Ok realResult -> Some realResult, pawPrintResult
+                    | Error reason ->
+                        skipped.Value <- Some reason
+                        None, pawPrintResult
                 else
                     None, interpretGuest ()
 
@@ -9510,8 +9511,9 @@ module TestImpureCases =
             reraise ()
 
         // Last, so that a skip says PawPrint's own run passed everything above.
-        if oracleDiscarded.Value then
-            Assert.Ignore (HostSocketFilter.skipReason case.FileName)
+        match skipped.Value with
+        | None -> ()
+        | Some reason -> Assert.Ignore reason
 
     let runTest (case : EndToEndTestCase) : unit =
         runTestOn

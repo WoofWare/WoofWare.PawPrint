@@ -10,8 +10,20 @@ open WoofWare.Pawprint.Test
 [<Parallelizable(ParallelScope.All)>]
 module TestHostSocketFilter =
 
-    /// Runs the oracle with a filter attached before it, after it, or both, as given.
-    let private answerWhen (before : bool) (after : bool) (fileName : string) : string option =
+    let private states : SocketFilterState list =
+        [
+            SocketFilterState.Detached
+            SocketFilterState.Attached
+            SocketFilterState.Unreadable
+        ]
+
+    /// Runs the oracle on a host in the state `before` until the oracle has run, and `after` then.
+    let private answerWhen
+        (before : SocketFilterState)
+        (after : SocketFilterState)
+        (fileName : string)
+        : Result<string, string>
+        =
         let finished = ref false
 
         HostSocketFilter.runOracleWith
@@ -23,18 +35,39 @@ module TestHostSocketFilter =
             )
 
     [<Test>]
-    let ``an affected guest is answered for only if no filter was seen on either side`` () : unit =
+    let ``an affected guest is answered for only if no filter could have been attached on either side`` () : unit =
         for fileName in HostSocketFilter.affectedGuests do
-            answerWhen false false fileName |> shouldEqual (Some "answer")
-            answerWhen true false fileName |> shouldEqual None
-            answerWhen false true fileName |> shouldEqual None
-            answerWhen true true fileName |> shouldEqual None
+            for before in states do
+                for after in states do
+                    match answerWhen before after fileName with
+                    | Ok answer ->
+                        answer |> shouldEqual "answer"
+
+                        (before, after)
+                        |> shouldEqual (SocketFilterState.Detached, SocketFilterState.Detached)
+                    | Error reason ->
+                        let blamed =
+                            if before = SocketFilterState.Detached then
+                                after
+                            else
+                                before
+
+                        blamed |> shouldNotEqual SocketFilterState.Detached
+                        Some reason |> shouldEqual (HostSocketFilter.skipReason fileName blamed)
+
+    [<Test>]
+    let ``a skip says whether the filter was seen or could not be asked about`` () : unit =
+        let reason (state : SocketFilterState) : string =
+            HostSocketFilter.skipReason "SocketConnect.cs" state |> Option.get
+
+        reason SocketFilterState.Attached |> shouldContainText "macOS firewall"
+        reason SocketFilterState.Unreadable |> shouldContainText "EPERM"
 
     [<Test>]
     let ``any other guest is answered for whatever the host is filtering`` () : unit =
-        for before in [ false ; true ] do
-            for after in [ false ; true ] do
-                answerWhen before after "SocketConnectManaged.cs" |> shouldEqual (Some "answer")
+        for before in states do
+            for after in states do
+                answerWhen before after "SocketConnectManaged.cs" |> shouldEqual (Ok "answer")
 
     [<Test>]
     let ``each affected guest is one that is compared`` () : unit =
@@ -52,4 +85,4 @@ module TestHostSocketFilter =
 
     [<Test>]
     let ``this host can be asked`` () : unit =
-        HostSocketFilter.isAttached () |> ignore<bool>
+        HostSocketFilter.state () |> ignore<SocketFilterState>

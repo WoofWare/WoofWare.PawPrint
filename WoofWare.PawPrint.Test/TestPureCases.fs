@@ -853,7 +853,7 @@ module TestPureCases =
         DifferentialOracle.assertComparable case
 
         let source = Assembly.getEmbeddedResourceAsString case.FileName assy
-        let compared = ref true
+        let skipped : string option ref = ref None
 
         runPawPrintSourceAgainstOracle
             case.FileName
@@ -878,15 +878,15 @@ module TestPureCases =
             )
             (fun realResult pawPrintResult ->
                 match realResult with
-                | Some realResult ->
+                | Ok realResult ->
                     DifferentialOracle.compareOutcomes
                         case.FileName
                         case.ExpectedReturnCode
                         case.ExpectsUnhandledException
                         realResult
                         pawPrintResult
-                | None ->
-                    compared.Value <- false
+                | Error reason ->
+                    skipped.Value <- Some reason
 
                     DifferentialOracle.assertExitedAlone case.FileName case.ExpectedReturnCode pawPrintResult
 
@@ -894,8 +894,9 @@ module TestPureCases =
             )
 
         // Last, so that a skip says PawPrint's own run passed everything above.
-        if not compared.Value then
-            Assert.Ignore (HostSocketFilter.skipReason case.FileName)
+        match skipped.Value with
+        | None -> ()
+        | Some reason -> Assert.Ignore reason
 
     /// A synchronized static method of a type whose initialiser failed, whose `finally` round the
     /// whole body begins at the method's first instruction. Its type-initialisation check runs

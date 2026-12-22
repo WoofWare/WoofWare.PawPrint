@@ -27,7 +27,7 @@ type RunResult =
 /// kernels at once, and a case has to say which of those situations it is in.
 ///
 /// Whatever the policy, a guest that `HostSocketFilter.affectedGuests` names is not compared
-/// while a socket content filter is attached to the host's kernel.
+/// unless the host's kernel says that no socket content filter is attached to it.
 type OraclePolicy =
     /// Compare on every host. Sound only for a guest whose claims hold under every
     /// flavour PawPrint models: this is the standing rule for `sourcesPure`, whose

@@ -3,6 +3,16 @@ namespace WoofWare.PawPrint.Test
 open System.Runtime.InteropServices
 open WoofWare.PosixKernel
 
+/// What the kernel this test process runs on says of its socket content filters.
+[<RequireQualifiedAccess>]
+type SocketFilterState =
+    /// None is attached.
+    | Detached
+    /// At least one is attached.
+    | Attached
+    /// The host does not let this process ask, as a macOS sandbox may not.
+    | Unreadable
+
 /// Whether a socket content filter is attached to the kernel this test process runs on.
 ///
 /// A macOS Network Extension may filter every socket, and the built-in Application Firewall is
@@ -31,39 +41,68 @@ module HostSocketFilter =
     let affectedGuests : Set<string> =
         Set.ofList [ "SocketConnect.cs" ; "SocketConnectDarwin.cs" ]
 
-    /// Whether a filter is attached now. One may attach or detach at any moment. Always false on
-    /// a host that is not Darwin.
-    let isAttached () : bool =
+    let private EPERM : int = 1
+
+    /// Whether a filter is attached now. One may attach or detach at any moment. Always `Detached`
+    /// on a host that is not Darwin.
+    let state () : SocketFilterState =
         match HostPlatform.flavour () with
         | None
-        | Some SimulatedUnixFlavour.Linux -> false
+        | Some SimulatedUnixFlavour.Linux -> SocketFilterState.Detached
         | Some SimulatedUnixFlavour.Darwin ->
             let value = [| 0 |]
             let mutable length = unativeint sizeof<int>
 
             if sysctlByName ("net.cfil.active_count", value, &length, 0n, 0un) <> 0 then
-                failwith $"sysctl net.cfil.active_count failed: errno %d{Marshal.GetLastPInvokeError ()}"
+                let errno = Marshal.GetLastPInvokeError ()
 
-            if length <> unativeint sizeof<int> then
+                if errno <> EPERM then
+                    failwith $"sysctl net.cfil.active_count failed: errno %d{errno}"
+
+                SocketFilterState.Unreadable
+            elif length <> unativeint sizeof<int> then
                 failwith $"sysctl net.cfil.active_count is %d{length} bytes wide, not an int"
+            elif value.[0] = 0 then
+                SocketFilterState.Detached
+            else
+                SocketFilterState.Attached
 
-            value.[0] <> 0
+    /// Why the guest `fileName`, which passed under PawPrint, was not compared with real .NET; or
+    /// `None` if a host in this state can be compared with.
+    let skipReason (fileName : string) (state : SocketFilterState) : string option =
+        let because (reason : string) : string option =
+            Some
+                $"%s{fileName} passed under PawPrint, but was not compared with real .NET: %s{reason}. Such a filter changes the errnos the guest checks. `sysctl net.cfil.active_count` is 0 when none is attached."
 
-    /// The answer `oracle` gives for the guest `fileName`, or `None` if the guest is one of
-    /// `affectedGuests` and `isAttached` held just before or just after the run.
-    let runOracleWith (isAttached : unit -> bool) (fileName : string) (oracle : unit -> 'answer) : 'answer option =
+        match state with
+        | SocketFilterState.Detached -> None
+        | SocketFilterState.Attached ->
+            because "a socket content filter (such as the macOS firewall) is attached to this host's kernel"
+        | SocketFilterState.Unreadable ->
+            because
+                "this process may not ask (EPERM, as in a sandbox) whether a socket content filter is attached to this host's kernel"
+
+    /// The answer `oracle` gives for the guest `fileName`; or, if the guest is one of
+    /// `affectedGuests` and `state` was not `Detached` just before or just after the run, the
+    /// `skipReason`.
+    let runOracleWith
+        (state : unit -> SocketFilterState)
+        (fileName : string)
+        (oracle : unit -> 'answer)
+        : Result<'answer, string>
+        =
         if not (affectedGuests.Contains fileName) then
-            Some (oracle ())
-        elif isAttached () then
-            None
+            Ok (oracle ())
         else
-            let answer = oracle ()
-            if isAttached () then None else Some answer
+            match skipReason fileName (state ()) with
+            | Some reason -> Error reason
+            | None ->
+                let answer = oracle ()
+
+                match skipReason fileName (state ()) with
+                | Some reason -> Error reason
+                | None -> Ok answer
 
     /// `runOracleWith` asked of this host.
-    let runOracle (fileName : string) (oracle : unit -> 'answer) : 'answer option =
-        runOracleWith isAttached fileName oracle
-
-    /// Why a test whose `runOracle` answered `None` made no comparison.
-    let skipReason (fileName : string) : string =
-        $"%s{fileName} passed under PawPrint, but was not compared with real .NET: a socket content filter (such as the macOS firewall) is attached to this host's kernel, and changes the errnos the guest checks. `sysctl net.cfil.active_count` is 0 when none is."
+    let runOracle (fileName : string) (oracle : unit -> 'answer) : Result<'answer, string> =
+        runOracleWith state fileName oracle

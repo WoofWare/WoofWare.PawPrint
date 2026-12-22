@@ -34,7 +34,7 @@ The real-runtime oracle runs on a framework installed on the host, so it cannot 
 
 `RealRuntime.fs` runs a guest on real .NET **as its own process**, on the framework under test through a generated runtimeconfig, and classifies how it terminated. It must stay out of process. In-process, the guest shares every process-global with the test host — including CoreCLR's single latched exit code, which is what a `void` entry point's exit code *is*, so concurrent guests read each other's exit codes — and `Environment.Exit` or `FailFast` in a guest kills the test runner outright. `WoofWare.PawPrint.Performance` keeps a deliberately in-process copy for benchmarking; it is not an oracle and must not become one.
 
-A macOS host may have a socket content filter attached to its kernel (the built-in firewall is one), which changes the errnos of some failing connects. The guests that observe one, which `HostSocketFilter.fs` names, are then reported as skipped, after PawPrint's own run of them has passed. `sysctl net.cfil.active_count` says whether one is attached; measure it beside any socket errno recorded from a Darwin host.
+A macOS host may have a socket content filter attached to its kernel (the built-in firewall is one), which changes the errnos of some failing connects. The guests that observe one, which `HostSocketFilter.fs` names, are then reported as skipped, after PawPrint's own run of them has passed; so they are where a sandbox forbids asking. `sysctl net.cfil.active_count` says whether one is attached; measure it beside any socket errno recorded from a Darwin host.
 
 ## Reading the repository
 
