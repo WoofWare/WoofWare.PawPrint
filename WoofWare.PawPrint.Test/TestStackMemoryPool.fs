@@ -765,6 +765,26 @@ module TestStackMemoryPool =
         StackMemoryPool.tryReadCell block 2 pool |> shouldEqual None
         StackMemoryPool.checkInvariants block pool
 
+    [<Test>]
+    let ``writeCell refuses a cell with no bytes`` () : unit =
+        // The contents of a bare `object`: a value type is never empty.
+        let empty =
+            CliValueType.OfFields bct allCt (handleOf bct.Object) (DeclaredTypeFacts.ofCorelibType bct bct.Object) []
+            |> CliType.ValueType
+
+        CliType.sizeOf empty |> shouldEqual 0
+
+        let block, pool = allocateZeroInitialized 8 StackMemoryPool.empty
+
+        let pool =
+            StackMemoryPool.writeCell block 0 (CliType.Numeric (CliNumericType.Int32 0x12345678)) pool
+
+        for offset in [ 0 ; 1 ; 4 ; 8 ] do
+            let ex =
+                Assert.Throws<System.Exception> (fun () -> StackMemoryPool.writeCell block offset empty pool |> ignore)
+
+            ex.Message |> shouldContainText "occupies no bytes"
+
     /// A 96-byte struct whose one field, a `long`, is at offset 0.
     let private wideCell (n : int64) : CliType =
         SynthesisedLayoutKind.ofFields

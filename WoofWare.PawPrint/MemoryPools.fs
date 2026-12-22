@@ -102,7 +102,7 @@ type MemoryBlock =
     {
         Size : int
         Initialization : MemoryBlockInitialization
-        /// Cells must not overlap each other; cell ranges are also disjoint from `Bytes` keys.
+        /// Every cell has at least one byte. Cells must not overlap each other; cell ranges are also disjoint from `Bytes` keys.
         Cells : MemoryCells
         /// Offset -> raw byte. Keys must not lie inside any cell range.
         Bytes : Map<int, byte>
@@ -180,7 +180,7 @@ module MemoryBlock =
 
     /// Find the unique cell whose covered range contains `offset`, if any.
     let private tryFindCellCoveringRaw (offset : int) (block : MemoryBlock) : (int * CliType) option =
-        // Cells do not overlap, so no earlier cell reaches past the start of this one.
+        // Cells have bytes and do not overlap, so no earlier cell reaches past the start of this one.
         match MemoryCells.tryLastAtOrBefore offset block.Cells with
         | ValueSome (struct (cellOffset, cell)) when offset < cellOffset + CliType.sizeOf cell ->
             Some (cellOffset, cell)
@@ -202,7 +202,7 @@ module MemoryBlock =
         | _ -> None
 
     /// Fail unless `block` satisfies the invariants stated on its fields: every cell and
-    /// overlay byte lies within the block, cells are pairwise disjoint, and no overlay byte
+    /// overlay byte lies within the block, every cell has a byte, cells are pairwise disjoint, and no overlay byte
     /// lies inside a cell.
     let checkInvariants (containerDesc : string) (block : MemoryBlock) : unit =
         let (MemoryCells cells) = block.Cells
@@ -214,6 +214,9 @@ module MemoryBlock =
 
         for offset, size in cells do
             checkRange "MemoryBlock.checkInvariants (cell)" containerDesc block.Size offset size
+
+            if size <= 0 then
+                failwith $"MemoryBlock.checkInvariants: the cell at %d{offset} in %s{containerDesc} has no bytes"
 
         // Each cell ending no later than its successor starts says both that they are in order and
         // that no two overlap.
@@ -335,6 +338,12 @@ module MemoryBlock =
     let writeCell (containerDesc : string) (offset : int) (value : CliType) (block : MemoryBlock) : MemoryBlock =
         let size = CliType.sizeOf value
         checkRange "MemoryBlock.writeCell" containerDesc block.Size offset size
+
+        // Such a cell would come between an offset and the cell covering it. No value of a type which
+        // has values in memory is empty: only the contents of a class can be.
+        if size <= 0 then
+            failwith
+                $"MemoryBlock.writeCell: refusing to store %O{value}, which occupies no bytes, at offset %d{offset} in %s{containerDesc}"
 
         let evicted = evictRange containerDesc offset size block
 
