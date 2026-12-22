@@ -2569,7 +2569,9 @@ module IlMachineManagedByref =
                 refuseNamedByteOverAnotherType rootValue newValue
                 Some newValue
             | [ ByrefProjection.Field field ] ->
-                refuseNamedByteOverAnotherType (CliType.getFieldById field rootValue) newValue
+                // The field's shape is all that is asked for, and is there to ask for whatever an
+                // overlapping field has since written.
+                refuseNamedByteOverAnotherType (CliType.getFieldLayoutTemplateById field rootValue) newValue
                 Some (CliType.withFieldSetById field newValue rootValue)
             | ByrefProjection.Field field :: rest ->
                 let fieldValue = CliType.getFieldById field rootValue
