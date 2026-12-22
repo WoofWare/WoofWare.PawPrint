@@ -157,8 +157,11 @@ module TestClosedInstantiationSharing =
                     let expected = attempt (fun () -> instantiateSpelled state definition arguments)
 
                     match actual, expected with
-                    | Ok (actual, next), Ok (expected, _) ->
-                        actual |> shouldEqual expected
+                    | Ok (actual, next), Ok _ ->
+                        // A handle says which type it is only within one state: two states grown from the
+                        // same one give their next type the same number, whatever it is. So the reference is
+                        // asked where the answer is already interned, and must find it.
+                        instantiateSpelled next definition arguments |> fst |> shouldEqual actual
                         // Asked again, it is the type already made.
                         instantiate next definition arguments |> fst |> shouldEqual actual
                         cover Label.Instantiated
