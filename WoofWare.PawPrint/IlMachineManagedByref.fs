@@ -2482,6 +2482,130 @@ module IlMachineManagedByref =
         |> AddressedByref.appendProjection (ByrefProjection.Field field)
         |> readManagedByref baseClassTypes state
 
+    /// A value laid out as whatever `root` holds is, reading nothing through the pointer, so that it
+    /// answers for an array element past the end as for one inside. `ValueNone` where the root
+    /// says nothing about a type: raw memory, a frame that has returned, and a static slot that
+    /// nothing has initialised.
+    let private tryRootLayoutTemplate (state : IlMachineState) (root : ByrefRoot) : CliType voption =
+        let tryFrame (thread : ThreadId) (frame : FrameId) : MethodState option =
+            state.ThreadState
+            |> Map.tryFind thread
+            |> Option.bind (ThreadState.tryGetFrame frame)
+
+        match root with
+        | ByrefRoot.LocalVariable (thread, frame, local) ->
+            match tryFrame thread frame with
+            | Some frame -> ValueSome frame.LocalVariables.[int<uint16> local]
+            | None -> ValueNone
+        | ByrefRoot.Argument (thread, frame, arg) ->
+            match tryFrame thread frame with
+            | Some frame -> ValueSome frame.Arguments.[int<uint16> arg]
+            | None -> ValueNone
+        | ByrefRoot.HeapValue addr -> ValueSome (CliType.ValueType (ManagedHeap.get addr state.ManagedHeap).Contents)
+        | ByrefRoot.HeapObjectField (addr, field) ->
+            CliValueType.FieldLayoutTemplateById field (ManagedHeap.get addr state.ManagedHeap).Contents
+            |> ValueSome
+        | ByrefRoot.ArrayElement (arr, _) -> ValueSome (ManagedHeap.getArrayElementZero arr state.ManagedHeap)
+        | ByrefRoot.StaticField (ty, field, owner) ->
+            match getStatic owner ty field state with
+            | Some value -> ValueSome value
+            | None -> ValueNone
+        | ByrefRoot.StringCharAt _ -> ValueSome (CliType.ofChar '\000')
+        | ByrefRoot.ExposedClassObject _ -> ValueSome (CliType.ObjectRef None)
+        | ByrefRoot.StackMemoryByte _
+        | ByrefRoot.NativeMemoryByte _
+        | ByrefRoot.PeByteRange _ -> ValueNone
+
+    /// The address of `field` within the value type `D` that declares it, given a pointer `src` to
+    /// where a `D` starts: what `ldflda` gives, and where `stfld` stores.
+    ///
+    /// `D` is what the field's token says is at `src`, whatever `src` itself views the memory
+    /// there as. A C# pointer cast emits no IL, so `src` often says something else: in
+    /// `((D*) ((byte*) &x + 8))->f` it is a `System.Byte` cursor, and in `((D*) &x)->f` it is the
+    /// address of an `x`. The result then records the view as `D`, exactly as if the cast had been
+    /// written with `Unsafe.As`.
+    ///
+    /// Computes an address and nothing else, so `src` need not address live storage.
+    let fieldAddress
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (field : FieldId)
+        (src : AddressedByref)
+        : AddressedByref * IlMachineState
+        =
+        let projectFrom (src : AddressedByref) : AddressedByref =
+            AddressedByref.appendProjection (ByrefProjection.Field field) src
+
+        match FieldId.tryDeclaringType field with
+        | None -> projectFrom src, state
+        | Some declaringType ->
+
+        let isLaidOutAsDeclaringType (addressed : CliType) : bool =
+            match addressed with
+            | CliType.ValueType addressed -> addressed.Declared = declaringType
+            | CliType.Numeric _
+            | CliType.Bool _
+            | CliType.Char _
+            | CliType.ObjectRef _
+            | CliType.RuntimePointer _ -> false
+
+        // What the chain so far addresses, or `ValueNone` when neither it nor its root says.
+        let rec addressedLayout (revProjs : ByrefProjection list) : CliType voption =
+            match revProjs with
+            | [] -> tryRootLayoutTemplate state src.Root
+            | ByrefProjection.ByteOffset _ :: rest -> addressedLayout rest
+            | ByrefProjection.ReinterpretAs ty :: _ -> zeroOfHandleWithoutLoading baseClassTypes state ty |> ValueSome
+            | [ ByrefProjection.Field outer ] when isRawByteRoot src.Root ->
+                // Such a step reads its own declaring type's layout; see
+                // `tryAnchorRawRootFieldPrefixToLayout`.
+                match FieldId.tryDeclaringType outer with
+                | None -> ValueNone
+                | Some outerDeclaring ->
+                    zeroOfHandleWithoutLoading baseClassTypes state outerDeclaring
+                    |> CliType.getFieldLayoutTemplateById outer
+                    |> ValueSome
+            | ByrefProjection.Field outer :: rest ->
+                addressedLayout rest
+                |> ValueOption.map (CliType.getFieldLayoutTemplateById outer)
+
+        let addressesDeclaringType : bool =
+            match List.rev src.Projections with
+            // The view names its type outright, so there is no layout to build. CoreLib's cast cache
+            // takes the address of a field of such a view on every lookup.
+            | ByrefProjection.ReinterpretAs ty :: _
+            | ByrefProjection.ByteOffset _ :: ByrefProjection.ReinterpretAs ty :: _ -> ty = declaringType
+            | revProjs ->
+                match addressedLayout revProjs with
+                | ValueSome addressed -> isLaidOutAsDeclaringType addressed
+                // At a raw byte root the bare `Field` step already means `declaringType`'s layout.
+                // Nothing can be accessed through the other pointers that answer this.
+                | ValueNone -> true
+
+        if addressesDeclaringType then
+            projectFrom src, state
+        else
+
+        // This registers the types of `declaringType`'s own fields as well as loading their
+        // assemblies. Whatever later walks the chain resolves `declaringType`'s layout without
+        // doing either, and nothing before this need have: a field token can be all that names it.
+        let declaringZero, state =
+            IlMachineTypeResolution.cliTypeZeroOfHandle state baseClassTypes declaringType
+
+        match declaringZero with
+        | CliType.ValueType _ ->
+            src
+            |> AddressedByref.appendProjection (ByrefProjection.ReinterpretAs declaringType)
+            |> projectFrom,
+            state
+        // Not a layout that memory can be viewed as: a reference type's zero is an object reference,
+        // and a CoreLib primitive's is a bare cell, whose own field is the cell itself. The `Field`
+        // step is then resolved by identity in what `src` addresses.
+        | CliType.Numeric _
+        | CliType.Bool _
+        | CliType.Char _
+        | CliType.ObjectRef _
+        | CliType.RuntimePointer _ -> projectFrom src, state
+
     let readManagedByrefField
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)
@@ -2496,10 +2620,11 @@ module IlMachineManagedByref =
             src
 
         match tryAnchorRawRootFieldPrefix state (AddressedByref.appendProjection (ByrefProjection.Field field) src) with
-        | ValueSome anchored ->
+        | ValueSome _ ->
             // `field` of a raw byte root, directly or after further `Field` steps, is an
             // address like any other `Field` step off that root, and is read at it.
-            readManagedByref baseClassTypes state anchored
+            let address, state = fieldAddress baseClassTypes state field src
+            readManagedByref baseClassTypes state address
         | ValueNone ->
 
         match peelByteView (Some baseClassTypes) state projs with

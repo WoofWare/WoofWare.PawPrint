@@ -383,11 +383,10 @@ module internal UnaryMetadataFieldOps =
                 let relationship, state =
                     classifyFieldThroughByref baseClassTypes fieldId (ManagedPointerSource.Byref addressed) state
 
-                let dest =
+                let dest, state =
                     match relationship with
-                    | FieldThroughByref.Projected ->
-                        AddressedByref.appendProjection (ByrefProjection.Field fieldId) addressed
-                    | FieldThroughByref.IsContainer _ -> addressed
+                    | FieldThroughByref.Projected -> IlMachineState.fieldAddress baseClassTypes state fieldId addressed
+                    | FieldThroughByref.IsContainer _ -> addressed, state
 
                 IlMachineState.writeManagedByrefWithBase baseClassTypes state dest valueToStore
             | EvalStackValue.NativeInt _ -> failwith "unexpectedly setting field on a nativeint"
@@ -735,9 +734,10 @@ module internal UnaryMetadataFieldOps =
 
             match classifyFieldThroughByref baseClassTypes fieldId src state with
             | FieldThroughByref.Projected, state ->
-                state,
-                AddressedByref.appendProjection (ByrefProjection.Field fieldId) addressed
-                |> ManagedPointerSource.Byref
+                let address, state =
+                    IlMachineState.fieldAddress baseClassTypes state fieldId addressed
+
+                state, ManagedPointerSource.Byref address
             | FieldThroughByref.IsContainer _, state -> state, src
         | NativeInt nativeIntSource ->
             failwith

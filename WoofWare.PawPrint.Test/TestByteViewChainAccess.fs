@@ -435,61 +435,186 @@ module TestByteViewChainAccess =
 
         Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
 
-    /// `ldfld E::f` through a pointer whose referent is not an `E`: the bare address of the buffer,
-    /// which views the whole buffer, or a `System.Byte` cursor to a slot, which is what
-    /// `(byte*)&buffer + offset` and `(IntPtr*)&buffer + i` both produce. The field's declaring
-    /// type says what the bytes at the address are read as, whatever the pointer views them as,
-    /// so the read is of field `f` of the `E` in the slot the address falls on.
+    /// A pointer to one slot of a buffer of `E`s, made by a cast and so not viewing an `E`: the bare
+    /// address of the buffer, which views the whole buffer, or a `System.Byte` cursor to a slot,
+    /// which is what `(byte*)&buffer + offset` and `(IntPtr*)&buffer + i` both produce.
+    type private CastCase =
+        {
+            Element : Element
+            Storage : CliValueType
+            Slot : int
+            /// Whether the buffer is an array's element rather than a whole boxed value.
+            InArray : bool
+            /// Whether the pointer to slot 0 is a cursor, rather than the buffer's bare address.
+            CursorAtZero : bool
+            /// The field of `E` to access.
+            Field : CliField
+            /// A value to store into that field.
+            FieldValue : CliType
+        }
+
+        /// The field's path from the storage.
+        member this.Path : FieldId list = [ slotId this.Slot ; this.Field.Id ]
+
+        override this.ToString () : string =
+            $"%s{this.Element.Name}: slot %d{this.Slot}, field %s{this.Field.Name}, in an array: %b{this.InArray}, cursor at zero: %b{this.CursorAtZero}"
+
+    let private castCaseGen : Gen<CastCase> =
+        gen {
+            let! element = Gen.elements elements
+            let! values = Gen.listOfLength elementCount (valueLike element.Zero)
+            let! slot = Gen.choose (0, elementCount - 1)
+            let! inArray = Gen.elements [ false ; true ]
+            let! cursorAtZero = Gen.elements [ false ; true ]
+            let! field = Gen.elements (fieldsOf element.Zero)
+            let! fieldValue = valueLike field.Contents
+
+            return
+                {
+                    Element = element
+                    Storage = storageOf element values
+                    Slot = slot
+                    InArray = inArray
+                    CursorAtZero = cursorAtZero
+                    Field = field
+                    FieldValue = fieldValue
+                }
+        }
+
+    /// Allocate the case's storage, and give the pointer to its slot, with a function that reads
+    /// the storage back.
+    let private rootedCast (case : CastCase) : IlMachineState * AddressedByref * (IlMachineState -> CliType) =
+        // The premise: the pointer really does not view an `E`, so this is not the identity access
+        // the other properties already cover.
+        storageDeclared |> shouldNotEqual case.Element.Handle
+
+        let root, state, storageAfter =
+            if case.InArray then
+                let arr, state =
+                    IlMachineState.allocateArray
+                        (ConcreteTypeHandle.OneDimArrayZero storageDeclared)
+                        (fun () -> CliType.ValueType case.Storage)
+                        2
+                        preparedState
+
+                ByrefRoot.ArrayElement (arr, 1), state, IlMachineState.getArrayValue arr 1
+            else
+                let addr, state =
+                    IlMachineState.allocateManagedObject storageDeclared case.Storage preparedState
+
+                ByrefRoot.HeapValue addr, state, fun state -> storageAfter state addr
+
+        let slotOffset =
+            CliValueType.GetFieldLayoutById (slotId case.Slot) case.Storage |> fst
+
+        let byteType =
+            AllConcreteTypes.getRequiredNonGenericHandle state.TypeSystem.ConcreteTypes bct.Byte
+
+        let projections =
+            match slotOffset, case.CursorAtZero with
+            | 0, false -> []
+            | 0, true -> [ ByrefProjection.ReinterpretAs byteType ]
+            | offset, _ -> [ ByrefProjection.ReinterpretAs byteType ; ByrefProjection.ByteOffset offset ]
+
+        let src : AddressedByref =
+            {
+                Root = root
+                Projections = projections
+            }
+
+        state, src, storageAfter
+
+    /// `ldfld E::f` through a pointer whose referent is not an `E`. The field's declaring type says
+    /// what the bytes at the address are read as, whatever the pointer views them as, so the read
+    /// is of field `f` of the `E` in the slot the address falls on.
     [<Test>]
     let ``reading a field through a pointer that does not view its declaring type reads that field at the address``
         ()
         : unit
         =
-        let gen =
-            gen {
-                let! element = Gen.elements elements
-                let! values = Gen.listOfLength elementCount (valueLike element.Zero)
-                let storage = storageOf element values
-                let! slot = Gen.choose (0, elementCount - 1)
-                let! byteViewAtZero = Gen.elements [ false ; true ]
-                let! field = Gen.elements (fieldsOf element.Zero)
-                return element, storage, slot, byteViewAtZero, field
-            }
+        let property (case : CastCase) : bool =
+            let state, src, _ = rootedCast case
+            let read = IlMachineState.readManagedByrefField bct state src case.Field.Id
+            let expected = CliType.getCellAtPath case.Path (CliType.ValueType case.Storage)
+            leaves [] read = leaves [] expected
 
-        let property
-            (element : Element, storage : CliValueType, slot : int, byteViewAtZero : bool, field : CliField)
-            : bool
-            =
-            let addr, state =
-                IlMachineState.allocateManagedObject storageDeclared storage preparedState
+        Check.One (config, Prop.forAll (Arb.fromGen castCaseGen) property)
 
-            let slotOffset = CliValueType.GetFieldLayoutById (slotId slot) storage |> fst
+    /// `ldflda E::f` through such a pointer is the address of field `f` of the `E` in the slot: an
+    /// indirect load through it gives that field, and a store through it, which is also how `stfld`
+    /// stores, changes that field and nothing else.
+    [<Test>]
+    let ``the address of a field through a pointer that does not view its declaring type is that field's`` () : unit =
+        let property (case : CastCase) : bool =
+            let state, src, storageAfter = rootedCast case
+            let address, state = IlMachineState.fieldAddress bct state case.Field.Id src
 
-            let byteType =
-                AllConcreteTypes.getRequiredNonGenericHandle state.TypeSystem.ConcreteTypes bct.Byte
+            let read = IlMachineState.readManagedByref bct state address
+            let expectedRead = CliType.getCellAtPath case.Path (CliType.ValueType case.Storage)
 
-            let projections =
-                match slotOffset, byteViewAtZero with
-                | 0, false -> []
-                | 0, true -> [ ByrefProjection.ReinterpretAs byteType ]
-                | offset, _ -> [ ByrefProjection.ReinterpretAs byteType ; ByrefProjection.ByteOffset offset ]
+            let state =
+                IlMachineState.writeManagedByrefWithBase bct state address case.FieldValue
 
-            let src : AddressedByref =
+            let expectedStorage =
+                CliType.withCellAtPathSet case.Path case.FieldValue (CliType.ValueType case.Storage)
+
+            leaves [] read = leaves [] expectedRead
+            && leaves [] (storageAfter state) = leaves [] expectedStorage
+
+        Check.One (config, Prop.forAll (Arb.fromGen castCaseGen) property)
+
+    /// Through a pointer that already addresses the field's declaring type, however its chain says
+    /// so, `ldflda` is a `Field` step and no more. One location reached one way then keeps one
+    /// spelling, and storage that no type view can be taken of is still navigated by field.
+    [<Test>]
+    let ``the address of a field through a pointer that views its declaring type adds only the field`` () : unit =
+        let mutable checked' = 0
+
+        let property (case : Case) : bool =
+            match case.Path, case.Field with
+            // The storage itself has name-keyed fields, which declare no type to compare.
+            | [], _
+            | _, None -> true
+            | _, Some field ->
+                checked' <- checked' + 1
+                let state, _, src = rooted case
+                let src = ManagedPointerSource.requireAddressed src
+                let address, _ = IlMachineState.fieldAddress bct state field.Id src
+                address = AddressedByref.appendProjection (ByrefProjection.Field field.Id) src
+
+        Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
+        checked' |> shouldBeGreaterThan 100
+
+    /// `ldflda` computes an address, so it needs no storage at its receiver: `&p->f` for `p` one
+    /// past the end of an array is legal, and so is `&p->f` for `p` into a frame that has returned.
+    [<Test>]
+    let ``the address of a field needs no live storage at the receiver`` () : unit =
+        for element in elements do
+            let field = List.head (fieldsOf element.Zero)
+
+            let arr, state =
+                IlMachineState.allocateArray
+                    (ConcreteTypeHandle.OneDimArrayZero element.Handle)
+                    (fun () -> element.Zero)
+                    2
+                    preparedState
+
+            let pastTheEnd : AddressedByref =
                 {
-                    Root = ByrefRoot.HeapValue addr
-                    Projections = projections
+                    Root = ByrefRoot.ArrayElement (arr, 2)
+                    Projections = []
                 }
 
-            let read = IlMachineState.readManagedByrefField bct state src field.Id
+            let noSuchFrame : AddressedByref =
+                {
+                    Root = ByrefRoot.LocalVariable (ThreadId.ThreadId 77, FrameId.FrameId 77, 0us)
+                    Projections = []
+                }
 
-            let expected =
-                CliType.getCellAtPath [ slotId slot ; field.Id ] (CliType.ValueType storage)
-
-            // The premise: the pointer really does not view an `E`, so this is not the identity
-            // read the other properties already cover.
-            storageDeclared <> element.Handle && leaves [] read = leaves [] expected
-
-        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+            for src in [ pastTheEnd ; noSuchFrame ] do
+                IlMachineState.fieldAddress bct state field.Id src
+                |> fst
+                |> shouldEqual (AddressedByref.appendProjection (ByrefProjection.Field field.Id) src)
 
     /// `stfld` through the chain changes that field of the cell the chain names, and nothing else.
     [<Test>]
