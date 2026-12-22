@@ -3964,10 +3964,18 @@ module NativeSystemNative =
             // the C's own, made without reaching the kernel. A checked build
             // `assert`s first and aborts instead -- the same
             // retail-behaviour-only reasoning `SystemNative_GetCwd` records.
-            match OpenFlagsPal.decode state.Kernel.UnixPlatform flags with
+            let runtime = EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
+
+            match OpenFlagsPal.openWord runtime state.Kernel.UnixPlatform flags with
             | None -> fail UnixError.EINVAL
             | Some openFlags ->
 
+            // Read before the kernel sees the flags. That changes no answer:
+            // the kernel is told of an unreadable path rather than answering
+            // for it, so it can still refuse the flags first. But a pointer
+            // `pathArgumentBytes` itself refuses, such as a function pointer,
+            // stops the run even where real .NET's kernel answers EINVAL for
+            // the flags (`O_CREAT|O_DIRECTORY`) without reading the path.
             let path = pathArgumentBytes ctx operation "path" instruction.Arguments.[0] state
 
             // The `mode` argument crosses raw and unvalidated; see
@@ -6255,7 +6263,11 @@ module NativeSystemNative =
             let palFlags = NativeCall.int32Argument operation instruction.Arguments.[1]
 
             let argument =
-                OpenFlagsPal.decode state.Kernel.UnixPlatform palFlags |> Option.defaultValue -1
+                OpenFlagsPal.decode
+                    (EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib)
+                    state.Kernel.UnixPlatform
+                    palFlags
+                |> Option.defaultValue -1
 
             let code, state =
                 let answer =

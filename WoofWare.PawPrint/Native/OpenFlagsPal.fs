@@ -6,6 +6,11 @@ open WoofWare.PosixKernel
 /// (`pal_io.h`), the screen the shim applies to it, and the flag word it hands
 /// `open(2)` in its place.
 ///
+/// .NET 11's shim knows one more bit than .NET 10's (`Directory`), and opens
+/// everything with `O_NOCTTY`. Its shipped library does both, though the
+/// source at the public `v11.0.0` tag does not know the bit; the source at
+/// `v11.0.1` states what 11.0.0's machine code does.
+///
 /// The shim's `ConvertOpenFlags` (`pal_io.c`) answers EINVAL without reaching
 /// the kernel for an access mode that is none of the three and for any bit it
 /// does not know, and otherwise translates each PAL bit to the platform's own
@@ -47,6 +52,10 @@ module OpenFlagsPal =
     [<Literal>]
     let NoFollow = 0x0200
 
+    /// Known to .NET 11's shim, and refused by .NET 10's.
+    [<Literal>]
+    let Directory = 0x1000
+
     /// The `<fcntl.h>` bits a flavour gives the flags the shim and `opendir(3)`
     /// pass, as measured by the kernel library's `open-flags.c` probe.
     type private Numbering =
@@ -59,6 +68,7 @@ module OpenFlagsPal =
             NoFollow : int
             Directory : int
             NonBlock : int
+            NoControllingTerminal : int
         }
 
     let private numbering (platform : SimulatedUnixPlatform) : Numbering =
@@ -81,6 +91,7 @@ module OpenFlagsPal =
                 NoFollow = noFollow
                 Directory = directory
                 NonBlock = 0x800
+                NoControllingTerminal = 0x100
             }
         | SimulatedUnixFlavour.Darwin ->
             {
@@ -92,15 +103,18 @@ module OpenFlagsPal =
                 NoFollow = 0x100
                 Directory = 0x100000
                 NonBlock = 0x4
+                NoControllingTerminal = 0x20000
             }
 
-    /// What the shim hands `open(2)` for this flags argument, in `platform`'s
-    /// own `<fcntl.h>` numbering, or `None` where `ConvertOpenFlags` answers -1
-    /// and the shim EINVAL without reaching the kernel.
+    /// What `runtime`'s `ConvertOpenFlags` makes of this flags argument, in
+    /// `platform`'s own `<fcntl.h>` numbering, or `None` where it answers -1.
+    ///
+    /// This is the word `fcntl(F_SETFD)` gets; `openWord` is the one `open(2)`
+    /// gets.
     ///
     /// The access mode is checked against the C's own four-bit mask before any
     /// other bit, as it is there; both refusals are the same EINVAL.
-    let decode (platform : SimulatedUnixPlatform) (flags : int) : int option =
+    let decode (runtime : EmulatedRuntime) (platform : SimulatedUnixPlatform) (flags : int) : int option =
         let numbering = numbering platform
 
         let access =
@@ -118,6 +132,11 @@ module OpenFlagsPal =
             ||| Truncate
             ||| Synchronous
             ||| NoFollow
+            ||| (
+                match runtime with
+                | EmulatedRuntime.Net10 -> 0
+                | EmulatedRuntime.Net11 -> Directory
+            )
 
         match access with
         | None -> None
@@ -133,7 +152,19 @@ module OpenFlagsPal =
             ||| bit Truncate numbering.Truncate
             ||| bit Synchronous numbering.Synchronous
             ||| bit NoFollow numbering.NoFollow
+            ||| bit Directory numbering.Directory
             |> Some
+
+    /// What `runtime`'s shim hands `open(2)` for this flags argument, in
+    /// `platform`'s own `<fcntl.h>` numbering, or `None` where it answers
+    /// EINVAL without reaching the kernel.
+    let openWord (runtime : EmulatedRuntime) (platform : SimulatedUnixPlatform) (flags : int) : int option =
+        let always =
+            match runtime with
+            | EmulatedRuntime.Net10 -> 0
+            | EmulatedRuntime.Net11 -> (numbering platform).NoControllingTerminal
+
+        decode runtime platform flags |> Option.map (fun word -> word ||| always)
 
     /// The flag word glibc's and Darwin's `opendir(3)` open a directory with:
     /// `O_RDONLY|O_NONBLOCK|O_DIRECTORY|O_CLOEXEC` in `platform`'s numbering.
