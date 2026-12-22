@@ -246,8 +246,18 @@ public static class Entry
             Prop.forAll (Arb.fromGen (Gen.listOf genIdentity)) property
         )
 
-    /// Every `NativeIdentity` that some supported runtime's linux-x64 or osx-arm64 pack declares.
-    let private declaredIdentities : Lazy<Set<NativeIdentity>> =
+    /// A named native that a supported runtime's linux-x64 or osx-arm64 pack declares.
+    type private DeclaredNative =
+        {
+            Runtime : EmulatedRuntime
+            Identity : NativeIdentity
+            /// Whether the method is marked `[Intrinsic]`.
+            IsIntrinsic : bool
+        }
+
+    /// Every named native that some supported runtime's linux-x64 or osx-arm64 pack declares, once per
+    /// runtime declaring it.
+    let private declaredNatives : Lazy<Set<DeclaredNative>> =
         lazy
             let _, loggerFactory = LoggerFactory.makeTest ()
 
@@ -265,7 +275,13 @@ public static class Entry
                                 | MethodBody.InternalCall
                                 | MethodBody.PInvoke ->
                                     match NativeIdentity.ofMethod assembly handle with
-                                    | Ok identity -> yield identity
+                                    | Ok identity ->
+                                        yield
+                                            {
+                                                Runtime = runtime
+                                                Identity = identity
+                                                IsIntrinsic = IntrinsicBody.isIntrinsic assembly handle
+                                            }
                                     | Error _ -> ()
                                 | MethodBody.Il _
                                 | MethodBody.AsyncIl _
@@ -274,6 +290,34 @@ public static class Entry
                                 | MethodBody.RuntimeProvided _ -> ()
             ]
             |> Set.ofList
+
+    /// Every `NativeIdentity` that some supported runtime's linux-x64 or osx-arm64 pack declares.
+    let private declaredIdentities : Lazy<Set<NativeIdentity>> =
+        lazy (declaredNatives.Force () |> Set.map _.Identity)
+
+    [<Test>]
+    let ``every intrinsic native of Math and MathF has a keyed handler on each runtime declaring it`` () : unit =
+        let mathNatives =
+            declaredNatives.Force ()
+            |> Set.filter (fun native ->
+                match native.Identity with
+                | NativeIdentity.CoreLib (TabulatedNative.FCall (declaringType, _)) ->
+                    native.IsIntrinsic
+                    && (declaringType = "System.Math" || declaringType = "System.MathF")
+                | NativeIdentity.CoreLib _
+                | NativeIdentity.StringConstructor
+                | NativeIdentity.PInvoke _ -> false
+            )
+
+        // Without this, a filter that matched nothing would pass.
+        mathNatives |> Set.isEmpty |> shouldEqual false
+
+        [
+            for native in mathNatives do
+                if not ((NativeDispatch.keyedHandlers native.Runtime).ContainsKey native.Identity) then
+                    yield native.Runtime, native.Identity
+        ]
+        |> shouldEqual []
 
     [<Test>]
     let ``every keyed handler's identity is a native some supported framework declares`` () : unit =
