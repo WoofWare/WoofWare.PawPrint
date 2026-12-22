@@ -200,7 +200,7 @@ module TestCustomAttributeBlob =
     /// Encode a single CustomAttribFixedArg per ECMA-335 II.23.3.
     let rec private encodeFixedArg (arg : CustomAttribFixedArg) : byte array =
         match arg with
-        | CustomAttribFixedArg.Bool b -> [| (if b then 1uy else 0uy) |]
+        | CustomAttribFixedArg.Bool b -> [| b |]
         | CustomAttribFixedArg.Char c ->
             let v = uint16 c
             [| byte (v &&& 0xFFus) ; byte ((v >>> 8) &&& 0xFFus) |]
@@ -288,7 +288,7 @@ module TestCustomAttributeBlob =
 
     [<Test>]
     let ``readFixedArgs decodes single bool true`` () : unit =
-        let args = [ CustomAttribFixedArg.Bool true ]
+        let args = [ CustomAttribFixedArg.Bool 1uy ]
         let blob = buildFixedArgsBlob args [||]
 
         match CustomAttribute.readFixedArgs (args |> List.map shapeOfArg) blob with
@@ -318,8 +318,8 @@ module TestCustomAttributeBlob =
     let ``readFixedArgs decodes each primitive`` () : unit =
         let cases : CustomAttribFixedArg list =
             [
-                CustomAttribFixedArg.Bool false
-                CustomAttribFixedArg.Bool true
+                CustomAttribFixedArg.Bool 0uy
+                CustomAttribFixedArg.Bool 1uy
                 CustomAttribFixedArg.Char 'A'
                 CustomAttribFixedArg.Char '中'
                 CustomAttribFixedArg.I1 -1y
@@ -389,7 +389,7 @@ module TestCustomAttributeBlob =
 
         Gen.oneof
             [
-                ArbMap.defaults |> ArbMap.generate<bool> |> Gen.map CustomAttribFixedArg.Bool
+                ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.Bool
                 ArbMap.defaults |> ArbMap.generate<char> |> Gen.map CustomAttribFixedArg.Char
                 ArbMap.defaults |> ArbMap.generate<sbyte> |> Gen.map CustomAttribFixedArg.I1
                 ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.U1
@@ -622,7 +622,7 @@ module TestCustomAttributeBlob =
     /// A value of exactly the variant `readElem` decodes `pt` to.
     let private genPrimitiveValue (pt : PrimitiveType) : Gen<CustomAttribFixedArg> =
         match pt with
-        | PrimitiveType.Boolean -> ArbMap.defaults |> ArbMap.generate<bool> |> Gen.map CustomAttribFixedArg.Bool
+        | PrimitiveType.Boolean -> ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.Bool
         | PrimitiveType.Char -> ArbMap.defaults |> ArbMap.generate<char> |> Gen.map CustomAttribFixedArg.Char
         | PrimitiveType.SByte -> ArbMap.defaults |> ArbMap.generate<sbyte> |> Gen.map CustomAttribFixedArg.I1
         | PrimitiveType.Byte -> ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.U1
@@ -1092,7 +1092,7 @@ module TestCustomAttributeBlob =
                 ]
 
         [
-            prim PrimitiveType.Boolean (ArbMap.defaults |> ArbMap.generate<bool> |> Gen.map CustomAttribFixedArg.Bool)
+            prim PrimitiveType.Boolean (ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.Bool)
             prim PrimitiveType.Char (ArbMap.defaults |> ArbMap.generate<char> |> Gen.map CustomAttribFixedArg.Char)
             prim PrimitiveType.SByte (ArbMap.defaults |> ArbMap.generate<sbyte> |> Gen.map CustomAttribFixedArg.I1)
             prim PrimitiveType.Byte (ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.U1)
@@ -1161,7 +1161,7 @@ module TestCustomAttributeBlob =
     /// counterpart's range.
     let private underlyingCases : (EnumUnderlyingType * CustomAttribFixedArg * int) list =
         [
-            EnumUnderlyingType.Boolean, CustomAttribFixedArg.Bool true, 1
+            EnumUnderlyingType.Boolean, CustomAttribFixedArg.Bool 1uy, 1
             EnumUnderlyingType.Char, CustomAttribFixedArg.Char 'ሴ', 2
             EnumUnderlyingType.SByte, CustomAttribFixedArg.I1 -37y, 1
             EnumUnderlyingType.Byte, CustomAttribFixedArg.U1 200uy, 1
@@ -1605,7 +1605,7 @@ module TestCustomAttributeBlob =
         let genValue : Gen<CustomAttribFixedArg> =
             Gen.oneof
                 [
-                    Gen.elements [ true ; false ] |> Gen.map CustomAttribFixedArg.Bool
+                    ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.Bool
                     Gen.choose (0, 0xFFFF) |> Gen.map (fun c -> CustomAttribFixedArg.Char (char c))
                     Gen.choose (-128, 127) |> Gen.map (sbyte >> CustomAttribFixedArg.I1)
                     Gen.choose (0, 255) |> Gen.map (byte >> CustomAttribFixedArg.U1)
@@ -1945,7 +1945,7 @@ public static class Program { public static int Main() => 0; }
             // SRM hands back the value boxed as its CLR type; compare against ours unwrapped.
             let ours : obj =
                 match decoded with
-                | CustomAttribFixedArg.Bool b -> box b
+                | CustomAttribFixedArg.Bool b -> box (b <> 0uy)
                 | CustomAttribFixedArg.Char c -> box c
                 | CustomAttribFixedArg.I1 v -> box v
                 | CustomAttribFixedArg.U1 v -> box v

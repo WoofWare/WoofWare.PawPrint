@@ -117,12 +117,12 @@ module TestCustomAttribValueLowering =
 
     [<Test>]
     let ``primitive: Bool false`` () : unit =
-        CustomAttribValueLowering.tryToPureCliType (CustomAttribFixedArg.Bool false)
+        CustomAttribValueLowering.tryToPureCliType (CustomAttribFixedArg.Bool 0uy)
         |> shouldEqual (Ok (CliType.Bool 0uy))
 
     [<Test>]
     let ``primitive: Bool true`` () : unit =
-        CustomAttribValueLowering.tryToPureCliType (CustomAttribFixedArg.Bool true)
+        CustomAttribValueLowering.tryToPureCliType (CustomAttribFixedArg.Bool 1uy)
         |> shouldEqual (Ok (CliType.Bool 1uy))
 
     [<Test>]
@@ -284,7 +284,7 @@ module TestCustomAttribValueLowering =
     let private genPrimitiveArg : Gen<CustomAttribFixedArg> =
         Gen.oneof
             [
-                ArbMap.defaults |> ArbMap.generate<bool> |> Gen.map CustomAttribFixedArg.Bool
+                ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.Bool
                 ArbMap.defaults |> ArbMap.generate<char> |> Gen.map CustomAttribFixedArg.Char
                 ArbMap.defaults |> ArbMap.generate<sbyte> |> Gen.map CustomAttribFixedArg.I1
                 ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.U1
@@ -787,7 +787,7 @@ module TestCustomAttribValueLowering =
         // both lower to an Int32 slot, but box as UInt32 and Int32 respectively.
         let cases : (PrimitiveType * CustomAttribFixedArg * TypeInfo<GenericParamFromMetadata, TypeDefn>) list =
             [
-                PrimitiveType.Boolean, CustomAttribFixedArg.Bool true, bct.Boolean
+                PrimitiveType.Boolean, CustomAttribFixedArg.Bool 1uy, bct.Boolean
                 PrimitiveType.Char, CustomAttribFixedArg.Char 'Z', bct.Char
                 PrimitiveType.SByte, CustomAttribFixedArg.I1 -5y, bct.SByte
                 PrimitiveType.Byte, CustomAttribFixedArg.U1 250uy, bct.Byte

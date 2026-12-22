@@ -7848,6 +7848,23 @@ module TestImpureCases =
                 AssertTerminalState = None
             }
             {
+                // Emitted blobs no compiler writes: booleans of bytes other than 0 and 1, and type names with an embedded
+                // NUL. Dynamic-code switch overridden to true like its siblings; measured on real .NET 10 and 11 to exit 0.
+                FileName = "TypeBuilderCustomAttributeRawArguments.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
                 // An emitted attribute whose constructor takes `object`, instantiated through `GetCustomAttributes`.
                 // Dynamic-code switch overridden to true like its siblings; measured on real .NET 10 and 11 to exit 0,
                 // and a control expecting 6 exits 1 on both.
