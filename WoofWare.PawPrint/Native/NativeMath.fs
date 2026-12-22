@@ -2,9 +2,14 @@ namespace WoofWare.PawPrint
 
 open WoofWare.CorrectlyRoundedMath
 
-/// The `System.Math` and `System.MathF` FCalls that CoreCLR binds by name rather than as JIT intrinsics, so that a call
-/// reaches them through `NativeDispatch` and not through `Intrinsics.call`. Their values come from WoofWare.CorrectlyRoundedMath's
-/// `CorrectlyRounded`, as the intrinsics' do, never from the host's C library.
+/// The FCalls of `System.Math` and `System.MathF`. Their values come from WoofWare.CorrectlyRoundedMath's
+/// `CorrectlyRounded`, never from the host's C library, whose functions are not correctly rounded everywhere and differ
+/// between implementations in the last bit.
+///
+/// Most are `[Intrinsic]`: CoreCLR's JIT lowers a call to a hardware instruction where there is one, and otherwise to
+/// the C library function of the same name (`Math.CoreCLR.cs` and `MathF.CoreCLR.cs` in the pinned runtime source).
+/// A `MathF` function is its `Math` counterpart rounded once, straight to binary32, rather than by narrowing the
+/// double result, which would round twice.
 [<RequireQualifiedAccess>]
 module NativeMath =
     /// The non-null destination that the pointer argument `argName` of `operation` names.
@@ -120,9 +125,194 @@ module NativeMath =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "void (float, float*, float*)"
 
+    /// Whether the executing method takes `arity` arguments of the float type `width` and returns one.
+    let private takesAndReturns (width : FloatWidth) (arity : int) (ctx : NativeCallContext) : bool =
+        let types = ctx.State.TypeSystem.ConcreteTypes
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        let isWidth (ty : ConcreteTypeHandle) : bool =
+            match width, ty with
+            | FloatWidth.Double, ConcreteDouble types -> true
+            | FloatWidth.Single, ConcreteSingle types -> true
+            | FloatWidth.Double, _
+            | FloatWidth.Single, _ -> false
+
+        signature.ParameterTypes.Length = arity
+        && List.forall isWidth signature.ParameterTypes
+        && match signature.ReturnType with
+           | MethodReturnType.Returns ty -> isWidth ty
+           | MethodReturnType.Void -> false
+
+    /// The `double` argument at `index` of the call to `operation`.
+    let private doubleArgument (operation : string) (ctx : NativeCallContext) (index : int) : float =
+        match ctx.Instruction.Arguments.[index] with
+        | CliType.Numeric (CliNumericType.Float64 x) -> x
+        | other -> failwith $"%s{operation}: expected a double argument at index %d{index}, got %O{other}"
+
+    /// The `float` argument at `index` of the call to `operation`.
+    let private singleArgument (operation : string) (ctx : NativeCallContext) (index : int) : float32 =
+        // The call narrowed the caller's value as a store to a float32 location does, keeping a signalling NaN's
+        // bits, so this is the argument at its own width.
+        match ctx.Instruction.Arguments.[index] with
+        | CliType.Numeric (CliNumericType.Float32 x) -> x
+        | other -> failwith $"%s{operation}: expected a float argument at index %d{index}, got %O{other}"
+
+    let private returnDouble (result : float) (ctx : NativeCallContext) : NativeHandlerResult =
+        ctx.State
+        |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float64 result)) ctx.Thread
+        |> NativeHandlerResult.completed
+
+    let private returnSingle (result : float32) (ctx : NativeCallContext) : NativeHandlerResult =
+        ctx.State
+        |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Float32 result)) ctx.Thread
+        |> NativeHandlerResult.completed
+
+    /// The `double (double)` FCall `operation`, computing `f`.
+    let private unaryDouble (operation : string) (f : float -> float) (ctx : NativeCallContext) : NativeHandlerResult =
+        if takesAndReturns FloatWidth.Double 1 ctx then
+            returnDouble (f (doubleArgument operation ctx 0)) ctx
+        else
+            NativeCall.refuseDeclaration ctx "double (double)"
+
+    /// The `float (float)` FCall `operation`, computing `f`.
+    let private unarySingle
+        (operation : string)
+        (f : float32 -> float32)
+        (ctx : NativeCallContext)
+        : NativeHandlerResult
+        =
+        if takesAndReturns FloatWidth.Single 1 ctx then
+            returnSingle (f (singleArgument operation ctx 0)) ctx
+        else
+            NativeCall.refuseDeclaration ctx "float (float)"
+
+    /// The `double (double, double)` FCall `operation`, computing `f` of its arguments in order.
+    let private binaryDouble
+        (operation : string)
+        (f : float -> float -> float)
+        (ctx : NativeCallContext)
+        : NativeHandlerResult
+        =
+        if takesAndReturns FloatWidth.Double 2 ctx then
+            returnDouble (f (doubleArgument operation ctx 0) (doubleArgument operation ctx 1)) ctx
+        else
+            NativeCall.refuseDeclaration ctx "double (double, double)"
+
+    /// The `float (float, float)` FCall `operation`, computing `f` of its arguments in order.
+    let private binarySingle
+        (operation : string)
+        (f : float32 -> float32 -> float32)
+        (ctx : NativeCallContext)
+        : NativeHandlerResult
+        =
+        if takesAndReturns FloatWidth.Single 2 ctx then
+            returnSingle (f (singleArgument operation ctx 0) (singleArgument operation ctx 1)) ctx
+        else
+            NativeCall.refuseDeclaration ctx "float (float, float)"
+
+    /// `Math.FusedMultiplyAdd(double, double, double)`. Every route CoreCLR takes (Arm's `fmadd`, x86's `vfmadd`, the
+    /// C library's `fma`) is correctly rounded, as IEEE 754 requires, so hosts disagree only about NaNs. A NaN operand
+    /// is refused: real .NET returns a NaN there, but its sign depends on whether the JIT folded a negation of an
+    /// operand into the call, which the operands' values do not show.
+    let private mathFusedMultiplyAdd (ctx : NativeCallContext) : NativeHandlerResult =
+        let operation = "Math.FusedMultiplyAdd"
+
+        if takesAndReturns FloatWidth.Double 3 ctx then
+            let x = doubleArgument operation ctx 0
+            let y = doubleArgument operation ctx 1
+            let z = doubleArgument operation ctx 2
+
+            if System.Double.IsNaN x || System.Double.IsNaN y || System.Double.IsNaN z then
+                failwith
+                    $"Math.FusedMultiplyAdd refuses a NaN operand, at bits %016x{System.BitConverter.DoubleToUInt64Bits x}, %016x{System.BitConverter.DoubleToUInt64Bits y}, %016x{System.BitConverter.DoubleToUInt64Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
+
+            returnDouble (CorrectlyRounded.fusedMultiplyAdd x y z) ctx
+        else
+            NativeCall.refuseDeclaration ctx "double (double, double, double)"
+
+    /// `MathF.FusedMultiplyAdd(float, float, float)`, which refuses a NaN operand as `Math.FusedMultiplyAdd` does.
+    let private mathFFusedMultiplyAdd (ctx : NativeCallContext) : NativeHandlerResult =
+        let operation = "MathF.FusedMultiplyAdd"
+
+        if takesAndReturns FloatWidth.Single 3 ctx then
+            let x = singleArgument operation ctx 0
+            let y = singleArgument operation ctx 1
+            let z = singleArgument operation ctx 2
+
+            if System.Single.IsNaN x || System.Single.IsNaN y || System.Single.IsNaN z then
+                failwith
+                    $"MathF.FusedMultiplyAdd refuses a NaN operand, at bits %08x{System.BitConverter.SingleToUInt32Bits x}, %08x{System.BitConverter.SingleToUInt32Bits y}, %08x{System.BitConverter.SingleToUInt32Bits z}: the sign of the NaN real .NET returns depends on whether the JIT folded a negation into the call"
+
+            returnSingle (CorrectlyRounded.fusedMultiplyAddSingle x y z) ctx
+        else
+            NativeCall.refuseDeclaration ctx "float (float, float, float)"
+
     /// `System.Math`'s and `System.MathF`'s natives, keyed by the native each implements.
     let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        let math (name : string) : NativeIdentity =
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Math", name))
+
+        let mathF (name : string) : NativeIdentity =
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.MathF", name))
+
         [
-            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.Math", "SinCos")), mathSinCos
-            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.MathF", "SinCos")), mathFSinCos
+            math "SinCos", mathSinCos
+            mathF "SinCos", mathFSinCos
+            // `Math.Pow`, `Math.Cos` and `Math.Sin` are reached from ordinary guest code, and also from
+            // `PortableThreadPool`'s hill-climbing controller, which bounds how many blocking thread-pool waits a guest
+            // can perform (issue #755).
+            math "Pow", binaryDouble "Math.Pow" CorrectlyRounded.pow
+            mathF "Pow", binarySingle "MathF.Pow" CorrectlyRounded.powSingle
+            math "Cos", unaryDouble "Math.Cos" CorrectlyRounded.cos
+            mathF "Cos", unarySingle "MathF.Cos" CorrectlyRounded.cosSingle
+            math "Sin", unaryDouble "Math.Sin" CorrectlyRounded.sin
+            mathF "Sin", unarySingle "MathF.Sin" CorrectlyRounded.sinSingle
+            // `Math.Log(double, double)` and `MathF.Log(float, float)` have IL bodies, which divide two calls to these.
+            math "Log", unaryDouble "Math.Log" CorrectlyRounded.log
+            mathF "Log", unarySingle "MathF.Log" CorrectlyRounded.logSingle
+            // Not `Math.Log` divided by ln 10, whose quotient misses exact answers such as log10(1000) = 3.
+            math "Log10", unaryDouble "Math.Log10" CorrectlyRounded.log10
+            mathF "Log10", unarySingle "MathF.Log10" CorrectlyRounded.log10Single
+            math "Tanh", unaryDouble "Math.Tanh" CorrectlyRounded.tanh
+            mathF "Tanh", unarySingle "MathF.Tanh" CorrectlyRounded.tanhSingle
+            math "Exp", unaryDouble "Math.Exp" CorrectlyRounded.exp
+            mathF "Exp", unarySingle "MathF.Exp" CorrectlyRounded.expSingle
+            math "Log2", unaryDouble "Math.Log2" CorrectlyRounded.log2
+            mathF "Log2", unarySingle "MathF.Log2" CorrectlyRounded.log2Single
+            math "Sinh", unaryDouble "Math.Sinh" CorrectlyRounded.sinh
+            mathF "Sinh", unarySingle "MathF.Sinh" CorrectlyRounded.sinhSingle
+            math "Cosh", unaryDouble "Math.Cosh" CorrectlyRounded.cosh
+            mathF "Cosh", unarySingle "MathF.Cosh" CorrectlyRounded.coshSingle
+            math "Tan", unaryDouble "Math.Tan" CorrectlyRounded.tan
+            mathF "Tan", unarySingle "MathF.Tan" CorrectlyRounded.tanSingle
+            math "Atan", unaryDouble "Math.Atan" CorrectlyRounded.atan
+            mathF "Atan", unarySingle "MathF.Atan" CorrectlyRounded.atanSingle
+            // `Atan2(y, x)`: the ordinate comes first.
+            math "Atan2", binaryDouble "Math.Atan2" CorrectlyRounded.atan2
+            mathF "Atan2", binarySingle "MathF.Atan2" CorrectlyRounded.atan2Single
+            math "Asin", unaryDouble "Math.Asin" CorrectlyRounded.asin
+            mathF "Asin", unarySingle "MathF.Asin" CorrectlyRounded.asinSingle
+            math "Acos", unaryDouble "Math.Acos" CorrectlyRounded.acos
+            mathF "Acos", unarySingle "MathF.Acos" CorrectlyRounded.acosSingle
+            math "Asinh", unaryDouble "Math.Asinh" CorrectlyRounded.asinh
+            mathF "Asinh", unarySingle "MathF.Asinh" CorrectlyRounded.asinhSingle
+            math "Acosh", unaryDouble "Math.Acosh" CorrectlyRounded.acosh
+            mathF "Acosh", unarySingle "MathF.Acosh" CorrectlyRounded.acoshSingle
+            math "Atanh", unaryDouble "Math.Atanh" CorrectlyRounded.atanh
+            mathF "Atanh", unarySingle "MathF.Atanh" CorrectlyRounded.atanhSingle
+            // glibc's `cbrt` misses even exact cubes.
+            math "Cbrt", unaryDouble "Math.Cbrt" CorrectlyRounded.cbrt
+            mathF "Cbrt", unarySingle "MathF.Cbrt" CorrectlyRounded.cbrtSingle
+            math "FusedMultiplyAdd", mathFusedMultiplyAdd
+            mathF "FusedMultiplyAdd", mathFFusedMultiplyAdd
+            // The JIT lowers these to hardware instructions (`sqrtsd`/`fsqrt`, `roundsd`/`frintp`/`frintm`), falling
+            // back to the C library's `ceil` and `floor` without SSE4.2. Each is exact or, for `squareRoot`, required by
+            // IEEE 754 to be correctly rounded, so every conforming route gives one answer: computing it in-tree keeps
+            // that guarantee PawPrint's own, and gives the tests an exact oracle.
+            math "Sqrt", unaryDouble "Math.Sqrt" CorrectlyRounded.sqrt
+            mathF "Sqrt", unarySingle "MathF.Sqrt" CorrectlyRounded.sqrtSingle
+            math "Ceiling", unaryDouble "Math.Ceiling" CorrectlyRounded.ceiling
+            mathF "Ceiling", unarySingle "MathF.Ceiling" CorrectlyRounded.ceilingSingle
+            math "Floor", unaryDouble "Math.Floor" CorrectlyRounded.floor
+            mathF "Floor", unarySingle "MathF.Floor" CorrectlyRounded.floorSingle
         ]

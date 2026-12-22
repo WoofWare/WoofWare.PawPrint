@@ -640,17 +640,21 @@ module IlMachineStateExecution =
         // `[Intrinsic]` on an abstract method is a JIT inlining hint for the call site only: there
         // is no body to implement or to run. Virtual resolution has already run above, so this
         // matters only where it was skipped or found no implementation.
+        //
+        // An `[Intrinsic]` InternalCall or P/Invoke, such as `Math.Cos`, is implemented by its handler
+        // in `NativeDispatch`, keyed by the native it is, and never by `Intrinsics.call`, so that the
+        // keyed table is the one place a native is implemented.
         let intrinsic : (MethodDefinitionHandle * IntrinsicMethodKeys.IntrinsicMethodKey) option =
             match methodToCall with
             | MethodInfo.Synthesised _ -> None
             | MethodInfo.Metadata (_, facts, _) ->
                 match methodToCall.Body with
-                | MethodBody.Abstract -> None
+                | MethodBody.Abstract
+                | MethodBody.InternalCall
+                | MethodBody.PInvoke -> None
                 | MethodBody.Il _
                 | MethodBody.AsyncIl _
                 | MethodBody.MissingIl
-                | MethodBody.InternalCall
-                | MethodBody.PInvoke
                 | MethodBody.RuntimeProvided _ ->
                     if IntrinsicBody.isIntrinsic declaringAssy facts.Handle then
                         Some (facts.Handle, Intrinsics.methodKey state methodToCall)
@@ -947,11 +951,11 @@ module IlMachineStateExecution =
                     // PawPrint has no implementation of its own, so the call gets what CoreCLR runs
                     // when its JIT does not expand the call: the method's IL, except that a
                     // placeholder's call to itself is what the JIT's expansion does on this run's
-                    // CPU, and a VM-substituted body is the IL CoreCLR's VM runs instead. A body
-                    // with no IL is already PawPrint's implementation of the method --
-                    // `NativeDispatch` for an InternalCall or P/Invoke, delegate or accessor
-                    // dispatch for a runtime-provided body -- so the call proceeds to it as though
-                    // unmarked.
+                    // CPU, and a VM-substituted body is the IL CoreCLR's VM runs instead. A
+                    // runtime-provided body is already PawPrint's implementation of the method,
+                    // through delegate or accessor dispatch, so the call proceeds to it as though
+                    // unmarked. (An InternalCall or P/Invoke never gets here: `intrinsic` above
+                    // sends it straight to `NativeDispatch`.)
                     //
                     // `StackShapeOfMethod` finds a substituted body through
                     // `IntrinsicBody.substitutedBody`, which decides as this does.

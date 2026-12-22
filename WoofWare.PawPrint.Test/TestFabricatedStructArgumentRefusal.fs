@@ -39,6 +39,8 @@ module TestFabricatedStructArgumentRefusal =
         | Type of Type
         /// An enum of the fabricated assembly over this type.
         | EnumOver of underlying : Type
+        /// The one parameter of this static method of CoreLib's, which the probe calls.
+        | OfCoreLib of callee : MethodInfo
 
     /// What the call does, on the real runtime and on PawPrint alike.
     type private Expected =
@@ -50,7 +52,7 @@ module TestFabricatedStructArgumentRefusal =
         /// The callee returns its argument, which the probe returns as an int.
         | Returns of int
 
-    /// One fabricated method each, calling a managed method that takes `Parameter` and returns it.
+    /// One fabricated method each, calling a method that takes `Parameter`.
     type private Scenario =
         {
             Name : string
@@ -61,6 +63,18 @@ module TestFabricatedStructArgumentRefusal =
 
     let private scenarios : Scenario list =
         [
+            {
+                Name = "NativeDouble"
+                Parameter = Parameter.OfCoreLib (typeof<Math>.GetMethod ("Cos", [| typeof<double> |]))
+                Argument = Argument.Struct (typeof<double>, "Value")
+                Expected = Expected.Refused
+            }
+            {
+                Name = "NativeSingle"
+                Parameter = Parameter.OfCoreLib (typeof<MathF>.GetMethod ("Cos", [| typeof<float32> |]))
+                Argument = Argument.Struct (typeof<float32>, "Value")
+                Expected = Expected.Refused
+            }
             {
                 Name = "ManagedDouble"
                 Parameter = Parameter.Type typeof<double>
@@ -197,26 +211,30 @@ module TestFabricatedStructArgumentRefusal =
         let argumentTypes =
             [
                 for scenario in scenarios do
-                    let parameter =
+                    // Defines a method that returns its argument, of type `parameter`.
+                    let identity (parameter : Type) : MethodInfo =
+                        let method =
+                            probes.DefineMethod (
+                                $"Identity%s{scenario.Name}",
+                                MethodAttributes.Public ||| MethodAttributes.Static,
+                                parameter,
+                                [| parameter |]
+                            )
+
+                        let il = method.GetILGenerator ()
+                        il.Emit OpCodes.Ldarg_0
+                        il.Emit OpCodes.Ret
+                        method :> MethodInfo
+
+                    let callee =
                         match scenario.Parameter with
-                        | Parameter.Type ty -> ty
+                        | Parameter.Type ty -> identity ty
                         | Parameter.EnumOver underlying ->
                             modul
                                 .DefineEnum($"%s{scenario.Name}Parameter", TypeAttributes.Public, underlying)
                                 .CreateType ()
-
-                    // Returns its argument.
-                    let callee =
-                        probes.DefineMethod (
-                            $"Identity%s{scenario.Name}",
-                            MethodAttributes.Public ||| MethodAttributes.Static,
-                            parameter,
-                            [| parameter |]
-                        )
-
-                    let calleeIl = callee.GetILGenerator ()
-                    calleeIl.Emit OpCodes.Ldarg_0
-                    calleeIl.Emit OpCodes.Ret
+                            |> identity
+                        | Parameter.OfCoreLib callee -> callee
 
                     let probe =
                         probes.DefineMethod (

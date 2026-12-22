@@ -149,8 +149,24 @@ Choices within it:
    lasts a bounded time; after it, the two mechanisms are divided by whether a supported framework declares the
    native. Until step 3 lands, which framework-declared natives PawPrint implements is still not fully listable.
 3. **The survey**, once stage 2's fallback holds no framework-declared native: a way to print the natives the
-   framework declares that the map lacks. Whether that is an IlDump command or an explicit test is decided then. It is not a checked-in file: every native implemented would
-   change it, and concurrent branches would conflict on it.
+   framework declares that the map lacks. It is an `[<Explicit>]` test, which sees the map and the test suite's
+   pinned packs; an IlDump command was the alternative, which would have made IlDump, which sees only Domain,
+   depend on the interpreter. It is not a checked-in file: every native implemented would change it, and
+   concurrent branches would conflict on it.
+
+   First, one more place a native was implemented outside the map. An `[Intrinsic]` method reached
+   `Intrinsics.call` before its body, and `Intrinsics.call` implemented 46 InternalCalls of `System.Math` and
+   `System.MathF` (`Cos`, `Pow`, `FusedMultiplyAdd`, ...). It is a match that nothing can list. Three options were
+   considered:
+
+   * Move the 46 into `NativeMath`'s keyed handlers, and have the call path skip `Intrinsics.call` for an
+     InternalCall or P/Invoke, so that the map is the one place a native is implemented.
+   * Have the survey report an `[Intrinsic]` native without a key separately, as one `Intrinsics.call` may
+     implement. No refactor, but those natives stay undecided, and a new one could hide among them.
+   * Make `Intrinsics.call` a table the survey can read too: a large refactor of a module that mostly implements
+     methods with IL, which the survey is not about.
+
+   The first was chosen.
 
 Not planned: a handler that implements a native for some inputs and refuses others (`failwith "TODO..."`, 20 of
 them in `Native/` today) still counts as implemented. Recording which inputs a handler refuses is a later change.
