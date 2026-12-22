@@ -6,8 +6,7 @@ open NUnit.Framework
 open WoofWare.PawPrint
 open WoofWare.PosixKernel
 
-/// The calls that set a file's times and which PawPrint refuses: `SystemNative_FUTimens` on
-/// Darwin, whose `futimens` the emulated kernel does not provide; either entry point given a
+/// The calls that set a file's times and which PawPrint refuses: either entry point given a
 /// `times` it would fault reading; and `SystemNative_UTimensat` on Linux given a null path, which
 /// glibc's versions answer differently. The calls PawPrint answers are in
 /// `sourcesPure/FileTimesSeeded.cs` and in the `sourcesImpure` guests named for each flavour.
@@ -76,11 +75,6 @@ public unsafe class Program
             )
 
         refusal.Message
-
-    [<Test>]
-    let ``Darwin's futimens is refused`` () : unit =
-        refusalOf SimulatedUnixPlatform.macOsArm64 "SystemNative_FUTimens((IntPtr)0, times)"
-        |> shouldContainText "SystemNative_FUTimens: fd 0: the emulated kernel provides no futimens(2) for Darwin"
 
     [<Test>]
     let ``a null path is refused on Linux`` () : unit =

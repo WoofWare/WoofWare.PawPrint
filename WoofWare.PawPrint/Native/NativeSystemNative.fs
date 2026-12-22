@@ -1457,14 +1457,18 @@ module NativeSystemNative =
 
         FileTimesPal.decode (bytes.AsSpan ())
 
-    /// Linux's `futimens(3)`: set the times of what `fd` names.
-    let private linuxFutimens
+    /// `futimens(3)`: set the times of what `fd` names.
+    let private futimens
         (caller : Caller<ThreadId>)
         (fd : int)
         (times : TimesArgument)
         (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
         : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
         =
+        match SimulatedUnixPlatform.flavour (UnixSystem.platform system) with
+        | SimulatedUnixFlavour.Darwin -> UnixPathResolution.futimens caller fd times system
+        | SimulatedUnixFlavour.Linux ->
+
         // glibc screens a negative descriptor itself, and otherwise makes the
         // call utimensat(fd, NULL, times, 0). The screen shows: measured on
         // glibc 2.41, a descriptor not held succeeds when both times are
@@ -1905,7 +1909,7 @@ module NativeSystemNative =
             TimesArgument.Fields (fieldsOf status.AccessTime, fieldsOf status.ModificationTime)
 
         let timesFailed, state =
-            match linuxFutimens (state.Kernel.Caller ctx.Thread) destination times (system state) with
+            match futimens (state.Kernel.Caller ctx.Thread) destination times (system state) with
             | SyscallAnswer.Failed error, system -> Some error, withErrno ctx error system state
             | SyscallAnswer.Completed _, system -> None, withAnswered system state
 
@@ -5017,17 +5021,11 @@ module NativeSystemNative =
             let operation = "SystemNative_FUTimens"
             let fd = fdArgument operation instruction.Arguments.[0]
 
-            match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
-            | SimulatedUnixFlavour.Darwin ->
-                failwith
-                    $"%s{operation}: fd %d{fd}: the emulated kernel provides no futimens(2) for Darwin, whose utimensat(2) cannot name an object by its descriptor alone. Add the call to WoofWare.PosixKernel, or set the times by path."
-            | SimulatedUnixFlavour.Linux ->
-
             let times = fileTimesArgument ctx operation instruction.Arguments.[1] state
 
             let changed =
                 try
-                    linuxFutimens (state.Kernel.Caller ctx.Thread) fd times state.Kernel.System
+                    futimens (state.Kernel.Caller ctx.Thread) fd times state.Kernel.System
                 with :? UnmodelledException as e ->
                     KernelRefusal.failAdvising $"%s{operation}: fd %d{fd}" "" e
 
