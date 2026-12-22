@@ -479,6 +479,7 @@
     <Compile Include="TestFabricatedArrayByrefAdd.fs" />
     <Compile Include="TestFabricatedCpblk.fs" />
     <Compile Include="TestNullBlockOperationRefusals.fs" />
+    <Compile Include="TestNativeHeapRefusals.fs" />
     <Compile Include="TestSinCosOverlapRefusals.fs" />
     <Compile Include="TestMathFTruncateSignallingNaN.fs" />
     <Compile Include="TestFusedMultiplyAddNaN.fs" />
