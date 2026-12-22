@@ -3298,8 +3298,9 @@ public struct S2<T> : IC<T[]> { }
         | other -> failwith $"PawPrint answered %A{other}"
 
     /// `ofInstantiation` of `receiver` in `pairChain depth`, at its own variables if it is generic:
-    /// the host's count of its interfaces, how many PawPrint answered, and the bytes the call allocated
-    /// on this thread, measured after a first call has registered every type it closes.
+    /// the host's count of its interfaces, how many PawPrint answered, and the bytes allocated on this
+    /// thread by the call and by registering each answer as a guest `Type`, twice, as two calls of the
+    /// QCall do. Measured after a first call has registered every type the conversion closes.
     let private conversionCost (sketches : Sketch list) (receiver : string) : int * int * int64 =
         let image = sketchImage sketches
 
@@ -3334,23 +3335,31 @@ public struct S2<T> : IC<T[]> { }
 
             let state, _ = convert (coreState.WithLoadedAssembly dumped)
             let before = GC.GetAllocatedBytesForCurrentThread ()
-            let _, targets = convert state
+
+            let register (state : IlMachineState) : ManagedHeapAddress list * IlMachineState =
+                let state, targets = convert state
+
+                (state, targets)
+                ||> List.mapFold (fun state target -> IlMachineState.getOrAllocateType loggerFactory bct target state)
+
+            let first, state = register state
+            let second, _ = register state
             let allocated = GC.GetAllocatedBytesForCurrentThread () - before
-            hostCount, targets.Length, allocated
+            second |> shouldEqual first
+            hostCount, first.Length, allocated
         finally
             context.Unload ()
 
-    /// Converting a definition's map to targets converts each context the map shares once. The chain's
+    /// Converting a definition's map to targets converts each context the map shares once, and
+    /// registering those targets visits each argument they share once per target. The chain's
     /// image holds one row per interface, each of constant size, so what it holds is linear in its
-    /// depth, and so is the work: sixteen levels cost at most 32 times what eight do, where converting
-    /// each occurrence of a shared context afresh gives about 256. The closed `C` takes the path where
-    /// every argument is closed; the definition `N<depth>` the path over its own variables.
-    ///
-    /// This measures the conversion alone. Registering the targets as guest `Type`s, as the QCall then
-    /// does, is not linear in a shared chain (#2339).
+    /// depth, and so is the conversion; registration, one walk per target, is at most quadratic. Sixteen
+    /// levels cost at most 32 times what eight do, where visiting each occurrence of a shared context
+    /// afresh gives about 256. The closed `C` takes the path where every argument is closed; the
+    /// definition `N<depth>` the path over its own variables.
     [<TestCase "C">]
     [<TestCase "N">]
-    let ``Converting a chain passing Pair<A, A> and Pair<A, B> on costs work linear in its depth``
+    let ``Converting and registering a chain passing Pair<A, A> and Pair<A, B> on costs work polynomial in its depth``
         (receiver : string)
         : unit
         =

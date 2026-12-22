@@ -121,6 +121,7 @@
     <Compile Include="TestNativeIntSource.fs" />
     <Compile Include="TestPointerHashSynthesis.fs" />
     <Compile Include="TestRuntimeTypeHandleTarget.fs" />
+    <Compile Include="TestOpenTargetSharing.fs" />
     <Compile Include="TestCliTypeBytes.fs" />
     <Compile Include="TestCliTypeReinterpret.fs" />
     <Compile Include="TestCliTypeCellPaths.fs" />
