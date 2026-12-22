@@ -18,7 +18,7 @@ public class Program
 {
     private static void Fill (ref WithRef p)
     {
-        p.Name = "filled";
+        p.Name = p.Name + ", filled";
         p.N = p.N + 5;
     }
 
@@ -36,8 +36,9 @@ public class Program
             .GetMethod ("Fill", BindingFlags.Static | BindingFlags.NonPublic)
             .Invoke (null, fillArgs);
 
-        // 1: both fields written through the byref, in the array's (copied) box.
-        if (!(fillArgs[0] is WithRef filled) || filled.Name != "filled" || filled.N != 6)
+        // 1: both fields reached the callee, and were written through the byref, in the array's
+        // (copied) box.
+        if (!(fillArgs[0] is WithRef filled) || filled.Name != "before, filled" || filled.N != 6)
             return 1;
 
         // 2: the caller's own box is untouched.
