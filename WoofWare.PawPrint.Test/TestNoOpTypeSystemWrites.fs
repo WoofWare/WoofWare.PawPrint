@@ -215,7 +215,8 @@ static class Program
 
             match Program.stepPrepared loggerFactory logger prepared with
             | Program.ProgramStepOutcome.Completed outcome -> outcome
-            | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> failwith $"the guest deadlocked: %s{stuck}"
+            | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
+                failwith $"the guest deadlocked: %s{GuestLocation.renderThreads stuck}"
             | Program.ProgramStepOutcome.InstructionStepped (next, _, _, _)
             | Program.ProgramStepOutcome.WorkerTerminated (next, _) ->
                 observe prepared.State next.State

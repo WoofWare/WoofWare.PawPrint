@@ -89,10 +89,9 @@ module TestConcurrencyBugs =
 
         override this.ToString () = this.SourceName
 
-    /// Host-level summary of one seeded run. Distinct from `RunOutcome`
-    /// because `Deadlocked` is a step-level observation that
-    /// `Program.pumpPrepared` collapses into a host `failwith`; we drive
-    /// the pump manually to preserve it.
+    /// Host-level summary of one seeded run: how it finished, without the
+    /// machine it finished in, which a sweep that keeps one of these per seed
+    /// could not afford to hold on to.
     [<RequireQualifiedAccess>]
     type private RunSummary =
         | ExitCode of int
@@ -160,17 +159,18 @@ module TestConcurrencyBugs =
         | CliType.ObjectRef (Some msgAddr) -> ManagedHeap.getStringContents msgAddr state.ManagedHeap
         | _ -> None
 
-    let private classifyRunOutcome (outcome : RunOutcome) : RunSummary =
-        match outcome with
-        | RunOutcome.NormalExit (state, _, _)
-        | RunOutcome.ProcessExit (state, _, _) -> RunSummary.ExitCode state.LatchedExitCode
-        | RunOutcome.GuestUnhandledException (state, _, exn, _) ->
+    let private classifyRunEnd (runEnd : RunEnd) : RunSummary =
+        match runEnd with
+        | RunEnd.Deadlocked (_, stuck) -> RunSummary.Deadlock (GuestLocation.renderThreads stuck)
+        | RunEnd.Ended (RunOutcome.NormalExit (state, _, _))
+        | RunEnd.Ended (RunOutcome.ProcessExit (state, _, _)) -> RunSummary.ExitCode state.LatchedExitCode
+        | RunEnd.Ended (RunOutcome.GuestUnhandledException (state, _, exn, _)) ->
             let typeName = exceptionTypeFullName state exn.ExceptionObject
             let message = exceptionMessage state exn.ExceptionObject
             RunSummary.UnhandledException (typeName, message)
-        | RunOutcome.Aborted (_, _, fatal, _) ->
+        | RunEnd.Ended (RunOutcome.Aborted (_, _, fatal, _)) ->
             RunSummary.Aborted (fatal.Code, Option.defaultValue "<no message>" fatal.Message)
-        | RunOutcome.SignalTerminated (_, signal, _) -> RunSummary.Signal (sprintf "%O" signal)
+        | RunEnd.Ended (RunOutcome.SignalTerminated (_, signal, _)) -> RunSummary.Signal (sprintf "%O" signal)
 
     /// Compute the part of a run that every seed in the sweep shares: everything
     /// up to the guest's first *contended* scheduling decision.
@@ -180,7 +180,7 @@ module TestConcurrencyBugs =
     /// space at all, so "PCT exhibits the bad interleaving" would be vacuous
     /// even if that single forced run happened to match the scenario's
     /// `BadOutcome` — nothing chose anything, so PCT cannot have found
-    /// anything. Failing here says which of the three ways it went wrong.
+    /// anything. Failing here says how that one run finished.
     let private forkOf
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
         (scenario : Scenario)
@@ -191,15 +191,12 @@ module TestConcurrencyBugs =
 
         match Program.runToFirstFork loggerFactory (Some scenario.SourceName) peImage guestConfig with
         | Program.PrefixOutcome.ForkedAt snapshot -> snapshot
-        | Program.PrefixOutcome.NeverForked outcome ->
+        | Program.PrefixOutcome.NeverForked runEnd ->
             // Collapsed to a `RunSummary` rather than rendered directly: a
-            // `RunOutcome` carries an entire `IlMachineState`, so `%A` on it
+            // `RunEnd` carries an entire `IlMachineState`, so `%A` on it
             // would render a large chunk of the guest heap into the message.
             failwith
-                $"%s{scenario.SourceName}: the guest ran to completion (%A{classifyRunOutcome (ExpectRun.ended outcome)}) without ever having two threads Runnable at the same tick, so no seed can explore anything and the scenario tests nothing. A concurrency-bug guest must start a thread whose lifetime overlaps another's."
-        | Program.PrefixOutcome.DeadlockedBeforeFork stuck ->
-            failwith
-                $"%s{scenario.SourceName}: every thread blocked before any scheduling choice arose (stuck: %s{stuck}), so the guest wedges under every seed rather than under a bad interleaving."
+                $"%s{scenario.SourceName}: the run finished (%A{classifyRunEnd runEnd}) without ever having two threads Runnable at the same tick, so every seed finishes the same way, no seed can explore anything, and the scenario tests nothing. A concurrency-bug guest must start a thread whose lifetime overlaps another's."
 
     /// Resume the shared prefix under one PCT seed, returning a host-level
     /// summary of where the run ended up.
@@ -214,18 +211,9 @@ module TestConcurrencyBugs =
         use _loggerFactoryResource = loggerFactory
         let logger = loggerFactory.CreateLogger "TestConcurrencyBugs"
 
-        // Drives `Program.stepPrepared` directly instead of `Program.pumpPrepared` so
-        // that `ProgramStepOutcome.Deadlocked` surfaces as a classifier-friendly
-        // `RunSummary.Deadlock` rather than the `failwith "Deadlock: ..."` the pump
-        // would raise.
-        let rec loop (prepared : Program.PreparedProgram) : RunSummary =
-            match Program.stepPrepared loggerFactory logger prepared with
-            | Program.ProgramStepOutcome.Completed outcome -> classifyRunOutcome outcome
-            | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> RunSummary.Deadlock stuck
-            | Program.ProgramStepOutcome.InstructionStepped (p, _, _, _) -> loop p
-            | Program.ProgramStepOutcome.WorkerTerminated (p, _) -> loop p
-
-        loop (Program.resumeFork loggerFactory (Some seed) snapshot)
+        Program.resumeFork loggerFactory (Some seed) snapshot
+        |> Program.pumpPrepared loggerFactory logger
+        |> classifyRunEnd
 
     let private matches (bad : BadOutcome) (summary : RunSummary) : bool =
         match bad, summary with

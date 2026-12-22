@@ -15,7 +15,7 @@ open WoofWare.PawPrint
 [<Parallelizable(ParallelScope.All)>]
 module TestBoundedRun =
 
-    let private runSource (maxSteps : int64) (name : string) (source : string) : RunOutcome =
+    let private runEndOf (maxSteps : int64) (name : string) (source : string) : RunEnd =
         let image = Roslyn.compile [ source ]
 
         let _messages, loggerFactory =
@@ -31,7 +31,9 @@ module TestBoundedRun =
         use peImage = new MemoryStream (image)
 
         BoundedRun.runWith loggerFactory maxSteps name (Some name) peImage (HostConfig.Default dotnetRuntimes)
-        |> ExpectRun.ended
+
+    let private runSource (maxSteps : int64) (name : string) (source : string) : RunOutcome =
+        runEndOf maxSteps name source |> ExpectRun.ended
 
     /// The guard fires, and says enough to diagnose the guest rather than merely that it gave
     /// up: the budget it was given, and what each live thread was executing.
@@ -62,10 +64,11 @@ class SpinsForEver
         // The thread summary is what makes the failure actionable.
         message |> shouldContainText "Main"
 
-    /// A deadlocked guest is a different shape — the scheduler detects it and no step is
-    /// possible — and must also be a test failure rather than an escaping host exception.
+    /// A deadlocked guest is a different shape: no step is possible, so it never uses up its
+    /// budget. The run returns the deadlock, and a test that needs the process to end then fails
+    /// naming the threads that are stuck.
     [<Test>]
-    let ``a deadlocked guest is reported, not raised out of the interpreter`` () : unit =
+    let ``a deadlocked guest is returned, and fails a test that needs its process to end`` () : unit =
         let source =
             """
 using System.Threading;
@@ -81,11 +84,13 @@ class Deadlocks
 }
 """
 
-        let exn =
-            Assert.Throws (fun () -> runSource BoundedRun.defaultMaxSteps "Deadlocks.cs" source |> ignore<RunOutcome>)
+        let runEnd = runEndOf BoundedRun.defaultMaxSteps "Deadlocks.cs" source
+        let _, stuck = ExpectRun.deadlocked runEnd
 
-        exn.Message |> shouldContainText "Deadlocks.cs"
+        let exn = Assert.Throws (fun () -> ExpectRun.ended runEnd |> ignore<RunOutcome>)
+
         exn.Message |> shouldContainText "deadlocked"
+        exn.Message |> shouldContainText (GuestLocation.renderThreads stuck)
 
     /// The bound must not be reachable by ordinary work: a guest that terminates does so
     /// unaffected, and its outcome is exactly what an unbounded run would have produced.
@@ -305,14 +310,10 @@ class CompletesButNotCheaply
         exn.Message |> shouldContainText "did not terminate"
         exn.Message |> shouldNotContainText "did not finish starting up"
 
-    /// A static initialiser can deadlock as easily as it can spin, and that reaches a different
-    /// arm: the scheduler reports `Deadlocked` and no step is possible.
-    ///
-    /// `Program.run` raises on this itself, with a message that carries no thread summary and no
-    /// guest identification, so the harness reports it instead. The assertions below are on
-    /// detail `Program.run` does not produce.
+    /// A static initialiser can deadlock as easily as it can spin. It runs from `Main`'s prologue,
+    /// after startup, so its deadlock is the guest's own and is returned like any other.
     [<Test>]
-    let ``a guest that deadlocks in a static initialiser is reported with the guest's state`` () : unit =
+    let ``a guest that deadlocks in a static initialiser is returned, stuck in the initialiser`` () : unit =
         let source =
             """
 using System.Threading;
@@ -334,18 +335,16 @@ class DeadlocksInCctor
 }
 """
 
-        let exn =
-            Assert.Throws (fun () ->
-                runSource BoundedRun.defaultMaxSteps "DeadlocksInCctor.cs" source
-                |> ignore<RunOutcome>
-            )
+        let state, stuck =
+            runEndOf BoundedRun.defaultMaxSteps "DeadlocksInCctor.cs" source
+            |> ExpectRun.deadlocked
 
-        let message = exn.Message
+        let thread = List.exactlyOne stuck
 
-        message |> shouldContainText "DeadlocksInCctor.cs"
-        message |> shouldContainText "deadlocked"
-        // Detail `Program.prepare`'s own failure lacks: which threads, and what they were doing.
-        message |> shouldContainText "Threads:"
+        ThreadState.liveFrames state.ThreadState.[thread.Thread]
+        |> Array.map (fun (_, frame) -> frame.ExecutingMethod)
+        |> Array.exists (fun method -> method.Name = ".cctor" && method.RequiredDeclaringType.Name = "DeadlocksInCctor")
+        |> shouldEqual true
 
     /// The budget is *exact*, in both phases: a guest given N steps retires N, not N+1.
     ///

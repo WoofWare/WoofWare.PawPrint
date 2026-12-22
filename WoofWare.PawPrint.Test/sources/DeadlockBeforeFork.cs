@@ -1,13 +1,11 @@
 using System.Threading;
 
 // A guest that wedges while still single-threaded: it never reaches a scheduling choice, so it
-// never reaches a fork point either, and `Program.runToFirstFork` must report
-// `DeadlockedBeforeFork` rather than `NeverForked` or a snapshot.
+// never reaches a fork point either, and `Program.runToFirstFork` must report `NeverForked`, with
+// the deadlock, rather than a snapshot.
 //
-// Like `NeverForked`, that answer is seed-independent — no policy had a choice anywhere, so every
-// seed wedges in exactly the same place — which is why a sweep can stop after one run. The
-// distinction from `NeverForked` matters because a whole-program `Program.run` turns this into a
-// host `failwith`, where the fork API returns it as a value.
+// That answer is seed-independent — no policy had a choice anywhere, so every seed wedges in
+// exactly the same place — which is why a sweep can stop after one run.
 public class DeadlockBeforeFork
 {
     private static int Main(string[] args)

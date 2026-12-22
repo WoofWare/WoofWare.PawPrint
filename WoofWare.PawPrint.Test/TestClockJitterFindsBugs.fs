@@ -74,16 +74,17 @@ module TestClockJitterFindsBugs =
     [<RequireQualifiedAccess>]
     type private Ending =
         | ExitCode of int
-        | Deadlock of stuck : string
         | Other of string
 
-    let private endingOfOutcome (outcome : RunOutcome) : Ending =
-        match outcome with
-        | RunOutcome.NormalExit (state, _, _)
-        | RunOutcome.ProcessExit (state, _, _) -> Ending.ExitCode state.LatchedExitCode
-        | RunOutcome.GuestUnhandledException _ -> Ending.Other "unhandled guest exception"
-        | RunOutcome.Aborted (_, _, fatal, _) -> Ending.Other $"aborted %O{fatal.Code}: %A{fatal.Message}"
-        | RunOutcome.SignalTerminated (_, signal, _) -> Ending.Other $"signalled: %O{signal}"
+    let private endingOf (runEnd : RunEnd) : Ending =
+        match runEnd with
+        | RunEnd.Ended (RunOutcome.NormalExit (state, _, _))
+        | RunEnd.Ended (RunOutcome.ProcessExit (state, _, _)) -> Ending.ExitCode state.LatchedExitCode
+        | RunEnd.Ended (RunOutcome.GuestUnhandledException _) -> Ending.Other "unhandled guest exception"
+        | RunEnd.Ended (RunOutcome.Aborted (_, _, fatal, _)) ->
+            Ending.Other $"aborted %O{fatal.Code}: %A{fatal.Message}"
+        | RunEnd.Ended (RunOutcome.SignalTerminated (_, signal, _)) -> Ending.Other $"signalled: %O{signal}"
+        | RunEnd.Deadlocked (_, stuck) -> Ending.Other $"deadlocked: %s{GuestLocation.renderThreads stuck}"
 
     /// Run the guest once under a given jitter strategy and PCT seed, from
     /// scratch. Used for the jittered runs: the fork-prefix shortcut below
@@ -110,8 +111,7 @@ module TestClockJitterFindsBugs =
             }
 
         BoundedRun.run loggerFactory guest.SourceName (Some guest.SourceName) peImage hostConfig
-        |> ExpectRun.ended
-        |> endingOfOutcome
+        |> endingOf
 
     // ------------------------------------------------------------------
     // The negative half: no schedule finds it
@@ -152,14 +152,12 @@ module TestClockJitterFindsBugs =
             use _loggerFactoryResource = loggerFactory
             let logger = loggerFactory.CreateLogger "TestClockJitterFindsBugs"
 
-            let rec loop (prepared : Program.PreparedProgram) : Ending =
-                match Program.stepPrepared loggerFactory logger prepared with
-                | Program.ProgramStepOutcome.Completed outcome -> endingOfOutcome outcome
-                | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> Ending.Deadlock stuck
-                | Program.ProgramStepOutcome.InstructionStepped (p, _, _, _) -> loop p
-                | Program.ProgramStepOutcome.WorkerTerminated (p, _) -> loop p
+            let ending =
+                Program.resumeFork loggerFactory (Some seed) snapshot
+                |> Program.pumpPrepared loggerFactory logger
+                |> endingOf
 
-            observed.Add (seed, loop (Program.resumeFork loggerFactory (Some seed) snapshot))
+            observed.Add (seed, ending)
 
         pctSeeds |> Array.ofList |> Array.Parallel.iter runSeed
 

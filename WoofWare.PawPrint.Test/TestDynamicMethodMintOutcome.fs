@@ -118,7 +118,8 @@ class CallsUnmintedCallee
                 | RunOutcome.NormalExit (terminalState, _, _)
                 | RunOutcome.ProcessExit (terminalState, _, _) -> List.rev acc, terminalState.LatchedExitCode
                 | other -> failwith $"guest did not exit normally: %O{other}"
-            | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> failwith $"guest deadlocked: %s{stuck}"
+            | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
+                failwith $"guest deadlocked: %s{GuestLocation.renderThreads stuck}"
             | Program.ProgramStepOutcome.WorkerTerminated (p, _) -> loop p acc
             | Program.ProgramStepOutcome.InstructionStepped (p, ran, whatWeDid, _) ->
                 let acc =

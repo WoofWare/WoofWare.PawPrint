@@ -110,10 +110,8 @@ module NativeThreading =
 
         // Infinite self-join is an unresolvable deadlock: blocking ourselves on
         // ourselves means no thread will ever wake us, and unlike the finite case
-        // there is no deadline that can let us out. The real CLR also hangs; in
-        // PawPrint this would surface much later as a generic "no runnable
-        // threads" failure far from the actual Join call, so report it at the
-        // cause site.
+        // there is no deadline that can let us out. The real CLR hangs the thread
+        // there, while any other thread runs on; PawPrint refuses at the call.
         //
         // Finite (`> 0`) self-joins are *not* a deadlock under PawPrint's
         // deadline machinery — they park on `BlockedOnJoin (self, Some d)` and

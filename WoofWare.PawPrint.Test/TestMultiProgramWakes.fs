@@ -420,7 +420,8 @@ public static class Program
             let before = waiters driver
 
             match MultiProgram.advance (snd (LoggerFactory.makeTest ())) driver with
-            | Advanced.Settled (MultiStepOutcome.Deadlocked (_, stuck)) -> failwith $"%A{case} deadlocked: %A{stuck}"
+            | Advanced.Settled (MultiStepOutcome.Deadlocked (_, stuck)) ->
+                failwith $"%A{case} deadlocked: %s{ExpectRun.describeStuck stuck}"
             | Advanced.Settled other -> failwith $"%A{case}: a preamble ended a program: %A{other}"
             | Advanced.Decide (advanced, tick) ->
 
@@ -474,9 +475,9 @@ public static class Program
 
                 let exitCodes =
                     ends
-                    |> List.map (fun (_, runEnd) ->
-                        match runEnd with
-                        | RunEnd.Ended (RunOutcome.NormalExit (state, _, _)) -> state.LatchedExitCode
+                    |> List.map (fun (_, outcome) ->
+                        match outcome with
+                        | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode
                         | other -> failwith $"%A{case}: a program did not exit normally: %O{other}"
                     )
 
@@ -486,7 +487,8 @@ public static class Program
                     WokenIdle = wokenIdle
                     ExitCodes = exitCodes
                 }
-            | MultiStepOutcome.Deadlocked (_, stuck) -> failwith $"%A{case} deadlocked: %A{stuck}"
+            | MultiStepOutcome.Deadlocked (_, stuck) ->
+                failwith $"%A{case} deadlocked: %s{ExpectRun.describeStuck stuck}"
 
         go driver 0 [] 0 0
 

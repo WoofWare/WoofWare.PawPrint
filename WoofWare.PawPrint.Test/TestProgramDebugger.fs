@@ -91,7 +91,7 @@ class Program
             match Program.stepPrepared loggerFactory logger prepared with
             | Program.ProgramStepOutcome.Completed outcome -> outcome
             | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
-                failwith $"Prepared debugger stepper deadlocked: %s{stuck}"
+                failwith $"Prepared debugger stepper deadlocked: %s{GuestLocation.renderThreads stuck}"
             | Program.ProgramStepOutcome.InstructionStepped (prepared, _, _, _)
             | Program.ProgramStepOutcome.WorkerTerminated (prepared, _) -> loop (remainingSteps - 1) prepared
 

@@ -175,8 +175,8 @@ module AppProgram =
             // as the guest produces it.
             //
             // Streaming rather than draining the log once at the end makes output
-            // survive a run that never yields a `RunOutcome`: a livelocked guest,
-            // one killed from outside, or one this interpreter reports as `Deadlocked`.
+            // survive a run that never finishes: a livelocked guest, or one killed
+            // from outside.
             // Both stepping loops below (startup and `Main`) consume effects this way.
             use hostOut = System.Console.OpenStandardOutput ()
             use hostErr = System.Console.OpenStandardError ()
@@ -266,24 +266,20 @@ module AppProgram =
                 code
 
             // The stepping loop is driven here rather than by calling `Program.run`,
-            // because `Program.run` hands back only a terminal `RunOutcome` and the
+            // because `Program.run` hands back only how the run finished, and the
             // per-step `StepEffect`s are what carry guest output while the guest is
-            // still running. `Program.pumpPrepared` (which `Program.run` uses) also
-            // raises on `Deadlocked` rather than returning, so a deadlocked guest
-            // would never reach an end-of-run drain.
+            // still running.
             let logger = loggerFactory.CreateLogger "Program"
 
-            // Every thread is blocked and the run has not finished, so no further step is
-            // possible. Report it as a diagnostic rather than letting it escape as an unhandled
-            // host exception: the guest's own output has already been streamed, and a stack
-            // trace through the interpreter says nothing about why the *guest* is stuck.
-            let reportDeadlock (during : string) (state : IlMachineState) (stuck : string) : int =
+            // Every thread is blocked and the process has not ended, so no further step is
+            // possible. Reported as a diagnostic about the guest: its own output has already
+            // been streamed.
+            let reportDeadlock (state : IlMachineState) (stuck : GuestThreadLocation list) : int =
                 drainRemaining state
 
                 logger.LogCritical (
-                    "Guest deadlocked during {Phase}: no runnable threads, and it has not finished. Stuck: {StuckThreads}",
-                    during,
-                    stuck
+                    "Guest deadlocked: no runnable threads, and it has not finished. Stuck: {StuckThreads}",
+                    GuestLocation.renderThreads stuck
                 )
 
                 // Same exit code an unhandled host exception would produce. That is
@@ -307,13 +303,10 @@ module AppProgram =
                     pump prepared
                 | Program.ProgramStepOutcome.WorkerTerminated (prepared, _terminatingThread) -> pump prepared
                 | Program.ProgramStepOutcome.Completed outcome -> onOutcome outcome
-                | Program.ProgramStepOutcome.Deadlocked (prepared, stuck) ->
-                    reportDeadlock "execution" prepared.State stuck
+                | Program.ProgramStepOutcome.Deadlocked (prepared, stuck) -> reportDeadlock prepared.State stuck
 
-            // Startup runs guest code too — the AppContext seed, then class initialisers — so
-            // it is stepped for exactly the same reason `Main` is: a static initialiser that
-            // prints and then wedges must still deliver what it printed, and must be reported
-            // rather than escaping as a host exception.
+            // Startup runs the runtime's own calls, the AppContext seed and the command line, and
+            // is stepped as `Main` is so that anything they write is streamed too.
             let rec pumpStartup (startup : Program.Startup) : int =
                 match Program.stepStartup loggerFactory logger startup with
                 | Program.StartupStepOutcome.Stepped (startup, _ranThread, _whatWeDid, effect) ->
@@ -327,7 +320,6 @@ module AppProgram =
                     // "everything in the log has reached a stream" invariant true regardless.
                     drainRemaining prepared.State
                     pump prepared
-                | Program.StartupStepOutcome.Deadlocked (startup, stuck) -> reportDeadlock "startup" startup.State stuck
 
             let startup =
                 Program.beginStartup

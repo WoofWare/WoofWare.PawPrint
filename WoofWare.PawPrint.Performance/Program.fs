@@ -293,6 +293,8 @@ module private Harness =
         | RunEnd.Ended (RunOutcome.GuestUnhandledException (finalState, _, exn, _)) ->
             failwith
                 $"PawPrint threw an unhandled guest exception:\n%s{UnhandledExceptionReport.describe finalState exn}"
+        | RunEnd.Deadlocked (_, stuck) ->
+            failwith $"PawPrint guest deadlocked during benchmark. Stuck: %s{GuestLocation.renderThreads stuck}"
 
     /// Compile `source`, establish the expected exit code on real .NET, and check PawPrint agrees
     /// before any timing is taken.

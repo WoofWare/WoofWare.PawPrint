@@ -86,11 +86,12 @@ module TestRaces =
 
         match Program.runToFirstFork prefixLoggerFactory (Some sourceName) peImage config with
         | Program.PrefixOutcome.ForkedAt snapshot -> snapshot
-        | Program.PrefixOutcome.NeverForked _ ->
+        | Program.PrefixOutcome.NeverForked (RunEnd.Ended _) ->
             failwith
                 $"%s{sourceName} ran to completion without ever having two threads Runnable at the same tick, so every seed produces the same execution and the sweep characterises nothing."
-        | Program.PrefixOutcome.DeadlockedBeforeFork stuck ->
-            failwith $"%s{sourceName} wedged before any scheduling choice arose; stuck threads: %s{stuck}"
+        | Program.PrefixOutcome.NeverForked (RunEnd.Deadlocked (_, stuck)) ->
+            failwith
+                $"%s{sourceName} wedged before any scheduling choice arose; stuck threads: %s{GuestLocation.renderThreads stuck}"
 
     /// Sweep `pctSeedSweep` over one guest under `config`, and return how each seed's run
     /// ended: its exit code, or what it failed with.
@@ -296,7 +297,8 @@ module TestRaces =
                 | Program.ProgramStepOutcome.Completed outcome ->
                     exitCodeOfOutcome sourceName (Some seed) outcome, owed
                 | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
-                    failwith $"%s{sourceName} (seed=%d{seed}) deadlocked; stuck threads: %s{stuck}"
+                    failwith
+                        $"%s{sourceName} (seed=%d{seed}) deadlocked; stuck threads: %s{GuestLocation.renderThreads stuck}"
                 | Program.ProgramStepOutcome.WorkerTerminated (next, _)
                 | Program.ProgramStepOutcome.InstructionStepped (next, _, _, _) ->
                     loop next (owed || finishedAcceptOwingReturn prepared.State next.State)
@@ -355,7 +357,8 @@ module TestRaces =
                 match Program.stepPrepared loggerFactory logger prepared with
                 | Program.ProgramStepOutcome.Completed outcome -> exitCodeOfOutcome sourceName seed outcome, blocked
                 | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
-                    failwith $"%s{sourceName} (seed=%A{seed}) deadlocked with threads stuck: %s{stuck}"
+                    failwith
+                        $"%s{sourceName} (seed=%A{seed}) deadlocked with threads stuck: %s{GuestLocation.renderThreads stuck}"
                 | Program.ProgramStepOutcome.InstructionStepped (p, _, whatWeDid, _) ->
                     match whatWeDid with
                     | WhatWeDid.BlockedOnClassInit _ -> loop p (blocked + 1)

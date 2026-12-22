@@ -107,7 +107,8 @@ static unsafe class Futex
                     Outcome = outcome
                     MostFutexParked = most
                 }
-            | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> failwith $"%s{name} deadlocked: %s{stuck}"
+            | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
+                failwith $"%s{name} deadlocked: %s{GuestLocation.renderThreads stuck}"
             | Program.ProgramStepOutcome.WorkerTerminated (prepared, _)
             | Program.ProgramStepOutcome.InstructionStepped (prepared, _, _, _) -> loop prepared (steps + 1L) most
 

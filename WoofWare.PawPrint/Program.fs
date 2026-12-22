@@ -54,11 +54,10 @@ module Program =
         /// `ExecutionResult.Stepped`. It is what makes a *streaming* driver
         /// possible: `StepEffect.WroteToFd` carries exactly the bytes this step
         /// appended to `EmulatedKernel.OutputLog`, so a driver can write them to
-        /// a real stream as they are produced instead of waiting for a
-        /// `RunOutcome` and draining the log. A run that never produces a
-        /// `RunOutcome` (a livelocked guest, a guest killed from outside,
-        /// `Deadlocked`) has no end-of-run drain to reach, so without streaming
-        /// its output is lost entirely.
+        /// a real stream as they are produced instead of waiting for the run to
+        /// finish and draining the log. A run that never finishes (a livelocked
+        /// guest, or one killed from outside) has no end-of-run drain to reach,
+        /// so without streaming its output is lost entirely.
         ///
         /// Steps that terminate the run do not carry an effect: those outcomes
         /// are `Completed`, and their `RunOutcome` carries the final state whose
@@ -69,24 +68,25 @@ module Program =
         | InstructionStepped of PreparedProgram * ranThread : ThreadId * whatWeDid : WhatWeDid * effect : StepEffect
         | WorkerTerminated of PreparedProgram * terminatingThread : ThreadId
         | Completed of RunOutcome
-        | Deadlocked of PreparedProgram * stuckThreads : string
+        /// The guest deadlocked, as `RunEnd.Deadlocked` says. No instruction retired, but the
+        /// program handed back need not be as the last step left it: looking for a thread to run
+        /// can expire timed waits.
+        | Deadlocked of PreparedProgram * stuck : GuestThreadLocation list
 
     /// Startup in progress: an opaque handle on the driver (`MultiProgram`) of the one program,
     /// as a `PreparedProgram` is, whose entry thread is running one of the calls startup pumps
     /// before `Main` (`StartupPhase`). The same scheduler tick drives startup as drives `Main`.
     ///
     /// This exists so a driver can *step* startup rather than having it run to completion
-    /// behind a single call. Guest code runs here — a static initialiser may print, block, or
-    /// wedge — and a driver that cannot see those steps cannot stream their output or report
-    /// where startup got stuck.
+    /// behind a single call: a driver that cannot see those steps cannot bound them, or stream
+    /// what they write.
     type Startup =
         private
             {
                 Driver : MultiProgram
             }
 
-        /// The machine state as it currently stands. A driver streaming guest output reads
-        /// `Kernel.OutputLog` from here when startup deadlocks rather than reaching `Main`.
+        /// The machine state as it currently stands.
         member this.State : IlMachineState = this.Driver.Current.State
 
     /// The result of stepping startup once. Mirrors `ProgramStepOutcome`, and for the same
@@ -100,26 +100,24 @@ module Program =
         /// instruction retired, so there is no effect to report.
         | PhaseAdvanced of Startup
         | Completed of ProgramStartResult
-        | Deadlocked of Startup * stuckThreads : string
 
-    /// How the one program of a driver of one program ended, of the ends the driver finished
-    /// with.
-    let private onlyEnd (ends : (ProcessId * RunEnd) list) : RunEnd =
+    /// How the process of the one program of a driver of one program ended, of the ends the driver
+    /// finished with.
+    let private onlyOutcome (ends : (ProcessId * RunOutcome) list) : RunOutcome =
         match ends with
-        | [ _, runEnd ] -> runEnd
+        | [ _, outcome ] -> outcome
         | _ ->
             failwith
                 $"Program: a driver of one program finished with %d{List.length ends} programs' ends (this is a bug in PawPrint)."
 
-    /// `onlyEnd`'s outcome.
-    let private onlyOutcome (ends : (ProcessId * RunEnd) list) : RunOutcome =
-        match onlyEnd ends with
-        | RunEnd.Ended outcome -> outcome
-
-    /// Where the one program of a driver of one program is stuck, of the deadlock's report.
-    let private onlyStuck (stuck : (ProcessId * string) list) : string =
+    /// Where the threads of the one program of a driver of one program are stuck, of the
+    /// deadlock's report.
+    let private onlyStuck
+        (stuck : (ProcessId * IlMachineState * GuestThreadLocation list) list)
+        : GuestThreadLocation list
+        =
         match stuck with
-        | [ _, threads ] -> threads
+        | [ _, _, threads ] -> threads
         | _ ->
             failwith
                 $"Program: a driver of one program deadlocked naming %d{List.length stuck} programs (this is a bug in PawPrint)."
@@ -181,11 +179,11 @@ module Program =
             failwith
                 $"Program.stepPrepared: process %O{pid} ended and the driver ran on, but a driver of one program finishes when its program ends (this is a bug in PawPrint)."
 
+    /// Step `prepared` until its process ends or it deadlocks, and return which.
     let rec pumpPrepared (loggerFactory : ILoggerFactory) (logger : ILogger) (prepared : PreparedProgram) : RunEnd =
         match stepPrepared loggerFactory logger prepared with
         | ProgramStepOutcome.Completed outcome -> RunEnd.Ended outcome
-        | ProgramStepOutcome.Deadlocked (_, stuck) ->
-            failwith $"Deadlock: no runnable threads and the process has not exited. Stuck: {stuck}"
+        | ProgramStepOutcome.Deadlocked (prepared, stuck) -> RunEnd.Deadlocked (prepared.State, stuck)
         | ProgramStepOutcome.InstructionStepped (prepared, _, _, _)
         | ProgramStepOutcome.WorkerTerminated (prepared, _) -> pumpPrepared loggerFactory logger prepared
 
@@ -246,6 +244,9 @@ module Program =
 
     /// Advance startup by one guest instruction, crossing a phase boundary when the entry
     /// thread's current frame returns.
+    ///
+    /// Startup runs none of the guest's code, so its process ending or its thread blocking for
+    /// good is no answer of the guest's: this fails loudly instead.
     let stepStartup (loggerFactory : ILoggerFactory) (logger : ILogger) (startup : Startup) : StartupStepOutcome =
         match MultiProgram.step loggerFactory logger startup.Driver with
         | MultiStepOutcome.Stepped (driver, _, ProgramEvent.PhaseAdvanced) ->
@@ -278,16 +279,12 @@ module Program =
                 },
                 terminated
             )
-        | MultiStepOutcome.Deadlocked (driver, stuck) ->
-            StartupStepOutcome.Deadlocked (
-                {
-                    Driver = driver
-                },
-                onlyStuck stuck
-            )
+        | MultiStepOutcome.Deadlocked _ ->
+            failwith
+                "Program.stepStartup: the program deadlocked before Main was installed, but the driver fails loudly on a deadlock during startup (`RunningProgram.stuckThreads`) rather than reporting it (this is a bug in PawPrint)."
         | MultiStepOutcome.Finished _ ->
             failwith
-                "Program.stepStartup: the process ended before Main was installed, but the driver fails loudly on an end during startup (`RunningProgram.runEnd`) rather than finishing (this is a bug in PawPrint)."
+                "Program.stepStartup: the process ended before Main was installed, but the driver fails loudly on an end during startup (`RunningProgram.guestOutcome`) rather than finishing (this is a bug in PawPrint)."
         | MultiStepOutcome.Stepped (_, pid, ProgramEvent.Ended _) ->
             failwith
                 $"Program.stepStartup: process %O{pid} ended and the driver ran on, but a driver of one program finishes when its program ends (this is a bug in PawPrint)."
@@ -303,8 +300,6 @@ module Program =
             | StartupStepOutcome.Stepped (startup, _, _, _)
             | StartupStepOutcome.WorkerTerminated (startup, _)
             | StartupStepOutcome.PhaseAdvanced startup -> go startup
-            | StartupStepOutcome.Deadlocked (_, stuck) ->
-                failwith $"Deadlock during startup: no runnable threads and startup has not finished. Stuck: {stuck}"
 
         go startup
 
@@ -312,9 +307,8 @@ module Program =
     /// schedule, running startup to completion.
     ///
     /// This is `beginStartup` driven by `stepStartup` in a loop. A driver that wants to observe
-    /// startup — to stream a static initialiser's output, or to report where startup wedged
-    /// rather than throwing out of it — should drive those two directly instead; guest code
-    /// runs during startup, and this function gives back nothing until all of it has finished.
+    /// startup, or to bound it, should drive those two directly instead: this function gives back
+    /// nothing until all of it has finished.
     ///
     /// See `beginStartup` for the kernel-config and PCT-seed timing contracts.
     let prepare
@@ -327,7 +321,8 @@ module Program =
         beginStartup loggerFactory originalPath fileStream hostConfig
         |> finishStartup loggerFactory
 
-    /// Returns the outcome of the program run: normal exit or unhandled guest exception.
+    /// Runs the program until its process ends or it deadlocks, and returns which. A failure of
+    /// PawPrint's own, such as reaching a feature it does not support, is raised.
     ///
     /// `hostConfig.PctSeed` flows through to `prepare`: `Some s` selects PCT with seed `s`,
     /// `None` keeps the default round-robin scheduler. See `prepare` for the
@@ -396,14 +391,13 @@ module Program =
     type PrefixOutcome =
         /// Reached a contended decision. Resume with `resumeFork`, once per seed.
         | ForkedAt of ForkSnapshot
-        /// The program ran to completion without ever reaching a contended decision. No policy
-        /// had a choice anywhere, so this is the outcome under *every* seed, and a sweep is
-        /// answered by this one run. (Its state's `Scheduling` is the `RoundRobin` the prefix ran
-        /// under, where a from-scratch `Pct s` run would carry `Pct (ofSeed s)`; nothing
-        /// guest-visible depends on the difference, but do not compare that field.)
+        /// The run finished without ever reaching a contended decision: the process ended, or the
+        /// guest deadlocked. No policy had a choice anywhere, so this is the outcome under *every*
+        /// seed, and a sweep is answered by this one run. (Its state's `Scheduling` is the
+        /// `RoundRobin` the prefix ran under, where a from-scratch `Pct s` run would carry
+        /// `Pct (ofSeed s)`; nothing guest-visible depends on the difference, but do not compare
+        /// that field.)
         | NeverForked of RunEnd
-        /// Every thread blocked before any choice arose. Like `NeverForked`, seed-independent.
-        | DeadlockedBeforeFork of stuckThreads : string
 
     /// Guard against a yield retiring at a tick we classified as forced whose *post*-step state is
     /// contended.
@@ -454,9 +448,10 @@ module Program =
         : PrefixOutcome
         =
         match MultiProgram.annotating prepared.State (fun () -> MultiProgram.advance loggerFactory prepared.Driver) with
-        | Advanced.Settled (MultiStepOutcome.Finished (ends, _)) -> PrefixOutcome.NeverForked (onlyEnd ends)
-        | Advanced.Settled (MultiStepOutcome.Deadlocked (_, stuck)) ->
-            PrefixOutcome.DeadlockedBeforeFork (onlyStuck stuck)
+        | Advanced.Settled (MultiStepOutcome.Finished (ends, _)) ->
+            PrefixOutcome.NeverForked (RunEnd.Ended (onlyOutcome ends))
+        | Advanced.Settled (MultiStepOutcome.Deadlocked (driver, stuck)) ->
+            PrefixOutcome.NeverForked (RunEnd.Deadlocked (driver.Current.State, onlyStuck stuck))
         | Advanced.Settled (MultiStepOutcome.Stepped (_, pid, _)) ->
             failwith
                 $"Program.runToNextFork: the preamble of a tick of one program settled the tick with process %O{pid} running on, which only the end of another program does (this is a bug in PawPrint)."
@@ -482,7 +477,7 @@ module Program =
         | MultiStepOutcome.Stepped (_, pid, ProgramEvent.Ended _) ->
             failwith
                 $"Program.runToNextFork: process %O{pid} ended and the driver ran on, but a driver of one program finishes when its program ends (this is a bug in PawPrint)."
-        | MultiStepOutcome.Finished (ends, _) -> PrefixOutcome.NeverForked (onlyEnd ends)
+        | MultiStepOutcome.Finished (ends, _) -> PrefixOutcome.NeverForked (RunEnd.Ended (onlyOutcome ends))
         | MultiStepOutcome.Stepped (next, _, ProgramEvent.WorkerTerminated _) ->
             runToNextFork
                 loggerFactory
@@ -538,13 +533,12 @@ module Program =
                     failwith
                         $"Program.runToFirstFork: threads %A{contenders} contend during startup, which runs only the runtime's own calls on the entry thread and starts no thread (this is a bug in PawPrint)."
                 | None -> ()
-            // `stepStartup` runs the same preamble, and ends or deadlocks the same way.
+            // `stepStartup` runs the same preamble, and settles the tick the same way.
             | Advanced.Settled _ -> ()
 
             match stepStartup loggerFactory logger startup with
             | StartupStepOutcome.Completed (ProgramStartResult.Ready prepared) ->
                 runToNextFork loggerFactory logger prepared
-            | StartupStepOutcome.Deadlocked (_, stuck) -> PrefixOutcome.DeadlockedBeforeFork stuck
             | StartupStepOutcome.Stepped (startup, ran, whatWeDid, _) ->
                 checkYieldDidNotStraddle ran whatWeDid startup.State
                 goStartup startup

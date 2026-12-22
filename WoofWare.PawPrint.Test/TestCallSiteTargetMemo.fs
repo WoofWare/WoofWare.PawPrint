@@ -147,7 +147,8 @@ static class Program
             | Program.ProgramStepOutcome.WorkerTerminated (prepared, _) -> untilBothMemoised prepared
             | Program.ProgramStepOutcome.Completed outcome ->
                 failwith $"the guest ended (%O{outcome}) before Seven's and Eight's call sites were both memoised"
-            | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> failwith $"the guest deadlocked: %s{stuck}"
+            | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
+                failwith $"the guest deadlocked: %s{GuestLocation.renderThreads stuck}"
 
         Program.pumpPrepared loggerFactory logger (untilBothMemoised prepared)
 

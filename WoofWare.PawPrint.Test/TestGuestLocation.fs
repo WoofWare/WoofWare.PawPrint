@@ -121,12 +121,12 @@ module TestGuestLocation =
         /// call statement.
         | OptimizedWithSymbols
 
-    /// Run a guest that never terminates, and return the diagnostic the harness gave up with.
+    /// Run a guest for at most `maxSteps` steps.
     ///
-    /// `name` identifies the run in the message; it is *not* the document name a resolved source
+    /// `name` identifies the run in a message; it is *not* the document name a resolved source
     /// location carries. `Roslyn.compileCore` parses each source as `File{index}.cs`, so that is
     /// what the compiler records in the PDB and what the assertions below look for.
-    let private runWedgedAs (guest : Guest) (maxSteps : int64) (name : string) (source : string) : string =
+    let private run (guest : Guest) (maxSteps : int64) (name : string) (source : string) : RunEnd =
         let image =
             match guest with
             | Guest.WithSymbols -> Roslyn.compileWithSymbols [ source ]
@@ -145,13 +145,20 @@ module TestGuestLocation =
 
         use peImage = new MemoryStream (image)
 
-        let exn =
-            Assert.Throws (fun () ->
-                BoundedRun.runWith loggerFactory maxSteps name (Some name) peImage (HostConfig.Default dotnetRuntimes)
-                |> ignore<RunEnd>
-            )
+        BoundedRun.runWith loggerFactory maxSteps name (Some name) peImage (HostConfig.Default dotnetRuntimes)
+
+    /// Run a guest that never stops running, and return the diagnostic the harness gave up with.
+    let private runWedgedAs (guest : Guest) (maxSteps : int64) (name : string) (source : string) : string =
+        let exn = Assert.Throws (fun () -> run guest maxSteps name source |> ignore<RunEnd>)
 
         exn.Message
+
+    /// Run a guest whose one thread blocks for ever, and return where it is stuck.
+    let private positionStuckAt (guest : Guest) (name : string) (source : string) : GuestThreadPosition =
+        let _, stuck =
+            run guest BoundedRun.defaultMaxSteps name source |> ExpectRun.deadlocked
+
+        (List.exactlyOne stuck).Position
 
     /// A guest whose innermost frame is its own code. The reported line must be the statement the
     /// guest is wedged on, not merely some line of the enclosing method.
@@ -220,20 +227,17 @@ class BlocksInBcl
 }
 """
 
-        let message = runWedgedAs Guest.WithSymbols 20_000_000L "BlocksInBcl.cs" source
-        let expected = lineContaining "// WEDGE" source
-
-        message |> shouldContainText "Threads: "
         // The active frame is framework code, which has no PDB — so the guest line below can
         // only have come from walking out of it. How far out is a fact about the BCL's
         // implementation of `Wait` and deliberately not asserted; that the walk reached the
         // guest's own frame is the claim.
-        message |> shouldContainText "in System.Private.CoreLib."
-
-        message
-        |> shouldContainText "from PawPrintTestAssembly.BlocksInBcl.Main at IL offset"
-
-        message |> shouldContainText $"File0.cs:%d{expected}"
+        match positionStuckAt Guest.WithSymbols "BlocksInBcl.cs" source with
+        | GuestThreadPosition.CalledFrom (active, _, ancestor, ancestorSource) ->
+            active.Method |> shouldContainText "System.Private.CoreLib."
+            ancestor.Method |> shouldEqual "PawPrintTestAssembly.BlocksInBcl.Main"
+            ancestorSource.DocumentPath |> shouldContainText "File0.cs"
+            ancestorSource.StartLine |> shouldEqual (lineContaining "// WEDGE" source)
+        | other -> failwith $"expected a framework frame called from the guest's own, got %A{other}"
 
     /// A thread that exists but has never run has no frame to describe, and reaching for one
     /// throws. The diagnostic must survive that: a guest holding a constructed-but-unstarted
@@ -299,25 +303,24 @@ class BlocksInDirectNativeCall
         nint monitor = Create();
         Acquire(monitor);
         Wait(monitor); // WEDGE
-        return 42; // NEXT STATEMENT
+        return 42;
     }
 }
 """
 
-        let message =
-            runWedgedAs Guest.OptimizedWithSymbols 20_000_000L "BlocksInDirectNativeCall.cs" source
+        match positionStuckAt Guest.OptimizedWithSymbols "BlocksInDirectNativeCall.cs" source with
+        | GuestThreadPosition.AtSource (active, activeSource) ->
+            active.Method
+            |> shouldEqual "PawPrintTestAssembly.BlocksInDirectNativeCall.Main"
 
-        let wedge = lineContaining "// WEDGE" source
-        let next = lineContaining "// NEXT STATEMENT" source
+            activeSource.DocumentPath |> shouldContainText "File0.cs"
+            activeSource.StartLine |> shouldEqual (lineContaining "// WEDGE" source)
+        | other -> failwith $"expected the guest's own frame to be the active one, got %A{other}"
 
-        message |> shouldContainText $"File0.cs:%d{wedge}"
-        message |> shouldNotContainText $"File0.cs:%d{next}"
-
-    /// The rich summary must appear once, not twice: printing the library's thread description
-    /// under `Stuck:` and the harness's own under `Threads:` would say the same thing in two
-    /// formats.
+    /// A test that needs its guest's process to end says where a deadlocked guest is stuck, and
+    /// says it once.
     [<Test>]
-    let ``the thread summary is not printed twice`` () : unit =
+    let ``a deadlock's thread summary is printed once`` () : unit =
         let source =
             """
 using System.Threading;
@@ -332,10 +335,12 @@ class DeadlocksImmediately
 }
 """
 
-        let message =
-            runWedgedAs Guest.WithSymbols 20_000_000L "DeadlocksImmediately.cs" source
+        let runEnd =
+            run Guest.WithSymbols BoundedRun.defaultMaxSteps "DeadlocksImmediately.cs" source
+
+        let exn = Assert.Throws (fun () -> ExpectRun.ended runEnd |> ignore<RunOutcome>)
 
         let occurrences =
-            message.Split ([| "thread 0 (" |], StringSplitOptions.None) |> Array.length
+            exn.Message.Split ([| "thread 0 (" |], StringSplitOptions.None) |> Array.length
 
         occurrences |> shouldEqual 2

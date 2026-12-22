@@ -159,11 +159,12 @@ public static class Program
                                         (ProgramEvent.InstructionStepped _ | ProgramEvent.WorkerTerminated _)) ->
                 pid |> shouldEqual processId
                 go driver (steps + 1)
-            | MultiStepOutcome.Finished ([ pid, RunEnd.Ended outcome ], remaining) ->
+            | MultiStepOutcome.Finished ([ pid, outcome ], remaining) ->
                 pid |> shouldEqual processId
                 outcome, remaining
-            | MultiStepOutcome.Finished (ends, _) -> failwith $"expected one program's end, got %A{ends}"
-            | MultiStepOutcome.Deadlocked (_, stuck) -> failwith $"deadlocked: %A{stuck}"
+            | MultiStepOutcome.Finished (ends, _) ->
+                failwith $"expected one program's end, got %A{ends |> List.map fst}"
+            | MultiStepOutcome.Deadlocked (_, stuck) -> failwith $"deadlocked: %s{ExpectRun.describeStuck stuck}"
             | MultiStepOutcome.Stepped (_, _, ProgramEvent.PhaseAdvanced) ->
                 failwith "a startup call returned after Main was installed"
             | MultiStepOutcome.Stepped (_, _, ProgramEvent.Ended _) ->

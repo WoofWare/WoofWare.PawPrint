@@ -74,9 +74,9 @@ module TestScheduleFork =
         | WhatWeDid.Aborted fatal -> $"aborted(%O{fatal.Code})"
         | WhatWeDid.UnhandledException exn -> $"unhandledException(%O{exn.ExceptionObject})"
 
-    /// Collapse a terminal outcome to a string. Rendered rather than kept structurally because
-    /// every `RunOutcome` carries an entire `IlMachineState`, which is neither comparable nor
-    /// printable at any sane size.
+    /// Collapse a run's end to a string. Rendered rather than kept structurally because every
+    /// `RunEnd` carries an entire `IlMachineState`, which is neither comparable nor printable at
+    /// any sane size.
     let private describeOutcome (runEnd : RunEnd) : string =
         match runEnd with
         | RunEnd.Ended (RunOutcome.NormalExit (state, _, _))
@@ -86,15 +86,26 @@ module TestScheduleFork =
             $"aborted %O{fatal.Code} %s{message}"
         | RunEnd.Ended (RunOutcome.SignalTerminated (_, signal, _)) -> $"signal %O{signal}"
         | RunEnd.Ended (RunOutcome.GuestUnhandledException (_, _, _, _)) -> "unhandled exception"
-
-    let private terminalStateOf (runEnd : RunEnd) : IlMachineState = RunEnd.state runEnd
+        | RunEnd.Deadlocked (_, stuck) -> $"deadlock %s{GuestLocation.renderThreads stuck}"
 
     let private bytesOf (role : FileDescriptorRole) (state : IlMachineState) : byte list =
         OutputLogEntry.bytesFor role state.Kernel.OutputLog |> List.ofSeq
 
-    /// Drive `prepared` to completion, recording every retired step. Deadlock is a value here,
-    /// not an exception: `pumpPrepared` would `failwith`, and several of the guests a sweep cares
-    /// about deadlock on purpose.
+    /// A run's end alone, as a trace of no steps.
+    let private endOf (runEnd : RunEnd) : RunTrace =
+        let state = RunEnd.state runEnd
+
+        {
+            Steps = []
+            Ending = describeOutcome runEnd
+            FinalStepCounter = state.Kernel.StepCounter
+            FinalClockTicks = state.Kernel.VirtualClockTicks
+            Stdout = bytesOf FileDescriptorRole.StandardOutput state
+            Stderr = bytesOf FileDescriptorRole.StandardError state
+        }
+
+    /// Drive `prepared` until its run finishes, recording every retired step, which is what
+    /// `pumpPrepared` would not give.
     let private traceFrom
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
         (prepared : Program.PreparedProgram)
@@ -102,22 +113,15 @@ module TestScheduleFork =
         =
         let logger = loggerFactory.CreateLogger "TestScheduleFork"
 
-        let finish (steps : Step list) (ending : string) (state : IlMachineState) : RunTrace =
-            {
+        let finish (steps : Step list) (runEnd : RunEnd) : RunTrace =
+            { endOf runEnd with
                 Steps = List.rev steps
-                Ending = ending
-                FinalStepCounter = state.Kernel.StepCounter
-                FinalClockTicks = state.Kernel.VirtualClockTicks
-                Stdout = bytesOf FileDescriptorRole.StandardOutput state
-                Stderr = bytesOf FileDescriptorRole.StandardError state
             }
 
         let rec go (prepared : Program.PreparedProgram) (steps : Step list) : RunTrace =
             match Program.stepPrepared loggerFactory logger prepared with
-            | Program.ProgramStepOutcome.Completed outcome ->
-                let runEnd = RunEnd.Ended outcome
-                finish steps (describeOutcome runEnd) (terminalStateOf runEnd)
-            | Program.ProgramStepOutcome.Deadlocked (p, stuck) -> finish steps $"deadlock %s{stuck}" p.State
+            | Program.ProgramStepOutcome.Completed outcome -> finish steps (RunEnd.Ended outcome)
+            | Program.ProgramStepOutcome.Deadlocked (p, stuck) -> finish steps (RunEnd.Deadlocked (p.State, stuck))
             | Program.ProgramStepOutcome.InstructionStepped (p, ThreadId ran, what, _) ->
                 let step =
                     {
@@ -362,14 +366,18 @@ module TestScheduleFork =
 
         let ending =
             match Program.runToFirstFork loggerFactory (Some sourceName) peImage guestConfig with
-            | Program.PrefixOutcome.NeverForked outcome -> describeOutcome outcome
+            | Program.PrefixOutcome.NeverForked runEnd -> endOf runEnd
             | other -> failwith $"%s{sourceName} is single-threaded and must never fork, but: %A{other}"
 
         // Whole traces, not just endings: "every seed gets the same answer" is the claim, and a
         // guest whose schedule diverged mid-run but reconverged on the same exit code would
         // satisfy an ending-only check while falsifying it.
         let reference = fromScratch loggerFactory sourceName image (Some (List.head seeds))
-        reference.Ending |> shouldEqual ending
+
+        { reference with
+            Steps = []
+        }
+        |> shouldEqual ending
 
         for seed in List.tail seeds do
             fromScratch loggerFactory sourceName image (Some seed) |> shouldEqual reference
@@ -381,22 +389,25 @@ module TestScheduleFork =
 
     [<TestCaseSource(nameof wedgingGuests)>]
     let ``a guest that wedges before forking is reported as deadlocked, not as a fork`` (sourceName : string) : unit =
-        // `DeadlockedBeforeFork` is as seed-independent as `NeverForked` — nothing chose anything,
-        // so every seed wedges identically — and it is the arm most likely to rot, because a
-        // whole-program `Program.run` turns deadlock into a host `failwith` and so cannot cover
-        // it. Without this, dropping that arm into the recursion passes the whole suite.
+        // A deadlock with nothing chosen before it is every seed's answer, as an exit would be:
+        // every seed wedges identically.
         let _messages, loggerFactory =
             LoggerFactory.makeTestWithProperties [ "source_file", sourceName ]
 
         use _loggerFactoryResource = loggerFactory
 
-        use peImage = new MemoryStream (compile sourceName)
+        let image = compile sourceName
+        use peImage = new MemoryStream (image)
 
         match Program.runToFirstFork loggerFactory (Some sourceName) peImage guestConfig with
-        | Program.PrefixOutcome.DeadlockedBeforeFork stuck ->
-            // The description must actually name the wedged thread, or a caller has nothing to
-            // debug with.
-            stuck |> shouldContainText "thread 0"
+        | Program.PrefixOutcome.NeverForked (RunEnd.Deadlocked (_, stuck) as runEnd) ->
+            // The one thread there is, stuck exactly as a seeded run from scratch gets stuck.
+            stuck |> List.map _.Thread |> shouldEqual [ ThreadId 0 ]
+
+            { fromScratch loggerFactory sourceName image (Some (List.head seeds)) with
+                Steps = []
+            }
+            |> shouldEqual (endOf runEnd)
         | other -> failwith $"%s{sourceName} wedges while single-threaded, but: %A{other}"
 
     [<Test>]

@@ -13,11 +13,10 @@ open WoofWare.PosixKernel
 /// `EmulatedKernel.OutputLog` and reports it as `StepEffect.WroteToFd` — and the effect is
 /// what lets a driver write to a real stream while the guest is still running.
 ///
-/// A run that never yields a `RunOutcome` has no end-of-run drain to reach: a guest that
-/// livelocks, or is killed from outside, or that this interpreter reports as `Deadlocked`,
-/// would otherwise lose everything it printed — which is exactly when the output is most
-/// wanted. `WoofWare.PawPrint.App` consumes these effects, and the tests here pin the
-/// behaviour it relies on.
+/// A run that never finishes has no end-of-run drain to reach: a guest that livelocks, or is
+/// killed from outside, would otherwise lose everything it printed — which is exactly when the
+/// output is most wanted. `WoofWare.PawPrint.App` consumes these effects, and the tests here pin
+/// the behaviour it relies on.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestStepEffectStreaming =
@@ -101,7 +100,7 @@ module TestStepEffectStreaming =
                 | other -> failwith $"guest did not exit normally: %O{other}"
             | Program.ProgramStepOutcome.Deadlocked (prepared, stuck) ->
                 if not expectDeadlock then
-                    failwith $"guest deadlocked: %s{stuck}"
+                    failwith $"guest deadlocked: %s{GuestLocation.renderThreads stuck}"
 
                 List.rev acc, prepared.State
             | Program.ProgramStepOutcome.WorkerTerminated (prepared, _) -> loop prepared acc
@@ -172,11 +171,8 @@ class Program
 
     /// A guest that prints and then wedges still delivers what it printed.
     ///
-    /// This is the case the end-of-run drain could never serve: `Deadlocked` is not a
-    /// `RunOutcome`, and `Program.pumpPrepared` raises on it rather than returning, so a driver
-    /// built on `Program.run` had nothing to drain. Both halves are asserted — the effects the
-    /// driver already streamed, and the state `Deadlocked` carries, which is what lets a driver
-    /// flush any tail it had not yet written.
+    /// Both halves are asserted: the effects the driver already streamed, and the state the
+    /// deadlock carries, which is what lets a driver flush any tail it had not yet written.
     [<Test>]
     let ``a deadlocked guest still delivers what it wrote`` () =
         let source =
@@ -271,7 +267,6 @@ class Program
                 pumpStartup startup acc
             | Program.StartupStepOutcome.WorkerTerminated (startup, _)
             | Program.StartupStepOutcome.PhaseAdvanced startup -> pumpStartup startup acc
-            | Program.StartupStepOutcome.Deadlocked (_, stuck) -> failwith $"startup deadlocked: %s{stuck}"
             | Program.StartupStepOutcome.Completed (Program.ProgramStartResult.Ready prepared) -> List.rev acc, prepared
 
         let startupEffects, prepared =
@@ -293,7 +288,8 @@ class Program
             match Program.stepPrepared loggerFactory logger prepared with
             | Program.ProgramStepOutcome.Completed (RunOutcome.NormalExit _) -> List.rev acc
             | Program.ProgramStepOutcome.Completed other -> failwith $"guest did not exit normally: %O{other}"
-            | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> failwith $"guest deadlocked: %s{stuck}"
+            | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
+                failwith $"guest deadlocked: %s{GuestLocation.renderThreads stuck}"
             | Program.ProgramStepOutcome.WorkerTerminated (prepared, _) -> pumpMain prepared acc
             | Program.ProgramStepOutcome.InstructionStepped (prepared, _, _, effect) ->
                 let acc =

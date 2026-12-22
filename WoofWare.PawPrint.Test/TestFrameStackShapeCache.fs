@@ -173,7 +173,8 @@ static class Program
                 | RunOutcome.NormalExit (state, _, _)
                 | RunOutcome.ProcessExit (state, _, _) -> state.LatchedExitCode, entries
                 | other -> failwith $"guest did not exit normally: %O{other}"
-            | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> failwith $"guest deadlocked: %s{stuck}"
+            | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
+                failwith $"guest deadlocked: %s{GuestLocation.renderThreads stuck}"
 
         go Set.empty Set.empty prepared
 
@@ -259,7 +260,8 @@ static class Program
             | Program.ProgramStepOutcome.WorkerTerminated (prepared, _) -> untilResolvedPlainAdd prepared
             | Program.ProgramStepOutcome.Completed outcome ->
                 failwith $"the guest ended (%O{outcome}) before PlainAdd had a frame made already resolved"
-            | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> failwith $"the guest deadlocked: %s{stuck}"
+            | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
+                failwith $"the guest deadlocked: %s{GuestLocation.renderThreads stuck}"
 
         Program.pumpPrepared loggerFactory logger (untilResolvedPlainAdd prepared)
         |> ignore
@@ -387,7 +389,8 @@ static class Program
                 | RunOutcome.NormalExit (terminalState, _, _)
                 | RunOutcome.ProcessExit (terminalState, _, _) -> terminalState.LatchedExitCode
                 | other -> failwith $"guest did not exit normally: %O{other}"
-            | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> failwith $"guest deadlocked: %s{stuck}"
+            | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
+                failwith $"guest deadlocked: %s{GuestLocation.renderThreads stuck}"
             | Program.ProgramStepOutcome.WorkerTerminated (p, _) -> loop p
             | Program.ProgramStepOutcome.InstructionStepped (p, _, _, _) -> loop p
 

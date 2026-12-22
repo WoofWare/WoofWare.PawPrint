@@ -154,6 +154,9 @@ module OraclePolicy =
 /// This is a test-harness concern only. `Program.run` stays unbounded, because a real host
 /// running a real program has no business deciding the guest has gone on too long.
 ///
+/// A guest that deadlocks has not outrun its bound: its run returns `RunEnd.Deadlocked`, as
+/// `Program.run`'s does. `ExpectRun` says which end a test needs.
+///
 /// A run whose CoreLib is not the framework under test's, or is not the pinned pack of its
 /// kernel's flavour, fails before any guest code runs; see `FrameworkUnderTest.assertServes` and
 /// `FrameworkUnderTest.assertFlavourServes`.
@@ -188,13 +191,13 @@ module BoundedRun =
 
     /// What each thread that has not terminated is doing, for a diagnostic.
     ///
-    /// `GuestLocation.describe` is the same renderer the interpreter uses for its own deadlock
-    /// reports, so the four failures below and a deadlock reported by the App read alike. It
-    /// includes the IL offset and not just the method name, because the name alone does not say
-    /// *where* a guest is stuck: a spin loop never leaves its method, so every stop inside it
-    /// looks identical. The offset and the kernel's step counter are also the only parts of
-    /// this message that two differently-timed runs could disagree about, which is what makes
-    /// the stopping point observable to a test at all.
+    /// `GuestLocation.describe` renders threads as a deadlock's report does, so the failures below
+    /// and a deadlock reported by the App read alike. It includes the IL offset and not just the
+    /// method name, because the name alone does not say *where* a guest is stuck: a spin loop
+    /// never leaves its method, so every stop inside it looks identical. The offset and the
+    /// kernel's step counter are also the only parts of this message that two differently-timed
+    /// runs could disagree about, which is what makes the stopping point observable to a test at
+    /// all.
     let private threadSummary : IlMachineState -> string = GuestLocation.describe
 
     let runWith
@@ -217,16 +220,7 @@ module BoundedRun =
 
             match Program.stepPrepared loggerFactory logger prepared with
             | Program.ProgramStepOutcome.Completed outcome -> RunEnd.Ended outcome
-            | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
-                // `Program.run` would raise from inside `pumpPrepared`, discarding the state
-                // along with any diagnostic it carries. Reported here instead, with the same
-                // detail as a step-budget failure so the two read alike.
-                //
-                // `stuck` is already `threadSummary` of the state at the moment of detection —
-                // the interpreter builds it with the same renderer — so re-summarising the
-                // returned state here would print the same thing twice in two formats.
-                failwith
-                    $"%s{description} deadlocked: no runnable threads and the process has not exited. Threads: %s{stuck}"
+            | Program.ProgramStepOutcome.Deadlocked (prepared, stuck) -> RunEnd.Deadlocked (prepared.State, stuck)
             | Program.ProgramStepOutcome.InstructionStepped (prepared, _, _, _)
             | Program.ProgramStepOutcome.WorkerTerminated (prepared, _) -> goMain (steps + 1L) prepared
 
@@ -256,12 +250,6 @@ module BoundedRun =
             // the budget it claims to have enforced.
             | Program.StartupStepOutcome.Completed (Program.ProgramStartResult.Ready prepared) ->
                 goMain (steps + 1L) prepared
-            | Program.StartupStepOutcome.Deadlocked (_, stuck) ->
-                // `Program.prepare` raises on this itself, but with no guest identification.
-                // Reported here in the same shape as the other three failures so all four read
-                // alike. As above, `stuck` is already the thread summary.
-                failwith
-                    $"%s{description} deadlocked during startup: no runnable threads and startup has not finished. Threads: %s{stuck}"
             // Every remaining outcome yields a new `Startup`, and each costs a step. Counting
             // `PhaseAdvanced` — which retires no guest instruction — makes the
             // loop bounded by `maxSteps` iterations whatever sequence of outcomes occurs, rather

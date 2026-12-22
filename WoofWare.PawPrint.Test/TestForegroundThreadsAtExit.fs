@@ -18,7 +18,7 @@ open WoofWare.PosixKernel
 [<Parallelizable(ParallelScope.All)>]
 module TestForegroundThreadsAtExit =
 
-    let private runSource (name : string) (source : string) : RunOutcome =
+    let private runEndOf (name : string) (source : string) : RunEnd =
         let image = Roslyn.compile [ source ]
 
         let _messages, loggerFactory =
@@ -34,7 +34,15 @@ module TestForegroundThreadsAtExit =
         use peImage = new MemoryStream (image)
 
         BoundedRun.run loggerFactory name (Some name) peImage (HostConfig.Default dotnetRuntimes)
-        |> ExpectRun.ended
+
+    let private runSource (name : string) (source : string) : RunOutcome = runEndOf name source |> ExpectRun.ended
+
+    /// Where the threads of a guest that deadlocks are, in words.
+    let private stuckReport (name : string) (source : string) : string =
+        runEndOf name source
+        |> ExpectRun.deadlocked
+        |> snd
+        |> GuestLocation.renderThreads
 
     let private stdoutOf (state : IlMachineState) : string =
         OutputLogEntry.bytesFor FileDescriptorRole.StandardOutput state.Kernel.OutputLog
@@ -77,9 +85,8 @@ class WorkerAfterMain
         | other -> failwith $"expected a normal exit, got %O{other}"
 
     /// On real .NET this guest hangs: the entry thread waits for the worker, and the worker
-    /// never finishes. The interpreter's answer to a hang is `Deadlocked`, which `BoundedRun`
-    /// reports as a failure naming the threads; a `NormalExit` here would be the interpreter
-    /// silently dropping a thread the real runtime waits for.
+    /// never finishes. The interpreter's answer to a hang is `RunEnd.Deadlocked`; a `NormalExit`
+    /// here would be the interpreter silently dropping a thread the real runtime waits for.
     [<Test>]
     let ``a foreground worker that never finishes keeps the process alive: reported as a deadlock`` () : unit =
         let source =
@@ -96,15 +103,12 @@ class ForegroundWorkerStuck
 }
 """
 
-        let exn =
-            Assert.Throws (fun () -> runSource "ForegroundWorkerStuck.cs" source |> ignore<RunOutcome>)
+        let stuck = stuckReport "ForegroundWorkerStuck.cs" source
 
-        exn.Message |> shouldContainText "ForegroundWorkerStuck.cs"
-        exn.Message |> shouldContainText "deadlocked"
-        // The thread summary says what the entry thread is doing, so a reader can tell this
-        // deadlock (Main is done and is waiting on the worker) from one inside Main.
-        exn.Message |> shouldContainText "WaitingForForegroundThreads"
-        exn.Message |> shouldContainText (SleepAndJoinStatus.sleeping ())
+        // The report says what the entry thread is doing, so a reader can tell this deadlock
+        // (Main is done and is waiting on the worker) from one inside Main.
+        stuck |> shouldContainText "WaitingForForegroundThreads"
+        stuck |> shouldContainText (SleepAndJoinStatus.sleeping ())
 
     /// The entry thread is not dead after `Main` returns — it is waiting — so a `Join` on it
     /// does not return. With a foreground joiner that is a hang on real .NET (measured: still
@@ -127,13 +131,10 @@ class ForegroundWorkerJoinsMain
 }
 """
 
-        let exn =
-            Assert.Throws (fun () -> runSource "ForegroundWorkerJoinsMain.cs" source |> ignore<RunOutcome>)
+        let stuck = stuckReport "ForegroundWorkerJoinsMain.cs" source
 
-        exn.Message |> shouldContainText "ForegroundWorkerJoinsMain.cs"
-        exn.Message |> shouldContainText "deadlocked"
-        exn.Message |> shouldContainText "WaitingForForegroundThreads"
-        exn.Message |> shouldContainText (SleepAndJoinStatus.joining ())
+        stuck |> shouldContainText "WaitingForForegroundThreads"
+        stuck |> shouldContainText (SleepAndJoinStatus.joining ())
 
     /// The waiting entry thread is background — `WaitForOtherThreads` makes it so — and a worker
     /// may set that back. Real .NET then counts the entry thread as a foreground thread again
@@ -161,14 +162,11 @@ class ReforegroundsMain
 }
 """
 
-        let exn =
-            Assert.Throws (fun () -> runSource "ReforegroundsMain.cs" source |> ignore<RunOutcome>)
+        let stuck = stuckReport "ReforegroundsMain.cs" source
 
-        exn.Message |> shouldContainText "ReforegroundsMain.cs"
-        exn.Message |> shouldContainText "deadlocked"
-        exn.Message |> shouldContainText "WaitingForForegroundThreads"
+        stuck |> shouldContainText "WaitingForForegroundThreads"
         // The worker itself finished; it is the entry thread that is being waited for.
-        exn.Message |> shouldNotContainText (SleepAndJoinStatus.sleeping ())
+        stuck |> shouldNotContainText (SleepAndJoinStatus.sleeping ())
 
     /// Exits with `Main`'s return value, having abandoned exactly one foreground worker that is
     /// still unfinished.
@@ -305,13 +303,10 @@ class WorkerThenMainBackground
 }
 """
 
-        let exn =
-            Assert.Throws (fun () -> runSource "WorkerThenMainBackground.cs" source |> ignore<RunOutcome>)
+        let stuck = stuckReport "WorkerThenMainBackground.cs" source
 
-        exn.Message |> shouldContainText "WorkerThenMainBackground.cs"
-        exn.Message |> shouldContainText "deadlocked"
-        exn.Message |> shouldContainText "WaitingForForegroundThreads"
-        exn.Message |> shouldContainText (SleepAndJoinStatus.sleeping ())
+        stuck |> shouldContainText "WaitingForForegroundThreads"
+        stuck |> shouldContainText (SleepAndJoinStatus.sleeping ())
 
     /// A worker that is running when `Main` returns finishes on its own and the process then
     /// ends with `Main`'s exit code; nothing the worker did in the meantime is lost. The
