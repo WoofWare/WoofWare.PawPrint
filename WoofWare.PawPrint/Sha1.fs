@@ -71,12 +71,12 @@ module Sha1 =
     /// Feed `bytes`, in any chunking: a chunk may end in the middle of a block, and the partial
     /// block is carried to the next call.
     let update (bytes : ImmutableArray<byte>) (Sha1State state : Sha1State) : Sha1State =
-        Sha1State (MerkleDamgard.update compress bytes state)
+        Sha1State (MerkleDamgard.update MerkleDamgardFormat.Block64BigEndian compress bytes state)
 
     /// The digest of everything fed so far. Pure: the state is untouched, so feeding more bytes
     /// afterwards continues the same computation.
     let finish (Sha1State state : Sha1State) : ImmutableArray<byte> =
-        let hash = MerkleDamgard.finish MerkleDamgardLengthEncoding.BigEndian compress state
+        let hash = MerkleDamgard.finish MerkleDamgardFormat.Block64BigEndian compress state
 
         let digest = Array.zeroCreate<byte> DigestSize
 
