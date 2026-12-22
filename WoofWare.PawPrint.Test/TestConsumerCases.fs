@@ -10,16 +10,16 @@ open NUnit.Framework
 open WoofWare.PawPrint
 open WoofWare.PosixKernel
 
-/// Whether a consumer guest's libraries must show, in a running scenario, that they generated a
-/// type at run time.
+/// Whether a library that a consumer guest exercises must show, in a running scenario, that it
+/// generated a type at run time.
 [<RequireQualifiedAccess>]
 type GeneratedTypeWitnessing =
-    /// Its libraries generate types: on every runtime, each library with a scenario running there
-    /// has a scenario running there that must print the line given for it here, which it prints
-    /// only when the library handed it an object of a type the library generated at run time. So
-    /// agreement with the real runtime cannot come from a path that never emits code.
+    /// The library generates types: on every runtime where it has a scenario running, it has a
+    /// scenario running there that must print the line given for it here, which it prints only when
+    /// the library handed it an object of a type the library generated at run time. So agreement
+    /// with the real runtime cannot come from a path that never emits code.
     | Required of witnesses : Map<string, string>
-    /// Its libraries generate no type, so there is nothing to witness.
+    /// The library generates no type, so there is nothing to witness.
     | NotApplicable
 
 /// A guest project of scenarios from the libraries that consumers run under PawPrint, which the
@@ -36,8 +36,7 @@ type ConsumerGuest =
         /// Every scenario the guest knows, in the order its `list` argument prints them.
         Scenarios : string list
         /// The libraries the scenarios exercise, each named as the prefix of its scenarios' names.
-        Libraries : string list
-        GeneratedTypes : GeneratedTypeWitnessing
+        Libraries : Map<string, GeneratedTypeWitnessing>
         /// Every entry of the publish directory, files and directories alike.
         ExpectedPublishEntries : Set<string>
         /// The packages the restore resolved, as the publish's `deps.json` names them.
@@ -148,9 +147,10 @@ module ConsumerGuest =
     /// The line by which `scenario` shows that its library generated a type at run time, if it has
     /// one.
     let witness (guest : ConsumerGuest) (scenario : string) : string option =
-        match guest.GeneratedTypes with
-        | GeneratedTypeWitnessing.Required witnesses -> Map.tryFind scenario witnesses
-        | GeneratedTypeWitnessing.NotApplicable -> None
+        match Map.tryFind (libraryOf scenario) guest.Libraries with
+        | Some (GeneratedTypeWitnessing.Required witnesses) -> Map.tryFind scenario witnesses
+        | Some GeneratedTypeWitnessing.NotApplicable -> None
+        | None -> failwith $"consumer scenario %s{scenario} names no library of %s{guest.ProjectName}"
 
     /// Fails unless `guest`'s publish holds exactly the pinned packages, and its
     /// `runtimeconfig.json` gives each property of `appContext` the same value.
@@ -373,8 +373,8 @@ module ConsumerGuest =
         (RealRuntime.captureAssemblyInPlace appContext environment [| scenario |] published.Dll).Result
         |> GuestEnding.assertReal scenario expected
 
-/// Scenarios from the mocking libraries of issue #2092, from the C# guest project
-/// `WoofWare.PawPrint.Test.ConsumerCases`, run by the `ConsumerGuest` harness.
+/// Scenarios from the mocking libraries of issue #2092 and from Newtonsoft.Json (issue #958), from
+/// the C# guest project `WoofWare.PawPrint.Test.ConsumerCases`, run by the `ConsumerGuest` harness.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 // Runs guests under the interpreter; `Explicit` keeps it out of a bare `dotnet test`, and CI
@@ -404,17 +404,26 @@ module TestConsumerCases =
                     "fie-mhhfail"
                     "fie-generic"
                     "fie-wrap"
+                    "newtonsoft-poco"
+                    "newtonsoft-collections"
+                    "newtonsoft-linq"
+                    "newtonsoft-property-settings"
+                    "newtonsoft-required"
                 ]
-            Libraries = [ "castle" ; "moq" ; "nsub" ; "fie" ]
-            GeneratedTypes =
+            Libraries =
+                let witnessedBy (scenario : string) (generatedType : string) : GeneratedTypeWitnessing =
+                    Map.ofList [ scenario, $"generated type %s{generatedType} in a dynamic assembly: True" ]
+                    |> GeneratedTypeWitnessing.Required
+
                 [
-                    "castle-class", "generated type Castle.Proxies.ConcreteProxy in a dynamic assembly: True"
-                    "moq-basic", "generated type Castle.Proxies.IThingProxy in a dynamic assembly: True"
-                    "nsub-basic", "generated type Castle.Proxies.ObjectProxy in a dynamic assembly: True"
-                    "fie-generic", "generated type Castle.Proxies.ObjectProxy in a dynamic assembly: True"
+                    "castle", witnessedBy "castle-class" "Castle.Proxies.ConcreteProxy"
+                    "moq", witnessedBy "moq-basic" "Castle.Proxies.IThingProxy"
+                    "nsub", witnessedBy "nsub-basic" "Castle.Proxies.ObjectProxy"
+                    "fie", witnessedBy "fie-generic" "Castle.Proxies.ObjectProxy"
+                    // It compiles its accessors to dynamic methods, but defines no type.
+                    "newtonsoft", GeneratedTypeWitnessing.NotApplicable
                 ]
                 |> Map.ofList
-                |> GeneratedTypeWitnessing.Required
             ExpectedPublishEntries =
                 Set.ofList
                     [
@@ -422,6 +431,7 @@ module TestConsumerCases =
                         "FakeItEasy.dll"
                         "Moq.dll"
                         "NSubstitute.dll"
+                        "Newtonsoft.Json.dll"
                         "System.Diagnostics.EventLog.dll"
                         $"%s{projectName}.deps.json"
                         $"%s{projectName}.dll"
@@ -436,6 +446,7 @@ module TestConsumerCases =
                         "FakeItEasy/8.0.0"
                         "Moq/4.20.72"
                         "NSubstitute/5.1.0"
+                        "Newtonsoft.Json/13.0.4"
                         "System.Diagnostics.EventLog/6.0.0"
                     ]
             ExpectedFileVersions =
@@ -444,6 +455,7 @@ module TestConsumerCases =
                     "FakeItEasy.dll", Version (8, 0, 0, 0)
                     "Moq.dll", Version (4, 20, 72, 0)
                     "NSubstitute.dll", Version (5, 1, 0, 0)
+                    "Newtonsoft.Json.dll", Version (13, 0, 4, 30916)
                     "System.Diagnostics.EventLog.dll", Version (6, 0, 21, 52210)
                 ]
                 |> Map.ofList
@@ -516,9 +528,8 @@ module TestFSharpConsumerCases =
                     "fsjson-collections"
                     "fsjson-unknown-case"
                 ]
-            Libraries = [ "fsjson" ]
             // FSharp.SystemTextJson builds its converters from F# reflection and defines no type.
-            GeneratedTypes = GeneratedTypeWitnessing.NotApplicable
+            Libraries = Map.ofList [ "fsjson", GeneratedTypeWitnessing.NotApplicable ]
             ExpectedPublishEntries =
                 Set.ofList
                     [
