@@ -83,6 +83,7 @@
     <Compile Include="LiveFrames.fsi" />
     <Compile Include="LiveFrames.fs" />
     <Compile Include="ThreadState.fs" />
+    <Compile Include="StackSlotAddress.fs" />
     <Compile Include="StackFrameCapture.fs" />
     <Compile Include="StackCrawlMark.fs" />
     <Compile Include="DebuggerState.fs" />
