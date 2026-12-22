@@ -501,6 +501,8 @@ module TestPureCases =
                     name "dang", SeedEntry.Symlink (target "nx", None)
                     name "cyc", SeedEntry.Symlink (target "cyc", None)
                 ]
+            "OpenDirectoryFlagSeeded.cs",
+            Map.ofList [ name "f", file "hello" ; name "d", SeedEntry.directory Map.empty ]
             "ChModSeeded.cs",
             Map.ofList
                 [

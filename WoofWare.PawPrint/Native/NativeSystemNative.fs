@@ -3960,7 +3960,9 @@ module NativeSystemNative =
             // the C's own, made without reaching the kernel. A checked build
             // `assert`s first and aborts instead -- the same
             // retail-behaviour-only reasoning `SystemNative_GetCwd` records.
-            match OpenFlagsPal.decode state.Kernel.UnixPlatform flags with
+            let runtime = EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
+
+            match OpenFlagsPal.openWord runtime state.Kernel.UnixPlatform flags with
             | None -> fail UnixError.EINVAL
             | Some openFlags ->
 
@@ -6061,7 +6063,11 @@ module NativeSystemNative =
             let palFlags = NativeCall.int32Argument operation instruction.Arguments.[1]
 
             let argument =
-                OpenFlagsPal.decode state.Kernel.UnixPlatform palFlags |> Option.defaultValue -1
+                OpenFlagsPal.decode
+                    (EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib)
+                    state.Kernel.UnixPlatform
+                    palFlags
+                |> Option.defaultValue -1
 
             let code, state =
                 let answer =
