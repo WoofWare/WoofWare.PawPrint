@@ -45,7 +45,8 @@ type ThreadStatus =
     /// thread to terminate. The wake comes from
     /// `Scheduler.onThreadTerminated`, which sweeps every
     /// `BlockedOnJoin (target, _)` whose `target` matches the terminating
-    /// thread and flips them back to `Runnable`.
+    /// thread and flips them back to `Runnable`. `target` can be this
+    /// thread itself, and then that wake never comes.
     ///
     /// `deadlineTicks = None` is an infinite wait (`Thread.Join()` /
     /// `Thread.Join(-1)` / `Timeout.Infinite`); `Some ms` is a finite

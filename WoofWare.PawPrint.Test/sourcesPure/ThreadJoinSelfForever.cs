@@ -2,8 +2,8 @@ using System;
 using System.Threading;
 
 // A thread that joins itself with no timeout waits for its own end, so the join never returns.
-// Only that thread hangs. The worker runs on, past the two things that bring a thread back from
-// other joins (a thread ending, and time passing), and then ends the process.
+// Only that thread hangs. The worker runs on, past two things that end other joins (a thread
+// ending, and time passing), and then ends the process.
 class ThreadJoinSelfForever
 {
     static volatile bool joinReturned;
