@@ -4,9 +4,34 @@ open System.Collections.Immutable
 open Microsoft.Extensions.Logging
 
 module ReflectedTypeTarget =
-    /// Instantiate `genericDefinition` with `genericArguments`, producing a fresh
-    /// closed `ConcreteTypeHandle`. Mirrors CoreCLR's `Instantiate(...)` step:
-    /// canonicalise to the open generic definition first, then re-instantiate.
+    /// The loaded assembly of `definition`, which must declare exactly `argumentCount` generic
+    /// parameters: any other count stops the run, as does an assembly that is not loaded.
+    let private definitionTakingArguments
+        (operation : string)
+        (state : IlMachineState)
+        (definition : ResolvedTypeIdentity)
+        (argumentCount : int)
+        : DumpedAssembly
+        =
+        let assembly =
+            state.LoadedAssembly definition.AssemblyFullName
+            |> Option.defaultWith (fun () ->
+                failwith $"%s{operation}: assembly %s{definition.AssemblyFullName} is not loaded"
+            )
+
+        let typeInfo = assembly.TypeDefs.[definition.TypeDefinition.Get]
+
+        if typeInfo.Generics.Length <> argumentCount then
+            failwith
+                $"%s{operation}: %s{typeInfo.Namespace}.%s{typeInfo.Name} declares %i{typeInfo.Generics.Length} generic parameters, but %i{argumentCount} arguments were supplied"
+
+        assembly
+
+    /// The closed type `genericDefinition` over `genericArguments`, one per variable it declares; the
+    /// definition itself, if it declares none. Mirrors CoreCLR's `Instantiate(...)` step.
+    ///
+    /// The wrong number of arguments stops the run. The instantiation is otherwise checked as
+    /// concretisation checks it.
     let instantiateOpenGenericTypeDefinition
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -17,45 +42,35 @@ module ReflectedTypeTarget =
         : ConcreteTypeHandle * IlMachineState
         =
         let assembly =
-            state.LoadedAssembly genericDefinition.AssemblyFullName
-            |> Option.defaultWith (fun () ->
-                failwith
-                    $"%s{operation}: assembly for open generic type definition is not loaded: %s{genericDefinition.AssemblyFullName}"
-            )
+            definitionTakingArguments operation state genericDefinition genericArguments.Length
 
-        let typeInfo = assembly.TypeDefs.[genericDefinition.TypeDefinition.Get]
+        // The definition spelled over its own variables (bare, if it has none), its base chain loaded
+        // first, since its kind is read off that chain, which may run into an assembly nothing has
+        // loaded yet. Closed under the arguments' handles, so a handle is never re-spelled as the type
+        // it names, whose spelling can be exponentially larger than the handles that share its parts.
+        let typeSystem, spelling =
+            TypeSystemState.lookupTypeDefn
+                loggerFactory
+                state.DotnetRuntimeDirs
+                baseClassTypes
+                state.TypeSystem
+                assembly
+                genericDefinition.TypeDefinition.Get
 
-        if typeInfo.Generics.Length <> genericArguments.Length then
-            failwith
-                $"%s{operation}: generic arity mismatch for %s{typeInfo.Namespace}.%s{typeInfo.Name}; definition has %i{typeInfo.Generics.Length} parameters, but call supplied %i{genericArguments.Length} arguments"
+        let spelling = BindingStop.bound spelling
+        let state = state.WithTypeSystem typeSystem
 
-        let signatureTypeKind =
-            LoadedTypeInfo.signatureTypeKind baseClassTypes state.TypeSystem._LoadedAssemblies typeInfo
-
-        let genericDefn = TypeDefn.FromDefinition (genericDefinition, signatureTypeKind)
-
-        let genericArgDefns =
-            genericArguments
-            |> List.map (fun handle ->
-                Concretization.concreteHandleToTypeDefn
-                    baseClassTypes
-                    handle
-                    state.TypeSystem.ConcreteTypes
-                    state.TypeSystem._LoadedAssemblies
-            )
-            |> ImmutableArray.CreateRange
-
-        let state, instantiatedHandle =
+        let state, handle =
             IlMachineTypeResolution.concretizeType
                 loggerFactory
                 baseClassTypes
                 state
                 genericDefinition.AssemblyFullName
+                (ImmutableArray.CreateRange genericArguments)
                 ImmutableArray.Empty
-                ImmutableArray.Empty
-                (TypeDefn.GenericInstantiation (genericDefn, genericArgDefns))
+                spelling
 
-        instantiatedHandle, state
+        handle, state
 
     /// `definition` applied to `arguments`, one per variable it declares, in canonical form. Every
     /// argument closed (true of no arguments, for a definition that declares none) is a closed type,
@@ -84,47 +99,15 @@ module ReflectedTypeTarget =
                 | _ -> None
             )
 
-        let assembly =
-            state.LoadedAssembly definition.AssemblyFullName
-            |> Option.defaultWith (fun () ->
-                failwith $"%s{operation}: assembly %s{definition.AssemblyFullName} is not loaded"
-            )
-
-        let typeInfo = assembly.TypeDefs.[definition.TypeDefinition.Get]
-
-        if typeInfo.Generics.Length <> arguments.Length then
-            failwith
-                $"%s{operation}: %s{typeInfo.Namespace}.%s{typeInfo.Name} declares %i{typeInfo.Generics.Length} generic parameters, but %i{arguments.Length} arguments were supplied"
-
         if closedArguments.Length <> arguments.Length then
+            definitionTakingArguments operation state definition arguments.Length
+            |> ignore<DumpedAssembly>
+
             state, RuntimeTypeHandleTarget.openConstructed definition arguments
         else
 
-        // The definition spelled over its own variables (bare, if it has none), its base chain loaded
-        // first, since its kind is read off that chain, which may run into an assembly nothing has
-        // loaded yet. Closed under the arguments' handles, so a handle is never re-spelled as the type
-        // it names, whose spelling can be exponentially larger than the handles that share its parts.
-        let typeSystem, spelling =
-            TypeSystemState.lookupTypeDefn
-                loggerFactory
-                state.DotnetRuntimeDirs
-                baseClassTypes
-                state.TypeSystem
-                assembly
-                definition.TypeDefinition.Get
-
-        let spelling = BindingStop.bound spelling
-        let state = state.WithTypeSystem typeSystem
-
-        let state, handle =
-            IlMachineTypeResolution.concretizeType
-                loggerFactory
-                baseClassTypes
-                state
-                definition.AssemblyFullName
-                (ImmutableArray.CreateRange closedArguments)
-                ImmutableArray.Empty
-                spelling
+        let handle, state =
+            instantiateOpenGenericTypeDefinition loggerFactory baseClassTypes operation state definition closedArguments
 
         state, RuntimeTypeHandleTarget.Closed handle
 
