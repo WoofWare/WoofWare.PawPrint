@@ -11,12 +11,15 @@ module internal UnaryMetadataObjectOps =
     /// operand is a non-null object: is an object of runtime type `objConcreteType` an instance of
     /// `targetConcreteType`?
     ///
-    /// Both instructions read a `Nullable<T>` token as a boxed `T`, because a `Nullable<T>` boxes
-    /// as a `T` or as null and never as itself. So a boxed `T` passes a `Nullable<T>` test even
+    /// Both instructions read a `Nullable<T>` token as a boxed `T`, because `box` makes a `T` or
+    /// null of a `Nullable<T>` and never the `Nullable<T>` itself. So a boxed `T` passes a `Nullable<T>` test even
     /// though `T` is not assignable to `Nullable<T>` structurally, and the plain assignability
     /// walk cannot answer this on its own. CoreCLR's `ObjIsInstanceOfCore` (`jithelpers.cpp`),
     /// which `CastHelpers.ChkCastAny` and `CastHelpers.IsInstanceOfAny` reach for a value-type
     /// token, asks `Nullable::IsNullableForType` before its structural walk for the same reason.
+    ///
+    /// An object that is itself a `Nullable<T>`, tested against that same `Nullable<T>`, is
+    /// refused.
     let private isObjectInstanceOf
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -25,7 +28,28 @@ module internal UnaryMetadataObjectOps =
         (targetConcreteType : ConcreteTypeHandle)
         : IlMachineState * bool
         =
-        if IlMachineState.isNullableForType baseClassTypes state targetConcreteType objConcreteType then
+        let isNullable =
+            match targetConcreteType with
+            | ConcreteTypeHandle.Concrete _ ->
+                match AllConcreteTypes.lookup targetConcreteType state.TypeSystem.ConcreteTypes with
+                | Some target -> InternalTypeKind.kind baseClassTypes target = InternalTypeKind.Nullable
+                | None -> false
+            | ConcreteTypeHandle.Byref _
+            | ConcreteTypeHandle.Pointer _
+            | ConcreteTypeHandle.FunctionPointer _
+            | ConcreteTypeHandle.OneDimArrayZero _
+            | ConcreteTypeHandle.Continuation _
+            | ConcreteTypeHandle.Array _ -> false
+
+        if isNullable && objConcreteType = targetConcreteType then
+            // The JIT replaces the token with `T` when it knows the exact type
+            // (`impCastClassOrIsInstToTree`), so the test fails; in code shared between
+            // instantiations it calls `CastHelpers.IsInstanceOfAny`, which compares the
+            // MethodTables, and the test succeeds. Measured on .NET 10 and 11. So the answer
+            // depends on how the method was compiled.
+            failwith
+                $"TODO: isinst or castclass of an object whose type is the Nullable %O{targetConcreteType} itself, against that type; RuntimeMethodHandle.ReboxToNullable makes such an object. On real .NET the answer depends on whether the JIT shared the method's code between instantiations"
+        elif IlMachineState.isNullableForType baseClassTypes state targetConcreteType objConcreteType then
             state, true
         else
             IlMachineState.isConcreteTypeAssignableTo

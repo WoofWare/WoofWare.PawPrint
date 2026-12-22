@@ -4,8 +4,9 @@ using System.Reflection;
 // An object whose type is `Nullable<T>` itself, which no `box` makes. A guest can still get one, by
 // invoking CoreLib's internal `RuntimeMethodHandle.ReboxToNullable` through reflection.
 //
-// Unboxing it as `Nullable<T>` copies it through (`CastHelpers.Unbox_Nullable`), it is an instance
-// of `Nullable<T>` and not of `T`, and its virtual methods are `Nullable<T>`'s.
+// Unboxing it as `Nullable<T>` copies it through (`CastHelpers.Unbox_Nullable`), it is not a boxed
+// `T`, and its virtual methods are `Nullable<T>`'s. `TrueBoxedNullableIsinst.cs` covers `isinst`
+// against `Nullable<T>`, whose answer is not the one its exact type suggests.
 //
 // Returns 0 on success, or the number of the first check that failed.
 public class Program
@@ -70,6 +71,7 @@ public class Program
         if (IsInt (some)) return 5;
         if (UnboxesAsInt (some)) return 6;
         if (UnboxesAsNullableLong (some)) return 7;
+        if (!typeof (int?).IsInstanceOfType (some)) return 13;
 
         if (some.ToString () != "42" || none.ToString () != "") return 8;
         if (some.GetHashCode () != 42 || none.GetHashCode () != 0) return 9;
