@@ -1503,6 +1503,10 @@ module IlMachineManagedByref =
         (handle : ConcreteTypeHandle)
         : CliType
         =
+        match Map.tryFind handle state._ZeroValues with
+        | Some zero -> zero
+        | None ->
+
         // The non-loading walk: this returns a bare `CliType`, so an updated
         // registry or load context would have to be dropped, and dropping the registry would
         // leave the returned value's `FieldId`s dangling. The precondition is discharged
@@ -2566,18 +2570,27 @@ module IlMachineManagedByref =
             | [] -> tryRootLayoutTemplate state src.Root
             | ByrefProjection.ByteOffset _ :: rest -> addressedLayout rest
             | ByrefProjection.ReinterpretAs ty :: _ -> zeroOfHandleWithoutLoading baseClassTypes state ty |> ValueSome
-            | [ ByrefProjection.Field outer ] when isRawByteRoot src.Root ->
-                // Such a step reads its own declaring type's layout; see
-                // `tryAnchorRawRootFieldPrefixToLayout`.
-                match FieldId.tryDeclaringType outer with
-                | None -> ValueNone
-                | Some outerDeclaring ->
-                    zeroOfHandleWithoutLoading baseClassTypes state outerDeclaring
-                    |> CliType.getFieldLayoutTemplateById outer
-                    |> ValueSome
             | ByrefProjection.Field outer :: rest ->
-                addressedLayout rest
-                |> ValueOption.map (CliType.getFieldLayoutTemplateById outer)
+                // The type of `outer` is what its own declaring type says, not what the storage
+                // holds: a store through a pointer to another type may have replaced the value that
+                // had that field, and the address is still of a field of that type.
+                let outerContainer =
+                    FieldId.tryDeclaringType outer
+                    |> Option.map (zeroOfHandleWithoutLoading baseClassTypes state)
+
+                match outerContainer with
+                | Some (CliType.ValueType _ as container) ->
+                    CliType.getFieldLayoutTemplateById outer container |> ValueSome
+                // A primitive's own field, inside a box, is of a type whose zero is a bare cell; and
+                // a name-keyed field declares no type. The storage is then all there is to ask.
+                | Some (CliType.Numeric _)
+                | Some (CliType.Bool _)
+                | Some (CliType.Char _)
+                | Some (CliType.ObjectRef _)
+                | Some (CliType.RuntimePointer _)
+                | None ->
+                    addressedLayout rest
+                    |> ValueOption.map (CliType.getFieldLayoutTemplateById outer)
 
         let addressesDeclaringType : bool =
             match List.rev src.Projections with

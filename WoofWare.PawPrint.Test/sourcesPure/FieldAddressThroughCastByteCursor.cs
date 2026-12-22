@@ -220,7 +220,7 @@ public class Program
 
         if (outer->Leading != 0x1112131415161718L || outer->Trailing != 0x2122232425262728L)
             return 6;
-        if (*(&outer->Inner.NextIn) != bytes + 1 || *(&outer->Inner.State) != ints + 1)
+        if (outer->Inner.NextIn != bytes + 1 || outer->Inner.State != ints + 1)
             return 7;
         if (outer->Inner.Total != 100000000000L * (seed + 1))
             return 8;
@@ -238,7 +238,7 @@ public class Program
 
         if (front->Trailing != 0x3132333435363738L)
             return 6;
-        if (*(&front->Inner.NextIn) != bytes + 1 || *(&front->Inner.State) != ints + 1)
+        if (front->Inner.NextIn != bytes + 1 || front->Inner.State != ints + 1)
             return 7;
         if (front->Inner.Total != 100000000000L * (seed + 1))
             return 8;
