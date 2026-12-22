@@ -6841,6 +6841,23 @@ module TestImpureCases =
                 AssertTerminalState = None
             }
             {
+                // `StackTrace.GetStackFramesInternal` reached through an emitted invoke stub, whose
+                // frame has CoreLib for its assembly and no declaring type.
+                FileName = "StackFrameHelperThroughEmittedStub.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
                 // `MethodBase.GetCurrentMethod()` called from a `Reflection.Emit` method is the
                 // `DynamicMethod` itself. Verified to exit 0 on real .NET 10 and 11.
                 FileName = "DynamicMethodGetCurrentMethod.cs"
