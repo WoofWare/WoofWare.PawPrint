@@ -15,7 +15,7 @@ using System.Runtime.InteropServices;
 // It does not get that far. The program fails at `outer.Whole.R = ...`, an ordinary nested field
 // write with no reinterpret in it at all: an explicit-layout struct with any overlap is stored
 // byte-backed, so `CliValueType.DereferenceFieldById` reconstructs `Whole` from bytes via
-// `OfBytesLike`, which refuses a non-primitive template — and `Whole` contains a reference. So
+// `OfBytesLike`, which refuses a template containing an object reference, as `Whole` does. So
 // reference-containing explicit-layout structs cannot be field-accessed at all, several layers
 // below anything cell naming does, and this shape cannot currently distinguish a resolver that
 // handles aliased ancestors from one that does not.

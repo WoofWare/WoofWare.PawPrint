@@ -13,7 +13,7 @@ using System.Runtime.InteropServices;
 // That refusal is not currently reachable, which is why this case is parked rather than fixed. An
 // explicit-layout struct with any overlap is stored byte-backed, and a byte-backed value holding
 // object references cannot be field-accessed at all: the plain `src[i].First.N = i + 1` below
-// stops in `CliType.OfBytesLike` with "non-primitive template ObjectRef None", long before any
+// stops in `CliType.OfBytesLike` with "object reference template ObjectRef None", long before any
 // bulk move. Measured, not assumed — allocating the array alone succeeds, and it is the first
 // field write that fails.
 //
