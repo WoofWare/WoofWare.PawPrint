@@ -7,9 +7,10 @@ open NUnit.Framework
 open WoofWare.PawPrint
 
 /// `MethodTable::InstantiationArg0` is CoreCLR's `mt->GetInstantiation()[0].AsMethodTable()`, and
-/// `MethodTable::NullableValueAddrOffset` is where `Nullable&lt;T&gt;` keeps its payload. Together
-/// they are what `CastHelpers.Box_Nullable` needs, and that is their only guest-reachable caller —
-/// which asks about a one-argument instantiation and so can never tell arg 0 from arg 1, nor a
+/// `MethodTable::NullableValueAddrOffset` and `MethodTable::NullableValueSize` are where
+/// `Nullable&lt;T&gt;` keeps its payload and how big it is. They are what `CastHelpers.Box_Nullable`
+/// and `CastHelpers.Unbox_Nullable` need, and those are the only guest-reachable callers — which
+/// ask about a one-argument instantiation and so can never tell arg 0 from arg 1, nor a
 /// generic instantiation from a type that has no instantiation at all. Those are the mistakes this
 /// fixture rules out, by asking the projections directly about types the guest constructed.
 [<TestFixture>]
@@ -241,11 +242,34 @@ public static class Program
         refusalMessage state (RuntimeTypeHandleTarget.DynamicMethodsClass pairIdentity.AssemblyFullName)
         |> shouldContainText "not generic"
 
-    /// CoreLib's `MethodTable::NullableValueAddrOffset` field, as the projection's callers name it.
-    let private nullableValueAddrOffsetField (state : IlMachineState) : FieldInfo<GenericParamFromMetadata, TypeDefn> =
+    /// The field of CoreLib's `MethodTable` called `name`, as the projection's callers name it.
+    let private methodTableField
+        (state : IlMachineState)
+        (name : string)
+        : FieldInfo<GenericParamFromMetadata, TypeDefn>
+        =
         (typeInfo state "System.Runtime.CompilerServices" "MethodTable").Fields
-        |> List.filter (fun f -> f.Name = "NullableValueAddrOffset")
+        |> List.filter (fun f -> f.Name = name)
         |> List.exactlyOne
+
+    /// The projection of the `uint32` field called `name` of `handle`'s MethodTable.
+    let private projectNullableDetail
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (name : string)
+        (handle : ConcreteTypeHandle)
+        (state : IlMachineState)
+        : int * IlMachineState
+        =
+        match
+            MethodTableProjection.tryProjectField
+                (LoggerFactory.makeTest () |> snd)
+                baseClassTypes
+                (methodTableField state name)
+                handle
+                state
+        with
+        | Some (CliType.Numeric (CliNumericType.Int32 answer), state) -> answer, state
+        | other -> failwith $"%s{name} projection produced %O{other}"
 
     /// The underlying types the guest made `Nullable`1` instantiations of, as (namespace, name).
     let private nullablePayloads : obj[] list =
@@ -261,9 +285,9 @@ public static class Program
     /// CoreCLR asserts exactly this in `MethodTable::GetNullableNumInstanceFieldBytes`
     /// (RuntimeHelpers.CoreCLR.cs:956) and again where it fills the fields in
     /// (methodtablebuilder.cpp:10500): the payload offset plus the payload's size is the whole
-    /// nullable. It ties `NullableValueAddrOffset` to two projections computed by entirely
-    /// different code — `InstantiationArg0` for which type the payload is, and
-    /// `GetNumInstanceFieldBytes` for how big things are — so an offset that drifted from
+    /// nullable. It ties `NullableValueAddrOffset` and `NullableValueSize` to two projections
+    /// computed by entirely different code — `InstantiationArg0` for which type the payload is, and
+    /// `GetNumInstanceFieldBytes` for how big things are — so an answer that drifted from
     /// PawPrint's own layout of `Nullable&lt;T&gt;` fails here rather than silently reading the
     /// wrong bytes.
     [<TestCaseSource(nameof nullablePayloads)>]
@@ -276,19 +300,11 @@ public static class Program
         arg0 state (RuntimeTypeHandleTarget.Closed nullableHandle)
         |> shouldEqual payloadHandle
 
-        let offsetField = nullableValueAddrOffsetField state
-
         let offset, state =
-            match
-                MethodTableProjection.tryProjectField
-                    (LoggerFactory.makeTest () |> snd)
-                    baseClassTypes
-                    offsetField
-                    nullableHandle
-                    state
-            with
-            | Some (CliType.Numeric (CliNumericType.Int32 offset), state) -> offset, state
-            | other -> failwith $"NullableValueAddrOffset projection produced %O{other}"
+            projectNullableDetail baseClassTypes "NullableValueAddrOffset" nullableHandle state
+
+        let size, state =
+            projectNullableDetail baseClassTypes "NullableValueSize" nullableHandle state
 
         // The has-value flag occupies byte zero, so the payload can never start there.
         offset |> shouldBeGreaterThan 0
@@ -299,29 +315,24 @@ public static class Program
         let nullableSize, _state =
             MethodTableProjection.numInstanceFieldBytes baseClassTypes state nullableHandle
 
+        uint32 size |> shouldEqual payloadSize
         (uint32 offset + payloadSize) |> shouldEqual nullableSize
 
-    [<Test>]
-    let ``the payload offset is refused for a type that is not a nullable`` () : unit =
+    [<TestCase "NullableValueAddrOffset">]
+    [<TestCase "NullableValueSize">]
+    let ``the payload's place is refused for a type that is not a nullable`` (fieldName : string) : unit =
         let state, baseClassTypes = runGuest ()
 
-        let offsetField = nullableValueAddrOffsetField state
-
         // CoreCLR overlaps these bytes with the interface map, so on any other MethodTable they
-        // are an unrelated pointer. No CoreLib caller asks — both readers assert `IsNullable`
+        // are an unrelated pointer. No CoreLib caller asks — the readers assert `IsNullable`
         // first — so this is the guard that catches a new caller appearing, not a live gap.
         let pairHandle =
             instantiation state "" "Pair`2" [ nonGeneric state "System" "Int64" ; nonGeneric state "System" "Byte" ]
 
         let exn =
             Assert.Throws (fun () ->
-                MethodTableProjection.tryProjectField
-                    (LoggerFactory.makeTest () |> snd)
-                    baseClassTypes
-                    offsetField
-                    pairHandle
-                    state
-                |> ignore<(CliType * IlMachineState) option>
+                projectNullableDetail baseClassTypes fieldName pairHandle state
+                |> ignore<int * IlMachineState>
             )
 
         exn.Message |> shouldContainText "not a System.Nullable`1 instantiation"

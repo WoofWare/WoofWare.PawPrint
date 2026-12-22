@@ -2860,12 +2860,10 @@ module NativeRuntimeTypeQCall =
             let typeHandle =
                 NativeCall.methodTableOfEvalStackValue operation (instruction.Arguments.[0] |> EvalStackValue.ofCliType)
 
-            // PawPrint never puts a `Nullable<T>` on the heap: `box`/`unbox` special-case it
-            // before allocating (UnaryMetadataObjectOps), so a heap object carrying a Nullable
-            // MethodTable is a shape no reader here is prepared for. Creating one would be silent
-            // corruption; refusing is a loud failure. CoreCLR needs no such guard — its readers
-            // cope with a raw-layout box — so this is PawPrint's invariant, not upstream
-            // behaviour.
+            // Only `RuntimeTypeHandle_InternalAlloc` puts an object whose type is a `Nullable<T>`
+            // on the heap, for reflection, which keeps it from the guest. `box` never makes one, so
+            // one that came from here would meet readers nobody has checked against it. CoreCLR
+            // needs no such guard, so this is PawPrint's invariant, not upstream behaviour.
             //
             // Unlike the same refusal in the `calli` allocation helper
             // (UnaryMetadataCallOps.executeAllocationHelperCall), this is a guard rather than a
@@ -2877,20 +2875,20 @@ module NativeRuntimeTypeQCall =
             // this shape. It is unreachable today because PawPrint models no runtime-async at all
             // — that method is called from JIT-generated code (`corelib.h`,
             // `ALLOC_CONTINUATION_RESULT_BOX`), never from IL a guest can execute — and until
-            // that changes there is no way to exercise, or therefore to test, a raw-layout
-            // Nullable box. When runtime-async
-            // arrives, this failure is what will fire, and the fix is a heap representation for a
-            // layout-preserving Nullable box, not a wider predicate here. The other two callers
+            // that changes there is no way to exercise, or therefore to test, what reads such a
+            // box. When runtime-async arrives, this failure is what will fire, and the fix is to
+            // allocate as `RuntimeTypeHandle_InternalAlloc` does, once whatever reads a
+            // continuation's result has been checked against it. The other two callers
             // avoid the shape for good: `MulticastDelegate.NewMulticastDelegate` passes a
             // delegate's MethodTable, and `RuntimeHelpers.Box` routes Nullables to
             // `CastHelpers.Box_Nullable`, which substitutes the underlying `T`.
             //
-            // The invariant properly belongs at the chokepoint
-            // (`IlMachineState.allocateUninitialisedInstance`), which would subsume both copies.
+            // The check cannot live in `IlMachineState.allocateUninitialisedInstance`, through
+            // which `RuntimeTypeHandle_InternalAlloc` allocates too.
             match AllConcreteTypes.lookup typeHandle state.TypeSystem.ConcreteTypes with
             | Some ct when InternalTypeKind.kind ctx.BaseClassTypes ct = InternalTypeKind.Nullable ->
                 failwith
-                    $"%s{operation}: refusing to allocate a Nullable<T> (%O{typeHandle}) on the heap; PawPrint boxes the underlying value instead, so no reader can interpret such an object. CoreCLR does allow this, for runtime-async continuation result boxes, which preserve a nullable's layout — if that is what you are hitting, PawPrint needs a layout-preserving boxed-Nullable representation"
+                    $"%s{operation}: refusing to allocate a Nullable<T> (%O{typeHandle}) on the heap; only RuntimeTypeHandle.InternalAlloc makes such an object, for reflection. CoreCLR does allow this, for runtime-async continuation result boxes, which preserve a nullable's layout — if that is what you are hitting, whatever reads a continuation's result must be checked against such an object first"
             | _ -> ()
 
             let result =
@@ -2928,18 +2926,17 @@ module NativeRuntimeTypeQCall =
             // runs `EnsureInstanceActive` and, for a type with precise-init cctors, a class
             // initialiser.
             //
-            // Two managed callers, and they want different things:
+            // Two managed callers:
             //
             //  * `Delegate.InternalAlloc` (Delegate.CoreCLR.cs:435), reached from all four
             //    `Delegate.CreateDelegate` overloads and from `CreateDelegateInternal`. It
             //    allocates the delegate object; a separate `Delegate_BindToMethodName`/
-            //    `Delegate_BindToMethodInfo` QCall then binds it to a target. This is the caller
-            //    that works.
+            //    `Delegate_BindToMethodInfo` QCall then binds it to a target.
             //  * `RuntimeMethodHandle.ReboxToNullable` (RuntimeHandles.cs:1200), reached from
             //    `RuntimeType.CheckValue` whenever reflection has to coerce an argument to a
             //    `Nullable<T>` parameter — `MethodInfo.Invoke` on a method taking `int?`, say. It
             //    passes a *nullable's* MethodTable and then `Unbox_Nullable`s into the raw data of
-            //    what comes back. This is the caller that is refused below.
+            //    what comes back.
             let operation = "RuntimeTypeHandle.InternalAlloc"
 
             if instruction.Arguments.Length <> 2 then
@@ -2962,35 +2959,24 @@ module NativeRuntimeTypeQCall =
 
             let typeInfo = assembly.TypeDefs.[concreteType.Definition.Get]
 
-            // The `ReboxToNullable` caller lands here, and PawPrint cannot serve it. A boxed
-            // `Nullable<T>` in PawPrint is a box of the *underlying* `T`: `box`/`unbox`
-            // special-case nullables before allocating (UnaryMetadataObjectOps), so nothing on
-            // the heap ever carries a nullable MethodTable and no reader is prepared for one.
-            // `ReboxToNullable` needs precisely the opposite — an object whose raw data has the
-            // nullable's own layout, so that `CastHelpers.Unbox_Nullable` can write the has-value
-            // flag and the payload into it. Producing an ordinary box of `T` here would satisfy
-            // the allocation and then be silently corrupted by that write.
-            //
-            // So this is a real gap, not an unreachable guard: a guest calling `MethodInfo.Invoke`
-            // on a method with a `Nullable<T>` parameter reaches it. The fix is a layout-preserving
-            // boxed-Nullable heap representation, which is the same thing the "NoChecks" arm above
-            // says it needs for `AsyncHelpers.AllocContinuationResultBox`; one representation would
-            // serve both. Refusing loudly beats corrupting.
             match InternalTypeKind.kind ctx.BaseClassTypes concreteType with
             | InternalTypeKind.Nullable ->
+                // An object whose type is `Nullable<T>` itself, laid out as the nullable, so that
+                // `CastHelpers.Unbox_Nullable` can write the has-value flag and the payload into
+                // its raw data. No boxing path makes one (`Boxing.boxValue` boxes a `Nullable<T>`
+                // as null or as its `T`), and it does not reach the guest: the reflection invokers
+                // read it only through its raw data, and copy back to the caller only
+                // `ReboxFromNullable`'s null or boxed `T`; and `FieldAccessor` only hands it to
+                // `RuntimeFieldHandle_SetValue`.
+                ()
+            | _ when LoadedTypeInfo.isValueType ctx.BaseClassTypes state.TypeSystem._LoadedAssemblies typeInfo ->
+                // Neither caller can ask for any other value type: `Delegate.InternalAlloc` asserts
+                // its argument derives from `MulticastDelegate`, and `ReboxToNullable` asserts its
+                // argument is a nullable. So this is the guard that catches a *third* caller
+                // appearing.
                 failwith
-                    $"TODO: %s{operation} was asked to allocate the Nullable %s{typeInfo.Namespace}.%s{typeInfo.Name}, as RuntimeMethodHandle.ReboxToNullable does when reflection coerces an argument to a Nullable<T> parameter; PawPrint boxes the underlying value instead, so there is no object here whose raw data Unbox_Nullable could write the nullable's layout into"
+                    $"TODO: %s{operation} was asked to allocate the value type %s{typeInfo.Namespace}.%s{typeInfo.Name}; neither Delegate.InternalAlloc nor RuntimeMethodHandle.ReboxToNullable can pass one, so this is a caller PawPrint does not know"
             | _ -> ()
-
-            if LoadedTypeInfo.isValueType ctx.BaseClassTypes state.TypeSystem._LoadedAssemblies typeInfo then
-                // Any other value type: `pMT->Allocate()` produces a box, and PawPrint's heap has
-                // no representation for one that arrived here rather than through `box`. Neither
-                // caller can produce this — `Delegate.InternalAlloc` asserts its argument derives
-                // from `MulticastDelegate`, and `ReboxToNullable` asserts its argument is a
-                // nullable — so this is the guard that catches a *third* caller appearing, rather
-                // than a gap with a known consumer.
-                failwith
-                    $"TODO: %s{operation} was asked to allocate the value type %s{typeInfo.Namespace}.%s{typeInfo.Name}; neither Delegate.InternalAlloc nor RuntimeMethodHandle.ReboxToNullable can pass one, and PawPrint has no boxed representation for an object allocated here"
 
             // `MethodTable::Allocate` initialises *as if constructing*
             // (`CheckRunClassInitAsIfConstructingThrowing`, methodtable.cpp:4034), which is a

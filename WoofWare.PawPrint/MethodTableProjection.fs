@@ -1296,22 +1296,23 @@ module internal MethodTableProjection =
                 | RuntimeTypeHandleTarget.MethodGenericParameter _ ->
                     failwith
                         $"MethodTable::PerInstInfo projection refused for TypeDesc target %O{methodTableFor}: generic parameters have no MethodTable in CoreCLR"
-            | "NullableValueAddrOffset" ->
-                // CoreCLR fills this in only for `Nullable`1` (methodtablebuilder.cpp:10485-10500,
+            | "NullableValueAddrOffset"
+            | "NullableValueSize" ->
+                // CoreCLR fills these in only for `Nullable`1` (methodtablebuilder.cpp:10485-10500,
                 // guarded by `GetCl() == g_pNullableClass->GetCl()`), from the offset of the
-                // second field, `value`. Its FieldOffset overlaps the InterfaceMap slot, so on any
-                // other MethodTable the same bytes are an unrelated pointer -- which is why this
-                // is gated rather than answered generally.
+                // second field, `value`, and the size of its type. Their FieldOffsets overlap the
+                // InterfaceMap slot, so on any other MethodTable the same bytes are part of an
+                // unrelated pointer -- which is why this is gated rather than answered generally.
                 //
-                // The offset is PawPrint's own, not CoreCLR's: `Box_Nullable` adds it to a byref
-                // into a nullable that PawPrint laid out, so self-consistency with that layout is
-                // what makes the walk land on the payload.
+                // The layout is PawPrint's own, not CoreCLR's: `Box_Nullable` and `Unbox_Nullable`
+                // apply these to a byref into a nullable that PawPrint laid out, so
+                // self-consistency with that layout is what makes them land on the payload.
                 let handle =
                     match methodTableFor with
                     | RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete _ as handle) -> handle
                     | _ ->
                         failwith
-                            $"MethodTable::NullableValueAddrOffset projection refused for %O{methodTableFor}: only a closed System.Nullable`1 instantiation carries nullable details"
+                            $"MethodTable::%s{field.Name} projection refused for %O{methodTableFor}: only a closed System.Nullable`1 instantiation carries nullable details"
 
                 let concreteType, _ = concreteTypeInfoOrFail state handle
 
@@ -1319,18 +1320,20 @@ module internal MethodTableProjection =
                 | InternalTypeKind.Nullable -> ()
                 | _ ->
                     failwith
-                        $"MethodTable::NullableValueAddrOffset projection refused for %O{handle}: the type is not a System.Nullable`1 instantiation, so CoreCLR leaves this union slot holding the interface map"
+                        $"MethodTable::%s{field.Name} projection refused for %O{handle}: the type is not a System.Nullable`1 instantiation, so CoreCLR leaves this union slot holding the interface map"
 
                 let zero, state = IlMachineState.cliTypeZeroOfHandle state baseClassTypes handle
 
-                let offset =
+                let offset, size =
                     match zero with
-                    | CliType.ValueType cvt -> CliValueType.GetFieldLayout "value" cvt |> fst
+                    | CliType.ValueType cvt -> CliValueType.GetFieldLayout "value" cvt
                     | other ->
                         failwith
-                            $"MethodTable::NullableValueAddrOffset projection refused for %O{handle}: expected a value-type layout for a nullable, got %O{other}"
+                            $"MethodTable::%s{field.Name} projection refused for %O{handle}: expected a value-type layout for a nullable, got %O{other}"
 
-                Some (uint32Field (uint32 offset), state)
+                let answer = if field.Name = "NullableValueSize" then size else offset
+
+                Some (uint32Field (uint32 answer), state)
             | _ ->
                 failwith
                     $"TODO: MethodTable field projection for System.Runtime.CompilerServices.MethodTable::{field.Name} on %O{methodTableFor}"
