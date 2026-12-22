@@ -9,14 +9,10 @@
 //
 // So on any runtime, whatever its casing tables, collation or current culture, the span overload
 // and the string overload give the same verdict for every comparison type. That agreement is
-// what `TestAgreement` asserts, and it is why the operands there may be non-ASCII: the
-// differential oracle casts with the host's ICU while PawPrint's guest runs under
-// DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 and casts with CoreLib's own `CharUnicodeInfo`
-// tables, so the verdicts themselves may differ between the two runtimes, but within each runtime
-// the two overloads must agree. A runtime that answered the span overload from a different
-// casing table than the string overload breaks it. U+A7D5 and U+A7D4 are such a pair today:
-// they are a Unicode 17 case pair, which a host ICU of that vintage folds together while .NET
-// 10's tables call U+A7D5 unassigned.
+// what `TestAgreement` asserts, over operands that may be non-ASCII. A runtime that answered the
+// span overload from a different casing table than the string overload breaks it. U+A7D5 and
+// U+A7D4 are such a pair: they are a Unicode 17 case pair, which an ICU of that vintage folds
+// together while .NET 10's tables call U+A7D5 unassigned.
 //
 // The remaining sections assert verdicts directly, so they keep to operands on which every
 // casing table and collation agrees: ASCII without 'i'/'I', and no control characters.

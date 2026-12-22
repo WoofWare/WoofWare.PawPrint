@@ -570,10 +570,7 @@ module TestPureCases =
     ///
     /// As with `seededCases`, one description drives both sides: PawPrint's
     /// kernel holds the entries after its defaults, and `RealRuntime.executeWithSeed`
-    /// overlays the variables they set on the environment the oracle process
-    /// inherits from the test host. A guest here may assert only about the
-    /// variables its entries name; the rest of the two environments have nothing
-    /// to do with each other.
+    /// makes the oracle process's environment of the same entries and defaults.
     let environmentCases : Map<string, string list> =
         [
             // 100 two-byte characters: 100 UTF-16 code units, 200 UTF-8 bytes,
@@ -879,7 +876,8 @@ module TestPureCases =
             // too, so both runtimes are looking at one description of a
             // filesystem and of the variables the case names. An unseeded
             // case passes `FileSystemSeed.empty` and an empty overlay, which
-            // materialise nothing and leave the oracle exactly as it was.
+            // materialise nothing and leave the oracle with the kernel's
+            // default environment.
             (fun image ->
                 HostSocketFilter.runOracle
                     case.FileName
@@ -1953,8 +1951,8 @@ class Program
     [<Test>]
     let ``GetEnvironmentVariables reports exactly the emulated environment`` () =
         // Impure in spirit — the value asserted is PawPrint's own seeded table,
-        // which the real runtime cannot be an oracle for, since it would report
-        // whatever environment the test host was started with. The cross-runtime
+        // to which the real runtime on macOS adds a variable CoreFoundation
+        // sets. The cross-runtime
         // half of the contract lives in sourcesPure/EnvironmentGetVariables.cs.
         //
         // The strongest check here is the round-trip: every variable the
