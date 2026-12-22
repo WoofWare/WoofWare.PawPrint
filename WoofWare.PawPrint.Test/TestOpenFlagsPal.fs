@@ -203,6 +203,42 @@ module TestOpenFlagsPal =
 
     // ------------------------------------------------- what the kernel makes of it
 
+    let private bootedOn (platform : SimulatedUnixPlatform) : UnixSystem<int, string, KernelAddress> =
+        UnixSystem.initial platform
+        |> (Launched.bootWith
+                (Launched.credentials (
+                    Credentials.ofIds
+                        (UserId.parseOrFail "TestOpenFlagsPal" 1000u)
+                        (GroupId.parseOrFail "TestOpenFlagsPal" 1000u)
+                        []
+                ))
+                UnixSystem.pipedStandardStreams
+                0
+                (CpuId 0))
+
+    /// A guest on .NET 11 can ask for `O_CREAT|O_DIRECTORY`, which the emulated
+    /// kernel refuses before it reads the path: EINVAL, where an unreadable path
+    /// is otherwise EFAULT. Real Linux answers so only from 6.4, so no guest
+    /// compares this with the host.
+    [<Test>]
+    let ``O_CREAT with O_DIRECTORY is refused ahead of an unreadable path`` () : unit =
+        for platform in platforms do
+            let system = bootedOn platform
+
+            let openUnreadable (flags : int) : OpenOutcome =
+                let word =
+                    OpenFlagsPal.openWord EmulatedRuntime.Net11 platform flags
+                    |> Option.defaultWith (fun () -> failwith $"the shim refuses 0x%x{flags}")
+
+                UnixNamespace.openPath (LoneProcess.leader system) PathArgumentBytes.Unreadable word 0o644 system
+                |> fst
+
+            openUnreadable OpenFlagsPal.Create
+            |> shouldEqual (OpenOutcome.Answered (DescriptorAnswer.Failed UnixError.EFAULT))
+
+            openUnreadable (OpenFlagsPal.Create ||| OpenFlagsPal.Directory)
+            |> shouldEqual (OpenOutcome.Answered (DescriptorAnswer.Failed UnixError.EINVAL))
+
     /// Every word .NET 10's shim can hand the kernel is one the kernel library
     /// answers, and so is every word .NET 11's can but those that ask for
     /// `O_DIRECTORY` with a write access mode, `O_TRUNC` or `O_NOFOLLOW`, which
@@ -210,18 +246,7 @@ module TestOpenFlagsPal =
     [<Test>]
     let ``the kernel refuses no word the shim can pass but some with O_DIRECTORY`` () : unit =
         for platform in platforms do
-            let system : UnixSystem<int, string, KernelAddress> =
-                UnixSystem.initial platform
-                |> (Launched.bootWith
-                        (Launched.credentials (
-                            Credentials.ofIds
-                                (UserId.parseOrFail "TestOpenFlagsPal" 1000u)
-                                (GroupId.parseOrFail "TestOpenFlagsPal" 1000u)
-                                []
-                        ))
-                        UnixSystem.pipedStandardStreams
-                        0
-                        (CpuId 0))
+            let system = bootedOn platform
 
             let refused (flags : int) : bool =
                 let has (bit : int) : bool = flags &&& bit <> 0

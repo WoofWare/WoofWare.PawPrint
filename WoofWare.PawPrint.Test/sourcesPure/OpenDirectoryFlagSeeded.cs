@@ -12,11 +12,9 @@ unsafe class Program
 {
     const int O_RDONLY = 0x0000;
     const int O_CLOEXEC = 0x0010;
-    const int O_CREAT = 0x0020;
     const int O_DIRECTORY = 0x1000;
 
     // The same number on Linux and Darwin.
-    const int EFAULT = 14;
     const int ENOTDIR = 20;
     const int EINVAL = 22;
 
@@ -71,13 +69,6 @@ unsafe class Program
         if (SystemNative_FcntlSetFD((IntPtr)file, O_DIRECTORY) != 0) return check;
         if ((SystemNative_FcntlGetFD((IntPtr)file) & 1) != (known ? 0 : 1)) return check;
         if (SystemNative_Close((IntPtr)file) != 0) return check;
-
-        // The kernel refuses this pair before it reads the path, which
-        // otherwise answers EFAULT.
-        check = 7;
-        if (Open(default, O_RDONLY) != -EFAULT) return check;
-        check = 8;
-        if (Open(default, O_CREAT | O_DIRECTORY) != -EINVAL) return check;
 
         return 0;
     }
