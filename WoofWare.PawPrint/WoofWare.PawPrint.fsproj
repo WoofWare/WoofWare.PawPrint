@@ -50,6 +50,7 @@
     <Compile Include="GcHandleRegistry.fs" />
     <Compile Include="MerkleDamgard.fs" />
     <Compile Include="Md5.fs" />
+    <Compile Include="Sha1.fs" />
     <Compile Include="Sha256.fs" />
     <Compile Include="EvpDigestRegistry.fs" />
     <Compile Include="TypeHandleRegistry.fs" />
