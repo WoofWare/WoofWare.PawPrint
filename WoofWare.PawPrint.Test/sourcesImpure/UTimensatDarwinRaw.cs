@@ -25,7 +25,14 @@ unsafe class Program
     [DllImport("libSystem.Native", SetLastError = true)]
     static extern int SystemNative_UTimensat(byte* path, TimeSpec* times);
 
-    // Zero for success, and otherwise the errno.
+    // Zero for success, and otherwise the errno. A call that answers neither 0,
+    // nor -1 with an errno, is an answer no check expects.
+    static int Outcome(int returned)
+    {
+        int errno = Marshal.GetLastPInvokeError();
+        return returned == 0 ? 0 : returned == -1 && errno > 0 ? errno : -1;
+    }
+
     static int ByPath(ReadOnlySpan<byte> path, long s0, long n0, long s1, long n1)
     {
         fixed (byte* p = path)
@@ -39,7 +46,7 @@ unsafe class Program
         TimeSpec* times = stackalloc TimeSpec[2];
         times[0] = new TimeSpec { TvSec = s0, TvNsec = n0 };
         times[1] = new TimeSpec { TvSec = s1, TvNsec = n1 };
-        return SystemNative_UTimensat(path, times) == 0 ? 0 : Marshal.GetLastPInvokeError();
+        return Outcome(SystemNative_UTimensat(path, times));
     }
 
     static bool Holds(string path, long accessTicks, long writeTicks) =>

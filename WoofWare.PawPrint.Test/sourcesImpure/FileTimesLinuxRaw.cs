@@ -37,7 +37,14 @@ unsafe class Program
     static readonly DateTime A = new DateTime(2001, 2, 3, 4, 5, 6, DateTimeKind.Utc).AddTicks(1234567);
     static readonly DateTime B = new DateTime(2011, 12, 13, 14, 15, 16, DateTimeKind.Utc).AddTicks(7654321);
 
-    // Zero for success, and otherwise the errno.
+    // Zero for success, and otherwise the errno. A call that answers neither 0,
+    // nor -1 with an errno, is an answer no check expects.
+    static int Outcome(int returned)
+    {
+        int errno = Marshal.GetLastPInvokeError();
+        return returned == 0 ? 0 : returned == -1 && errno > 0 ? errno : -1;
+    }
+
     static int ByPath(ReadOnlySpan<byte> path, long s0, long n0, long s1, long n1)
     {
         fixed (byte* p = path)
@@ -51,7 +58,7 @@ unsafe class Program
         TimeSpec* times = stackalloc TimeSpec[2];
         times[0] = new TimeSpec { TvSec = s0, TvNsec = n0 };
         times[1] = new TimeSpec { TvSec = s1, TvNsec = n1 };
-        return SystemNative_UTimensat(path, times) == 0 ? 0 : Marshal.GetLastPInvokeError();
+        return Outcome(SystemNative_UTimensat(path, times));
     }
 
     static int ByDescriptor(IntPtr fd, long s0, long n0, long s1, long n1)
@@ -59,7 +66,7 @@ unsafe class Program
         TimeSpec* times = stackalloc TimeSpec[2];
         times[0] = new TimeSpec { TvSec = s0, TvNsec = n0 };
         times[1] = new TimeSpec { TvSec = s1, TvNsec = n1 };
-        return SystemNative_FUTimens(fd, times) == 0 ? 0 : Marshal.GetLastPInvokeError();
+        return Outcome(SystemNative_FUTimens(fd, times));
     }
 
     static bool Holds(string path, DateTime access, DateTime write) =>
