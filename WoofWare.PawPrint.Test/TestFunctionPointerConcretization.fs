@@ -257,3 +257,87 @@ module TestFunctionPointerConcretization =
         let _, secondHandle = concretize state roundTripped
 
         firstHandle |> shouldEqual secondHandle
+
+    /// `NormalizeFnPtrCallingConvention` (vm/siginfo.cpp), transcribed over the raw byte.
+    let private normaliseAsCoreClr (header : byte) : byte =
+        match header &&& 0x0Fuy with
+        | 0x1uy // C
+        | 0x2uy // STDCALL
+        | 0x3uy // THISCALL
+        | 0x4uy -> (header &&& 0xF0uy) ||| 0x9uy // FASTCALL; to UNMANAGED
+        | _ -> header
+
+    [<Test>]
+    let ``A function pointer type's header is the one CoreCLR normalises to, for every byte`` () : unit =
+        for raw in 0uy .. 255uy do
+            let header = ComparableSignatureHeader.Make (SignatureHeader raw)
+
+            header.ForFunctionPointerType.Get.RawValue
+            |> shouldEqual (normaliseAsCoreClr raw)
+
+    [<Test>]
+    let ``Function pointers are one type exactly when CoreCLR normalises their headers alike`` () : unit =
+        // Every calling convention a function pointer can carry, with and without `this`.
+        let headers =
+            [
+                for convention in [ 0x0uy ; 0x1uy ; 0x2uy ; 0x3uy ; 0x4uy ; 0x5uy ; 0x9uy ] do
+                    yield convention
+                    yield convention ||| 0x20uy
+            ]
+
+        let withHeader (raw : byte) : TypeDefn =
+            TypeDefn.FunctionPointer
+                { makeSignature [ TypeDefn.PrimitiveType PrimitiveType.Int32 ] MethodReturnType.Void with
+                    Header = ComparableSignatureHeader.Make (SignatureHeader raw)
+                }
+
+        let state = state ()
+
+        for left in headers do
+            for right in headers do
+                // Beneath an array too, as a type argument has to spell it.
+                for wrap in [ id ; TypeDefn.OneDimensionalArrayLowerBoundZero ] do
+                    let state, leftHandle = concretize state (wrap (withHeader left))
+                    let _, rightHandle = concretize state (wrap (withHeader right))
+
+                    leftHandle = rightHandle
+                    |> shouldEqual (normaliseAsCoreClr left = normaliseAsCoreClr right)
+
+    /// A nominal handle does not show its arguments, so nothing downstream could find the second
+    /// handle this would give one instantiation.
+    [<Test>]
+    let ``An instantiation over a function pointer that names an unmanaged convention is not interned`` () : unit =
+        let list =
+            corelib.TypeDefs.Values
+            |> Seq.find (fun ty -> ty.Namespace = "System.Collections.Generic" && ty.Name = "List`1")
+
+        let intern (convention : byte) : unit =
+            let pointer : ConcreteTypeHandle =
+                ConcreteTypeHandle.FunctionPointer
+                    {
+                        Header = ComparableSignatureHeader.Make (SignatureHeader convention)
+                        ParameterTypes = []
+                        GenericParameterCount = 0
+                        RequiredParameterCount = 0
+                        ReturnType = MethodReturnType.Void
+                    }
+
+            let instantiation =
+                ConcreteType.makeFromIdentity
+                    list.Identity
+                    list.Namespace
+                    list.Name
+                    (ImmutableArray.Create (ConcreteTypeHandle.OneDimArrayZero pointer))
+
+            match AllConcreteTypes.add baseClassTypes loadedAssemblies instantiation concreteTypes with
+            | Ok _ -> ()
+            | Error refusal -> failwith (TypeLoadRefusal.describe refusal)
+
+        // Managed, and the header every unmanaged one has.
+        intern 0x0uy
+        intern 0x9uy
+
+        for convention in [ 0x1uy ; 0x2uy ; 0x3uy ; 0x4uy ] do
+            let thrown = Assert.Throws<exn> (fun () -> intern convention)
+            thrown.Message |> shouldContainText "List`1"
+            thrown.Message |> shouldContainText "calling convention"

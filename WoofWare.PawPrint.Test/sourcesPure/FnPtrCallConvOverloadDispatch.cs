@@ -1,18 +1,15 @@
-// A function pointer's unmanaged calling convention is carried two different ways, and only one of
-// them is part of the type as concretisation sees it.
+// A function pointer's unmanaged calling convention is carried two different ways, and neither is part
+// of the runtime type.
 //
-// A single nameable convention (`unmanaged[Cdecl]`) goes in the signature header's CallKind byte,
-// which `ConcreteTypeHandle.FunctionPointer` preserves. Any *combination* -- here adding
-// `SuppressGCTransition` -- is spelled as `modopt`s inside the function pointer's own signature,
-// with CallKind left as plain `unmanaged`. Concretisation looks through custom modifiers, so the two
-// `Combined` overloads below collapse onto one `ConcreteTypeHandle` and a comparison of concretised
-// signatures cannot tell them apart, where CoreCLR's `MetaSig::CompareMethodSigs` compares the
-// modifier tokens (siginfo.cpp:4082-4100).
+// A single nameable convention (`unmanaged[Cdecl]`) goes in the signature header's CallKind byte. Any
+// *combination* -- here adding `SuppressGCTransition` -- is spelled as `modopt`s inside the function
+// pointer's own signature, with CallKind left as plain `unmanaged`. The two `Single` overloads below
+// therefore take one runtime type, and so do the two `Combined` ones, and a comparison of concretised
+// signatures cannot tell either pair apart, where CoreCLR's `MetaSig::CompareMethodSigs` compares the
+// CallKind byte and the modifier tokens as spelled.
 //
-// The `Single` overloads are the control: they differ in the CallKind byte alone, which is preserved,
-// so they discriminate even under a comparison that drops modifiers. A failure confined to
-// `Combined` is therefore attributable to the modifiers rather than to function pointer overloads in
-// general.
+// `Single` differs in the CallKind byte alone and `Combined` in the modifiers alone, so a failure
+// confined to one pair names the half of the encoding that the comparison dropped.
 //
 // The pointers are never invoked -- only passed -- so no unmanaged code is reached.
 
