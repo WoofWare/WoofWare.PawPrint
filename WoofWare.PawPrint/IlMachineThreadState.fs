@@ -1175,6 +1175,33 @@ module IlMachineThreadState =
             }
         )
 
+    /// `realloc`: move a live block's contents to a new block of the given size and alignment, at a
+    /// different address, and free the old one. Bytes past the old block's end are uninitialised.
+    /// Returns a byref to byte 0 of the new block, as `allocateNativeMemory` does.
+    let reallocateNativeMemory
+        (blockId : NativeMemoryBlockId)
+        (alignment : NativeBlockAlignment)
+        (byteCount : int)
+        (state : IlMachineState)
+        : ManagedPointerSource * IlMachineState
+        =
+        let newBlockId, pool =
+            NativeMemoryPool.reallocate blockId alignment byteCount state.Kernel.NativeMemoryPool
+
+        let state =
+            state.MapKernel (fun kernel ->
+                { kernel with
+                    NativeMemoryPool = pool
+                }
+            )
+
+        ManagedPointerSource.Byref
+            {
+                Root = ByrefRoot.NativeMemoryByte (newBlockId, 0)
+                Projections = []
+            },
+        state
+
     let getNativeMemoryPool (state : IlMachineState) : NativeMemoryPool = state.Kernel.NativeMemoryPool
 
     let setNativeMemoryPool (pool : NativeMemoryPool) (state : IlMachineState) : IlMachineState =

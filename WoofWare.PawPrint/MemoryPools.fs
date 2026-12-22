@@ -22,7 +22,7 @@ module MemoryBlockInitialization =
 /// Frame-owned typed-cell storage for `localloc`. A block stores typed CliType
 /// "cells" at known offsets together with a sparse byte overlay for raw byte
 /// writes that don't correspond to a typed cell. Bytes that are not covered by
-/// either representation default to the block's `Initialization`.
+/// either representation read as `ZeroedPrefix` says.
 ///
 /// Cells preserve provenance — for example, `NativeIntSource.FieldHandlePtr`
 /// stays a tagged pointer rather than collapsing to its bit pattern. A byte
@@ -36,7 +36,13 @@ module MemoryBlockInitialization =
 type MemoryBlock =
     {
         Size : int
-        Initialization : MemoryBlockInitialization
+        /// How many of the block's leading bytes were zeroed when they were allocated. A byte never
+        /// written reads as `MemoryBlockInitialization.ZeroInitialized` has it if it is one of
+        /// these, and as `MemoryBlockInitialization.Uninitialized` does if not. At most `Size`.
+        ///
+        /// All of a fresh block or none of it; a `calloc`ed block which `realloc` has grown is
+        /// zeroed only in part.
+        ZeroedPrefix : int
         /// Offset -> typed cell. Cells must not overlap each other; cell ranges
         /// are also disjoint from `Bytes` keys.
         Cells : Map<int, CliType>
@@ -76,8 +82,8 @@ type MemoryByteSource =
     | Cell of cellOffset : int * cell : CliType
     /// Byte was written through the raw byte overlay.
     | Overlay of byte
-    /// Byte was never written, so it reads as its block's
-    /// `MemoryBlockInitialization.unwrittenByte`.
+    /// Byte was never written, so it reads as the `MemoryBlockInitialization.unwrittenByte` of
+    /// `MemoryBlock.initializationAt`.
     | Unwritten
 
 /// Block-level primitives shared by `StackMemoryPool` and `NativeMemoryPool`.
@@ -89,7 +95,10 @@ module MemoryBlock =
     let empty (initialization : MemoryBlockInitialization) (byteCount : int) : MemoryBlock =
         {
             Size = byteCount
-            Initialization = initialization
+            ZeroedPrefix =
+                match initialization with
+                | MemoryBlockInitialization.ZeroInitialized -> byteCount
+                | MemoryBlockInitialization.Uninitialized -> 0
             Cells = Map.empty
             Bytes = Map.empty
         }
@@ -161,6 +170,8 @@ module MemoryBlock =
     /// overlay byte lies within the block, cells are pairwise disjoint, and no overlay byte
     /// lies inside a cell.
     let checkInvariants (containerDesc : string) (block : MemoryBlock) : unit =
+        checkRange "MemoryBlock.checkInvariants (zeroed prefix)" containerDesc block.Size 0 block.ZeroedPrefix
+
         let cells =
             block.Cells
             |> Map.toList
@@ -183,6 +194,13 @@ module MemoryBlock =
                 failwith
                     $"MemoryBlock.checkInvariants: overlay byte at %d{byteOffset} lies inside the cell at %d{cellOffset} (size %d{CliType.sizeOf cell}) in %s{containerDesc}"
             | None -> ()
+
+    /// How the byte at `offset` was initialised, which is what it reads as until it is written.
+    let private initializationAt (offset : int) (block : MemoryBlock) : MemoryBlockInitialization =
+        if offset < block.ZeroedPrefix then
+            MemoryBlockInitialization.ZeroInitialized
+        else
+            MemoryBlockInitialization.Uninitialized
 
     /// Classify a single byte position. Callers walking byte ranges use the
     /// `Cell` arm to dispatch through the existing typed-cell byte helpers.
@@ -260,6 +278,26 @@ module MemoryBlock =
                 Cells = cells
                 Bytes = bytes
             }
+
+    /// The block with the contents of `block`'s first `min newSize block.Size` bytes, and any bytes
+    /// past those uninitialised.
+    ///
+    /// Fails if `newSize` cuts through a cell whose bytes before the cut have no value (those of a
+    /// pointer, or of a live reference).
+    let resize (containerDesc : string) (newSize : int) (block : MemoryBlock) : MemoryBlock =
+        if newSize < 0 then
+            failwith $"MemoryBlock.resize: negative byte count %d{newSize} for %s{containerDesc}"
+
+        let kept =
+            if newSize < block.Size then
+                evictRange containerDesc newSize (block.Size - newSize) block
+            else
+                block
+
+        { kept with
+            Size = newSize
+            ZeroedPrefix = min block.ZeroedPrefix newSize
+        }
 
     /// Insert a typed cell at `offset`, evicting whatever the new cell's byte range
     /// intersects: every overlay byte within it, and every intersecting cell. A cell the new
@@ -342,7 +380,6 @@ module MemoryBlock =
             ValueNone
         else
             let result = Array.zeroCreate<byte> count
-            let unwritten = MemoryBlockInitialization.unwrittenByte block.Initialization
             let mutable readable = true
             let mutable i = 0
 
@@ -363,7 +400,8 @@ module MemoryBlock =
                     result.[i] <- b
                     i <- i + 1
                 | MemoryByteSource.Unwritten ->
-                    result.[i] <- unwritten
+                    result.[i] <- initializationAt (offset + i) block |> MemoryBlockInitialization.unwrittenByte
+
                     i <- i + 1
 
             if readable then ValueSome result else ValueNone
@@ -379,9 +417,14 @@ module MemoryBlock =
         checkRange "MemoryBlock.readBytes" containerDesc block.Size offset count
 
         let result = Array.create<UInt8Source> count (UInt8Source.Verbatim 0uy)
-        // One value shared by every unwritten byte of the range, rather than one per byte.
-        let unwritten =
-            UInt8Source.Verbatim (MemoryBlockInitialization.unwrittenByte block.Initialization)
+
+        // One value for each initialisation, shared by the unwritten bytes that have it, rather than
+        // one per byte.
+        let unwrittenZeroed =
+            UInt8Source.Verbatim (MemoryBlockInitialization.unwrittenByte MemoryBlockInitialization.ZeroInitialized)
+
+        let unwrittenUninitialized =
+            UInt8Source.Verbatim (MemoryBlockInitialization.unwrittenByte MemoryBlockInitialization.Uninitialized)
 
         let mutable i = 0
 
@@ -405,7 +448,11 @@ module MemoryBlock =
                 result.[i] <- UInt8Source.Verbatim b
                 i <- i + 1
             | MemoryByteSource.Unwritten ->
-                result.[i] <- unwritten
+                result.[i] <-
+                    match initializationAt pos block with
+                    | MemoryBlockInitialization.ZeroInitialized -> unwrittenZeroed
+                    | MemoryBlockInitialization.Uninitialized -> unwrittenUninitialized
+
                 i <- i + 1
 
         result
@@ -678,6 +725,26 @@ module NativeMemoryPool =
         { pool with
             Blocks = pool.Blocks |> Map.add blockId block
         }
+
+    /// Move `blockId`'s contents to a new block of `byteCount` bytes, as `MemoryBlock.resize` has
+    /// them, and free `blockId`. The new block is at a different address whatever its size, so a
+    /// pointer into the old one is dangling even where a C library would have left the block where
+    /// it was.
+    let reallocate
+        (blockId : NativeMemoryBlockId)
+        (alignment : NativeBlockAlignment)
+        (byteCount : int)
+        (pool : NativeMemoryPool)
+        : NativeMemoryBlockId * NativeMemoryPool
+        =
+        let contents =
+            getBlock blockId pool |> MemoryBlock.resize (string blockId) byteCount
+
+        // Allocated before the old block is freed, so that it cannot be given the old address.
+        let newId, pool =
+            allocate MemoryBlockInitialization.Uninitialized alignment byteCount pool
+
+        newId, pool |> setBlock newId contents |> free blockId
 
     let tryFindCellCovering
         (blockId : NativeMemoryBlockId)
