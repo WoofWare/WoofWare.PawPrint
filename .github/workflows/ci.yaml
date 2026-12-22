@@ -87,11 +87,9 @@ jobs:
         for project in $projects; do
           nix develop "$GITHUB_WORKSPACE" --command dotnet build "$project" --configuration Release
         done
-    # Tests the Release binaries the step above produced, rather than rebuilding and
-    # testing Debug: a bare `dotnet test` did the latter, so this job threw away its own
-    # build and then ran the more expensive configuration. Debug costs ~20% more time and
-    # ~20% more allocation than Release across the suite, and this was the only job that
-    # tested Debug and the only one whose runner ever died of resource starvation.
+    # Tests the Release binaries the step above produced. A bare `dotnet test` would rebuild
+    # and test Debug, which takes longer, and is not what the packages hold. One `test-guest`
+    # runner does test Debug.
     # The guest-running fixtures are `[<Explicit>]`, which keeps them out of a bare
     # `dotnet test` so that local iteration costs seconds rather than minutes. CI wants all
     # of them, so `test-guest` below selects them by category, on runners of their own so
@@ -145,6 +143,16 @@ jobs:
   # `TestCiSelectsEveryExplicitFixture` reads `category` below and fails unless every
   # `[<Explicit>]` fixture carries exactly one of its values. AGENTS.md's filter for running
   # every guest locally names each of them too.
+  #
+  # The runner that `include` adds builds Debug, because the interpreter checks some of its own
+  # invariants only in a Debug build: that a call target or a stack shape it has memoised is
+  # still the right one, that the evaluation stack is as the stack-shape analysis says before
+  # each instruction, and whatever else is behind `#if DEBUG` or `Debug.Assert`. It runs the
+  # category with the most guests, and then the default suite's `TestFabricated*` fixtures,
+  # whose IL no compiler writes. Other runners run the same tests in Release, which is what the
+  # packages hold: a refusal that only a Debug check raises passes its test in Debug, and is
+  # missing from the package. It is on .NET 11 because a local `dotnet test` builds Debug and
+  # runs guests on .NET 10 unless told otherwise.
   test-guest:
     runs-on: ubuntu-latest
     strategy:
@@ -152,6 +160,9 @@ jobs:
       matrix:
         runtime: [ Net10, Net11 ]
         category: [ Guest, GuestSolo, GuestPure, GuestImpure ]
+        configuration: [ Release ]
+        include:
+        - { runtime: Net11, category: GuestPure, configuration: Debug }
     env:
       PAWPRINT_TEST_RUNTIME: ${{ matrix.runtime }}
 
@@ -172,9 +183,11 @@ jobs:
       if: ${{ steps.affected.outputs.tests == 'true' }}
       working-directory: ${{ runner.temp }}/footprint
       run: |
+        # Release sets `Optimize` anyway. A Debug build with it makes the same checks, and its
+        # tests take much less time than an unoptimised one's.
         projects="$(python3 scripts/footprint.py test-projects)"
         for project in $projects; do
-          nix develop "$GITHUB_WORKSPACE" --command dotnet build "$project" --configuration Release
+          nix develop "$GITHUB_WORKSPACE" --command dotnet build "$project" --configuration ${{ matrix.configuration }} -p:Optimize=true
         done
         # TestConsumerCases and TestFSharpConsumerCases, in the Guest category, publish these
         # projects, whose packages come from nuget.org. Restoring them here makes the fixtures' own
@@ -190,13 +203,24 @@ jobs:
       run: |
         projects="$(python3 scripts/footprint.py test-projects)"
         for project in $projects; do
-          nix develop "$GITHUB_WORKSPACE" --command dotnet test "$project" --no-build --configuration Release --filter "TestCategory=${{ matrix.category }}" --logger "trx;LogFilePrefix=guest" --results-directory TestResults
+          nix develop "$GITHUB_WORKSPACE" --command dotnet test "$project" --no-build --configuration ${{ matrix.configuration }} --filter "TestCategory=${{ matrix.category }}" --logger "trx;LogFilePrefix=guest" --results-directory TestResults
+        done
+    # An invocation of its own, because a filter that names a guest category and a clause for
+    # these skips the guests. It runs even if the guests failed, so that one run reports both.
+    # `NUnit.AssemblySelectLimit` is as in `build`.
+    - name: Test (emitted-IL fixtures)
+      if: ${{ !cancelled() && steps.affected.outputs.tests == 'true' && matrix.configuration == 'Debug' }}
+      working-directory: ${{ runner.temp }}/footprint
+      run: |
+        projects="$(python3 scripts/footprint.py test-projects)"
+        for project in $projects; do
+          nix develop "$GITHUB_WORKSPACE" --command dotnet test "$project" --no-build --configuration ${{ matrix.configuration }} --filter "FullyQualifiedName~.TestFabricated" --logger "trx;LogFilePrefix=emitted-il" --results-directory TestResults -- NUnit.AssemblySelectLimit=1000000
         done
     - name: Upload test results
       if: ${{ always() && steps.affected.outputs.tests == 'true' }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
-        name: test-results-${{ matrix.category }}-${{ matrix.runtime }}
+        name: test-results-${{ matrix.category }}-${{ matrix.runtime }}-${{ matrix.configuration }}
         path: ${{ runner.temp }}/footprint/TestResults/*.trx
 
   build-nix:

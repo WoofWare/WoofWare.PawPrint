@@ -17,6 +17,13 @@ The fixtures that run expensive guests under the interpreter are most of the sui
 * A category match is not an explicit match in NUnit's sense, so the method-level `[<Explicit>]` parked cases stay skipped under one. A filter that names a case directly *is* an explicit match, which is why a bare `FullyQualifiedName~` filter runs parked cases.
 * Guests still run in the default suite, in small fixtures without the category: every `TestFabricated*` fixture, for instance, runs a Roslyn-compiled driver over hand-emitted IL under both the interpreter and the real runtime.
 
+## What only a Debug build checks
+
+The interpreter checks some of its own invariants only in a Debug build: whatever is behind `isDebugBuild`, `#if DEBUG` or `Debug.Assert`. CI tests the Release build, which is what the packages hold, and one `test-guest` runner tests a Debug build as well, over `GuestPure` and the `TestFabricated*` fixtures.
+
+* CI runs no other test in Debug. Run a new one in both configurations before you commit it, above all if it executes emitted IL or checks what an intrinsic returns. `dotnet test` builds Debug unless it is given `--configuration Release`.
+* A refusal that a test expects must come from a check that Release makes too. If only Debug makes it, the test passes in Debug, while under the package the guest is not refused.
+
 ## Which framework a guest runs on
 
 * `FrameworkUnderTest.fs` decides which framework guests run on, under PawPrint and under the real-runtime oracle alike. `PAWPRINT_TEST_RUNTIME` names an `EmulatedRuntime` case; unset selects the test host's own. An unrecognised value, or a framework whose CoreLib is not the selected runtime's, fails the run rather than falling back to the host. Run a guest along `FrameworkUnderTest.assembliesFor framework application` (below): `framework` is the pinned pack of a platform's flavour or the framework as located, and `application` says where the guest's own assemblies are (in memory, a directory with no `deps.json`, or a publish). Read the pinned runtime source through `FrameworkUnderTest` too. `TestFrameworkLocatorRatchet` fails if test code locates a framework, or builds a guest's directory list from the framework's, any other way. Guests are still *compiled* against the test host's framework, which is the oldest supported runtime.
