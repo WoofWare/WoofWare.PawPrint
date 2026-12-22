@@ -168,23 +168,22 @@ module RealRuntime =
                 failwith
                     $"The host wrote %d{paths.Length} traces of guest %s{description}, so its exit code cannot be read whole."
 
-        // The record is the last thing the host writes. Matching only there keeps out what the host
-        // wrote earlier, which quotes the guest's arguments and variables and so may hold a line
-        // spelled like the record. The last thing it writes before running the guest is the argument
-        // list, and that ends in a comma.
-        match File.ReadAllLines tracePath |> Array.tryLast with
-        | Some line when line.StartsWith (HostTraceExitCode, StringComparison.Ordinal) ->
-            match
-                UInt32.TryParse (
-                    line.AsSpan HostTraceExitCode.Length,
-                    Globalization.NumberStyles.AllowHexSpecifier,
-                    Globalization.CultureInfo.InvariantCulture
-                )
-            with
-            | true, code -> Some (int code)
-            | false, _ -> None
-        | Some _
-        | None -> None
+        let lines = File.ReadAllLines tracePath
+
+        let isRecord (line : string) : bool =
+            line.StartsWith (HostTraceExitCode, StringComparison.Ordinal)
+
+        match lines |> Array.filter isRecord with
+        | [||] -> None
+        | [| record |] when isRecord (Array.last lines) ->
+            Some (int (Convert.ToUInt32 (record.Substring HostTraceExitCode.Length, 16)))
+        | _ ->
+            // Before the guest runs, the host quotes its arguments and some variables, which may hold
+            // a line spelled like the record; but it goes on to write other lines. After the record
+            // it writes only what shutdown brings about, such as a `ProcessExit` handler resolving
+            // an assembly's dependencies. So a record followed by anything may be either.
+            failwith
+                $"The host's trace of guest %s{description} has a line spelled \"%s{HostTraceExitCode}\" which is not its only one or not its last, so it does not say for certain what the guest's exit code is."
 
     /// The numbering of this host's signals, in which `waitpid` reports the one that killed a
     /// child.
