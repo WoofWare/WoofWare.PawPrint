@@ -184,6 +184,179 @@ class Guest
             |> shouldEqual (FrameworkUnderTest.resolveLinks (FrameworkUnderTest.coreLibPath ()))
         )
 
+    /// How the guest `source` ends with each of `seeds`, on the machine that `configure` makes.
+    let private sweep
+        (configure : GuestConfig -> GuestConfig)
+        (seeds : uint64 list)
+        (source : string)
+        : (uint64 * Result<int, string>) list
+        =
+        withGuest
+            SimulatedUnixFlavour.Linux
+            source
+            (fun dll ->
+                let guest = UserGuide.guestConfig NullLoggerFactory.Instance dll [] |> configure
+                UserGuide.sweep NullLoggerFactory.Instance dll guest seeds
+            )
+
+    [<Test>]
+    let ``sweep finds a race, and Program.run repeats what it found`` () : unit =
+        let source =
+            """
+using System.Threading;
+
+class Guest
+{
+    static int counter;
+
+    static void Work()
+    {
+        for (int i = 0; i < 60; i++) { counter++; }
+    }
+
+    static int Main()
+    {
+        var threads = new[] { new Thread(Work), new Thread(Work) };
+        foreach (var thread in threads) { thread.Start(); }
+        foreach (var thread in threads) { thread.Join(); }
+        return counter == 120 ? 0 : 1;
+    }
+}
+"""
+
+        withGuest
+            SimulatedUnixFlavour.Linux
+            source
+            (fun dll ->
+                let guest = UserGuide.guestConfig NullLoggerFactory.Instance dll []
+                let seeds = [ 0UL .. 63UL ]
+                let endings = UserGuide.sweep NullLoggerFactory.Instance dll guest seeds
+
+                endings |> List.map fst |> shouldEqual seeds
+
+                endings
+                |> List.map snd
+                |> List.distinct
+                |> List.sort
+                |> shouldEqual [ Ok 0 ; Ok 1 ]
+
+                let racing = endings |> List.find (fun (_, ending) -> ending = Ok 1) |> fst
+                use peImage = File.OpenRead dll
+
+                let hostConfig =
+                    {
+                        Guest = guest
+                        PctSeed = Some racing
+                    }
+
+                match Program.run NullLoggerFactory.Instance (Some dll) peImage hostConfig with
+                | RunEnd.Ended outcome -> UserGuide.ending outcome |> shouldEqual (Ok 1)
+            )
+
+    /// The guest has one thread, so this is also the case in which a seed has nothing to choose.
+    [<Test>]
+    let ``withProcessors sets the number of processors the guest sees`` () : unit =
+        "class Guest { static int Main() { return System.Environment.ProcessorCount; } }"
+        |> sweep (UserGuide.withProcessors 4) [ 0UL ; 1UL ]
+        |> shouldEqual [ 0UL, Ok 4 ; 1UL, Ok 4 ]
+
+    [<Test>]
+    let ``withClockJitter reaches a timeout which no seed reaches without it`` () : unit =
+        let source =
+            """
+using System.Threading;
+
+class Guest
+{
+    static int done;
+
+    static int Main()
+    {
+        var worker = new Thread(() => { for (int i = 0; i < 1000; i++) { done++; } });
+        worker.Start();
+        // Ignores whether the worker finished or the time ran out.
+        worker.Join(200);
+        return done == 1000 ? 0 : 1;
+    }
+}
+"""
+
+        source
+        |> sweep id [ 0UL .. 3UL ]
+        |> List.map snd
+        |> List.distinct
+        |> shouldEqual [ Ok 0 ]
+
+        [ 0UL .. 2UL ]
+        |> List.collect (fun jitterSeed -> source |> sweep (UserGuide.withClockJitter jitterSeed) [ 0UL ])
+        |> List.map snd
+        |> shouldContain (Ok 1)
+
+    /// The first deadlocks before two threads were ever ready to run at once, and the second after.
+    [<TestCase("new ManualResetEvent(false).WaitOne();")>]
+    [<TestCase("var worker = new Thread(() => new ManualResetEvent(false).WaitOne()); worker.Start(); worker.Join();")>]
+    let ``sweep reports a deadlock`` (body : string) : unit =
+        let source =
+            $"using System.Threading; class Guest {{ static void Main() {{ %s{body} }} }}"
+
+        let endings = source |> sweep id [ 0UL ; 1UL ]
+        endings |> List.map fst |> shouldEqual [ 0UL ; 1UL ]
+
+        for seed, ending in endings do
+            match ending with
+            | Error description -> description |> shouldContainText "deadlocked"
+            | Ok exitCode -> failwith $"with seed %d{seed} the guest should have deadlocked, but exited %d{exitCode}"
+
+    /// The guide tells a reader that .NET 11 guests cannot be run with several processors yet. This
+    /// fails once they can, so that the guide stops saying so.
+    [<Test>]
+    let ``threads compete for a lock on several processors, except on .NET 11, as the guide says`` () : unit =
+        let source =
+            """
+using System.Threading;
+
+class Guest
+{
+    static readonly object gate = new object();
+    static int counter;
+
+    static void Work()
+    {
+        for (int i = 0; i < 20; i++) { lock (gate) { counter++; } }
+    }
+
+    static int Main()
+    {
+        var threads = new Thread[4];
+        for (int i = 0; i < threads.Length; i++) { threads[i] = new Thread(Work); threads[i].Start(); }
+        foreach (var thread in threads) { thread.Join(); }
+        return counter == 80 ? 0 : 1;
+    }
+}
+"""
+
+        let endings () : Result<int, string> list =
+            source
+            |> sweep (UserGuide.withProcessors 4) [ 0UL .. 3UL ]
+            |> List.map snd
+            |> List.distinct
+
+        match FrameworkUnderTest.runtime () with
+        | EmulatedRuntime.Net10 -> endings () |> shouldEqual [ Ok 0 ]
+        | EmulatedRuntime.Net11 ->
+            let failure =
+                try
+                    Choice1Of2 (endings ())
+                // How `sweep`, which runs its seeds in parallel, reports that one of them failed.
+                with :? AggregateException as e ->
+                    Choice2Of2 (e.GetBaseException().Message)
+
+            match failure with
+            | Choice2Of2 message -> message |> shouldContainText "invalid mul operation"
+            | Choice1Of2 endings ->
+                failwith
+                    $"PawPrint ran a .NET 11 guest whose threads compete for a lock on four processors, which ended %A{endings}. docs/user/fuzz-over-thread-scheduler.md says that does not work yet: take that out of it, and make this test expect the same of .NET 11 as of .NET 10."
+
     [<Test>]
     let ``the documents tell a reader to add exactly the packages the examples are compiled against`` () : unit =
         let repoRoot = GuestPublish.repoRoot.Force ()
