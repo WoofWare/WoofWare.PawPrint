@@ -114,9 +114,8 @@ module AppContextProperties =
     /// There is exactly one, and it is
     /// `System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported=false`.
     /// PawPrint has no JIT, and its `System.Reflection.Emit` support is partial: it mints and
-    /// runs a `DynamicMethod` a guest builds itself, and some of the invoke stubs CoreLib emits
-    /// for `MethodBase.Invoke`, but not the stubs for a constructor or a by-ref parameter, not
-    /// `Expression.Compile`'s code, and only part of `AssemblyBuilder`/`TypeBuilder`.
+    /// runs a `DynamicMethod` a guest builds itself and the invoke stubs CoreLib emits for
+    /// `MethodBase.Invoke`, but only part of `AssemblyBuilder`/`TypeBuilder`.
     /// docs/divergences.md lists, as measured, what a guest with the switch on stops on.
     /// That switch is precisely what the BCL consults before reaching for any of them: with it
     /// off, `Expression.Compile` takes its interpreter, `MethodInvokerCommon` keeps using the

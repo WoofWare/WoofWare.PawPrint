@@ -1,6 +1,6 @@
 # Implement the cryptographic primitives behind System.Security.Cryptography
 
-Status: stages 1 and 2 in progress. The decisions listed under "Open decisions" are Patrick's, and the stages that
+Status: stages 1 to 3 are done. The decisions listed under "Open decisions" are Patrick's, and the stages that
 need them wait for them.
 
 Measured 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
@@ -95,7 +95,7 @@ One PR each, unless a stage says otherwise.
 
 1. **Factor the block handling out of `Sha256`.** No change in behaviour; `TestSha256` is unchanged.
 2. **MD5.**
-3. **SHA-1.** #2435, from an outside contributor, implements it, and now conflicts with `main`.
+3. **SHA-1**, taking over #2435.
 4. **SHA-384 and SHA-512**, which add 128-byte blocks and 64-bit words.
 5. **Widen the pinned checkout** to `src/native/libs/System.Security.Cryptography.Native`, and settle from the C what the
    digest handlers refuse only because it was out of reach. For example, `CryptoNative_EvpDigestOneShot` answers 0 for a

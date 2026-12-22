@@ -84,11 +84,13 @@ type WaitHandleId =
 [<RequireQualifiedAccess>]
 type EvpDigestAlgorithm =
     | Md5
+    | Sha1
     | Sha256
 
     override this.ToString () =
         match this with
         | EvpDigestAlgorithm.Md5 -> "MD5"
+        | EvpDigestAlgorithm.Sha1 -> "SHA-1"
         | EvpDigestAlgorithm.Sha256 -> "SHA-256"
 
 /// Opaque handle for one `EVP_MD_CTX` minted by `CryptoNative_EvpMdCtxCreate` or

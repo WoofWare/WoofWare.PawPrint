@@ -1958,7 +1958,7 @@ public unsafe struct PointerWrapper
         wrapperValue types addr state |> shouldEqual 0x0102EE04
 
     [<Test>]
-    let ``Reinterpreted read of runtime-pointer field reports unsupported byte view`` () : unit =
+    let ``Reinterpreted read of a pointer field running past its storage is refused`` () : unit =
         let _, loggerFactory = LoggerFactory.makeTest ()
         let types = reinterpretWriteTypes loggerFactory
         let addr, state = allocateInt32Wrapper types 0x01020304
@@ -1980,8 +1980,7 @@ public unsafe struct PointerWrapper
                 |> ignore
             )
 
-        ex.Message |> shouldContainText "runtime-pointer field"
-        ex.Message |> shouldContainText "pointer byte views are not modelled"
+        ex.Message |> shouldContainText "is outside 4-byte boxed payload"
 
     [<Test>]
     let ``Reinterpreted write over object-reference storage reports unsupported storage shape`` () : unit =

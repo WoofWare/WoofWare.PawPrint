@@ -141,7 +141,7 @@ module TestPipeFlagsPal =
             None
         else
             let closeOnExec =
-                match OpenFlagsPal.decode platform OpenFlagsPal.CloseOnExec with
+                match OpenFlagsPal.decode EmulatedRuntime.Net10 platform OpenFlagsPal.CloseOnExec with
                 | Some word -> word
                 | None -> failwith "TestPipeFlagsPal: OpenFlagsPal refuses a bare PAL_O_CLOEXEC"
 

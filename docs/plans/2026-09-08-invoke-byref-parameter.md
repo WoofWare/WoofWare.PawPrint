@@ -247,6 +247,8 @@ pre-existing gaps *before* the QCall, and were parked rather than absorbed:
   the same gap `RuntimeHelpersBoxReferenceContainingStruct.cs` is parked on
   (`ReflectionInvokeByRefReferenceStruct.cs`). The active guest uses a reference-free struct,
   which still needs the element view (a field cannot be selected under the byte view).
+  That guest has since been un-parked; the copy still refuses a struct whose first field is
+  a non-null reference (`ReflectionInvokeByRefNonNullReferenceStruct.cs`).
 
 Mutation: m1–m3 killed by the new guest; m4 survived as predicted; m5 (the shared classifier
 viewing a reference element as itself) survived the two new guests and was killed by the F#

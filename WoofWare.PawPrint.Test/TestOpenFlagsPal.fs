@@ -31,6 +31,8 @@ module TestOpenFlagsPal =
 
     /// `pal_io.h`'s open flags are one enum with the pipe flags, so a runtime's header defines
     /// the pipe-only values too; `PipeFlagsPal` holds those, and `ConvertOpenFlags` refuses them.
+    /// `PAL_O_DIRECTORY` is not here: .NET 11.0.0's shipped shim knows it and the header at its
+    /// public tag does not define it, so `OpenDirectoryFlagSeeded.cs` holds it to the shipped shim.
     [<Test>]
     let ``every PAL value is the one the pinned header defines`` () : unit =
         for runtime in EmulatedRuntime.supported do
@@ -113,8 +115,14 @@ module TestOpenFlagsPal =
     /// What `ConvertOpenFlags` hands `open(2)` on the platform whose probe
     /// printed `header`, transcribed from the C: the access mode under its
     /// four-bit mask first, then any bit it does not know, each -1; otherwise
-    /// each PAL bit's `<fcntl.h>` bit.
-    let private convertOpenFlags (header : Map<string, int>) (flags : int) : int option =
+    /// each PAL bit's `<fcntl.h>` bit. .NET 11's knows 0x1000 as well.
+    let private convertOpenFlags (runtime : EmulatedRuntime) (header : Map<string, int>) (flags : int) : int option =
+        let directory =
+            match runtime with
+            | EmulatedRuntime.Net10 -> []
+            | EmulatedRuntime.Net11 -> [ 0x1000, "O_DIRECTORY" ]
+
+        let known = (0x3FF, directory) ||> List.fold (fun known (pal, _) -> known ||| pal)
 
         let access =
             match flags &&& 0xF with
@@ -125,7 +133,7 @@ module TestOpenFlagsPal =
 
         match access with
         | None -> None
-        | Some _ when flags &&& ~~~0x3FF <> 0 -> None
+        | Some _ when flags &&& ~~~known <> 0 -> None
         | Some access ->
             [
                 0x10, "O_CLOEXEC"
@@ -135,32 +143,50 @@ module TestOpenFlagsPal =
                 0x100, "O_SYNC"
                 0x200, "O_NOFOLLOW"
             ]
+            |> List.append directory
             |> List.fold (fun word (pal, name) -> if flags &&& pal <> 0 then word ||| header.[name] else word) access
             |> Some
 
     [<Test>]
     let ``every PAL word up to 0x10000 converts as the shim converts it`` () : unit =
-        for platform in platforms do
-            let header = headers platform
+        for runtime in EmulatedRuntime.supported do
+            for platform in platforms do
+                let header = headers platform
 
-            for flags in 0..0xFFFF do
-                (flags, OpenFlagsPal.decode platform flags)
-                |> shouldEqual (flags, convertOpenFlags header flags)
+                for flags in 0..0xFFFF do
+                    (runtime, flags, OpenFlagsPal.decode runtime platform flags)
+                    |> shouldEqual (runtime, flags, convertOpenFlags runtime header flags)
 
     [<Test>]
     let ``every PAL word converts as the shim converts it`` () : unit =
+        for runtime in EmulatedRuntime.supported do
+            for platform in platforms do
+                let header = headers platform
+
+                let property =
+                    Prop.forAll
+                        (Arb.fromGen (Gen.choose (Int32.MinValue, Int32.MaxValue)))
+                        (fun flags ->
+                            OpenFlagsPal.decode runtime platform flags = convertOpenFlags runtime header flags
+                            |> Prop.label $"%O{runtime} %O{platform} 0x%x{flags}"
+                        )
+
+                Check.One (Config.QuickThrowOnFailure.WithMaxTest 10000, property)
+
+    [<Test>]
+    let ``an open adds O_NOCTTY on Net11 alone, to every word the shim admits`` () : unit =
         for platform in platforms do
-            let header = headers platform
+            let noControllingTerminal = (headers platform).["O_NOCTTY"]
 
-            let property =
-                Prop.forAll
-                    (Arb.fromGen (Gen.choose (Int32.MinValue, Int32.MaxValue)))
-                    (fun flags ->
-                        OpenFlagsPal.decode platform flags = convertOpenFlags header flags
-                        |> Prop.label $"%O{platform} 0x%x{flags}"
-                    )
+            for flags in 0..0xFFFF do
+                OpenFlagsPal.openWord EmulatedRuntime.Net10 platform flags
+                |> shouldEqual (OpenFlagsPal.decode EmulatedRuntime.Net10 platform flags)
 
-            Check.One (Config.QuickThrowOnFailure.WithMaxTest 10000, property)
+                OpenFlagsPal.openWord EmulatedRuntime.Net11 platform flags
+                |> shouldEqual (
+                    OpenFlagsPal.decode EmulatedRuntime.Net11 platform flags
+                    |> Option.map (fun word -> word ||| noControllingTerminal)
+                )
 
     [<Test>]
     let ``opendir's word is O_RDONLY|O_NONBLOCK|O_DIRECTORY|O_CLOEXEC`` () : unit =
@@ -177,45 +203,88 @@ module TestOpenFlagsPal =
 
     // ------------------------------------------------- what the kernel makes of it
 
-    /// Every word the shim can hand the kernel is one the kernel library
-    /// answers: a guest calling `SystemNative_Open` meets no refusal for its
-    /// flags alone.
+    let private bootedOn (platform : SimulatedUnixPlatform) : UnixSystem<int, string, KernelAddress> =
+        UnixSystem.initial platform
+        |> (Launched.bootWith
+                (Launched.credentials (
+                    Credentials.ofIds
+                        (UserId.parseOrFail "TestOpenFlagsPal" 1000u)
+                        (GroupId.parseOrFail "TestOpenFlagsPal" 1000u)
+                        []
+                ))
+                UnixSystem.pipedStandardStreams
+                0
+                (CpuId 0))
+
+    /// A guest on .NET 11 can ask for `O_CREAT|O_DIRECTORY`, which the emulated
+    /// kernel refuses before it reads the path: EINVAL, where an unreadable path
+    /// is otherwise EFAULT. Real Linux answers so only from 6.4, so no guest
+    /// compares this with the host.
     [<Test>]
-    let ``the kernel answers every word the shim can pass`` () : unit =
+    let ``O_CREAT with O_DIRECTORY is refused ahead of an unreadable path`` () : unit =
         for platform in platforms do
-            let system : UnixSystem<int, string, KernelAddress> =
-                UnixSystem.initial platform
-                |> (Launched.bootWith
-                        (Launched.credentials (
-                            Credentials.ofIds
-                                (UserId.parseOrFail "TestOpenFlagsPal" 1000u)
-                                (GroupId.parseOrFail "TestOpenFlagsPal" 1000u)
-                                []
-                        ))
-                        UnixSystem.pipedStandardStreams
-                        0
-                        (CpuId 0))
+            let system = bootedOn platform
+
+            let openUnreadable (flags : int) : OpenOutcome =
+                let word =
+                    OpenFlagsPal.openWord EmulatedRuntime.Net11 platform flags
+                    |> Option.defaultWith (fun () -> failwith $"the shim refuses 0x%x{flags}")
+
+                UnixNamespace.openPath (LoneProcess.leader system) PathArgumentBytes.Unreadable word 0o644 system
+                |> fst
+
+            openUnreadable OpenFlagsPal.Create
+            |> shouldEqual (OpenOutcome.Answered (DescriptorAnswer.Failed UnixError.EFAULT))
+
+            openUnreadable (OpenFlagsPal.Create ||| OpenFlagsPal.Directory)
+            |> shouldEqual (OpenOutcome.Answered (DescriptorAnswer.Failed UnixError.EINVAL))
+
+    /// Every word .NET 10's shim can hand the kernel is one the kernel library
+    /// answers, and so is every word .NET 11's can but those that ask for
+    /// `O_DIRECTORY` with a write access mode, `O_TRUNC` or `O_NOFOLLOW`, which
+    /// the kernel library refuses. (With `O_CREAT` as well it answers EINVAL.)
+    [<Test>]
+    let ``the kernel refuses no word the shim can pass but some with O_DIRECTORY`` () : unit =
+        for platform in platforms do
+            let system = bootedOn platform
+
+            let refused (flags : int) : bool =
+                let has (bit : int) : bool = flags &&& bit <> 0
+
+                has OpenFlagsPal.Directory
+                && not (has OpenFlagsPal.Create)
+                && (flags &&& OpenFlagsPal.AccessModeMask <> OpenFlagsPal.ReadOnly
+                    || has OpenFlagsPal.Truncate
+                    || has OpenFlagsPal.NoFollow)
 
             let words =
                 [
-                    yield OpenFlagsPal.directoryStream platform
-                    for flags in 0..0x3FF do
-                        match OpenFlagsPal.decode platform flags with
-                        | Some word -> yield word
-                        | None -> ()
+                    yield OpenFlagsPal.directoryStream platform, false
+                    for runtime in EmulatedRuntime.supported do
+                        for flags in 0..0x1FFF do
+                            match OpenFlagsPal.openWord runtime platform flags with
+                            | Some word -> yield word, refused flags
+                            | None -> ()
                 ]
 
-            // Three access modes and the six bits.
-            words.Length |> shouldEqual (1 + 3 * 64)
+            // Three access modes and the six bits, or .NET 11's seven.
+            words.Length |> shouldEqual (1 + 3 * 64 + 3 * 128)
 
-            for word in words do
-                match
-                    UnixNamespace.openPath
-                        (LoneProcess.leader system)
-                        (PathArgumentBytes.Bytes (UnixPath.toByteString (UnixPath.parseOrFail "test" "/")))
-                        word
-                        0o644
-                        system
-                with
-                | OpenOutcome.Answered _, _ -> ()
-                | outcome, _ -> failwith $"%O{platform} 0x%x{word}: expected an open that returns, got %A{outcome}"
+            for word, refused in words do
+                let opened =
+                    try
+                        UnixNamespace.openPath
+                            (LoneProcess.leader system)
+                            (PathArgumentBytes.Bytes (UnixPath.toByteString (UnixPath.parseOrFail "test" "/")))
+                            word
+                            0o644
+                            system
+                        |> fst
+                        |> Some
+                    with :? UnmodelledException ->
+                        None
+
+                match opened, refused with
+                | Some (OpenOutcome.Answered _), false
+                | None, true -> ()
+                | outcome, _ -> failwith $"%O{platform} 0x%x{word}: expected refused = %b{refused}, got %A{outcome}"

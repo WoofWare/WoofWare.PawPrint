@@ -303,6 +303,7 @@
     <Compile Include="TestFieldBindingFailure.fs" />
     <Compile Include="TestEscapeAnalysis.fs" />
     <Compile Include="TestEscapeAnalysisConstraintViolation.fs" />
+    <Compile Include="TestEscapeAnalysisCircularHierarchy.fs" />
     <Compile Include="TestConstrainedType.fs" />
     <Compile Include="TestFunctionPointerConcretization.fs" />
     <Compile Include="Netstandard21FSharpCore.fs" />
@@ -486,7 +487,9 @@
     <Compile Include="TestNullBlockOperationRefusals.fs" />
     <Compile Include="TestNativeHeapRefusals.fs" />
     <Compile Include="TestSinCosOverlapRefusals.fs" />
+    <Compile Include="TestChflagsRefusals.fs" />
     <Compile Include="TestMathFTruncateSignallingNaN.fs" />
+    <Compile Include="TestFileTimesRefusals.fs" />
     <Compile Include="TestFusedMultiplyAddNaN.fs" />
     <Compile Include="TestUnsafeAsPointerOperandRefusal.fs" />
     <Compile Include="TestFabricatedRankOneArrayCast.fs" />

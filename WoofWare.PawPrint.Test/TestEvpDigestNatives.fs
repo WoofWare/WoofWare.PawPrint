@@ -59,6 +59,13 @@ module TestEvpDigestNatives =
                 Empty = "d41d8cd98f00b204e9800998ecf8427e"
             }
             {
+                Name = "SHA1"
+                Host = SHA1.HashData
+                Whole = "15f8433c77291cc87b7f19719ff15cb8c90c412e"
+                Prefix = "92fcacd99d592388e1f1470ac5615be8b14423ee"
+                Empty = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+            }
+            {
                 Name = "SHA256"
                 Host = SHA256.HashData
                 Whole = "a6e27cfd5a637ced279a6e2bdf85c44eb7b653085e70e3fad583628345243f0a"

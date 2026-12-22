@@ -870,30 +870,6 @@ module NativeCall =
         && method.Name = methodName
         && method.Signature.ParameterTypes.Length = parameterCount
 
-    /// The `RuntimeModule` object a `QCallModule` argument wraps. `QCallModule(ref RuntimeModule)`
-    /// stores `Unsafe.AsPointer(ref module)` in `_ptr`, so the object is one dereference behind
-    /// that pointer, exactly as an `ObjectHandleOnStack`'s is.
-    let qCallModuleRuntimeModule
-        (operation : string)
-        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
-        (state : IlMachineState)
-        (arg : CliType)
-        : ManagedHeapAddress
-        =
-        match arg with
-        | CliType.ValueType vt ->
-            let ptrField = IlMachineState.requiredOwnInstanceFieldId state vt.Declared "_ptr"
-
-            let ptr =
-                CliValueType.DereferenceFieldById ptrField vt
-                |> managedPointerOfPointerArgument operation "QCallModule._ptr"
-
-            match IlMachineState.readManagedByref baseClassTypes state (ManagedPointerSource.requireAddressed ptr) with
-            | CliType.ObjectRef (Some addr) -> addr
-            | CliType.ObjectRef None -> failwith $"%s{operation}: QCallModule._ptr pointed at a null RuntimeModule"
-            | other -> failwith $"%s{operation}: expected an object reference behind QCallModule._ptr, got %O{other}"
-        | other -> failwith $"%s{operation}: expected QCallModule value type, got %O{other}"
-
     let methodTableOfEvalStackValue (operation : string) (arg : EvalStackValue) : ConcreteTypeHandle =
         EvalStackValue.requireMethodTable operation arg
 

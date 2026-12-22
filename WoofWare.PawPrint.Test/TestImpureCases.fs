@@ -598,8 +598,6 @@ module TestImpureCases =
                 AssertTerminalState = None
             },
             """An await of an async version whose IL ends in the `AsTask` tail shape (stage 4c of `docs/plans/2026-11-11-runtime-async.md`), reached through `TarFile.CreateFromDirectoryAsync` of a directory the guest makes, which is why it is impure. It stops before any await, on both runtimes: `TarWriter.ConstructEntryForWriting` names a file entry's owner from the passwd database whatever the entry's format, and "Unimplemented native method (PInvokeImpl libSystem.Native!SystemNative_GetPwUidR)" (measured). Un-park when `SystemNative_GetPwUidR`, and the group lookup after it, are implemented. Verified to exit 0 on real .NET 10 and 11."""
-            currentDirectoryCase "/héllo/中文/🐶",
-            """A *short* non-ASCII directory, parked for an unrelated reason: it fits the stackalloc, so `SystemNative_GetCwd` succeeds and ERANGE never enters into it, but decoding the bytes back with `Marshal.PtrToStringUTF8` takes CoreLib's non-ASCII UTF-8 path, which stops in `Utf8Utility.GetPointerToFirstInvalidByte` at a `cgt.un` between two byrefs into one stackalloc block ("refusing cgt.un: no structural order between byrefs"). The ASCII siblings in `cases` cover the same handler; what is missing is byref ordering, not anything about the current directory. `TestAbsoluteUnixPath` covers the UTF-8 encoding of such a path directly in the meantime."""
             {
                 FileName = "ModuleBuilderLdtokenOwnGenericMethodDefinition.cs"
                 ExpectedReturnCode = 0
@@ -856,22 +854,6 @@ module TestImpureCases =
                 AssertTerminalState = None
             },
             """Emitted rows whose blobs do not parse (a bad prolog, a truncated string, bytes after the arguments), instantiated through `GetCustomAttributes`, which real .NET refuses with `CustomAttributeFormatException`; measured on .NET 10 and 11 to exit 0, and a control expecting no exception for the third exits 3 on both. It stops at the first instantiation, with no guest exception (measured): "CustomAttribute.CreateCustomAttributeInstance: failed to parse fixed args from CustomAttrib blob: CustomAttrib blob has unexpected prolog 0x0002 (expected 0x0001)". Un-parked by raising `CustomAttributeFormatException` in the guest for a blob that does not parse."""
-            {
-                FileName = "TypeBuilderCustomAttributeNamedArguments.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """An emitted attribute with named fields of type `Type`, `int[]` and an enum, instantiated through `GetCustomAttributes`; measured on .NET 10 and 11 to exit 0, and a control expecting another type exits 1 on both. It stops at the first instantiation (measured): "TODO: CustomAttribute.CreatePropertyOrFieldData: named argument has TYPE (0x50) type"; the array and the enum named argument stop likewise (measured in the main guest before it left them out). Un-parked by reading those named arguments in `NativeCustomAttribute`."""
             {
                 FileName = "TypeBuilderDuplicateStaticVirtualOverride.cs"
                 ExpectedReturnCode = 0
@@ -4297,6 +4279,38 @@ module TestImpureCases =
             AssertTerminalState = None
         }
 
+    /// `fileName`, which sets the times of files `f` and `g` and a link `l` to `f` by calling the shim itself with the
+    /// arguments of `platform`'s own numbering, and exits 0. Compared against the real runtime on a
+    /// host of the same flavour: the guest checks each errno and time itself, and names only
+    /// relative paths.
+    let private fileTimesRawCase (fileName : string) (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        let file =
+            SeedEntry.file (Text.Encoding.UTF8.GetBytes "hello" |> ImmutableArray.CreateRange)
+
+        {
+            FileName = fileName
+            ExpectedReturnCode = 0
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    // Far from the epoch, so that a `UTIME_NOW` which stored a
+                    // zero time is not taken for the clock's.
+                    WallClockEpochMs = 1_700_000_000_000L
+                    FileSystem =
+                        Map.ofList
+                            [
+                                DirectoryEntryName.parseOrFail "test seed" "f", file
+                                DirectoryEntryName.parseOrFail "test seed" "g", file
+                                DirectoryEntryName.parseOrFail "test seed" "l",
+                                SeedEntry.Symlink (SymlinkTarget.parseOrFail "test seed" "f", None)
+                            ]
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
     /// `FileSystemWatcherLinux.cs` over an empty directory `w`, which exits 0 having seen the
     /// watcher raise one event of each kind, and the watcher's thread close its inotify descriptor
     /// once it was disposed. Linux only: the guest names Linux's watcher, so it must run on the
@@ -4383,6 +4397,9 @@ module TestImpureCases =
             // fails a test that says so.
             currentDirectoryCase "/"
             currentDirectoryCase "/home/pawprint/work"
+            // Non-ASCII, but short enough for the 256-byte stackalloc, so CoreLib decodes the UTF-8
+            // straight out of that buffer rather than out of a rented array.
+            currentDirectoryCase "/héllo/中文/🐶"
             // Two distinct executable paths, so a handler that answered a
             // constant rather than reading `Kernel.ProcessPath` fails one of
             // them. An apphost-shaped path and a muxer-shaped one, which are the
@@ -4472,10 +4489,22 @@ module TestImpureCases =
             // branched on the flavour for a standard stream would show here.
             stdioNonBlockingCase SimulatedUnixPlatform.linuxX64
             stdioNonBlockingCase SimulatedUnixPlatform.macOsArm64
+            {
+                // Refused on Darwin: see `TestChflagsRefusals`.
+                FileName = "ChflagsLinuxRaw.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext = AppContextProperties.empty
+                Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
             pipeRawCase SimulatedUnixPlatform.linuxX64
             pipeRawCase SimulatedUnixPlatform.macOsArm64
             inotifyRawCase SimulatedUnixPlatform.linuxX64
             inotifyRawCase SimulatedUnixPlatform.macOsArm64
+            fileTimesRawCase "FileTimesLinuxRaw.cs" SimulatedUnixPlatform.linuxX64
+            fileTimesRawCase "UTimensatDarwinRaw.cs" SimulatedUnixPlatform.macOsArm64
             pipeBrokenRawCase SimulatedUnixPlatform.linuxX64
             pipeBrokenRawCase SimulatedUnixPlatform.macOsArm64
             socketUnconnectedTransferCase SimulatedUnixPlatform.linuxX64
@@ -7832,6 +7861,42 @@ module TestImpureCases =
                 // A string constant of 32768 characters, read back. Measured on real .NET 10 and 11 to exit 0, and a
                 // control inverting the equality exits 2 on both.
                 FileName = "TypeBuilderSetConstantLongString.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
+                // An emitted attribute's named fields of type `Type`, `int[]` and an enum. Dynamic-code switch overridden
+                // to true like its siblings; measured on real .NET 10 and 11 to exit 0, and a control expecting another
+                // type exits 1 on both.
+                FileName = "TypeBuilderCustomAttributeNamedArguments.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
+                // Emitted blobs no compiler writes: booleans of bytes other than 0 and 1, and type names with an embedded
+                // NUL or naming no type. Dynamic-code switch overridden to true like its siblings; measured on real .NET
+                // 10 and 11 to exit 0.
+                FileName = "TypeBuilderCustomAttributeRawArguments.cs"
                 ExpectedReturnCode = 0
                 KernelConfig = KernelConfig.Default
                 AppContext =

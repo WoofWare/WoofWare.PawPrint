@@ -7018,7 +7018,8 @@ module EscapeAnalysis =
 
     /// Whether everything dispatch reads of a receiver of the type `identity` binds: its base types,
     /// the interfaces any of them implements, and the signature of every method of each, which
-    /// dispatch compares to find what implements a method. It reads no method's locals.
+    /// dispatch compares to find what implements a method. It reads no method's locals. False too where
+    /// the base types and interfaces lead round a cycle, whose types CoreCLR refuses to load.
     let rec private dispatchBinds
         (state : EscapeAnalysisState)
         (identity : ResolvedTypeIdentity)
@@ -7029,6 +7030,15 @@ module EscapeAnalysis =
         | None ->
 
         let assembly, ty = definitionOf state identity
+
+        // The answer for a type met again while its own parents are being followed, which is on a
+        // cycle. CoreCLR loads the definition of a generic parent before the instantiation, so it
+        // refuses a cycle of definitions whatever type arguments the cycle spells. A type that can
+        // reach the cycle does not load either, so an answer that rests on this one is right too.
+        let state =
+            { state with
+                DispatchBinds = state.DispatchBinds.Add (identity, false)
+            }
 
         // A type a spelling names, if the spelling binds.
         let named (state : EscapeAnalysisState) (spelling : TypeDefn) : EscapeAnalysisState * bool =
