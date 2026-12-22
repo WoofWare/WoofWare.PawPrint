@@ -242,6 +242,18 @@ module MemoryBlock =
             | Some b -> MemoryByteSource.Overlay b
             | None -> MemoryByteSource.Unwritten
 
+    /// Remove the keys in `[rangeStart, rangeEnd)`.
+    let private removeBytes (rangeStart : int) (rangeEnd : int) (bytes : Map<int, byte>) : Map<int, byte> =
+        let rangeLength = rangeEnd - rangeStart
+
+        // Do whichever is less work, visiting every key or every offset of the range. `Map.count`
+        // would itself visit every key.
+        if Seq.length (Seq.truncate rangeLength bytes) < rangeLength then
+            bytes |> Map.filter (fun i _ -> i < rangeStart || i >= rangeEnd)
+        else
+            (bytes, seq { rangeStart .. rangeEnd - 1 })
+            ||> Seq.fold (fun bytes i -> if bytes.ContainsKey i then Map.remove i bytes else bytes)
+
     /// Remove the cells and overlay bytes intersecting `[offset, offset + count)`.
     ///
     /// A cell only partly inside the range keeps the bytes of it that lie outside: they move
@@ -268,12 +280,7 @@ module MemoryBlock =
                 | None -> next
 
             let afterEvicted = MemoryCells.indexOfFirstAfter (rangeEnd - 1) block.Cells
-            let mutable bytes = block.Bytes
-
-            if not bytes.IsEmpty then
-                for i in offset .. rangeEnd - 1 do
-                    if bytes.ContainsKey i then
-                        bytes <- Map.remove i bytes
+            let mutable bytes = removeBytes offset rangeEnd block.Bytes
 
             // The kept bytes of a partly-intersected cell. They lie outside the range and
             // inside the cell being removed, so they land on no surviving cell and on no

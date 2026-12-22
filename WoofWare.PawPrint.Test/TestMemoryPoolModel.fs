@@ -1,6 +1,7 @@
 namespace WoofWare.PawPrint.Test
 
 open System
+open System.Diagnostics
 open FsCheck
 open FsCheck.FSharp
 open FsUnitTyped
@@ -351,31 +352,40 @@ module TestMemoryPoolModel =
             if count < 50 then
                 failwith $"The generator reached %A{shape} only %d{count} times: %A{shapes}"
 
-    let private wideBlockCells : int = 2000
+    /// A block of `groups` groups of four bytes, each a two-byte cell and then two overlay bytes.
+    let private blockOf (groups : int) : StackMemoryBlockId * StackMemoryPool =
+        let block, pool =
+            StackMemoryPool.allocate MemoryBlockInitialization.ZeroInitialized (4 * groups) StackMemoryPool.empty
 
-    /// A block of `wideBlockCells` two-byte cells, with no gap.
-    let private wideBlock : Lazy<StackMemoryBlockId * StackMemoryPool> =
-        lazy
-            let block, pool =
-                StackMemoryPool.allocate
-                    MemoryBlockInitialization.ZeroInitialized
-                    (2 * wideBlockCells)
-                    StackMemoryPool.empty
+        let pool =
+            (pool, seq { 0 .. groups - 1 })
+            ||> Seq.fold (fun pool i ->
+                pool
+                |> StackMemoryPool.writeCell block (4 * i) (CliType.Numeric (CliNumericType.Int16 (int16 i)))
+                |> StackMemoryPool.writeBytes block (4 * i + 2) [| 1uy ; 2uy |]
+            )
 
-            let pool =
-                (pool, [ 0 .. wideBlockCells - 1 ])
-                ||> List.fold (fun pool i ->
-                    StackMemoryPool.writeCell block (2 * i) (CliType.Numeric (CliNumericType.Int16 (int16 i))) pool
-                )
+        block, pool
 
-            block, pool
+    let private smallGroups : int = 16
+    let private largeGroups : int = 16384
 
-    let private allocatedBy (f : unit -> unit) : int64 =
-        // Once first, so that what is allocated on a first call only is not counted.
-        f ()
-        let before = GC.GetAllocatedBytesForCurrentThread ()
-        f ()
-        GC.GetAllocatedBytesForCurrentThread () - before
+    let private smallBlock : Lazy<StackMemoryBlockId * StackMemoryPool> =
+        lazy (blockOf smallGroups)
+
+    let private largeBlock : Lazy<StackMemoryBlockId * StackMemoryPool> =
+        lazy (blockOf largeGroups)
+
+    /// The shortest of many runs, so that a run which the machine interrupted does not count.
+    let private bestTicks (f : unit -> unit) : int64 =
+        let mutable best = Int64.MaxValue
+
+        for _ in 1..500 do
+            let start = Stopwatch.GetTimestamp ()
+            f ()
+            best <- min best (Stopwatch.GetTimestamp () - start)
+
+        best
 
     [<TestCase "writeCell">]
     [<TestCase "writeBytes">]
@@ -384,26 +394,35 @@ module TestMemoryPoolModel =
     [<TestCase "tryReadCell">]
     [<TestCase "readBytes">]
     [<TestCase "tryReadBytes">]
-    let ``An operation on a few bytes does not visit every cell of the block`` (operation : string) : unit =
-        let block, pool = wideBlock.Force ()
-
-        let run (offset : int) : unit =
+    let ``An operation on a few bytes does not visit every cell or overlay byte of the block``
+        (operation : string)
+        : unit
+        =
+        let run (block : StackMemoryBlockId, pool : StackMemoryPool) (offset : int) : unit =
             match operation with
             | "writeCell" ->
-                StackMemoryPool.writeCell block offset (CliType.Numeric (CliNumericType.Int16 -1s)) pool
+                StackMemoryPool.writeCell block offset (CliType.Numeric (CliNumericType.Int32 -1)) pool
                 |> ignore
-            | "writeBytes" -> StackMemoryPool.writeBytes block offset [| 0xFFuy ; 0xFFuy |] pool |> ignore
-            | "fill" -> StackMemoryPool.fill block offset 2 0xFFuy pool |> ignore
+            | "writeBytes" ->
+                StackMemoryPool.writeBytes block offset [| 0xFFuy ; 0xFFuy ; 0xFFuy ; 0xFFuy |] pool
+                |> ignore
+            | "fill" -> StackMemoryPool.fill block offset 4 0xFFuy pool |> ignore
             | "tryFindCellCovering" -> StackMemoryPool.tryFindCellCovering block offset pool |> ignore
             | "tryReadCell" -> StackMemoryPool.tryReadCell block offset pool |> ignore
-            | "readBytes" -> StackMemoryPool.readBytes block offset 2 pool |> ignore
-            | "tryReadBytes" -> StackMemoryPool.tryReadBytes block offset 2 pool |> ignore
+            | "readBytes" -> StackMemoryPool.readBytes block offset 4 pool |> ignore
+            | "tryReadBytes" -> StackMemoryPool.tryReadBytes block offset 4 pool |> ignore
             | other -> failwith $"no operation is called %s{other}"
 
-        // Allocation rather than time, so that the answer does not depend on how busy the machine
-        // is. Visiting a cell allocates at least the enumerator's or the filter's node for it.
-        for cell in [ 0 ; wideBlockCells / 2 ; wideBlockCells - 1 ] do
-            let allocated = allocatedBy (fun () -> run (2 * cell))
+        let atLastGroup (groups : int) (block : Lazy<StackMemoryBlockId * StackMemoryPool>) : int64 =
+            let block = block.Force ()
+            bestTicks (fun () -> run block (4 * (groups - 1)))
 
-            if allocated > 8L * int64 wideBlockCells then
-                failwith $"%s{operation} at cell %d{cell} of %d{wideBlockCells} allocated %d{allocated} bytes"
+        let small = atLastGroup smallGroups smallBlock
+        let large = atLastGroup largeGroups largeBlock
+
+        // The large block is 1024 times the size of the small one, and 14 levels deep in a balanced
+        // tree to its 4. The bound lies between what those two would make of the ratio.
+        if large > 25L * max 1L small then
+            failwith $"%s{operation} took %d{large} ticks in the large block and %d{small} in the small one"
+
+        TestContext.Out.WriteLine $"%s{operation}: large %d{large}, small %d{small}"
