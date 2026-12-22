@@ -295,7 +295,8 @@ jobs:
           exit "$status"
 
   # A pull request's diff must be one that a recorded `codex review` round reviewed, at high or
-  # xhigh reasoning effort (`scripts/codex-review.sh`; rounds are recorded by its `run`). The merge
+  # xhigh reasoning effort (`scripts/codex-review.sh`; rounds are recorded by its `run`), or whose
+  # review codex could not finish and somebody waived, which the job says in a warning. The merge
   # queue's entry is a pull request this already passed, and a push to the pull request takes it
   # out of the queue, so only the pull_request event is checked. The steps are skipped rather than
   # the job, because all-required-checks-complete counts a skipped job as a failure.
