@@ -982,7 +982,7 @@ module NativeCall =
         | _ -> None
 
     /// The method `ctx` is executing, as `Assembly Namespace.Type::Name(parameters) -> return`.
-    let private describeMethod (ctx : NativeCallContext) : string =
+    let describeMethod (ctx : NativeCallContext) : string =
         let state = ctx.State
         let instruction = ctx.Instruction
 
