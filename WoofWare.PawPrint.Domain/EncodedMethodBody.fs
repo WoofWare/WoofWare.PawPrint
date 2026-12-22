@@ -65,44 +65,115 @@ module EncodedMethodBody =
                 reader.ReadInt32 ()
             )
 
-    /// Whether `void` occurs in a local's type anywhere but where a signature admits it: behind a
-    /// pointer, or as a function pointer's return.
-    let rec private misplacesVoid (ty : TypeDefn) : bool =
-        let unlessVoid (ty : TypeDefn) : bool =
-            match TypeDefn.stripCustomModifiers ty with
-            | TypeDefn.Void -> false
-            | ty -> misplacesVoid ty
+    /// CoreCLR's `validateOneArg` (utilcode/util.cpp): read one type of a local signature, or call
+    /// `reject`, which must throw, where CoreCLR rejects it. A type that runs out of bytes throws
+    /// `BadImageFormatException`, and CoreCLR rejects that too.
+    ///
+    /// This reproduces what CoreCLR checks, which is not what ECMA-335 asks for: any byte with 0x40 set
+    /// (`pinned` is one) is passed over as a modifier, and a generic function pointer's arity is read as
+    /// its argument count.
+    let rec private validateType
+        (rowCount : TableIndex -> int)
+        (reject : string -> unit)
+        (admitsVoid : bool)
+        (blob : byref<BlobReader>)
+        : unit
+        =
+        let mutable elementType = blob.ReadByte ()
 
-        match ty with
-        | TypeDefn.Void -> true
-        | TypeDefn.Pointer element -> unlessVoid element
-        | TypeDefn.Modified modified -> misplacesVoid modified.Unmodified
-        | TypeDefn.Byref element
-        | TypeDefn.Pinned element
-        | TypeDefn.OneDimensionalArrayLowerBoundZero element
-        | TypeDefn.Array (element, _) -> misplacesVoid element
-        | TypeDefn.GenericInstantiation (generic, args) -> misplacesVoid generic || Seq.exists misplacesVoid args
-        | TypeDefn.FunctionPointer signature ->
-            (match signature.ReturnType with
-             | MethodReturnType.Void -> false
-             | MethodReturnType.Returns returned -> unlessVoid returned)
-            || List.exists misplacesVoid signature.ParameterTypes
-        | TypeDefn.PrimitiveType _
-        | TypeDefn.FromReference _
-        | TypeDefn.FromDefinition _
-        | TypeDefn.GenericTypeParameter _
-        | TypeDefn.GenericMethodParameter _ -> false
+        // `ELEMENT_TYPE_MODIFIER`.
+        while elementType &&& 0x40uy <> 0uy do
+            if elementType = 0x41uy then
+                reject "a vararg sentinel"
 
-    /// Refuse a local signature that `MetadataReader` decodes but CoreCLR's `COR_ILMETHOD_DECODER`
-    /// rejects, so that `GetMethodBody` throws and no call of the method runs.
+            elementType <- blob.ReadByte ()
+
+        // The `TypeDefOrRefOrSpecEncoded` token (ECMA-335 II.23.2.8) of a class, a value type or a custom
+        // modifier.
+        let validateToken (coded : int) : unit =
+            let rid = coded >>> 2
+
+            let table =
+                match coded &&& 3 with
+                | 0 -> Some TableIndex.TypeDef
+                | 1 -> Some TableIndex.TypeRef
+                | 2 -> Some TableIndex.TypeSpec
+                | _ -> None
+
+            match table with
+            | Some table when rid > 0 && rid <= rowCount table -> ()
+            | Some _
+            | None -> reject $"the coded type token 0x%x{coded}, which names no row"
+
+        match elementType with
+        // `void`.
+        | 0x01uy ->
+            if not admitsVoid then
+                reject "a void where a type is needed"
+        // `bool` to `string`, `typedref`, `native int`, `native uint` and `object`.
+        | t when
+            (t >= 0x02uy && t <= 0x0Euy)
+            || t = 0x16uy
+            || t = 0x18uy
+            || t = 0x19uy
+            || t = 0x1Cuy
+            ->
+            ()
+        // A pointer.
+        | 0x0Fuy -> validateType rowCount reject true &blob
+        // A byref, and a vector.
+        | 0x10uy
+        | 0x1Duy -> validateType rowCount reject false &blob
+        // A value type, and a class.
+        | 0x11uy
+        | 0x12uy -> validateToken (blob.ReadCompressedInteger ())
+        // `modreq` and `modopt`, before the type they modify.
+        | 0x1Fuy
+        | 0x20uy ->
+            validateToken (blob.ReadCompressedInteger ())
+            validateType rowCount reject admitsVoid &blob
+        // A type variable, and a method variable.
+        | 0x13uy
+        | 0x1Euy -> blob.ReadCompressedInteger () |> ignore<int>
+        // An array: its element, rank, sizes and lower bounds, the last two absent for a rank of 0.
+        | 0x14uy ->
+            validateType rowCount reject false &blob
+
+            if blob.ReadCompressedInteger () <> 0 then
+                for _ in 1..2 do
+                    for _ in 1 .. blob.ReadCompressedInteger () do
+                        blob.ReadCompressedInteger () |> ignore<int>
+        // A generic instantiation.
+        | 0x15uy ->
+            validateType rowCount reject false &blob
+
+            for _ in 1 .. blob.ReadCompressedInteger () do
+                validateType rowCount reject false &blob
+        // A function pointer.
+        | 0x1Buy ->
+            let callingConvention = blob.ReadByte ()
+
+            // `IMAGE_CEE_CS_CALLCONV_MAX`, then `EXPLICITTHIS` without `HASTHIS`.
+            if callingConvention &&& 0x0Fuy >= 0x0Duy || callingConvention &&& 0x60uy = 0x40uy then
+                reject $"a function pointer of calling convention 0x%02x{callingConvention}"
+
+            let argumentCount = blob.ReadCompressedInteger ()
+            validateType rowCount reject true &blob
+
+            for _ in 1..argumentCount do
+                validateType rowCount reject false &blob
+        | other -> reject $"element type 0x%02x{other}"
+
+    /// Refuse a local signature CoreCLR's `COR_ILMETHOD_DECODER` rejects, so that `GetMethodBody` throws
+    /// and no call of the method runs.
     let private checkLocalSignature
         (describe : unit -> string)
         (reader : MetadataReader)
         (handle : StandaloneSignatureHandle)
         : unit
         =
-        let signature = reader.GetStandaloneSignature handle
-        let mutable blob = reader.GetBlobReader signature.Signature
+        let mutable blob =
+            reader.GetBlobReader (reader.GetStandaloneSignature(handle).Signature)
 
         // `IMAGE_CEE_CS_CALLCONV_LOCAL_SIG`, compared with the whole byte; a `SignatureHeader` separates
         // the flags in the top bits from the kind.
@@ -111,23 +182,19 @@ module EncodedMethodBody =
         if first <> 0x07uy then
             failwith $"%s{describe ()} has a local signature whose first byte is 0x%02x{first}, which CoreCLR rejects"
 
-        // `MetadataReader` does not decode a signature of no locals.
-        if blob.ReadCompressedInteger () <> 0 then
-            let assembly = reader.GetAssemblyDefinition().GetAssemblyName ()
+        // `validateTokenSig` counts a local signature's types from 1, so it never reaches the last.
+        for index in 0 .. blob.ReadCompressedInteger () - 2 do
+            let reject (reason : string) : unit =
+                failwith $"%s{describe ()} has a local signature CoreCLR rejects: local %d{index} has %s{reason}"
 
-            let locals = signature.DecodeLocalSignature (TypeDefn.typeProvider assembly, ())
-
-            // CoreCLR's `validateTokenSig` never reaches the last local, so real .NET reports a `void` there.
-            for local in Seq.take (locals.Length - 1) locals do
-                if misplacesVoid local then
-                    failwith $"%s{describe ()} has a local of type %O{local}, whose void CoreCLR rejects"
+            validateType reader.GetTableRowCount reject false &blob
 
     /// The body of the method `handle` of the image `peReader` reads, or `None` for a method whose row
     /// names no body (its RVA is 0).
     ///
     /// Throws `BadImageFormatException` for a malformed body, and otherwise refuses one CoreCLR does not
     /// decode: a fat header that is not 4-byte aligned, a local signature token naming row 0, or a
-    /// local signature with flags in its first byte or a misplaced `void` before its last local.
+    /// local signature CoreCLR's `validateTokenSig` rejects.
     let read (peReader : PEReader) (handle : MethodDefinitionHandle) : EncodedMethodBody option =
         let reader = peReader.GetMetadataReader ()
         let rva = reader.GetMethodDefinition(handle).RelativeVirtualAddress

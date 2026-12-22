@@ -4,6 +4,9 @@ open System.IO
 open System.Reflection
 open System.Reflection.Metadata.Ecma335
 open System.Reflection.PortableExecutable
+open System.Runtime.Loader
+open FsCheck
+open FsCheck.FSharp
 open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
@@ -107,20 +110,24 @@ module TestEncodedMethodBody =
                 ExceptionHandlingClauseOptions.Fault
             ]
 
-    /// `Program.Locals`, whose body has a fat header and a local signature of nothing but `int32`s, as an image
-    /// of its own, with the file offsets of that header and of the signature's first byte.
+    /// Enough locals that a test can write a signature of its own over `Program.Locals`'s, and few enough
+    /// that the blob's length prefix is one byte.
+    let private localCount : int = 110
+
+    /// `Program.Locals`, whose body has a fat header and a local signature of `localCount` or more
+    /// `int32`s, as an image of its own, with the file offsets of that header and of the signature's
+    /// first byte.
     let private imageWithLocal : byte[] * int * int =
         let bytes =
+            let indices = [ 0 .. localCount - 1 ]
+            let declared = indices |> List.map (fun i -> $"int x%d{i};") |> String.concat " "
+            let set = indices |> List.map (fun i -> $"Set (out x%d{i});") |> String.concat " "
+
             Roslyn.compile
                 [
-                    """
-public static class Program
-{
-    static void Set (out int x) => x = 1;
-    static int Locals () { int x; int y; Set (out x); Set (out y); return x + y; }
-    public static int Main (string[] args) => Locals ();
-}
-"""
+                    "public static class Program { static void Set (out int x) => x = 1; "
+                    + $"static int Locals () {{ %s{declared} %s{set} return x0; }} "
+                    + "public static int Main (string[] args) => Locals (); }"
                 ]
 
         use pe =
@@ -145,7 +152,9 @@ public static class Program
         let blob = (reader.GetStandaloneSignature body.LocalSignature).Signature
         (reader.GetBlobBytes blob).[0] |> shouldEqual 0x07uy
 
-        // The blob is shorter than 128 bytes, so its length prefix is one byte.
+        (reader.GetBlobBytes blob).Length |> shouldBeSmallerThan 128
+
+        // The length prefix is one byte.
         let signature =
             pe.PEHeaders.MetadataStartOffset
             + reader.GetHeapMetadataOffset HeapIndex.Blob
@@ -216,3 +225,161 @@ public static class Program
             )
 
         patched.Value.LocalSignatureToken |> shouldEqual 0x11000001
+
+    /// The bytes of one type of a local signature, mostly well formed. The oracle loads the types of a
+    /// signature CoreCLR accepts, so no byte here is 0x21 or 0x22 (`ELEMENT_TYPE_INTERNAL` and
+    /// `ELEMENT_TYPE_CMOD_INTERNAL`), whose operand it would follow as a pointer.
+    let rec private genType (depth : int) : Gen<byte list> =
+        // Coded tokens: rows that exist, row 0, a row far out of range, and the tag that names no table.
+        let token =
+            Gen.elements
+                [
+                    0x04uy
+                    0x05uy
+                    0x08uy
+                    0x09uy
+                    0x00uy
+                    0x01uy
+                    0x7Cuy
+                    0x7Duy
+                    0x06uy
+                    0x07uy
+                ]
+
+        let small = Gen.elements [ 0uy .. 2uy ]
+
+        let primitive =
+            Gen.elements [ 0x02uy ; 0x08uy ; 0x0Euy ; 0x16uy ; 0x18uy ; 0x19uy ; 0x1Cuy ]
+            |> Gen.map List.singleton
+
+        let anyByte =
+            Gen.elements [ 0uy .. 255uy ]
+            |> Gen.filter (fun b -> b <> 0x21uy && b <> 0x22uy)
+            |> Gen.map List.singleton
+
+        let leaf =
+            Gen.frequency
+                [
+                    8, primitive
+                    1, Gen.constant [ 0x01uy ]
+                    1, anyByte
+                    2, Gen.map2 (fun kind t -> [ kind ; t ]) (Gen.elements [ 0x11uy ; 0x12uy ]) token
+                    1, Gen.map2 (fun kind i -> [ kind ; i ]) (Gen.elements [ 0x13uy ; 0x1Euy ]) small
+                ]
+
+        if depth = 0 then
+            leaf
+        else
+
+        let inner = genType (depth - 1)
+
+        // A count, and that many of what `item` generates.
+        let counted (item : Gen<byte list>) : Gen<byte list> =
+            gen {
+                let! count = small
+                let! items = Gen.listOfLength (int count) item
+                return count :: List.concat items
+            }
+
+        Gen.frequency
+            [
+                4, leaf
+                2, Gen.map2 (fun kind t -> kind :: t) (Gen.elements [ 0x0Fuy ; 0x10uy ; 0x1Duy ]) inner
+                // Modifiers: `pinned`, a sentinel, and one that means nothing.
+                1, Gen.map2 (fun kind t -> kind :: t) (Gen.elements [ 0x45uy ; 0x45uy ; 0x41uy ; 0x50uy ]) inner
+                1, Gen.map3 (fun kind token t -> kind :: token :: t) (Gen.elements [ 0x1Fuy ; 0x20uy ]) token inner
+                1,
+                gen {
+                    let! element = inner
+                    let! rank = small
+                    let! sizes = counted (Gen.map List.singleton small)
+                    let! lowerBounds = counted (Gen.map List.singleton small)
+
+                    return
+                        0x14uy :: element
+                        @ (if rank = 0uy then [ 0uy ] else rank :: sizes @ lowerBounds)
+                }
+                1, Gen.map2 (fun generic args -> 0x15uy :: generic @ args) inner (counted inner)
+                2,
+                gen {
+                    let! convention = Gen.elements [ 0x0Buy ; 0x0Cuy ; 0x0Duy ; 0x0Fuy ; 0x00uy ; 0x09uy ]
+                    let! flags = Gen.elements [ 0x00uy ; 0x00uy ; 0x20uy ; 0x40uy ; 0x60uy ; 0x10uy ]
+                    let! count = small
+                    let! returned = inner
+                    let! arguments = Gen.listOfLength (int count) inner
+                    return 0x1Buy :: (convention ||| flags) :: count :: returned @ List.concat arguments
+                }
+            ]
+
+    /// Whether `read` refuses exactly the local signatures for which real .NET's `GetMethodBody` throws
+    /// `VerificationException`. (It may throw something else for one it accepts, when it goes on to load
+    /// a local's type.)
+    [<Test>]
+    let ``a local signature is refused exactly when real .NET rejects it`` () : unit =
+        let mutable accepted = 0
+        let mutable rejected = 0
+
+        let realRejects (bytes : byte[]) : bool =
+            let context = AssemblyLoadContext ("signature", isCollectible = true)
+
+            try
+                use stream = new MemoryStream (bytes)
+
+                let locals =
+                    context
+                        .LoadFromStream(stream)
+                        .GetType("Program", true)
+                        .GetMethod ("Locals", BindingFlags.Static ||| BindingFlags.NonPublic)
+
+                try
+                    locals.GetMethodBody () |> ignore<System.Reflection.MethodBody>
+                    false
+                with
+                | :? System.Security.VerificationException -> true
+                | _ -> false
+            finally
+                context.Unload ()
+
+        let property (types : byte list list) : bool =
+            let original, _, signature = imageWithLocal
+            let bytes = Array.copy original
+            let available = int bytes.[signature - 1]
+
+            // One more local, the `int32`s of the original signature, because CoreCLR does not check the
+            // last.
+            0x07uy :: byte (types.Length + 1) :: List.concat types
+            |> List.truncate available
+            |> List.iteri (fun i b -> bytes.[signature + i] <- b)
+
+            use pe =
+                new PEReader (System.Collections.Immutable.ImmutableArray.CreateRange bytes)
+
+            let reader = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader pe
+
+            let locals =
+                reader.MethodDefinitions
+                |> Seq.find (fun handle -> reader.GetString (reader.GetMethodDefinition handle).Name = "Locals")
+
+            let refused =
+                try
+                    EncodedMethodBody.read pe locals |> ignore<EncodedMethodBody option>
+                    false
+                with _ ->
+                    true
+
+            if realRejects bytes then
+                rejected <- rejected + 1
+                refused
+            else
+                accepted <- accepted + 1
+                not refused
+
+        let types =
+            Gen.choose (1, 4)
+            |> Gen.bind (fun count -> Gen.listOfLength count (genType 2))
+            |> Arb.fromGen
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest 2000, Prop.forAll types property)
+
+        accepted |> shouldBeGreaterThan 200
+        rejected |> shouldBeGreaterThan 200
