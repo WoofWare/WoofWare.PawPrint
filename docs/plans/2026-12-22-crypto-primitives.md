@@ -1,7 +1,7 @@
 # Implement the cryptographic primitives behind System.Security.Cryptography
 
-Status: stages 1 to 7 are done. Decisions A and B below were Patrick's, made on 2026-12-22. Decision C is open, and the
-stages that need it wait for it.
+Status: stages 1 to 7 are done, and of stage 8 AES in CBC, ECB and CFB. The decisions below were Patrick's, made on
+2026-12-22.
 
 Measured 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
 pins (v10.0.15 and v11.0.0). The shim's C was read from GitHub at those commits.
@@ -66,14 +66,13 @@ with one is store it, compare it and pass it back.
 2. **A `NativeIntSource` case per C type.** Each is then a line in every match over native integers, and each of those
    lines says the same thing as its neighbours.
 
-### Decision A: where the implementations of the ciphers, and later the public-key algorithms, come from
+### Decision A: where the implementations of the ciphers and the public-key algorithms come from
 
 The hashes, HMAC and PBKDF2 are small, and follow SHA-256: F# in this repository, tested against the host. AES-GCM and
 the public-key algorithms are a larger commitment.
 
-1. **F# in this repository (chosen for AES and its modes; the public-key algorithms are not yet decided).** Immutable
-   state, no dependency, and the host as an oracle for every input. RSA needs only `BigInteger`; elliptic curves need
-   field and point arithmetic for each curve family.
+1. **F# in this repository (chosen, for everything).** Immutable state, no dependency, and the host as an oracle for
+   every input. RSA needs only `BigInteger`; elliptic curves need field and point arithmetic for each curve family.
 2. **A package of our own**, as `WoofWare.CorrectlyRoundedMath` is for `System.Math`. The same code, usable by others, at
    the cost of a release for each change. The code needs nothing from PawPrint, so moving it out later is mechanical.
 3. **BouncyCastle.** Managed, and covers everything here. It becomes a dependency of a published package; its running
@@ -92,11 +91,18 @@ Group 2 needs an answer to "which OpenSSL does this machine have?".
    neighbouring one or from OpenSSL's documentation.
 2. **Refuse all of group 2.** HKDF stays unusable, because its class constructor asks.
 
-### Decision C (open): what randomised operations return
+### Decision C: what randomised operations return
 
-Any output that verifies is lawful, so PawPrint may consume its entropy pool in an order of its own. No output can be
-compared with the host's; the oracle is that the host accepts PawPrint's signatures and ciphertexts, and PawPrint the
-host's. The alternative is to refuse them.
+They draw on the simulated kernel's randomness, as `CryptoNative_GetRandomBytes` does, and so replay from the kernel's
+seed. If some library turns out to have a source of randomness that is not the kernel's, that source gets a seed of its
+own in `KernelConfig`.
+
+OpenSSL has none by default (*read*, in `providers/implementations/rands/seeding/rand_unix.c` at `openssl-3.5.0`): its
+generator is seeded with `getrandom` or `getentropy`, or failing those from the random devices. A CPU instruction is a
+source only in a build configured for it.
+
+Any output that verifies is lawful, so PawPrint may draw in an order of its own. No output can be compared with the
+host's; the oracle is that the host accepts PawPrint's signatures and ciphertexts, and PawPrint the host's.
 
 ## Stages
 
@@ -114,10 +120,11 @@ One PR each, unless a stage says otherwise.
    digests'. .NET 11's shim calls OpenSSL's `EVP_MAC_*` functions where .NET 10's calls `HMAC_*`, so a call on which the
    two could differ, such as one with too short a buffer, is refused.
 7. **PBKDF2**, over HMAC. Its cost is in the iterations, which run in the host and not in the guest's IL.
-8. **AES** in the modes of group 1, then **AES-GCM and AES-CCM**, then 3DES.
+8. **AES** in CBC, ECB and CFB, then **AES-GCM**, then **AES-CCM**, then 3DES. CoreLib always pads for itself, so OpenSSL's own
+   padding, which is on until turned off, is refused. So is an output buffer that partly overlaps the input, on which
+   OpenSSL's versions differ.
 9. **The OpenSSL version**, then SHA-3 and SHAKE, HKDF and ChaCha20-Poly1305.
-10. **RSA, then elliptic curves.** Needs decision C, decision A for the public-key
-    algorithms, and a plan of its own.
+10. **RSA, then elliptic curves.** Needs a plan of its own.
 11. **The Apple shim** for the same algorithms. A guest reaches it only on an emulated Darwin kernel, and the
     implementations are shared, so each part can follow its OpenSSL counterpart whenever a guest needs it.
 

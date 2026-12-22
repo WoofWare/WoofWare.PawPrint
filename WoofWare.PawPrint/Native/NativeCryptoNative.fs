@@ -6,7 +6,8 @@ open System.Collections.Immutable
 
 /// The `libSystem.Security.Cryptography.Native.OpenSsl` shim: the EVP digest entry points
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
-/// `Interop.EVP.DigestAlgs.cs`), the HMAC ones (`Interop.Hmac.cs`) and `CryptoNative_Pbkdf2`. Also
+/// `Interop.EVP.DigestAlgs.cs`), the HMAC ones (`Interop.Hmac.cs`), `CryptoNative_Pbkdf2`, and the
+/// EVP cipher ones for AES (`Interop.EVP.Cipher.cs`). Also
 /// the `CryptoNative_EnsureOpenSslInitialized` call that `Interop.CryptoInitializer`'s class
 /// constructor makes before any of them (every other `Interop.Crypto` member is preceded by that
 /// class constructor), and `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`.
@@ -15,8 +16,8 @@ open System.Collections.Immutable
 /// OpenSSL hands out are `NativeIntSource.OpenSslPtr`s rather than numbers, so a guest cannot
 /// invent one: the `const EVP_MD*` is `OpenSslPointer.EvpMd`, naming the algorithm and
 /// nothing else; each `EVP_MD_CTX` is an `OpenSslPointer.EvpMdCtx` naming an entry in
-/// `IlMachineState.EvpDigests`; and each HMAC context is an `OpenSslPointer.HmacCtx` naming one in
-/// `IlMachineState.Hmacs`.
+/// `IlMachineState.EvpDigests`; and the HMAC and cipher contexts are likewise
+/// `OpenSslPointer.HmacCtx` and `OpenSslPointer.EvpCipherCtx`, in tables of their own.
 ///
 /// The contracts here are the shim's own C (`pal_evp.c`), whose digest entry points are the same
 /// on every runtime PawPrint emulates, and below it OpenSSL's documented `EVP_Digest*` ones (1 on
@@ -27,6 +28,10 @@ open System.Collections.Immutable
 /// The HMAC entry points' C (`pal_hmac.c`) is not the same on every runtime: .NET 10's calls OpenSSL's
 /// `HMAC_*` functions, and .NET 11's its `EVP_MAC_*` ones where the OpenSSL has them. The two answer
 /// alike within the documented contract, and a call on which they could differ is refused.
+///
+/// The cipher entry points' C (`pal_evp_cipher.c`) differs between runtimes only in what concerns AES
+/// key wrap, which is not modelled. OpenSSL pads by default, and CoreLib turns that off to pad for
+/// itself, so a context still padding when it is used is refused.
 ///
 /// The OpenSSL under the shim is not pinned with the runtime. `opensslshim.c` `dlopen`s
 /// whichever `libssl` the machine has: the version `DOTNET_OPENSSL_VERSION_OVERRIDE` names if
@@ -883,6 +888,354 @@ module NativeCryptoNative =
             |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, byte*, int, int, nint, byte*, int)"
 
+    /// The handle an `EVP_CIPHER_CTX*` argument names, for an entry point whose C screens a null one,
+    /// which is `None`.
+    let private screenedCipherCtx (operation : string) (argName : string) (arg : CliType) : EvpCipherCtxHandle option =
+        match openSslPointerArgument operation argName arg with
+        | OpenSslPointerArgument.Pointer (OpenSslPointer.EvpCipherCtx handle) -> Some handle
+        | OpenSslPointerArgument.Null -> None
+        | OpenSslPointerArgument.Pointer other ->
+            failwith
+                $"%s{operation}: %s{argName} is %O{other} rather than an EVP_CIPHER_CTX. Pass a context from CryptoNative_EvpCipherCreate2."
+
+    /// The handle an `EVP_CIPHER_CTX*` argument names, for an entry point that hands it to OpenSSL
+    /// unscreened.
+    let private cipherCtx (operation : string) (argName : string) (arg : CliType) : EvpCipherCtxHandle =
+        match screenedCipherCtx operation argName arg with
+        | Some handle -> handle
+        | None ->
+            failwith
+                $"%s{operation}: %s{argName} is a null EVP_CIPHER_CTX. CoreLib never marshals one: CheckValidOpenSslHandle rejects an invalid SafeEvpCipherCtxHandle at creation, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model. Pass a context from CryptoNative_EvpCipherCreate2."
+
+    let private withCiphers (registry : EvpCipherRegistry) (state : IlMachineState) : IlMachineState =
+        { state with
+            Handles =
+                { state.Handles with
+                    EvpCiphers = registry
+                }
+        }
+
+    /// `*outl = length`.
+    let private writeLength
+        (ctx : NativeCallContext)
+        (operation : string)
+        (outl : ManagedPointerSource)
+        (length : int)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        let bytes = Array.zeroCreate<byte> 4
+        BinaryPrimitives.WriteInt32LittleEndian (Span<byte> bytes, length)
+        NativeSystemNative.writeBytesThrough ctx operation outl (ImmutableArray.CreateRange bytes) state
+
+    /// The context, for an operation OpenSSL defines only on one that has not been finalised, and
+    /// PawPrint only on one without padding.
+    let private runningCipher
+        (operation : string)
+        (handle : EvpCipherCtxHandle)
+        (state : IlMachineState)
+        : EvpCipherContext
+        =
+        let context = OpenSslObjectTable.get operation handle state.EvpCiphers
+
+        match context.Progress with
+        | EvpCipherProgress.Finalised ->
+            failwith
+                $"%s{operation}: %O{handle} has already been finalised. OpenSSL permits no further operation on such a context except a re-initialisation; CoreLib always resets before reusing one, so this is a hand-rolled P/Invoke."
+        | EvpCipherProgress.Running -> ()
+
+        if context.Padding then
+            failwith
+                $"%s{operation}: %O{handle} still has OpenSSL's own padding enabled, which PawPrint does not model. CoreLib pads for itself, and turns this off with CryptoNative_EvpCipherCtxSetPadding as soon as it has created a context, so this is a hand-rolled P/Invoke."
+
+        context
+
+    /// `const EVP_CIPHER* CryptoNative_Evp<Cipher>(void)`: the `EVP_CIPHER` for `algorithm`.
+    let private evpCipher (algorithm : EvpCipherAlgorithm) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.EvpCipher algorithm)) ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
+
+    let private evpCipherCreate2 (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `EVP_CIPHER_CTX* CryptoNative_EvpCipherCreate2(const EVP_CIPHER* type, uint8_t* key,
+        // int32_t keyLength, unsigned char* iv, int32_t enc)`, whose `keyLength` is in bits. OpenSSL
+        // reads as much of `iv` as the cipher needs, which for ECB is nothing.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            let operation = "CryptoNative_EvpCipherCreate2"
+
+            let algorithm =
+                match openSslPointerArgument operation "type" instruction.Arguments.[0] with
+                | OpenSslPointerArgument.Pointer (OpenSslPointer.EvpCipher algorithm) -> algorithm
+                | OpenSslPointerArgument.Pointer other ->
+                    failwith
+                        $"%s{operation}: type is %O{other} rather than an EVP_CIPHER. Pass the EVP_CIPHER an accessor such as CryptoNative_EvpAes128Cbc returns."
+                | OpenSslPointerArgument.Null ->
+                    failwith
+                        $"%s{operation}: type is a null EVP_CIPHER. CoreLib never passes one, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model."
+
+            let (EvpCipherAlgorithm.Aes (keySize, mode)) = algorithm
+            let keyBytes = AesKeySize.bytes keySize
+            let keyLength = NativeCall.int32Argument operation instruction.Arguments.[2]
+
+            if keyLength <> 8 * keyBytes then
+                failwith
+                    $"%s{operation}: keyLength is %d{keyLength}, but %O{algorithm} takes %d{8 * keyBytes} bits. CoreLib chooses the cipher by the length of the key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+            let direction =
+                match NativeCall.int32Argument operation instruction.Arguments.[4] with
+                | 1 -> EvpCipherDirection.Encrypt
+                | 0 -> EvpCipherDirection.Decrypt
+                | other ->
+                    failwith
+                        $"%s{operation}: enc is %d{other}. CoreLib passes 1 to encrypt or 0 to decrypt, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+            let key =
+                bytesArgument ctx operation "key" instruction.Arguments.[1] "keyLength" keyBytes state
+
+            let iv =
+                bytesArgument
+                    ctx
+                    operation
+                    "iv"
+                    instruction.Arguments.[3]
+                    "the cipher's IV length"
+                    (AesMode.ivLength mode)
+                    state
+
+            let handle, registry =
+                OpenSslObjectTable.add
+                    EvpCipherCtxHandle
+                    {
+                        State = AesState.create mode direction key iv
+                        Padding = true
+                        Progress = EvpCipherProgress.Running
+                    }
+                    state.EvpCiphers
+
+            withCiphers registry state
+            |> pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.EvpCipherCtx handle)) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint, byte*, int, byte*, int)"
+
+    let private evpCipherDestroy (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `void CryptoNative_EvpCipherDestroy(EVP_CIPHER_CTX* ctx)`: `EVP_CIPHER_CTX_free`, or nothing
+        // for a null `ctx`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ], MethodReturnType.Void ->
+            let operation = "CryptoNative_EvpCipherDestroy"
+
+            match screenedCipherCtx operation "ctx" instruction.Arguments.[0] with
+            | None -> NativeHandlerResult.completed state
+            | Some handle ->
+                withCiphers (OpenSslObjectTable.remove operation handle state.EvpCiphers) state
+                |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint)"
+
+    let private evpCipherCtxSetPadding (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpCipherCtxSetPadding(EVP_CIPHER_CTX* x, int32_t padding)`:
+        // `EVP_CIPHER_CTX_set_padding`, which always answers 1.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EvpCipherCtxSetPadding"
+            let handle = cipherCtx operation "x" instruction.Arguments.[0]
+            let padding = NativeCall.int32Argument operation instruction.Arguments.[1]
+
+            let context =
+                { OpenSslObjectTable.get operation handle state.EvpCiphers with
+                    Padding = padding <> 0
+                }
+
+            withCiphers (OpenSslObjectTable.set operation handle context state.EvpCiphers) state
+            |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
+
+    let private evpCipherReset (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpCipherReset(EVP_CIPHER_CTX* ctx, uint8_t* pIv, int32_t cIv)`:
+        // `EVP_CipherInit_ex(ctx, NULL, NULL, NULL, pIv, -1)`, which keeps the cipher, the key, the
+        // direction and the padding. The C ignores `cIv`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EvpCipherReset"
+            let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
+            let context = OpenSslObjectTable.get operation handle state.EvpCiphers
+
+            // A null `pIv` for a mode that takes one is refused here: OpenSSL then starts again from the
+            // first one, but does not document it.
+            let iv =
+                bytesArgument
+                    ctx
+                    operation
+                    "pIv"
+                    instruction.Arguments.[1]
+                    "the cipher's IV length"
+                    (AesMode.ivLength (AesState.mode context.State))
+                    state
+
+            let context =
+                { context with
+                    State = AesState.restart iv context.State
+                    Progress = EvpCipherProgress.Running
+                }
+
+            withCiphers (OpenSslObjectTable.set operation handle context state.EvpCiphers) state
+            |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
+
+    /// Refuses an output buffer that overlaps the `inl` bytes of input, which must not be none, other
+    /// than by starting where they do with no earlier input held back. `heldBack` is how many bytes are.
+    ///
+    /// The buffer is taken to be `heldBack + inl` bytes, however many of them this update writes.
+    let private requireNoPartialOverlap
+        (ctx : NativeCallContext)
+        (operation : string)
+        (input : ManagedPointerSource)
+        (output : ManagedPointerSource)
+        (inl : int)
+        (heldBack : int)
+        (state : IlMachineState)
+        : unit
+        =
+        // OpenSSL 1.1.1 fails if the `inl` bytes at `out + heldBack` overlap the input without being the
+        // same ones, even when it would write nothing; OpenSSL 3 does not look. The `heldBack + inl` bytes
+        // at `out` cover those and everything that can be written, so where they are apart from the input
+        // every version answers alike.
+        let resolve (pointer : ManagedPointerSource) : StorageLocation.LocationResolution =
+            StorageLocation.resolve ctx.BaseClassTypes state pointer
+
+        match StorageLocation.rangeOverlap (resolve input) inl (resolve output) (heldBack + inl) with
+        | StorageLocation.RangeOverlap.Disjoint -> ()
+        | StorageLocation.RangeOverlap.Overlapping (_, inputOffset, outputOffset) when
+            inputOffset = outputOffset && heldBack = 0
+            ->
+            ()
+        | StorageLocation.RangeOverlap.Overlapping (storage, inputOffset, outputOffset) ->
+            failwith
+                $"%s{operation}: `in` and `out` overlap: they are the %d{inl} bytes at offset %d{inputOffset} and the %d{heldBack + inl} at offset %d{outputOffset} of %O{storage}, counting the %d{heldBack} held back from earlier input. CoreLib copies through a buffer of its own in that case, so this is a hand-rolled P/Invoke, and what OpenSSL does depends on its version, which PawPrint does not model."
+        | StorageLocation.RangeOverlap.Undecidable sharedStorage ->
+            failwith
+                $"%s{operation}: PawPrint cannot tell whether `in` and `out` overlap: both lie in %A{sharedStorage}, but at least one has no flat byte offset to compare. OpenSSL allows only an output buffer that is the input's own or apart from it."
+
+    let private evpCipherUpdate (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpCipherUpdate(EVP_CIPHER_CTX* ctx, uint8_t* out, int32_t* outl,
+        // unsigned char* in, int32_t inl)`: `EVP_CipherUpdate`. CoreLib calls it with an `inl` of 0 to
+        // finish an empty message, when `in` and `out` may both be null.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EvpCipherUpdate"
+            let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
+            let context = runningCipher operation handle state
+            let inl = NativeCall.int32Argument operation instruction.Arguments.[4]
+
+            let outl =
+                NativeSystemNative.bufferPointerArgument operation "outl" instruction.Arguments.[2]
+                |> NativeSystemNative.requireUnscreenedStorage operation "outl"
+
+            let input =
+                bytesArgument ctx operation "in" instruction.Arguments.[3] "inl" inl state
+
+            let output, cipher = AesState.update input context.State
+
+            let state =
+                match NativeSystemNative.bufferPointerArgument operation "out" instruction.Arguments.[1] with
+                | _ when inl = 0 -> state
+                | BufferPointer.RawAddress 0UL when output.IsEmpty -> state
+                | out ->
+                    let destination = NativeSystemNative.requireUnscreenedStorage operation "out" out
+
+                    let source =
+                        NativeSystemNative.bufferPointerArgument operation "in" instruction.Arguments.[3]
+                        |> NativeSystemNative.requireUnscreenedStorage operation "in"
+
+                    requireNoPartialOverlap ctx operation source destination inl (AesState.heldBack context.State) state
+
+                    if output.IsEmpty then
+                        state
+                    else
+                        NativeSystemNative.writeBytesThrough ctx operation destination output state
+
+            let context =
+                { context with
+                    State = cipher
+                }
+
+            withCiphers (OpenSslObjectTable.set operation handle context state.EvpCiphers) state
+            |> writeLength ctx operation outl output.Length
+            |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int*, byte*, int)"
+
+    let private evpCipherFinalEx (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpCipherFinalEx(EVP_CIPHER_CTX* ctx, uint8_t* outm, int32_t* outl)`:
+        // `EVP_CipherFinal_ex`. Without padding there is never any output left, so `outm` is not
+        // written. It answers 0 if the input was not a whole number of blocks, and the C then leaves
+        // `*outl` alone.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EvpCipherFinalEx"
+            let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
+            let context = runningCipher operation handle state
+
+            let finalised =
+                { context with
+                    Progress = EvpCipherProgress.Finalised
+                }
+
+            let state =
+                withCiphers (OpenSslObjectTable.set operation handle finalised state.EvpCiphers) state
+
+            if AesState.isComplete context.State then
+                let outl =
+                    NativeSystemNative.bufferPointerArgument operation "outl" instruction.Arguments.[2]
+                    |> NativeSystemNative.requireUnscreenedStorage operation "outl"
+
+                state |> writeLength ctx operation outl 0 |> pushInt32 1 ctx
+            else
+                pushInt32 0 ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int*)"
+
     let private getRandomBytes (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -992,6 +1345,45 @@ module NativeCryptoNative =
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HmacOneShot"),
             hmacOneShot
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_Pbkdf2"), pbkdf2
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes128Ecb"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes128, AesMode.Ecb))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes128Cbc"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes128, AesMode.Cbc))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes128Cfb8"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes128, AesMode.Cfb8))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes128Cfb128"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes128, AesMode.Cfb128))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes192Ecb"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes192, AesMode.Ecb))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes192Cbc"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes192, AesMode.Cbc))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes192Cfb8"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes192, AesMode.Cfb8))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes192Cfb128"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes192, AesMode.Cfb128))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes256Ecb"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes256, AesMode.Ecb))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes256Cbc"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes256, AesMode.Cbc))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes256Cfb8"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes256, AesMode.Cfb8))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes256Cfb128"),
+            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes256, AesMode.Cfb128))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherCreate2"),
+            evpCipherCreate2
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherDestroy"),
+            evpCipherDestroy
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EvpCipherCtxSetPadding"
+            ),
+            evpCipherCtxSetPadding
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherReset"),
+            evpCipherReset
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherUpdate"),
+            evpCipherUpdate
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherFinalEx"),
+            evpCipherFinalEx
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
             getRandomBytes
         ]
