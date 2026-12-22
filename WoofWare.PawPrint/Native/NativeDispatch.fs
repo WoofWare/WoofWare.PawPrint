@@ -130,15 +130,261 @@ module NativeDispatch =
         | Some handler -> Some (handler ctx)
         | None -> fallback |> List.tryPick (fun handler -> handler ctx)
 
+    /// Whether `ty`, a type in a P/Invoke's signature, is or contains one that is pinned or has a custom modifier.
+    /// CoreCLR marshals by some of these, and a concrete type does not record them. What a function pointer
+    /// passes is not looked at, because CoreCLR passes the pointer whatever that is.
+    let rec private isAnnotated (ty : TypeDefn) : bool =
+        match ty with
+        | TypeDefn.Pinned _
+        | TypeDefn.Modified _ -> true
+        | TypeDefn.Array (element, _)
+        | TypeDefn.OneDimensionalArrayLowerBoundZero element
+        | TypeDefn.Pointer element
+        | TypeDefn.Byref element -> isAnnotated element
+        | TypeDefn.GenericInstantiation (generic, arguments) ->
+            isAnnotated generic || arguments |> Seq.exists isAnnotated
+        | TypeDefn.PrimitiveType _
+        | TypeDefn.FromReference _
+        | TypeDefn.FromDefinition _
+        | TypeDefn.FunctionPointer _
+        | TypeDefn.GenericTypeParameter _
+        | TypeDefn.GenericMethodParameter _
+        | TypeDefn.Void -> false
+
+    /// What `method`, a P/Invoke of `assembly`, declares that PawPrint does not support. One description for each
+    /// such thing; empty if there is none, and then CoreCLR accepts the declaration, and passes each argument, and
+    /// returns the result, as its type alone says. The types it passes are for a handler to check, but for those that
+    /// need the runtime marshalling its assembly disables. Nor is a `SetLastError` that CoreCLR accepts considered: `clearLastError` and `captureLastError` do what it asks.
+    let internal unsupportedDeclaration
+        (assembly : DumpedAssembly)
+        (method : System.Reflection.Metadata.MethodDefinitionHandle)
+        : string list
+        =
+        let info = assembly.Methods.[method]
+
+        let facts, import =
+            match info.TryMetadata, info.TryNativeImport with
+            | Some facts, Some import -> facts, import
+            | _ -> failwith $"BUG: %s{info.Name} was asked about as a P/Invoke, and is none"
+
+        let target =
+            match UnmanagedTarget.ofPInvoke assembly method with
+            | UnmanagedTarget.FunctionPointer _ -> failwith "BUG: a P/Invoke was read as a function pointer"
+            | UnmanagedTarget.PInvoke target -> target
+
+        let convention = UnmanagedCallingConvention.ofPInvoke assembly method
+
+        let refusesConvention =
+            target.RefusesConventions
+            || UnmanagedCallingConvention.refusesThiscallWithoutArguments convention info.Signature
+            || match convention with
+               | UnmanagedConventionRead.Reads (UnmanagedCallConvBase.Fastcall, _)
+               | UnmanagedConventionRead.MultipleBases
+               | UnmanagedConventionRead.Unreadable _
+               | UnmanagedConventionRead.NullArray -> true
+               | UnmanagedConventionRead.Reads (UnmanagedCallConvBase.Cdecl, _)
+               | UnmanagedConventionRead.Reads (UnmanagedCallConvBase.Stdcall, _)
+               | UnmanagedConventionRead.Reads (UnmanagedCallConvBase.Thiscall, _)
+               | UnmanagedConventionRead.Reads (UnmanagedCallConvBase.Swift, _) -> false
+
+        let isSwift =
+            match convention with
+            | UnmanagedConventionRead.Reads (UnmanagedCallConvBase.Swift, _) -> true
+            | _ -> false
+
+        let metadata =
+            System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader assembly.PeReader
+
+        let definition = metadata.GetMethodDefinition method
+        let rva = definition.RelativeVirtualAddress
+
+        // Whatever the attribute's arguments say.
+        let hasAttribute (name : string) : bool =
+            not (NamedAttribute.ofMethod name assembly method).IsEmpty
+
+        // Each group of flags is compared with the values supported, rather than searched for those that are
+        // not: CoreCLR refuses, or acts on, many combinations that no compiler writes.
+        [
+            let attributes =
+                facts.MethodAttributes
+                &&& ~~~(MethodAttributes.MemberAccessMask ||| MethodAttributes.HideBySig)
+
+            if attributes <> (MethodAttributes.Static ||| MethodAttributes.PinvokeImpl) then
+                yield $"its attributes are `%O{facts.MethodAttributes}`"
+
+            // `PreserveSig = false`, `Synchronized` and a runtime-async method are among those this excludes.
+            if facts.ImplAttributes <> MethodImplAttributes.PreserveSig then
+                yield
+                    $"its implementation flags are 0x%04x{int<MethodImplAttributes> facts.ImplAttributes}, and not `PreserveSig` alone"
+
+            // Not generic, not an instance method, and of the default calling convention, so not taking a variable
+            // argument list.
+            let header = info.Signature.Header.Get.RawValue
+
+            if header <> 0uy then
+                yield $"its signature begins with the byte 0x%02x{header}, and not with 0"
+
+            if info.Signature.RequiredParameterCount <> info.Signature.ParameterTypes.Length then
+                yield "its signature has a sentinel, which begins the variable part of an argument list"
+
+            let passed =
+                match info.Signature.ReturnType with
+                | MethodReturnType.Void -> info.Signature.ParameterTypes
+                | MethodReturnType.Returns ty -> ty :: info.Signature.ParameterTypes
+
+            if info.Signature.ParameterTypes |> List.contains TypeDefn.Void then
+                yield "it has a parameter of type `void`"
+
+            for ty in passed do
+                if isAnnotated ty then
+                    yield $"its signature has the type `%O{ty}`, which is pinned or modified"
+
+            if not info.Generics.IsEmpty then
+                yield "it has generic parameters"
+
+            if not info.DeclaringTypeGenerics.IsEmpty then
+                yield "its type is generic"
+
+            // CoreCLR reads such a method's calling convention from its type (`GetCallingConvention_IgnoreErrors`).
+            if
+                MethodInfo.declaringTypeIsDelegate
+                    metadata
+                    (metadata.GetTypeDefinition (definition.GetDeclaringType ()))
+            then
+                yield "its type is a delegate"
+
+            if rva <> 0 then
+                yield $"its RVA is 0x%x{rva}, and not 0"
+
+            // `CollateParamTokens`: CoreCLR refuses Param rows that are not each of the return value or of a
+            // parameter there is, or that share one.
+            let positions = facts.ParameterMarshalling |> List.map fst
+
+            if List.distinct positions <> positions then
+                yield "two of its Param rows are of one parameter"
+
+            for position in positions do
+                if position > info.Signature.ParameterTypes.Length then
+                    yield $"it has a Param row for parameter %d{position}, which there is not"
+
+            for handle in definition.GetParameters () do
+                let parameter = metadata.GetParameter handle
+                let position = int parameter.SequenceNumber
+                let flags = parameter.Attributes
+
+                let known =
+                    ParameterAttributes.In
+                    ||| ParameterAttributes.Out
+                    ||| ParameterAttributes.Optional
+                    ||| ParameterAttributes.HasDefault
+                    ||| ParameterAttributes.HasFieldMarshal
+
+                if flags &&& ~~~known <> ParameterAttributes.None then
+                    yield
+                        $"the flags of its Param row for parameter %d{position} are 0x%04x{int<ParameterAttributes> flags}"
+
+                let hasDescriptor =
+                    facts.ParameterMarshalling
+                    |> List.exists (fun (described, marshal) ->
+                        described = position && marshal <> ParameterMarshal.Absent
+                    )
+
+                if flags.HasFlag ParameterAttributes.HasFieldMarshal <> hasDescriptor then
+                    yield
+                        $"the flags of its Param row for parameter %d{position} disagree with the FieldMarshal table on whether it has a `MarshalAs`"
+
+                // CoreCLR refuses this of some types, a string among them, and copies others back.
+                let isByref =
+                    position > 0
+                    && match List.tryItem (position - 1) info.Signature.ParameterTypes with
+                       | Some (TypeDefn.Byref _) -> true
+                       | _ -> false
+
+                if
+                    target.RuntimeMarshalling
+                    && flags.HasFlag ParameterAttributes.Out
+                    && not isByref
+                then
+                    yield $"its parameter %d{position} is `Out`, and is not a byref"
+
+            let knownImportAttributes =
+                MethodImportAttributes.ExactSpelling
+                ||| MethodImportAttributes.CharSetMask
+                ||| MethodImportAttributes.BestFitMappingMask
+                ||| MethodImportAttributes.ThrowOnUnmappableCharMask
+                ||| MethodImportAttributes.SetLastError
+                ||| MethodImportAttributes.CallingConventionMask
+
+            if import.Attributes &&& ~~~knownImportAttributes <> MethodImportAttributes.None then
+                yield $"its import's attributes are `%O{import.Attributes}`"
+
+            // Without runtime marshalling, CoreCLR ignores a `MarshalAs`, and refuses `SetLastError`.
+            if target.RuntimeMarshalling then
+                for position, marshal in facts.ParameterMarshalling do
+                    match marshal with
+                    | ParameterMarshal.Absent -> ()
+                    | ParameterMarshal.Present _ when position = 0 -> yield "its return value has a `MarshalAs`"
+                    | ParameterMarshal.Present _ -> yield $"its parameter %d{position} has a `MarshalAs`"
+            else
+                if target.SetsLastError then
+                    yield "it says `SetLastError = true`, and its assembly disables runtime marshalling"
+
+                for ty in passed do
+                    match UnmanagedCallersOnly.signatureTypeMarshalling assembly false ty with
+                    | SignatureTypeMarshalling.Required
+                    | SignatureTypeMarshalling.RequiredOnceLoaded _ ->
+                        yield $"it passes the type `%O{ty}`, and its assembly disables runtime marshalling"
+                    | SignatureTypeMarshalling.NotRequired
+                    // What the value type holds is for a handler to check, like any other type.
+                    | SignatureTypeMarshalling.DecidedByLayoutOnceLoaded _ -> ()
+
+            if hasAttribute "System.Runtime.InteropServices.LCIDConversionAttribute" then
+                yield "it has an `LCIDConversion`"
+
+            if hasAttribute "System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute" then
+                yield "it is `UnmanagedCallersOnly`"
+
+            if refusesConvention then
+                yield "CoreCLR refuses its calling convention"
+
+            // Swift passes and returns some types by rules of its own, and CoreCLR refuses others.
+            if isSwift then
+                yield "its calling convention is Swift's"
+        ]
+
+    // A handler is written for a signature, and pattern matches on it, but nothing in a signature
+    // says how CoreCLR marshals the call.
+    let private refuseUnsupportedDeclaration (ctx : NativeCallContext) : unit =
+        let method = ctx.Instruction.ExecutingMethod
+
+        match method.TryNativeImport, method.TryMetadata with
+        // No framework assembly declares an unsupported P/Invoke, and most calls are of CoreLib's, so
+        // these are not looked at.
+        | Some import, Some facts when
+            ctx.TargetAssembly.DefinitionFullName
+            <> ctx.BaseClassTypes.Corelib.DefinitionFullName
+            ->
+            match unsupportedDeclaration ctx.TargetAssembly facts.Handle with
+            | [] -> ()
+            | reasons ->
+                let reasons = String.concat "; " reasons
+
+                failwith
+                    $"%s{import.EntryPointName}: refusing the declaration %s{NativeCall.describeMethod ctx}, because %s{reasons}. PawPrint implements only P/Invokes whose arguments and result pass as their types alone say, and for this one real .NET may convert them, or refuse the call."
+        | _ -> ()
+
     /// Run the native method `ctx` is executing, using the handlers of the runtime whose CoreLib
     /// the run loaded (`ctx.BaseClassTypes.Corelib`): the one keyed by the method's
     /// `NativeIdentity` if there is one, and otherwise the first that implements it of those
-    /// matched by name. `None` if no handler implements it.
+    /// matched by name. `None` if no handler implements it. Throws if the method is a P/Invoke outside
+    /// CoreLib whose declaration CoreCLR might refuse, or might marshal other than as the types it passes say.
     ///
     /// A call a handler makes into `WoofWare.PosixKernel` that the library's model does not
     /// cover throws `UnmodelledException`; a handler that has more to say about it catches it
     /// itself (`KernelRefusal`), and this names the entry point for every other.
     let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+        refuseUnsupportedDeclaration ctx
+
         try
             let runtime = EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
             tryExecuteWith (keyedHandlers runtime) (handlersFor runtime) ctx

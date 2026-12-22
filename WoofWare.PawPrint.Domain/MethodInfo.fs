@@ -1257,7 +1257,7 @@ module MethodInfo =
     /// <c>Object</c>; both are correctly excluded by this check, and their <c>.ctor</c>/
     /// <c>Invoke</c> are never directly dispatched anyway.
     /// </summary>
-    let private declaringTypeIsDelegate (metadataReader : MetadataReader) (declaringDefn : TypeDefinition) : bool =
+    let declaringTypeIsDelegate (metadataReader : MetadataReader) (declaringDefn : TypeDefinition) : bool =
         if declaringDefn.BaseType.IsNil then
             false
         else
