@@ -153,16 +153,19 @@ module TestCircularBaseType =
             |> List.map (fun assembly -> assembly, assemblyRef assembly (Version (1, 0, 0, 0)) (BlobHandle ()))
             |> Map.ofList
 
-        let definition (index : int) : EntityHandle =
+        let rec definition (index : int) : EntityHandle =
             let c = classes.[index]
 
             if c.Assembly = name then
                 MetadataTokens.TypeDefinitionHandle (rowOf classes index)
                 |> TypeDefinitionHandle.op_Implicit
-            elif c.Enclosing.IsSome then
-                failwith "test bug: a base in another assembly must be a top-level class"
             else
-                md.AddTypeReference (others.[c.Assembly], text c.Namespace, text c.Name)
+                let scope =
+                    match c.Enclosing with
+                    | None -> others.[c.Assembly]
+                    | Some enclosing -> definition enclosing
+
+                md.AddTypeReference (scope, text c.Namespace, text c.Name)
                 |> TypeReferenceHandle.op_Implicit
 
         let baseToken (c : Class) : EntityHandle =
@@ -428,8 +431,8 @@ module TestCircularBaseType =
 
     /// Every class of a generated set loads, or is refused naming the same class, as on the host. Where
     /// the host refuses a base's TypeSpec for its shape, that is what the walk stops at too, without
-    /// reporting a cycle; and it only loads assemblies, so it passes a generic base named without an
-    /// instantiation, which the host refuses once it has followed the rest of the chain.
+    /// reporting a cycle; and where a chain that ends names a generic base without an instantiation,
+    /// which the host refuses once it has followed the rest of the chain, so does the walk.
     [<Test>]
     let ``Loading a base chain agrees with the host, circular or not`` () : unit =
         let property (cover : Chain -> unit) (classes : Class list) : unit =
@@ -460,9 +463,11 @@ module TestCircularBaseType =
                 let chain = chainOf classes index
 
                 match chain, outcome index c with
-                | [ Chain.MalformedSpec ], Error _ -> host.IsSome |> shouldEqual true
-                | [ Chain.EndsThroughBareGeneric ], Ok None -> host.IsSome |> shouldEqual true
-                | _, Ok outcome when not (List.contains Chain.MalformedSpec chain) -> outcome |> shouldEqual host
+                | [ Chain.MalformedSpec ], Error _
+                | [ Chain.EndsThroughBareGeneric ], Error _ -> host.IsSome |> shouldEqual true
+                | ([ Chain.MalformedSpec ] | [ Chain.EndsThroughBareGeneric ]), Ok outcome ->
+                    failwith $"%A{chain}: the host answered %A{host}, and PawPrint %A{outcome}"
+                | _, Ok outcome -> outcome |> shouldEqual host
                 | _, outcome -> failwith $"%A{chain}: the host answered %A{host}, and PawPrint %A{outcome}"
 
                 List.iter cover chain
@@ -728,13 +733,17 @@ public static class Program
 
         image.ToArray ()
 
-    /// Rows that lead to one another and never to a definition: `length` of them, each leading to the
-    /// next and the last to the first.
-    [<TestCase 1>]
-    [<TestCase 2>]
-    [<TestCase 3>]
-    let ``A reference that never arrives at a definition is refused`` (length : int) : unit =
-        let next (index : int) : int = (index + 1) % length
+    /// `length` rows that lead to one another and never to a definition: each leads to the next, and
+    /// the last back to the row `back`. The longest case has more rows than the stack has room for, had
+    /// each a frame of its own.
+    [<TestCase(1, 0)>]
+    [<TestCase(2, 0)>]
+    [<TestCase(3, 0)>]
+    [<TestCase(3, 1)>]
+    [<TestCase(100_000, 99_999)>]
+    let ``A reference that never arrives at a definition is refused`` (length : int, back : int) : unit =
+        let next (index : int) : int =
+            if index = length - 1 then back else index + 1
 
         let resolve
             (images : (string * byte[]) list)
@@ -751,10 +760,10 @@ public static class Program
                 unmodelled.Diagnostic |> shouldContainText "never arrives at a definition"
             | other -> failwith $"expected a refusal, got %A{other}"
 
-        // Assemblies that each forward `N.T` to the next.
+        // Assemblies that each forward `N.T` to the next, which must be few.
         let forwarders =
             [
-                for index in 0 .. length - 1 do
+                for index in 0 .. (if length > 10 then 0 else length - 1) do
                     let name = $"F%d{index}"
 
                     name,
@@ -763,7 +772,7 @@ public static class Program
                         (fun md ->
                             let target =
                                 md.AddAssemblyReference (
-                                    md.GetOrAddString $"F%d{next index}",
+                                    md.GetOrAddString (if length > 10 then "F0" else $"F%d{next index}"),
                                     Version (1, 0, 0, 0),
                                     StringHandle (),
                                     BlobHandle (),
@@ -845,6 +854,81 @@ public static class Program
                     ImmutableArray.Empty
                     references.TypeRefs.[MetadataTokens.TypeReferenceHandle 1]
             )
+
+    /// A base class that its assembly does not declare is what the guest is told about, by the name in
+    /// the reference to it: for a nested one, without the class it is nested in.
+    [<Test>]
+    let ``Assembly.GetType of a class with an absent base names the base`` () : unit =
+        let name = "AbsentBases"
+        let coreLib = typeof<obj>.Assembly.GetName().Name
+
+        let classes =
+            [
+                topLevel name "N" "Fine" None
+                topLevel coreLib "N" "Missing" None
+                topLevel name "N" "D" (Some 1)
+                topLevel name "N" "Outer" (Some 1)
+                { topLevel name "" "Inner" None with
+                    Enclosing = Some 3
+                }
+                topLevel coreLib "System" "String" None
+                { topLevel coreLib "M" "Gone" None with
+                    Enclosing = Some 5
+                }
+                topLevel name "N" "E" (Some 6)
+                { topLevel coreLib "M" "Lost" None with
+                    Enclosing = Some 1
+                }
+                topLevel name "N" "F" (Some 8)
+            ]
+
+        let driver =
+            """
+using System;
+using System.Reflection;
+
+public static class Program
+{
+    static int Check(Assembly assembly, string name, string expected, bool throwOnError)
+    {
+        try
+        {
+            assembly.GetType(name, throwOnError);
+            return 1;
+        }
+        catch (TypeLoadException e)
+        {
+            if (e.TypeName != expected) return 2;
+            if (e.Message != "Could not load type '" + expected + "' from assembly '" + typeof(object).Assembly.FullName + "'.") return 3;
+            return 0;
+        }
+    }
+
+    public static int Main()
+    {
+        Assembly assembly = typeof(N.Fine).Assembly;
+        string[] names = { "N.D", "N.Outer", "N.Outer+Inner", "N.Outer+Missing", "N.E", "N.F" };
+        string[] refused = { "N.Missing", "N.Missing", "N.Missing", "N.Missing", "M.Gone", "M.Lost" };
+
+        for (int i = 0; i < names.Length; i++)
+        {
+            int silent = Check(assembly, names[i], refused[i], false);
+            if (silent != 0) return 10 * (i + 1) + silent;
+
+            int throwing = Check(assembly, names[i], refused[i], true);
+            if (throwing != 0) return 10 * (i + 1) + 5 + throwing;
+        }
+
+        return 0;
+    }
+}
+"""
+
+        let onHost, onPawPrint =
+            terminates (fun () -> FabricatedGuest.runOnBoth name (emit name classes [] false) "Driver" driver)
+
+        onHost |> shouldEqual (RealRuntimeResult.NormalExit 0)
+        onPawPrint |> shouldEqual (FabricatedOutcome.Exited 0)
 
     /// PawPrint finds CoreLib by following the base chain of the class declaring `Main`, before any
     /// guest code runs.

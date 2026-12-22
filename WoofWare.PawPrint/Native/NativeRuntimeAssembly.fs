@@ -928,24 +928,21 @@ module NativeRuntimeAssembly =
                     (Some $"Could not load file or assembly '%s{reference.FullName}'.")
                     state
             | ForwarderMiss.BaseTypeAbsent typeMiss ->
-                // Wording measured off .NET 10, which reports the *base* type's name and the
-                // assembly that was supposed to declare it. `TypeName` is that same name there
-                // and stays null here, for the reason given on the sibling arm above.
-                let message =
+                // Measured: .NET 10 reports the *base* type, by the Namespace and Name of the
+                // reference to it, so a nested one without the type it is nested in; and the
+                // assembly that was supposed to declare it.
+                let searchedIn, ns, name =
                     match typeMiss with
-                    | TypeResolutionMiss.TopLevelTypeAbsent (searchedIn, missNs, missName) ->
-                        let qualified =
-                            match missNs with
-                            | None
-                            | Some "" -> missName
-                            | Some missNs -> $"%s{missNs}.%s{missName}"
+                    | TypeResolutionMiss.TopLevelTypeAbsent (searchedIn, ns, name) ->
+                        searchedIn, Option.defaultValue "" ns, name
+                    | TypeResolutionMiss.NestedTypeAbsent (searchedIn, _, ns, name) -> searchedIn, ns, name
 
-                        $"Could not load type '%s{qualified}' from assembly '%s{searchedIn}'."
-                    | TypeResolutionMiss.NestedTypeAbsent (searchedIn, declaringType, missNs, missName) ->
-                        let spelled = if missNs = "" then missName else $"%s{missNs}.%s{missName}"
-                        $"Could not load type '%s{declaringType}+%s{spelled}' from assembly '%s{searchedIn}'."
+                let typeName = if ns = "" then name else $"%s{ns}.%s{name}"
 
-                NativeHandlerResult.raiseExceptionWithMessage ctx.BaseClassTypes.TypeLoadException (Some message) state
+                NativeHandlerResult.raiseExceptionWithFields
+                    ctx.BaseClassTypes.TypeLoadException
+                    (IlMachineMemberResolution.classLoadGeneralFields typeName searchedIn)
+                    state
             | ForwarderMiss.BaseTypeCircular definition ->
                 let definedIn =
                     state.TypeSystem._LoadedAssemblies.ByDefinitionName definition.AssemblyFullName

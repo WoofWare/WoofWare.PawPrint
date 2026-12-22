@@ -7,6 +7,41 @@ open System.Reflection.Metadata
 [<RequireQualifiedAccess>]
 module BaseChainLoading =
 
+    /// What is absent when resolving `typeRef`, a reference in `assembly`, reported `miss`: always the
+    /// type it names, even where the miss is of a type enclosing that one. CoreCLR's exception names
+    /// the reference it was loading.
+    let private absent
+        (assembly : DumpedAssembly)
+        (typeRef : TypeRef)
+        (miss : TypeResolutionMiss)
+        : TypeResolutionMiss
+        =
+        // Ends, because a reference nested in itself resolves to no miss.
+        let rec enclosing (names : string list) (typeRef : TypeRef) : string list =
+            match typeRef.ResolutionScope with
+            | TypeRefResolutionScope.TypeRef parent ->
+                let parent = assembly.TypeRefs.[parent]
+
+                let name =
+                    if parent.Namespace = "" then
+                        parent.Name
+                    else
+                        $"%s{parent.Namespace}.%s{parent.Name}"
+
+                enclosing (name :: names) parent
+            | TypeRefResolutionScope.Assembly _
+            | TypeRefResolutionScope.ModuleDef _
+            | TypeRefResolutionScope.ModuleRef _ -> names
+
+        match enclosing [] typeRef, miss with
+        | [], _ -> miss
+        | names,
+          (TypeResolutionMiss.TopLevelTypeAbsent (searchedIn, _, _) | TypeResolutionMiss.NestedTypeAbsent (searchedIn,
+                                                                                                           _,
+                                                                                                           _,
+                                                                                                           _)) ->
+            TypeResolutionMiss.NestedTypeAbsent (searchedIn, String.concat "+" names, typeRef.Namespace, typeRef.Name)
+
     let rec private ensureTypeRefResolved
         (loadAssembly : IAssemblyLoad)
         (assemblies : LoadedAssemblies)
@@ -17,7 +52,8 @@ module BaseChainLoading =
         match LoadedTypeResolution.resolveTypeRef assemblies sourceAssembly ImmutableArray.Empty typeRef with
         | TypeResolutionResult.Resolved (resolvedAssembly, _, resolvedType) ->
             assemblies, Ok (resolvedAssembly, resolvedType.TypeDefHandle)
-        | TypeResolutionResult.NotFound miss -> assemblies, Error (BaseChainFailure.BaseTypeAbsent miss)
+        | TypeResolutionResult.NotFound miss ->
+            assemblies, Error (BaseChainFailure.BaseTypeAbsent (absent sourceAssembly typeRef miss))
         | TypeResolutionResult.Unmodelled unmodelled -> assemblies, Error (BaseChainFailure.Unmodelled unmodelled)
         | TypeResolutionResult.FirstLoadAssy assemblyRef ->
             let handle, referencedIn = assemblyRef.Handle
@@ -73,7 +109,8 @@ module BaseChainLoading =
     /// <summary>
     /// Load the assemblies the base-type chain of <paramref name="handle"/>, a definition of
     /// <paramref name="assy"/>, runs through. <paramref name="visited"/> holds the definitions the
-    /// walk has passed through on its way here.
+    /// walk has passed through on its way here, and <paramref name="bare"/> the generic one of them that
+    /// a base type most recently named by its own token, without an instantiation.
     /// </summary>
     /// <remarks>
     /// This threads the <c>DumpedAssembly</c> itself rather than its <c>AssemblyName</c>, and
@@ -87,6 +124,7 @@ module BaseChainLoading =
         (loadAssembly : IAssemblyLoad)
         (assemblies : LoadedAssemblies)
         (visited : ResolvedTypeIdentity list)
+        (bare : ResolvedTypeIdentity option)
         (assy : DumpedAssembly)
         (handle : TypeDefinitionHandle)
         : LoadedAssemblies * BaseChainFailure option
@@ -103,28 +141,56 @@ module BaseChainLoading =
 
         let visited = identity :: visited
 
+        // CoreCLR loads a base named by its own token before it refuses it for being generic
+        // (`ClassLoader::LoadTypeDefThrowing`, clsload.cpp), so whatever fails further along the chain
+        // is reported in preference, and so is a later base of this kind.
+        let bareAfter (baseType : DumpedAssembly) (handle : TypeDefinitionHandle) : ResolvedTypeIdentity option =
+            let baseType = baseType.TypeDefs.[handle]
+
+            if baseType.Generics.IsEmpty then
+                bare
+            else
+                Some baseType.Identity
+
         match typeDef.BaseType with
-        | None -> assemblies, None
+        | None ->
+            match bare with
+            | None -> assemblies, None
+            | Some bare ->
+                assemblies,
+                Some (
+                    BaseChainFailure.Unmodelled
+                        {
+                            Diagnostic =
+                                $"a base type is named without its type arguments: %s{TypeLoadRefusal.describe (TypeLoadRefusal.UninstantiatedDefinition bare)}"
+                        }
+                )
         | Some (BaseTypeInfo.TypeDef baseHandle) ->
-            ensureBaseTypeAssembliesLoaded loadAssembly assemblies visited assy baseHandle
+            ensureBaseTypeAssembliesLoaded loadAssembly assemblies visited (bareAfter assy baseHandle) assy baseHandle
         | Some (BaseTypeInfo.TypeRef baseHandle) ->
             let typeRef = assy.TypeRefs.[baseHandle]
 
             match ensureTypeRefResolved loadAssembly assemblies assy typeRef with
             | newAssemblies, Error failure -> newAssemblies, Some failure
             | newAssemblies, Ok (resolvedAssembly, resolvedHandle) ->
-                ensureBaseTypeAssembliesLoaded loadAssembly newAssemblies visited resolvedAssembly resolvedHandle
+                ensureBaseTypeAssembliesLoaded
+                    loadAssembly
+                    newAssemblies
+                    visited
+                    (bareAfter resolvedAssembly resolvedHandle)
+                    resolvedAssembly
+                    resolvedHandle
         | Some (BaseTypeInfo.TypeSpec baseHandle) ->
             let typeSpec = assy.TypeSpecs.[baseHandle].Signature
 
             match ensureTypeSpecResolved loadAssembly assemblies assy typeSpec with
             | newAssemblies, Error failure -> newAssemblies, Some failure
             | newAssemblies, Ok (resolvedAssembly, resolvedHandle) ->
-                ensureBaseTypeAssembliesLoaded loadAssembly newAssemblies visited resolvedAssembly resolvedHandle
+                ensureBaseTypeAssembliesLoaded loadAssembly newAssemblies visited bare resolvedAssembly resolvedHandle
 
     /// <summary>
     /// Load every assembly reachable from the base-type chain of the given type definition, or
-    /// report the first reference that would not bind, or that the chain is circular.
+    /// report the first reference that would not bind, or why CoreCLR refuses the chain.
     /// </summary>
     /// <remarks>
     /// <para><paramref name="assy"/> must be the canonical instance for the assembly which defines
@@ -140,4 +206,4 @@ module BaseChainLoading =
         (typeDefinitionHandle : TypeDefinitionHandle)
         : LoadedAssemblies * BaseChainFailure option
         =
-        ensureBaseTypeAssembliesLoaded loadAssembly assemblies [] assy typeDefinitionHandle
+        ensureBaseTypeAssembliesLoaded loadAssembly assemblies [] None assy typeDefinitionHandle

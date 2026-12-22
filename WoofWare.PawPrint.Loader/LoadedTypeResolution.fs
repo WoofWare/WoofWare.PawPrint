@@ -23,28 +23,41 @@ open Microsoft.FSharp.Core
 /// </remarks>
 [<RequireQualifiedAccess>]
 module LoadedTypeResolution =
-    /// A metadata row that resolving a name passes through on its way to a definition, by the full name
-    /// of the assembly holding it.
-    [<RequireQualifiedAccess>]
-    type private Row =
-        | ExportedType of assembly : string * ExportedTypeHandle
-        | TypeReference of assembly : string * TypeReferenceHandle
+    // Where a row leads depends on nothing but the row, so a resolution that returns to one would go
+    // round for ever: assemblies that forward a name to one another, or a row nested in itself.
+    // CoreCLR gives up on a forwarder chain after 1024 hops, and finds nothing.
+    let private neverArrives (row : EntityHandle) (assembly : DumpedAssembly) : UnmodelledBinding =
+        {
+            Diagnostic =
+                $"%O{row.Kind} 0x%08x{MetadataTokens.GetToken row} of %s{assembly.DefinitionFullName} never arrives at a definition: following it leads back to it"
+        }
 
-    // Where a row leads depends on nothing but the row, so a resolution that returns to one it is
-    // still resolving would go round for ever: assemblies that forward a name to one another, or a
-    // row nested in itself. CoreCLR gives up on a forwarder chain after 1024 hops, and finds nothing.
-    let private neverArrives (row : Row) : TypeResolutionResult =
-        let row =
-            match row with
-            | Row.ExportedType (assembly, handle) ->
-                $"exported type 0x%08x{MetadataTokens.GetToken (ExportedTypeHandle.op_Implicit handle : EntityHandle)} of %s{assembly}"
-            | Row.TypeReference (assembly, handle) ->
-                $"type reference 0x%08x{MetadataTokens.GetToken (TypeReferenceHandle.op_Implicit handle : EntityHandle)} of %s{assembly}"
+    /// `row` and the rows enclosing it, outermost first, or a row that encloses itself. A loop, not a
+    /// recursion, because a table may chain more rows than the stack has room for.
+    let private enclosingChain<'handle, 'row when 'handle : equality>
+        (enclosing : 'row -> 'handle voption)
+        (get : 'handle -> 'row)
+        (row : 'row)
+        : Result<'row * 'row list, 'handle>
+        =
+        match enclosing row with
+        | ValueNone -> Ok (row, [])
+        | ValueSome parent ->
 
-        TypeResolutionResult.Unmodelled
-            {
-                Diagnostic = $"%s{row} never arrives at a definition: following it leads back to it"
-            }
+        let seen = HashSet<'handle> ()
+
+        let rec go (nested : 'row list) (parent : 'handle) : Result<'row * 'row list, 'handle> =
+            if not (seen.Add parent) then
+                Error parent
+            else
+
+            let row = get parent
+
+            match enclosing row with
+            | ValueNone -> Ok (row, nested)
+            | ValueSome parent -> go (row :: nested) parent
+
+        go [ row ] parent
 
     let private resolveDefinedType
         (genericArgs : ImmutableArray<TypeDefn>)
@@ -58,9 +71,12 @@ module LoadedTypeResolution =
             TypeInfo.applyGenericArgs genericArgs ty
         )
 
+    /// The type that `assy` declares by this name or, if it has only a forwarder of that name, the one
+    /// the forwarder arrives at. `forwardedBy` holds the full names of the assemblies whose forwarders
+    /// led here: the name does not change on the way, so to return to one is to go round.
     let rec private resolveTopLevelTypeInAssembly
         (assemblies : LoadedAssemblies)
-        (visited : Row list)
+        (forwardedBy : Set<string>)
         (genericArgs : ImmutableArray<TypeDefn>)
         (assy : DumpedAssembly)
         (ns : string option)
@@ -73,20 +89,55 @@ module LoadedTypeResolution =
         | Some typeDef -> resolveDefinedType genericArgs assy typeDef
         | None ->
             match assy.TryGetTopLevelExportedType ns name with
-            | Some export -> followExport visited assy assemblies genericArgs export
+            | Some export -> followTopLevelExport assemblies forwardedBy genericArgs assy export
             | None ->
                 TypeResolutionMiss.TopLevelTypeAbsent (assy.DefinitionFullName, ns, name)
                 |> TypeResolutionResult.NotFound
 
+    and private followTopLevelExport
+        (assemblies : LoadedAssemblies)
+        (forwardedBy : Set<string>)
+        (genericArgs : ImmutableArray<TypeDefn>)
+        (fromAssembly : DumpedAssembly)
+        (export : WoofWare.PawPrint.ExportedType)
+        : TypeResolutionResult
+        =
+        match export.Data with
+        | ExportedTypeData.ForwardsTo _ when Set.contains fromAssembly.DefinitionFullName forwardedBy ->
+            neverArrives (ExportedTypeHandle.op_Implicit export.Handle) fromAssembly
+            |> TypeResolutionResult.Unmodelled
+        | ExportedTypeData.ForwardsTo assyRef ->
+            let assyRef = fromAssembly.AssemblyReferences.[assyRef]
+
+            match assemblies.TryResolveReference assyRef with
+            | None -> TypeResolutionResult.FirstLoadAssy assyRef
+            | Some toAssy ->
+                resolveTopLevelTypeInAssembly
+                    assemblies
+                    (Set.add fromAssembly.DefinitionFullName forwardedBy)
+                    genericArgs
+                    toAssy
+                    export.Namespace
+                    export.Name
+        | ExportedTypeData.ParentExportedType _ ->
+            failwith
+                $"BUG: %O{export.Handle} of %s{fromAssembly.DefinitionFullName} is a nested exported type, followed as a top-level one"
+        | ExportedTypeData.AssemblyFile _ ->
+            TypeResolutionResult.Unmodelled
+                {
+                    Diagnostic =
+                        sprintf
+                            "AssemblyFile exported types are not yet supported while resolving %A from %s"
+                            export.Handle
+                            fromAssembly.DefinitionFullName
+                }
+
     // No exported-type fallback is needed here (unlike resolveTopLevelTypeInAssembly).
-    // This function is only reached after the parent TypeRef has been fully resolved through
+    // This function is only reached after the outermost type has been fully resolved through
     // any forwarding chains, so `assy` is the assembly that *defines* the declaring type.
     // ECMA-335 requires nested types to reside in the same assembly as their declaring type,
     // so the child must be a local TypeDef here.
-    // Nested *forwarded* types (ExportedTypeData.ParentExportedType) are handled by a
-    // separate code path: followExport -> resolveExportedTypeByChain.
-    and private resolveNestedTypeInAssembly
-        (assemblies : LoadedAssemblies)
+    let private resolveNestedTypeInAssembly
         (genericArgs : ImmutableArray<TypeDefn>)
         (assy : DumpedAssembly)
         (declaringType : ResolvedTypeIdentity)
@@ -105,174 +156,29 @@ module LoadedTypeResolution =
             )
             |> TypeResolutionResult.NotFound
 
-    and private resolveTypeRefInAssembly
-        (assemblies : LoadedAssemblies)
-        (visited : Row list)
+    /// Resolve a chain of nested names, outermost first, each inside the last, from the outermost type.
+    /// `resolveOutermost` and each lookup are given the arguments to instantiate their type at. Only the
+    /// identity of an enclosing type is wanted, so each is resolved open: the arguments belong to the
+    /// innermost type, whose parameter list includes those of the types enclosing it.
+    let private resolveInside
         (genericArgs : ImmutableArray<TypeDefn>)
-        (referencedInAssembly : DumpedAssembly)
-        (typeRefHandle : TypeReferenceHandle)
+        (nested : (string * string) list)
+        (resolveOutermost : ImmutableArray<TypeDefn> -> TypeResolutionResult)
         : TypeResolutionResult
         =
-        let row = Row.TypeReference (referencedInAssembly.DefinitionFullName, typeRefHandle)
+        let rec go (nested : (string * string) list) (declaring : TypeResolutionResult) : TypeResolutionResult =
+            match nested, declaring with
+            | [], _
+            | _, TypeResolutionResult.FirstLoadAssy _
+            | _, TypeResolutionResult.NotFound _
+            | _, TypeResolutionResult.Unmodelled _ -> declaring
+            | (ns, name) :: rest, TypeResolutionResult.Resolved (assembly, declaring, _) ->
+                let genericArgs = if rest.IsEmpty then genericArgs else ImmutableArray.Empty
 
-        if List.contains row visited then
-            neverArrives row
-        else
+                resolveNestedTypeInAssembly genericArgs assembly declaring ns name |> go rest
 
-        let target = referencedInAssembly.TypeRefs.[typeRefHandle]
-        followTypeRef (row :: visited) assemblies referencedInAssembly genericArgs target
-
-    and private resolveExportedTypeByChain
-        (targetAssembly : DumpedAssembly)
-        (resolvedParent : ResolvedTypeIdentity option)
-        (exportedType : WoofWare.PawPrint.ExportedType)
-        : Result<ResolvedTypeIdentity, TypeResolutionMiss>
-        =
-        match resolvedParent with
-        | Some parent ->
-            // The row's own namespace, as CoreCLR hashes it (`ComputeHashFunctionWithExportedType`,
-            // classhash.cpp).
-            let ns = exportedType.Namespace |> Option.defaultValue ""
-
-            match targetAssembly.TryGetNestedTypeDef parent.TypeDefinition.Get ns exportedType.Name with
-            | Some nested ->
-                ResolvedTypeIdentity.ofDefinitionInAssembly targetAssembly.DefinitionFullName nested.TypeDefHandle
-                |> Ok
-            | None ->
-                TypeResolutionMiss.NestedTypeAbsent (
-                    targetAssembly.DefinitionFullName,
-                    Assembly.fullName targetAssembly parent,
-                    ns,
-                    exportedType.Name
-                )
-                |> Error
-        | None ->
-            let nsString = exportedType.Namespace |> Option.defaultValue ""
-
-            match targetAssembly.TryGetTopLevelTypeDef nsString exportedType.Name with
-            | Some topLevel ->
-                ResolvedTypeIdentity.ofDefinitionInAssembly targetAssembly.DefinitionFullName topLevel.TypeDefHandle
-                |> Ok
-            | None ->
-                TypeResolutionMiss.TopLevelTypeAbsent (
-                    targetAssembly.DefinitionFullName,
-                    exportedType.Namespace,
-                    exportedType.Name
-                )
-                |> Error
-
-    and private followExport
-        (visited : Row list)
-        (fromAssembly : DumpedAssembly)
-        (assemblies : LoadedAssemblies)
-        (genericArgs : ImmutableArray<TypeDefn>)
-        (ty : WoofWare.PawPrint.ExportedType)
-        : TypeResolutionResult
-        =
-        let row = Row.ExportedType (fromAssembly.DefinitionFullName, ty.Handle)
-
-        if List.contains row visited then
-            neverArrives row
-        else
-
-        let visited = row :: visited
-
-        match ty.Data with
-        | ExportedTypeData.ForwardsTo assyRef ->
-            let assyRef = fromAssembly.AssemblyReferences.[assyRef]
-
-            match assemblies.TryResolveReference assyRef with
-            | None -> TypeResolutionResult.FirstLoadAssy assyRef
-            | Some toAssy -> resolveTopLevelTypeInAssembly assemblies visited genericArgs toAssy ty.Namespace ty.Name
-        | ExportedTypeData.ParentExportedType parentExport ->
-            let parent = fromAssembly.ExportedTypes.[parentExport]
-
-            // As with a TypeRef's declaring type, only the parent's identity is wanted.
-            match followExport visited fromAssembly assemblies ImmutableArray.Empty parent with
-            | TypeResolutionResult.FirstLoadAssy assyRef -> TypeResolutionResult.FirstLoadAssy assyRef
-            | TypeResolutionResult.NotFound miss -> TypeResolutionResult.NotFound miss
-            | TypeResolutionResult.Unmodelled unmodelled -> TypeResolutionResult.Unmodelled unmodelled
-            | TypeResolutionResult.Resolved (targetAssembly, parentIdentity, _) ->
-
-            match resolveExportedTypeByChain targetAssembly (Some parentIdentity) ty with
-            | Error miss -> TypeResolutionResult.NotFound miss
-            | Ok identity ->
-                let typeDef = Assembly.resolveTypeIdentityDefinition targetAssembly identity
-                TypeResolutionResult.Resolved (targetAssembly, identity, TypeInfo.applyGenericArgs genericArgs typeDef)
-        | ExportedTypeData.AssemblyFile _ ->
-            TypeResolutionResult.Unmodelled
-                {
-                    Diagnostic =
-                        sprintf
-                            "AssemblyFile exported types are not yet supported while resolving %A from %s"
-                            ty.Handle
-                            fromAssembly.DefinitionFullName
-                }
-
-    and private followTypeRef
-        (visited : Row list)
-        (assemblies : LoadedAssemblies)
-        (referencedInAssembly : DumpedAssembly)
-        (genericArgs : ImmutableArray<TypeDefn>)
-        (target : TypeRef)
-        : TypeResolutionResult
-        =
-        match target.ResolutionScope with
-        | TypeRefResolutionScope.Assembly r ->
-            match referencedInAssembly.AssemblyReferences.TryGetValue r with
-            | false, _ ->
-                TypeResolutionResult.Unmodelled
-                    {
-                        Diagnostic =
-                            sprintf
-                                "AssemblyReferenceHandle %A not found in assembly %s. Available references: %A"
-                                r
-                                referencedInAssembly.DefinitionFullName
-                                (referencedInAssembly.AssemblyReferences.Keys |> Seq.toList)
-                    }
-            | true, assemblyRef ->
-
-            match assemblies.TryResolveReference assemblyRef with
-            | None -> TypeResolutionResult.FirstLoadAssy assemblyRef
-            | Some assy ->
-                resolveTopLevelTypeInAssembly assemblies visited genericArgs assy (Some target.Namespace) target.Name
-        | TypeRefResolutionScope.TypeRef parent ->
-            // Only the declaring type's identity is wanted, so it is resolved open: the arguments
-            // belong to the nested type, whose parameter list includes the declaring type's.
-            match resolveTypeRefInAssembly assemblies visited ImmutableArray.Empty referencedInAssembly parent with
-            | TypeResolutionResult.FirstLoadAssy assyRef -> TypeResolutionResult.FirstLoadAssy assyRef
-            | TypeResolutionResult.NotFound miss -> TypeResolutionResult.NotFound miss
-            | TypeResolutionResult.Unmodelled unmodelled -> TypeResolutionResult.Unmodelled unmodelled
-            | TypeResolutionResult.Resolved (targetAssembly, parentIdentity, _) ->
-                // The TypeRef's own namespace, as CoreCLR hashes it (`ComputeHashFunctionWithTypeRef`,
-                // classhash.cpp).
-                resolveNestedTypeInAssembly
-                    assemblies
-                    genericArgs
-                    targetAssembly
-                    parentIdentity
-                    target.Namespace
-                    target.Name
-        | TypeRefResolutionScope.ModuleDef _ ->
-            // The type is defined in the current module.
-            resolveTopLevelTypeInAssembly
-                assemblies
-                visited
-                genericArgs
-                referencedInAssembly
-                (Some target.Namespace)
-                target.Name
-        | TypeRefResolutionScope.ModuleRef moduleRef ->
-            TypeResolutionResult.Unmodelled
-                {
-                    Diagnostic =
-                        sprintf
-                            "ModuleRef type resolution is not yet supported for type %s.%s in assembly %s via module ref %A"
-                            target.Namespace
-                            target.Name
-                            referencedInAssembly.DefinitionFullName
-                            moduleRef
-                }
+        resolveOutermost (if nested.IsEmpty then genericArgs else ImmutableArray.Empty)
+        |> go nested
 
     let resolveTypeFromExport
         (fromAssembly : DumpedAssembly)
@@ -281,7 +187,28 @@ module LoadedTypeResolution =
         (ty : WoofWare.PawPrint.ExportedType)
         : TypeResolutionResult
         =
-        followExport [] fromAssembly assemblies genericArgs ty
+        let enclosing (export : WoofWare.PawPrint.ExportedType) : ExportedTypeHandle voption =
+            match export.Data with
+            | ExportedTypeData.ParentExportedType parent -> ValueSome parent
+            | ExportedTypeData.ForwardsTo _
+            | ExportedTypeData.AssemblyFile _ -> ValueNone
+
+        match enclosingChain enclosing (fun handle -> fromAssembly.ExportedTypes.[handle]) ty with
+        | Error row ->
+            neverArrives (ExportedTypeHandle.op_Implicit row) fromAssembly
+            |> TypeResolutionResult.Unmodelled
+        | Ok (outermost, nested) ->
+
+        // The row's own namespace, as CoreCLR hashes it (`ComputeHashFunctionWithExportedType`,
+        // classhash.cpp).
+        let nested =
+            nested
+            |> List.map (fun export -> Option.defaultValue "" export.Namespace, export.Name)
+
+        resolveInside
+            genericArgs
+            nested
+            (fun genericArgs -> followTopLevelExport assemblies Set.empty genericArgs fromAssembly outermost)
 
     let resolveTypeRef
         (assemblies : LoadedAssemblies)
@@ -290,7 +217,73 @@ module LoadedTypeResolution =
         (target : TypeRef)
         : TypeResolutionResult
         =
-        followTypeRef [] assemblies referencedInAssembly genericArgs target
+        let enclosing (typeRef : TypeRef) : TypeReferenceHandle voption =
+            match typeRef.ResolutionScope with
+            | TypeRefResolutionScope.TypeRef parent -> ValueSome parent
+            | TypeRefResolutionScope.Assembly _
+            | TypeRefResolutionScope.ModuleDef _
+            | TypeRefResolutionScope.ModuleRef _ -> ValueNone
+
+        match enclosingChain enclosing (fun handle -> referencedInAssembly.TypeRefs.[handle]) target with
+        | Error row ->
+            neverArrives (TypeReferenceHandle.op_Implicit row) referencedInAssembly
+            |> TypeResolutionResult.Unmodelled
+        | Ok (outermost, nested) ->
+
+        let resolveOutermost (genericArgs : ImmutableArray<TypeDefn>) : TypeResolutionResult =
+            match outermost.ResolutionScope with
+            | TypeRefResolutionScope.Assembly r ->
+                match referencedInAssembly.AssemblyReferences.TryGetValue r with
+                | false, _ ->
+                    TypeResolutionResult.Unmodelled
+                        {
+                            Diagnostic =
+                                sprintf
+                                    "AssemblyReferenceHandle %A not found in assembly %s. Available references: %A"
+                                    r
+                                    referencedInAssembly.DefinitionFullName
+                                    (referencedInAssembly.AssemblyReferences.Keys |> Seq.toList)
+                        }
+                | true, assemblyRef ->
+
+                match assemblies.TryResolveReference assemblyRef with
+                | None -> TypeResolutionResult.FirstLoadAssy assemblyRef
+                | Some assy ->
+                    resolveTopLevelTypeInAssembly
+                        assemblies
+                        Set.empty
+                        genericArgs
+                        assy
+                        (Some outermost.Namespace)
+                        outermost.Name
+            | TypeRefResolutionScope.TypeRef _ ->
+                failwith
+                    $"BUG: the outermost type reference around %s{target.Name} in %s{referencedInAssembly.DefinitionFullName} is nested"
+            | TypeRefResolutionScope.ModuleDef _ ->
+                // The type is defined in the current module.
+                resolveTopLevelTypeInAssembly
+                    assemblies
+                    Set.empty
+                    genericArgs
+                    referencedInAssembly
+                    (Some outermost.Namespace)
+                    outermost.Name
+            | TypeRefResolutionScope.ModuleRef moduleRef ->
+                TypeResolutionResult.Unmodelled
+                    {
+                        Diagnostic =
+                            sprintf
+                                "ModuleRef type resolution is not yet supported for type %s.%s in assembly %s via module ref %A"
+                                outermost.Namespace
+                                outermost.Name
+                                referencedInAssembly.DefinitionFullName
+                                moduleRef
+                    }
+
+        // The TypeRef's own namespace, as CoreCLR hashes it (`ComputeHashFunctionWithTypeRef`,
+        // classhash.cpp).
+        let nested = nested |> List.map (fun typeRef -> typeRef.Namespace, typeRef.Name)
+        resolveInside genericArgs nested resolveOutermost
 
     let resolveTopLevelTypeFromName
         (assy : DumpedAssembly)
@@ -300,4 +293,4 @@ module LoadedTypeResolution =
         (genericArgs : ImmutableArray<TypeDefn>)
         : TypeResolutionResult
         =
-        resolveTopLevelTypeInAssembly assemblies [] genericArgs assy ns name
+        resolveTopLevelTypeInAssembly assemblies Set.empty genericArgs assy ns name
