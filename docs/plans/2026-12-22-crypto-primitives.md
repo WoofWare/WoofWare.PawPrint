@@ -1,6 +1,6 @@
 # Implement the cryptographic primitives behind System.Security.Cryptography
 
-Status: stages 1 to 6 are done. Decisions A and B below were Patrick's, made on 2026-12-22. Decision C is open, and the
+Status: stages 1 to 7 are done. Decisions A and B below were Patrick's, made on 2026-12-22. Decision C is open, and the
 stages that need it wait for it.
 
 Measured 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
