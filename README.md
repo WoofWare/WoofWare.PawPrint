@@ -51,7 +51,7 @@ See the [run-a-program.md](./docs/user/run-a-program.md) doc for how to run a pr
 
 * Fully deterministic, ultimately to the point of supporting time-travel debugging and fuzzing over the order of thread execution. All sources of nondeterminism must be controllable by the PawPrint user somehow, such that emulating the same program twice from the same starting state always produces the same execution history.
 * Fully managed. For example, I reimplement a *large* number of methods which are defined by P/Invoke, so that my deterministic runtime does not have to emulate native code.
-* Fully in-memory except insofar as the program under test performs filesystem operations. (Filesystem operations are not yet supported, although the stderr/stdout file descriptors are.)
+* Fully in-memory. When the program under test reads or writes files, it does so on an emulated filesystem, never the host's.
 * No monkey-patching stuff out for convenience. IL interpretation is faithful. We emulate a rather eccentric JIT (the BCL relies on the presence of a JIT!), but if it's not a JIT intrinsic and it's not native code, we execute its genuine implementation.
 
 ## Non-goals

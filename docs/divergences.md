@@ -14,11 +14,11 @@ If a program of yours hits one of these, the workaround is usually to rewrite th
 
 **CoreCLR**: For a type whose `TypeAttributes` includes the `BeforeFieldInit` flag (Roslyn applies this to every type without an explicit `static T()`), the runtime may defer the `.cctor` past instance creation, instance method calls, and static method calls, and only commits to running it before the first *static-field access* on the type. In practice CoreCLR's JIT does defer.
 
-**PawPrint**: Runs `.cctor` eagerly on `newobj`, `Activator.CreateInstance<T>()`, and the other instance-creation paths, regardless of `BeforeFieldInit`. A user program may therefore observe `.cctor` side effects (logging, `Tracker.Flag = true`, an exception thrown out of a field initialiser) one event earlier than CoreCLR would emit them.
+**PawPrint**: Ignores `BeforeFieldInit`, and runs every type's `.cctor` when ECMA-335 I.8.9.5 requires it of a type without the flag: at the first access to a static field, or the first call to a static method, to a constructor, or to an instance method of a value type. A user program may therefore observe `.cctor` side effects (logging, `Tracker.Flag = true`, an exception thrown out of a field initialiser) earlier than CoreCLR would emit them, or where CoreCLR would never run the `.cctor` at all.
 
-**Spec status**: Compliant. ECMA-335 II.10.5.3.2 explicitly allows the runtime to run a `BeforeFieldInit` `.cctor` earlier than the latest legal moment; "eager always" is one of the legal schedules.
+**Spec status**: Compliant. ECMA-335 I.8.9.5 has a `BeforeFieldInit` `.cctor` run "at, or sometime before, first access to any static field", so running it at an earlier event is one of the legal schedules.
 
-**Why we chose this**: PawPrint's headline goal is deterministic simulation. CoreCLR's `BeforeFieldInit` schedule depends on JIT inlining decisions, tier-up timing, and other runtime state that is hard to reproduce. A schedule of the form "always at the first use" is simpler to reason about and trivially reproducible across runs. We also already need a consistent rule because the static-access opcodes do not yet trigger `.cctor` themselves — closing both gaps coherently is a larger refactor than has been done so far.
+**Why we chose this**: PawPrint's headline goal is deterministic simulation. CoreCLR's `BeforeFieldInit` schedule depends on JIT inlining decisions, tier-up timing, and other runtime state that is hard to reproduce. A schedule of the form "always at the first use" is simpler to reason about and trivially reproducible across runs.
 
 **Observable example**:
 
@@ -36,7 +36,7 @@ var c = new C();
 // PawPrint: Tracker.CctorRan is true.
 ```
 
-**Where this lives in code**: The eager triggers are `UnaryMetadataObjectOps.fs` (`newobj`) and the `Activator.CreateInstance<T>()` intrinsic in `IlMachineStateExecution.fs`. A trigger-aware central policy is sketched in the PR conversation that introduced the Activator intrinsic; nobody has implemented it yet.
+**Where this lives in code**: For a call, `IlMachineStateExecution.callMethod` marks the new frame, and `AbstractMachine.runPendingTypeInit` runs the `.cctor` before the frame's first instruction. For a static field, the opcodes in `UnaryMetadataFieldOps.fs` run it themselves, through `IlMachineStateExecution.loadClass`.
 
 ## Last-bit results of the transcendental `Math` functions
 
@@ -1163,10 +1163,12 @@ Console.WriteLine(Environment.TickCount64 - before);
 ```
 
 **Where this lives in code**: `EmulatedKernel.VirtualClockTicks` is the clock, a view in
-100 ns ticks of the kernel's `UnixMachineState.NanosecondsSinceBoot`, and
-`EmulatedKernel.InstructionCostTicks` the rate; `Program.stepPrepared` is its only writer, via
-the validating `EmulatedKernel.withVirtualClockTicks`. The three shim entry points the guest
-sees are `systemTimeAsTicks`, `monotonicTimestampNanos` and `lowResolutionTimestampMs` in
+100 ns ticks of `UnixSystem.nanosecondsSinceBoot` in the kernel,
+[WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel), and
+`MachineClock.InstructionCostTicks` is the rate. Only `MultiProgram.advance` writes the clock: it
+charges each instruction through `EmulatedKernel.retireStep`, and jumps through
+`EmulatedKernel.withVirtualClockTicks`. The three shim entry points the guest sees are
+`systemTimeAsTicks`, `monotonicTimestampNanos` and `lowResolutionTimestampMs` in
 `Native/ClockPal.fs`, each reading the kernel's `UnixClock.clockGettime` for the clock the real
 shim reads on the simulated flavour. `TestSchedulerSleepFairness` pins that a sleeping thread
 is observably asleep.
@@ -1776,16 +1778,17 @@ foreach (string entry in Directory.EnumerateFileSystemEntries("d"))
 // readdir filled. One getdents call at a time, each filesystem's rule above.
 ```
 
-**Where this lives in code**: `VirtualFileSystem.nextDirectoryEntry` and the `DirectoryCursor` type
-beside it. [`TestDirectoryEnumeration.fs`](https://github.com/Smaug123/WoofWare.PosixKernel/blob/main/WoofWare.PosixKernel.Test/TestDirectoryEnumeration.fs), in the kernel's repository, pins every case above, including
-the property that deleting each name as it is returned always empties the directory.
+**Where this lives in code**: in the kernel, [WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel):
+`VirtualFileSystem.nextDirectoryEntry` and the `DirectoryCursor` type beside it. The kernel's
+`TestDirectoryEnumeration` pins every case above, including the property that deleting each name as
+it is returned always empties the directory.
 
 ## Directory enumeration order is the model's own, not any kernel's
 
 **CoreCLR (and any Unix)**: the order `readdir(3)` returns names in is arbitrary and machine-
 specific, and *no* entry has a fixed position — the dots included. Measured, the same seven names
 come back as `z é a sub ls C b` on APFS and `b a C é z sub ls` on a Linux overlay. On the two
-filesystems this library models, the order is an exact rule nonetheless: tmpfs yields the newest link
+filesystems the kernel models, the order is an exact rule nonetheless: tmpfs yields the newest link
 first and APFS orders by a hash of the name (the table in the section above), and both put the dots
 first. A directory holding the single name `z` enumerates as:
 
@@ -1803,8 +1806,8 @@ where the dots come *last* and in the other order. What separates the machines w
 the two that disagree are both ext4, so it is a property of the individual filesystem rather than
 of the flavour, and no claim is made here about which property.
 
-**PawPrint**: the directory's names in unsigned byte order, which is the order
-`DirectoryContent.Entries` already holds them in, and *then* `..` and `.` — the dots last.
+**PawPrint**: the directory's names in unsigned byte order, which is the order the kernel already
+holds them in, and *then* `..` and `.` — the dots last.
 Deterministic across runs and machines, which is the whole point of the interpreter.
 
 **Spec status**: unspecified. No portable program may depend on enumeration order, and any that does
@@ -1829,10 +1832,11 @@ filesystem. Any one of the first two could be reproduced, but none is *the* orde
 determinism and cost, and the map's own order is free. That order is unsigned byte order, because a name *is* its bytes: `UnixByteString`'s
 comparison, lexicographic with a proper prefix first.
 
-**Where this lives in code**: `VirtualFileSystem.nextDirectoryEntry`. Every test that compares a
-listing sorts it first, and `TestVirtualFileSystemAgainstHost`'s
-`the model lists exactly the names this kernel lists` compares sets rather than sequences for
-exactly this reason. `sourcesPure/EnumerateSeeded.cs` sorts the shim's own walk too, dots included,
+**Where this lives in code**: `VirtualFileSystem.nextDirectoryEntry` in the kernel,
+[WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel). Every test that compares a listing
+sorts it first, and the kernel's `TestVirtualFileSystemAgainstHost` compares sets rather than
+sequences (`the model lists exactly the names this kernel lists`), for exactly this reason.
+`sourcesPure/EnumerateSeeded.cs` sorts the shim's own walk too, dots included,
 since it is the differential tier and may claim only what holds on every machine either runtime
 might run on.
 
@@ -1859,8 +1863,8 @@ three, which macOS would refuse. The Linux flavour binds any NUL-free bytes, as 
 EILSEQ falls among the other refusals is modelled as measured: last, after `NAME_MAX` and the parent's
 write permission.
 
-A host's filesystem seed is held to the same rule as a binding, as it is to `NAME_MAX`: a Darwin seed
-holding a name that is not UTF-8 is refused with `CurrentDirectoryFault.SeedNameNotBindable`.
+A host's filesystem seed is held to the same rule as a binding, as it is to `NAME_MAX`: a run whose
+Darwin seed holds a name that is not UTF-8 is refused before it starts.
 
 **Spec status**: POSIX guarantees only its portable filename character set. Which other names a
 filesystem accepts is up to the filesystem.
@@ -1877,13 +1881,14 @@ a file with a `string`, which CoreLib encodes as UTF-8 before the call. So bytes
 arrive only through a hand-rolled P/Invoke, and that case is modelled exactly. A guest naming a file
 after a noncharacter, or stacking 33 accents on one letter, is much rarer.
 
-**Where this lives in code**: `BindableEntryNames.StrictUtf8`, applied as the last step of
-`CreatingOpenRules.verdict`, `MkDirRules.verdict` and `RenameRules.verdict`. The three over-admitted
-classes are pinned deliberately by `TestUnixPathBytes`'s
-`Darwin binds the valid UTF-8 that APFS refuses, by choice`, and against a live APFS by
-`TestBindingAgainstHost`'s `the model's Darwin binds what APFS refuses, and only that`, so a change on
-either side is noticed. A faithful model would be a new `BindableEntryNames.AppleUnicode` case beside
-`StrictUtf8`, and those two tests are the ones it would flip. The probes and the full measurement are in
+**Where this lives in code**: `BindableEntryNames.StrictUtf8` in the kernel,
+[WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel), which every call that binds a name
+applies last. The three over-admitted classes are pinned deliberately by the kernel's
+`TestUnixPathBytes` (`Darwin binds the valid UTF-8 that APFS refuses, by choice`), and against a
+live APFS by its `TestBindingAgainstHost`
+(`the model's Darwin binds what APFS refuses, and only that`), so a change on either side is
+noticed. A faithful model would be another case beside `StrictUtf8`, and those two tests are the
+ones it would flip. The probes and the full measurement are in
 `docs/plans/2026-09-20-unix-path-bytes.md` §1.1 and its sibling directory.
 
 ## A directory descriptor's position is not reported part of the way through a scan
@@ -1932,8 +1937,9 @@ by *inferring* its number (descriptors are handed out lowest-free, so an `open` 
 does that deliberately, to check that the interpreter's own bookkeeping survives a guest closing it,
 and that a `readdir` through the closed descriptor answers EBADF as a real libc's does.
 
-**Where this lives in code**: the directory arm of `UnixDescriptor.lseek` (`LSeekRefusal.DirectoryPosition`),
-and `UnixNamespace.readDirectoryEntry` (`ReadDirectoryRefusal.UnenumerablePosition`).
+**Where this lives in code**: in the kernel, [WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel):
+the directory arm of `UnixDescriptor.lseek` (`LSeekRefusal.DirectoryPosition`), and
+`UnixNamespace.readDirectoryEntry` (`ReadDirectoryRefusal.UnenumerablePosition`).
 
 ## A failing `getcwd` leaves the caller's buffer untouched
 
@@ -1969,7 +1975,7 @@ unmapped destination on macOS 26.6:
 
 1016 is neither PATH_MAX (1024) nor any documented constant — it is one libc build's internal slack,
 selecting between the `__getcwd` syscall and the user-space backward assembly. PawPrint models
-kernels, not that route selection, so `UnixPathResolution.getcwd` **refuses** an unwritable destination for
+kernels, not that route selection, so it **refuses** an unwritable destination for
 any capacity of two or more, on that flavour, whatever the path length. This deliberately
 over-refuses the top row, where the real call answers ERANGE: a refusal says "this library cannot
 tell you", where encoding 1016 would answer ERANGE for calls that really die. At capacity 0 and 1 it
@@ -1988,9 +1994,10 @@ partial measurements were wrong in different ways, one of them writing past the 
 success, so no BCL caller can see this. It takes a hand-rolled P/Invoke that ignores a NULL return
 and reads its buffer anyway.
 
-**Where this lives in code**: `UnixPathResolution.getcwd` in the kernel's [`UnixPathResolution.fs`](https://github.com/Smaug123/WoofWare.PosixKernel/blob/main/WoofWare.PosixKernel/UnixPathResolution.fs) returns
-`GetCwdAnswer.Failed` carrying an errno and nothing else; the measurements are recorded on
-`GetCwdOrphanAnswer.ShortestPathFirst` in `SimulatedUnixPlatform.fs`.
+**Where this lives in code**: in the kernel, [WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel):
+`UnixPathResolution.getcwd` returns `GetCwdAnswer.Failed` carrying an errno and nothing else, and the
+measurements are recorded on `GetCwdOrphanAnswer.ShortestPathFirst`.
+
 ## A faulting `getsockname` copies out no partial address
 
 **Both flavours** copy the address towards the caller before they discover that the destination
@@ -2025,9 +2032,10 @@ blob only on success, so no BCL caller reads either. The length store is unreach
 hand-rolled P/Invoke: the shim passes `getsockname(2)` a local `socklen_t` and copies it back to the
 caller only when the call succeeded.
 
-**Where this lives in code**: `UnixSocket.getsockname` in the kernel's [`UnixSocket.fs`](https://github.com/Smaug123/WoofWare.PosixKernel/blob/main/WoofWare.PosixKernel/UnixSocket.fs); the
-length divergence is recorded on `GetSockNameFaultLength` in `SimulatedUnixPlatform.fs`, and is
-Linux's only from 6.18: before that Linux, like Darwin, leaves the cell as the caller declared it.
+**Where this lives in code**: `UnixSocket.getsockname` in the kernel,
+[WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel). The length divergence is recorded on
+the kernel's `GetSockNameFaultLength`, and is Linux's only from 6.18: before that Linux, like
+Darwin, leaves the cell as the caller declared it.
 
 ## A guest buffer is taken to fit the address space for any count that could fit it
 
@@ -2045,6 +2053,6 @@ makes, since its counts are span lengths. A hand-rolled P/Invoke that passes a c
 of its buffer, on a file with too little in it to reach the end, gets an answer where a real Linux
 kernel might say EFAULT. Darwin checks no range up front, so it is unaffected.
 
-**Where this lives in code**: `UserBufferCheck.faultsBeforeOperationFor` in the kernel's
-[`UserBuffer.fs`](https://github.com/Smaug123/WoofWare.PosixKernel/blob/main/WoofWare.PosixKernel/UserBuffer.fs); the probe is
+**Where this lives in code**: `UserBufferCheck.faultsBeforeOperationFor` in the kernel,
+[WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel). The probe is
 `docs/plans/2026-08-23-posix-kernel-extraction/transfer-counts.c`.
