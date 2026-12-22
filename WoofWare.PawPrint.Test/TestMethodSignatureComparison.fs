@@ -1244,6 +1244,95 @@ public class OpenGeneric<T>
         equivalentBetween fixture baseContext derived (takesFormal 0) (takesFormal 0)
         |> shouldEqual false
 
+    /// `delegate* (callConv)<void>[]`, the smallest type argument that holds a function pointer.
+    let private functionPointerArray (convention : SignatureCallingConvention) : TypeDefn =
+        TypeDefn.OneDimensionalArrayLowerBoundZero (
+            TypeDefn.FunctionPointer
+                { staticSignature [] with
+                    Header =
+                        ComparableSignatureHeader.Make (
+                            SignatureHeader (SignatureKind.Method, convention, SignatureAttributes.None)
+                        )
+                }
+        )
+
+    /// Where the substitution is still spelled, so is the calling convention, and CoreCLR compares it:
+    /// deriving from `Ka<delegate* unmanaged[Stdcall]<void>[]>` and declaring
+    /// `void (delegate* unmanaged[Cdecl]<void>[])` does not fill Ka's `void (!0)` slot, though the two
+    /// parameters have one runtime type.
+    [<Test>]
+    let ``a spelled type argument keeps its function pointer's calling convention`` () =
+        let fixture = fixture ()
+
+        let derived =
+            TypeConcretization.SubstitutionContext.forDefinition (openGenericIdentity fixture) 1
+
+        let conventions =
+            [
+                SignatureCallingConvention.Default
+                SignatureCallingConvention.CDecl
+                SignatureCallingConvention.StdCall
+                SignatureCallingConvention.Unmanaged
+            ]
+
+        for argument in conventions do
+            let baseContext =
+                TypeConcretization.SubstitutionContext.forBase
+                    fixture.Assembly.DefinitionFullName
+                    (ImmutableArray.Create (functionPointerArray argument))
+                    derived
+
+            for declared in conventions do
+                equivalentBetween
+                    fixture
+                    baseContext
+                    derived
+                    (takesFormal 0)
+                    (staticSignature [ functionPointerArray declared ])
+                |> shouldEqual (argument = declared)
+
+    /// Where the substitution supplied a runtime type instead, the convention is gone, and there is no
+    /// right answer to give for two that differ in nothing else.
+    [<Test>]
+    let ``a closed type argument holding an unmanaged function pointer is refused, not called equal`` () =
+        let fixture = fixture ()
+
+        let closed (convention : SignatureCallingConvention) : TypeConcretization.SubstitutionContext =
+            concretise fixture (functionPointerArray convention) ()
+            |> ImmutableArray.Create
+            |> TypeConcretization.SubstitutionContext.ofClosed
+
+        let stdcall = closed SignatureCallingConvention.StdCall
+        let managed = closed SignatureCallingConvention.Default
+
+        let refused (compare : unit -> bool) : unit =
+            let thrown = Assert.Throws<exn> (fun () -> compare () |> ignore<bool>)
+            thrown.Message |> shouldContainText "contains an unmanaged function pointer"
+
+        let takes (convention : SignatureCallingConvention) =
+            staticSignature [ functionPointerArray convention ]
+
+        for convention in
+            [
+                SignatureCallingConvention.CDecl
+                SignatureCallingConvention.StdCall
+                SignatureCallingConvention.Unmanaged
+            ] do
+            refused (fun () -> equivalentBetween fixture stdcall stdcall (takesFormal 0) (takes convention))
+
+        refused (fun () -> equivalentBetween fixture stdcall stdcall (takesFormal 0) (takesFormal 0))
+
+        // Different runtime types are different signatures whatever was spelled.
+        equivalentBetween fixture stdcall stdcall (takesFormal 0) (takes SignatureCallingConvention.Default)
+        |> shouldEqual false
+
+        equivalentBetween fixture stdcall managed (takesFormal 0) (takesFormal 0)
+        |> shouldEqual false
+
+        // And a managed function pointer's header is still all there.
+        equivalentBetween fixture managed managed (takesFormal 0) (takes SignatureCallingConvention.Default)
+        |> shouldEqual true
+
     /// An extends clause may apply the base to a type *built from* the derived type's variable rather
     /// than to the variable itself — `WhenAllPromise<T> : Task<T[]>` in corelib. The substitution has
     /// to carry that whole spelling, not just a choice between "closed" and "a variable".
