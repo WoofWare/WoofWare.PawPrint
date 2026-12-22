@@ -2861,9 +2861,9 @@ module NativeRuntimeTypeQCall =
                 NativeCall.methodTableOfEvalStackValue operation (instruction.Arguments.[0] |> EvalStackValue.ofCliType)
 
             // Only `RuntimeTypeHandle_InternalAlloc` puts an object whose type is a `Nullable<T>`
-            // on the heap, for reflection, which keeps it from the guest. `box` never makes one, so
-            // one that came from here would meet readers nobody has checked against it. CoreCLR
-            // needs no such guard, so this is PawPrint's invariant, not upstream behaviour.
+            // on the heap, for reflection. `box` never makes one, so one that came from here would
+            // meet readers nobody has checked against it. CoreCLR needs no such guard, so this is
+            // PawPrint's invariant, not upstream behaviour.
             //
             // Unlike the same refusal in the `calli` allocation helper
             // (UnaryMetadataCallOps.executeAllocationHelperCall), this is a guard rather than a
@@ -2963,11 +2963,9 @@ module NativeRuntimeTypeQCall =
             | InternalTypeKind.Nullable ->
                 // An object whose type is `Nullable<T>` itself, laid out as the nullable, so that
                 // `CastHelpers.Unbox_Nullable` can write the has-value flag and the payload into
-                // its raw data. No boxing path makes one (`Boxing.boxValue` boxes a `Nullable<T>`
-                // as null or as its `T`), and it does not reach the guest: the reflection invokers
-                // read it only through its raw data, and copy back to the caller only
-                // `ReboxFromNullable`'s null or boxed `T`; and `FieldAccessor` only hands it to
-                // `RuntimeFieldHandle_SetValue`.
+                // its raw data. No boxing path makes one: `Boxing.boxValue` boxes a `Nullable<T>`
+                // as null or as its `T`. Reflection keeps it to itself, but a guest that invokes
+                // the internal `ReboxToNullable` is handed it, as on real .NET.
                 ()
             | _ when LoadedTypeInfo.isValueType ctx.BaseClassTypes state.TypeSystem._LoadedAssemblies typeInfo ->
                 // Neither caller can ask for any other value type: `Delegate.InternalAlloc` asserts
