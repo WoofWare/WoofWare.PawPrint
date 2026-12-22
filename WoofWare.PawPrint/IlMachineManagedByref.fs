@@ -1074,8 +1074,9 @@ module IlMachineManagedByref =
                 // propagate the stored cell only when it (a) is non-byte-addressable
                 // (so the byte-scatter path can't service it without losing
                 // provenance) AND (b) shares the requested template's CLI shape.
-                // A same-size shape mismatch — e.g. reading an `IntPtr[]` cell
-                // through `Unsafe.ReadUnaligned<long>` — falls through to the
+                // A same-size shape mismatch is left to the named read below, which
+                // converts the cell where that loses nothing (an `IntPtr[]` cell
+                // read through `Unsafe.ReadUnaligned<long>`), and otherwise to the
                 // byte-walk, which will surface a clear error for the
                 // non-byte-renderable cell rather than silently returning a
                 // wrongly-shaped value.

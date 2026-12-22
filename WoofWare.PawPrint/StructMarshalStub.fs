@@ -344,11 +344,8 @@ module StructMarshalStub =
                                     Kind = StructMarshalFieldKind.CopyBytes
                                     // Unwrap primitive-like wrappers. The native image has no
                                     // notion of `System.IntPtr`-the-struct — it holds a
-                                    // pointer-sized value — and writing the wrapper installs a
-                                    // value-type cell in native memory whose `_value` field
-                                    // carries the provenance. `Marshal.ReadIntPtr` then takes a
-                                    // byte view over that cell and is refused, where the same
-                                    // buffer written by `Marshal.WriteIntPtr` reads back fine.
+                                    // pointer-sized value, which is what a guest's own
+                                    // pointer-typed store there leaves.
                                     // Composites reach this arm only when they are primitive-like
                                     // (see `isCopyableVerbatim`), so this unwraps exactly the
                                     // cases that need it.
