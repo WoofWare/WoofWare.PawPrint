@@ -195,7 +195,9 @@ type RuntimeTypeHandleTarget =
     /// `delegate*&lt;T, void&gt;` in a generic method's signature. CoreCLR's `FnPtrTypeDesc`.
     ///
     /// Never every-type-closed: that is `Closed (ConcreteTypeHandle.FunctionPointer _)`.
-    /// Construct via <c>RuntimeTypeHandleTarget.functionPointer</c>, which performs that collapse.
+    /// Its header is <c>ComparableSignatureHeader.ForFunctionPointerType</c>, not the convention any
+    /// signature spelled.
+    /// Construct via <c>RuntimeTypeHandleTarget.functionPointer</c>, which performs both reductions.
     | FunctionPointer of signature : TypeMethodSignature<RuntimeTypeHandleTarget>
 
     override this.ToString () : string =
@@ -222,7 +224,7 @@ type RuntimeTypeHandleTarget =
                 | MethodReturnType.Void -> "void"
                 | MethodReturnType.Returns ty -> string ty
 
-            $"open function pointer (%s{args}) -> %s{ret}"
+            $"open %O{signature.Header.Get.CallingConvention} function pointer (%s{args}) -> %s{ret}"
 
     /// The targets this one is directly built over, in order: an open construction's arguments, a
     /// shape's element, a function pointer's parameter types and then its return type if it has one.
@@ -409,8 +411,14 @@ module RuntimeTypeHandleTarget =
 
     /// The function-pointer target with <paramref name="signature"/>, canonicalised: every type
     /// closed means the whole thing is the closed `ConcreteTypeHandle.FunctionPointer`, for the same
-    /// identity reason as <c>composite</c>.
+    /// identity reason as <c>composite</c>, and the header is reduced to the one that identifies the type
+    /// (<c>ComparableSignatureHeader.ForFunctionPointerType</c>).
     let functionPointer (signature : TypeMethodSignature<RuntimeTypeHandleTarget>) : RuntimeTypeHandleTarget =
+        let signature =
+            { signature with
+                Header = signature.Header.ForFunctionPointerType
+            }
+
         let allClosed =
             List.forall isClosed signature.ParameterTypes
             && (
@@ -644,7 +652,7 @@ module RuntimeTypeHandleTarget =
                 | collapsed -> refuse target collapsed
             | RuntimeTypeHandleTarget.FunctionPointer signature ->
                 match functionPointer signature with
-                | RuntimeTypeHandleTarget.FunctionPointer _ -> true
+                | RuntimeTypeHandleTarget.FunctionPointer canonical when canonical.Header = signature.Header -> true
                 | collapsed -> refuse target collapsed
             | RuntimeTypeHandleTarget.Closed _
             | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _

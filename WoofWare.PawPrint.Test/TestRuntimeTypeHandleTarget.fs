@@ -275,6 +275,60 @@ module TestRuntimeTypeHandleTarget =
             message |> shouldContainText "not canonical"
         )
 
+    let private withConvention
+        (convention : SignatureCallingConvention)
+        (signature : TypeMethodSignature<'a>)
+        : TypeMethodSignature<'a>
+        =
+        { signature with
+            Header =
+                SignatureHeader (SignatureKind.Method, convention, SignatureAttributes.None)
+                |> ComparableSignatureHeader.Make
+        }
+
+    /// The conventions that all identify the type `Unmanaged` does.
+    let private namedUnmanaged : SignatureCallingConvention list =
+        [
+            SignatureCallingConvention.CDecl
+            SignatureCallingConvention.StdCall
+            SignatureCallingConvention.ThisCall
+            SignatureCallingConvention.FastCall
+        ]
+
+    [<Test>]
+    let ``functionPointer does not tell unmanaged conventions apart, open or closed`` () =
+        gen {
+            let! pars = Gen.listOfLength 2 (genTarget 2)
+            let! ret = Gen.map MethodReturnType.Returns (genTarget 2)
+            let! convention = Gen.elements namedUnmanaged
+            return convention, signature pars ret
+        }
+        |> check (fun (convention, signature) ->
+            let build (convention : SignatureCallingConvention) =
+                RuntimeTypeHandleTarget.functionPointer (withConvention convention signature)
+
+            let unmanaged = build SignatureCallingConvention.Unmanaged
+
+            build convention |> shouldEqual unmanaged
+            build SignatureCallingConvention.Default |> shouldNotEqual unmanaged
+            RuntimeTypeHandleTarget.assertWellFormed unmanaged
+        )
+
+    [<Test>]
+    let ``a FunctionPointer that names an unmanaged convention is refused as non-canonical`` () =
+        for convention in namedUnmanaged do
+            let spelled =
+                signature [ RuntimeTypeHandleTarget.GenericParameter (identity 1, 0) ] MethodReturnType.Void
+                |> withConvention convention
+                |> RuntimeTypeHandleTarget.FunctionPointer
+
+            let thrown =
+                Assert.Throws<exn> (fun () -> RuntimeTypeHandleTarget.assertWellFormed spelled)
+
+            thrown.Message |> shouldContainText "not canonical"
+            // The convention is all that is wrong, so the message has to name it.
+            thrown.Message |> shouldContainText $"open %O{convention} function pointer"
+
     [<Test>]
     let ``ToString renders every target`` () =
         genTarget 4
