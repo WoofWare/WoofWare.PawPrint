@@ -3966,6 +3966,12 @@ module NativeSystemNative =
             | None -> fail UnixError.EINVAL
             | Some openFlags ->
 
+            // Read before the kernel sees the flags. That changes no answer:
+            // the kernel is told of an unreadable path rather than answering
+            // for it, so it can still refuse the flags first. But a pointer
+            // `pathArgumentBytes` itself refuses, such as a function pointer,
+            // stops the run even where real .NET's kernel answers EINVAL for
+            // the flags (`O_CREAT|O_DIRECTORY`) without reading the path.
             let path = pathArgumentBytes ctx operation "path" instruction.Arguments.[0] state
 
             // The `mode` argument crosses raw and unvalidated; see
