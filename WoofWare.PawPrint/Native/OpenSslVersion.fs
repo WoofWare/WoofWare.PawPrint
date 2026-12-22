@@ -37,3 +37,27 @@ module OpenSslVersion =
         | OpenSslVersion.V3_0_22 -> false
         | OpenSslVersion.V3_5_10
         | OpenSslVersion.V3_6_5 -> true
+
+    /// Whether it has `EVP_KDF_fetch`, and with it HKDF and KBKDF.
+    let hasEvpKdf (version : OpenSslVersion) : bool =
+        match version with
+        | OpenSslVersion.V1_1_1w -> false
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 -> true
+
+    /// Whether its HKDF takes an info of `length` bytes. False where it has no HKDF. Throws for a length
+    /// on which the version has not been measured.
+    let hkdfAcceptsInfo (length : int) (version : OpenSslVersion) : bool =
+        match version with
+        | OpenSslVersion.V1_1_1w -> false
+        | OpenSslVersion.V3_0_2 -> length <= 2048
+        | OpenSslVersion.V3_0_22
+        | OpenSslVersion.V3_5_10 -> length <= 32768
+        | OpenSslVersion.V3_6_5 ->
+            if length > 300_000_000 then
+                failwith
+                    $"OpenSSL 3.6.5's HKDF has been measured with an info of up to 300000000 bytes, and took them all. PawPrint does not know whether it takes %d{length}. Use a shorter info."
+
+            true
