@@ -65,14 +65,72 @@ module EncodedMethodBody =
                 reader.ReadInt32 ()
             )
 
+    /// Whether `void` occurs in a local's type anywhere but where a signature admits it: behind a
+    /// pointer, or as a function pointer's return.
+    let rec private misplacesVoid (ty : TypeDefn) : bool =
+        let unlessVoid (ty : TypeDefn) : bool =
+            match TypeDefn.stripCustomModifiers ty with
+            | TypeDefn.Void -> false
+            | ty -> misplacesVoid ty
+
+        match ty with
+        | TypeDefn.Void -> true
+        | TypeDefn.Pointer element -> unlessVoid element
+        | TypeDefn.Modified modified -> misplacesVoid modified.Unmodified
+        | TypeDefn.Byref element
+        | TypeDefn.Pinned element
+        | TypeDefn.OneDimensionalArrayLowerBoundZero element
+        | TypeDefn.Array (element, _) -> misplacesVoid element
+        | TypeDefn.GenericInstantiation (generic, args) -> misplacesVoid generic || Seq.exists misplacesVoid args
+        | TypeDefn.FunctionPointer signature ->
+            (match signature.ReturnType with
+             | MethodReturnType.Void -> false
+             | MethodReturnType.Returns returned -> unlessVoid returned)
+            || List.exists misplacesVoid signature.ParameterTypes
+        | TypeDefn.PrimitiveType _
+        | TypeDefn.FromReference _
+        | TypeDefn.FromDefinition _
+        | TypeDefn.GenericTypeParameter _
+        | TypeDefn.GenericMethodParameter _ -> false
+
+    /// Refuse a local signature that `MetadataReader` decodes but CoreCLR's `COR_ILMETHOD_DECODER`
+    /// rejects, so that `GetMethodBody` throws and no call of the method runs.
+    let private checkLocalSignature
+        (describe : unit -> string)
+        (reader : MetadataReader)
+        (handle : StandaloneSignatureHandle)
+        : unit
+        =
+        let signature = reader.GetStandaloneSignature handle
+        let mutable blob = reader.GetBlobReader signature.Signature
+
+        // `IMAGE_CEE_CS_CALLCONV_LOCAL_SIG`, compared with the whole byte; a `SignatureHeader` separates
+        // the flags in the top bits from the kind.
+        let first = blob.ReadByte ()
+
+        if first <> 0x07uy then
+            failwith $"%s{describe ()} has a local signature whose first byte is 0x%02x{first}, which CoreCLR rejects"
+
+        // `MetadataReader` does not decode a signature of no locals.
+        if blob.ReadCompressedInteger () <> 0 then
+            let assembly = reader.GetAssemblyDefinition().GetAssemblyName ()
+
+            let locals = signature.DecodeLocalSignature (TypeDefn.typeProvider assembly, ())
+
+            // CoreCLR's `validateTokenSig` never reaches the last local, so real .NET reports a `void` there.
+            for local in Seq.take (locals.Length - 1) locals do
+                if misplacesVoid local then
+                    failwith $"%s{describe ()} has a local of type %O{local}, whose void CoreCLR rejects"
+
     /// The body of the method `handle` of the image `peReader` reads, or `None` for a method whose row
     /// names no body (its RVA is 0).
     ///
-    /// Throws `BadImageFormatException` for a malformed body, and refuses a fat header that is not
-    /// 4-byte aligned, which CoreCLR does not decode.
+    /// Throws `BadImageFormatException` for a malformed body, and otherwise refuses one CoreCLR does not
+    /// decode: a fat header that is not 4-byte aligned, a local signature token naming row 0, or a
+    /// local signature with flags in its first byte or a misplaced `void` before its last local.
     let read (peReader : PEReader) (handle : MethodDefinitionHandle) : EncodedMethodBody option =
-        let rva =
-            (peReader.GetMetadataReader ()).GetMethodDefinition(handle).RelativeVirtualAddress
+        let reader = peReader.GetMetadataReader ()
+        let rva = reader.GetMethodDefinition(handle).RelativeVirtualAddress
 
         if rva = 0 then
             None
@@ -80,12 +138,29 @@ module EncodedMethodBody =
 
         let block = peReader.GetMethodBody rva
 
-        // `CorILMethod_FormatMask` and `CorILMethod_FatFormat`.
-        let isFat = (peReader.GetSectionData rva).GetReader(0, 1).ReadByte () &&& 3uy = 3uy
+        let describe () : string =
+            $"the body of MethodDef 0x%08x{MetadataTokens.GetToken (MethodDefinitionHandle.op_Implicit handle : EntityHandle)} at RVA 0x%x{rva}"
 
-        if isFat && rva &&& 3 <> 0 then
-            failwith
-                $"the body of MethodDef 0x%08x{MetadataTokens.GetToken (MethodDefinitionHandle.op_Implicit handle : EntityHandle)} has a fat header at RVA 0x%x{rva}, which is not 4-byte aligned; CoreCLR does not decode such a header"
+        let mutable header = (peReader.GetSectionData rva).GetReader (0, block.Size)
+
+        // The header's own column: `MetadataReader` reads any token naming row 0 as nil, as it does the
+        // 0 of a body with no local signature.
+        let localSignatureToken =
+            // `CorILMethod_FormatMask` and `CorILMethod_FatFormat`.
+            if header.ReadByte () &&& 3uy <> 3uy then
+                0
+            elif rva &&& 3 <> 0 then
+                failwith $"%s{describe ()} has a fat header that is not 4-byte aligned, which CoreCLR does not decode"
+            else
+                header.Offset <- 8
+                header.ReadInt32 ()
+
+        if localSignatureToken <> 0 then
+            if block.LocalSignature.IsNil then
+                failwith
+                    $"%s{describe ()} has local signature token 0x%08x{localSignatureToken}, which names no row; CoreCLR rejects it"
+
+            checkLocalSignature describe reader block.LocalSignature
 
         let code = block.GetILContent ()
         let regions = block.ExceptionRegions
@@ -112,13 +187,7 @@ module EncodedMethodBody =
             {
                 MaxStack = block.MaxStack
                 LocalsInit = block.LocalVariablesInitialized
-                LocalSignatureToken =
-                    if block.LocalSignature.IsNil then
-                        0
-                    else
-                        MetadataTokens.GetToken (
-                            StandaloneSignatureHandle.op_Implicit block.LocalSignature : EntityHandle
-                        )
+                LocalSignatureToken = localSignatureToken
                 Code = code
                 Clauses = clauses
             }
