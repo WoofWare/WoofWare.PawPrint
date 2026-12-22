@@ -139,8 +139,8 @@ module NativeCryptoNative =
 
     /// A digest algorithm accessor this shim does not model. Named, so that a guest asking for
     /// SHA-512 is told that SHA-512 is the gap rather than answered with another's `EVP_MD` or a
-    /// null one. A null is no safer a stand-in: `HashAlgorithmSupported` reports SHA-1, SHA-384
-    /// and SHA-512 as supported whatever these accessors answer, and
+    /// null one. A null is no safer a stand-in: `HashAlgorithmSupported` reports SHA-384 and
+    /// SHA-512 as supported whatever these accessors answer, and
     /// `HashAlgorithmToEvp` passes the pointer on unchecked, so a null would surface as a
     /// failure somewhere further in rather than as "not supported on this platform".
     let private unmodelledAlgorithm (entryPoint : string) (algorithm : string) : NativeHandlerResult =
@@ -180,15 +180,6 @@ module NativeCryptoNative =
         match signature.ParameterTypes, signature.ReturnType with
         | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             pushNativeInt (NativeIntSource.EvpMdPtr algorithm) ctx state
-        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
-
-    let private evpSha1 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
-        let state = ctx.State
-        let instruction = ctx.Instruction
-        let signature = instruction.ExecutingMethod.Signature
-
-        match signature.ParameterTypes, signature.ReturnType with
-        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHA-1"
         | _ -> NativeCall.refuseDeclaration ctx "nint ()"
 
     let private evpSha384 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
@@ -558,7 +549,7 @@ module NativeCryptoNative =
             // or on OpenSSL 1.x sets `EVP_MD_CTX_FLAG_NON_FIPS_ALLOW` (`pal_evp.c`).
             evpMd EvpDigestAlgorithm.Md5
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha1"),
-            evpSha1 "CryptoNative_EvpSha1"
+            evpMd EvpDigestAlgorithm.Sha1
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha384"),
             evpSha384 "CryptoNative_EvpSha384"
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha512"),
