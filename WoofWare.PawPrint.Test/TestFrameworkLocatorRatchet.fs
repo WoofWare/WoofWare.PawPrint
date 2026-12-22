@@ -219,7 +219,7 @@ module TestFrameworkLocatorRatchet =
                 File = "TestNestedClassifier.fs"
                 Locator = "Location"
                 Count = 1
-                Reason = "locates the test assembly, whose nesting it compares with host reflection"
+                Reason = "locates WoofWare.PawPrint.Domain, whose nesting it compares with host reflection"
             }
             {
                 File = "TestNoMissedInterpolation.fs"
@@ -258,7 +258,7 @@ module TestFrameworkLocatorRatchet =
                 File = "TestStackShape.fs"
                 Locator = "Location"
                 Count = 2
-                Reason = "locates the test assembly, whose method bodies it checks"
+                Reason = "locates WoofWare.PawPrint.Domain, whose references it reads"
             }
             {
                 File = "TestTypeDefnRendering.fs"
