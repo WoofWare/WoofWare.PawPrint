@@ -161,6 +161,51 @@ module BoolCharMarshal =
             MarshalSizeError.NotMarshalable $"[MarshalAs(%O{other})] is not a native type a System.Char field accepts"
             |> Result.Error
 
+/// The encoding of the null-terminated native string that a `System.String` field of a struct
+/// becomes a pointer to: the marshal types CoreCLR's `MarshalInfo::MarshalInfo` (mlinfo.cpp:1313)
+/// gives such a field, on a build without `FEATURE_COMINTEROP`. The `BSTR` family, whose strings
+/// are also pointers but carry a length, is not among these.
+[<RequireQualifiedAccess>]
+type StringPointerMarshal =
+    /// `MARSHAL_TYPE_LPSTR`: the ANSI code page, which off Windows is UTF-8.
+    | Ansi
+    /// `MARSHAL_TYPE_LPWSTR`.
+    | Utf16
+    /// `MARSHAL_TYPE_LPUTF8STR`.
+    | Utf8
+
+[<RequireQualifiedAccess>]
+module StringPointerMarshal =
+    /// A `string` field: its declaring type's `CharSet` decides, unless `[MarshalAs]` names an
+    /// encoding. `None` if the descriptor selects anything but a pointer to a null-terminated
+    /// string.
+    let tryOfStringField
+        (charSet : CharSet)
+        (descriptor : FieldMarshalDescriptor option)
+        : Result<StringPointerMarshal, MarshalSizeError> option
+        =
+        match descriptor with
+        | None ->
+            NativeCharSet.ofCharSet charSet
+            |> Result.map (fun native ->
+                match native with
+                | NativeCharSet.Ansi -> StringPointerMarshal.Ansi
+                | NativeCharSet.Unicode -> StringPointerMarshal.Utf16
+            )
+            |> Some
+        | Some (FieldMarshalDescriptor.Other unmanagedType) ->
+            match unmanagedType with
+            | UnmanagedType.LPStr -> Some (Result.Ok StringPointerMarshal.Ansi)
+            // `LPTStr` is UTF-16 on every platform, though `CharSet.Auto` is not.
+            | UnmanagedType.LPWStr
+            | UnmanagedType.LPTStr -> Some (Result.Ok StringPointerMarshal.Utf16)
+            | UnmanagedType.LPUTF8Str -> Some (Result.Ok StringPointerMarshal.Utf8)
+            | _ -> None
+        | Some FieldMarshalDescriptor.Empty
+        | Some (FieldMarshalDescriptor.ByValTStr _)
+        | Some (FieldMarshalDescriptor.ByValArray _)
+        | Some (FieldMarshalDescriptor.Malformed _) -> None
+
 type CliByteAddressabilityRejection =
     | ObjectReference
     | RuntimePointer
@@ -3897,6 +3942,24 @@ and CliValueType =
         =
         CliValueType.IsNominallyCorelibType concreteTypes assemblies corelib corelib.String handle
 
+    /// The encoding of the native string that a field of type `fieldType` becomes a pointer to,
+    /// under its `[MarshalAs]` `descriptor` and its declaring type's `charSet`. `None` if its native
+    /// form is not a pointer to a null-terminated string: the field is not a `System.String`, or
+    /// its descriptor selects something else.
+    static member TryStringPointerFieldMarshal
+        (concreteTypes : AllConcreteTypes)
+        (assemblies : LoadedAssemblies)
+        (corelib : BaseClassTypes<DumpedAssembly>)
+        (charSet : CharSet)
+        (descriptor : FieldMarshalDescriptor option)
+        (fieldType : ConcreteTypeHandle)
+        : Result<StringPointerMarshal, MarshalSizeError> option
+        =
+        if CliValueType.IsStringFieldType concreteTypes assemblies corelib fieldType then
+            StringPointerMarshal.tryOfStringField charSet descriptor
+        else
+            None
+
     /// True iff `vt`'s declared type is `System.DateTime`. CoreCLR's `MarshalInfo` short-circuits
     /// a DateTime-typed field to `MARSHAL_TYPE_DATE` (8 bytes) at `mlinfo.cpp:1747`, BEFORE the
     /// AutoLayout rejection in the same classifier — so a sequential struct can embed DateTime
@@ -4311,6 +4374,20 @@ and CliValueType =
             | Some marshal ->
                 marshal
                 |> Result.map (fun marshal -> MarshalFieldNative.Leaf marshal.NativeSize)
+            | None ->
+
+            match
+                CliValueType.TryStringPointerFieldMarshal concreteTypes assemblies corelib charSet descriptor fieldType
+            with
+            | Some marshal ->
+                marshal
+                |> Result.map (fun (_ : StringPointerMarshal) ->
+                    MarshalFieldNative.Leaf
+                        {
+                            Size = NATIVE_INT_SIZE
+                            Alignment = NATIVE_INT_SIZE
+                        }
+                )
             | None ->
 
             match descriptor with
