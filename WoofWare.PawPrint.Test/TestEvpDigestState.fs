@@ -143,9 +143,7 @@ module TestEvpDigestState =
             oracle algorithm bytes |> shouldEqual answer
 
     [<TestCaseSource(nameof algorithms)>]
-    let ``a state knows its algorithm, whose digest size is the length of its digest``
-        (algorithm : EvpDigestAlgorithm)
-        =
+    let ``a state knows its algorithm, whose sizes are the standard's`` (algorithm : EvpDigestAlgorithm) =
         let state = EvpDigestState.fresh algorithm
         EvpDigestState.algorithm state |> shouldEqual algorithm
 
@@ -154,6 +152,9 @@ module TestEvpDigestState =
 
         EvpDigestAlgorithm.digestSize algorithm
         |> shouldEqual (expected algorithm).DigestSize
+
+        EvpDigestAlgorithm.blockSize algorithm
+        |> shouldEqual (expected algorithm).BlockSize
 
     /// Lengths at which the padding changes shape. The message, a 0x80 byte and the length fit
     /// one block until `BlockSize - LengthSize - 1` bytes, and spill into a second from the next;

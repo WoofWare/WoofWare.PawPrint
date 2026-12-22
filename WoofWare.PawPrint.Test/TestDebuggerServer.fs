@@ -1412,6 +1412,7 @@ class Program
         | "waitHandle"
         | "evpMd"
         | "evpMdCtx"
+        | "hmacCtx"
         | "crossStorageOffset"
         | "opaqueHashBits" as kind -> [ $"native:%s{kind}" ]
         | other -> failwith $"native source at %s{path} has unknown kind %s{other}"

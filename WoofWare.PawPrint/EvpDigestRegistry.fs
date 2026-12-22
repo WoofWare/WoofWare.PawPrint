@@ -16,6 +16,15 @@ module EvpDigestAlgorithm =
         | EvpDigestAlgorithm.Sha384 -> Sha384.DigestSize
         | EvpDigestAlgorithm.Sha512 -> Sha512.DigestSize
 
+    /// `EVP_MD_get_block_size`: the byte length of the blocks the algorithm divides a message into.
+    let blockSize (algorithm : EvpDigestAlgorithm) : int =
+        match algorithm with
+        | EvpDigestAlgorithm.Md5
+        | EvpDigestAlgorithm.Sha1
+        | EvpDigestAlgorithm.Sha256 -> 64
+        | EvpDigestAlgorithm.Sha384
+        | EvpDigestAlgorithm.Sha512 -> 128
+
 /// A running digest computation: the algorithm and its state, kept together so that they
 /// cannot disagree.
 [<RequireQualifiedAccess>]
