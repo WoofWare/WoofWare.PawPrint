@@ -2338,7 +2338,6 @@ Open questions:
   signature, which 5f's vararg refusal still refuses.
 * `ModuleBuilder_GetMemberRef` with a TypeDef parent (a user-derived builder), a nested type of the module, and a
   TypeSpec in a self-translated signature, as listed above.
-* `RuntimeMethodHandle_GetMethodBody`, which `MethodBody.GetILAsByteArray` reaches.
 * The `Gen` guest, a generic method of the module's own generic type through `TypeBuilder.GetMethod` and through the
   created type's `MethodInfo`: a test-only PR of its own against `main`, as decided below.
 * Binding a MemberRef whose TypeDef parent names a type not yet created, which a user-derived member of a
@@ -2476,7 +2475,7 @@ above names has been done since it was written, except what a later stage record
 | A `struct` flag's constraints (5m) | parked `TypeBuilderGenericParamStructFlag.cs` | small |
 | `ldtoken` of a generic method definition (5r) | `MethodTokenBinding.fs:144` (also `:163`, `:283`, `:374`) | medium; not specific to emit |
 | A MemberRef that binds to nothing raising `MissingMethodException` or `MissingFieldException` (5r) | `WoofWare.PawPrint.TypeSystem/MemberReferenceInstantiation.fs:106` | small to medium; not specific to emit |
-| `RuntimeMethodHandle_GetMethodBody`, `ModuleHandle_ResolveField` (5r) | no handler | small each; reflection |
+| `ModuleHandle_ResolveField` (5r) | no handler | small; reflection |
 
 Measured under PawPrint: a runtime DTO (a field, a property, a getter and a setter, read back by `GetProperty` and
 `GetValue`) stops at `TypeBuilder_DefineProperty`; `DefineParameter` at `TypeBuilder_SetParamInfo`;

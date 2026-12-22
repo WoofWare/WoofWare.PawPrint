@@ -188,6 +188,7 @@
     <Compile Include="TestNullaryIlOp.fs" />
     <Compile Include="TestByrefAlignmentAgainstHost.fs" />
     <Compile Include="TestIlDecoding.fs" />
+    <Compile Include="TestEncodedMethodBody.fs" />
     <Compile Include="TestStackMemoryPool.fs" />
     <Compile Include="TestNativeMemoryPool.fs" />
     <Compile Include="TestMemoryPoolFill.fs" />

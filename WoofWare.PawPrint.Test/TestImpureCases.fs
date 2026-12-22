@@ -8269,6 +8269,25 @@ module TestImpureCases =
                 AssertTerminalState = Some assertOwnTypeDefMemberRefRows
             }
             {
+                // `RuntimeMethodHandle_GetMethodBody` for the methods of a created type: a body with
+                // locals, one pinned, a catch and a finally, and an abstract method's absence of one.
+                // Dynamic-code switch overridden to true like its siblings; verified by hand to exit 0
+                // on real .NET 10 and 11.
+                FileName = "TypeBuilderGetMethodBody.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
                 // `TypeBuilder.CreateType` called again after it threw partway, once `SetMethodIL` has
                 // given the earlier methods their bodies: the retry refuses to bake a released body
                 // again, and gives an abstract method its empty one again, which sets none. Dynamic-code

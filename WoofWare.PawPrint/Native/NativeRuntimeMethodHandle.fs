@@ -2,6 +2,7 @@ namespace WoofWare.PawPrint
 
 open System.Collections.Immutable
 open System.Reflection
+open System.Reflection.Metadata
 open Microsoft.Extensions.Logging
 
 /// The properties of a MethodTable-backed declaring type that the `RuntimeMethodHandle` natives
@@ -2778,6 +2779,259 @@ module NativeRuntimeMethodHandle =
             NativeHandlerResult.completed state
         | _ -> NativeCall.refuseDeclaration ctx "LoaderAllocator (RuntimeMethodHandleInternal)"
 
+    /// The type a local's signature element spells, without the `pinned` constraint and the custom
+    /// modifiers around it, and whether it was pinned. `RuntimeMethodHandle_GetMethodBody` asks
+    /// `PeekElemType` for the constraint, which looks past custom modifiers, and reads the type with
+    /// `GetTypeHandleThrowing`, which looks past both.
+    let private splitPinnedLocal (local : TypeDefn) : bool * TypeDefn =
+        let rec split (isPinned : bool) (ty : TypeDefn) : bool * TypeDefn =
+            match ty with
+            | TypeDefn.Modified modified -> split isPinned modified.Unmodified
+            | TypeDefn.Pinned element -> split true element
+            | ty -> isPinned, ty
+
+        split false local
+
+    /// Allocate a `System.Reflection.RuntimeMethodBody` describing the body of the method `context`
+    /// names, as CoreCLR's `RuntimeMethodHandle_GetMethodBody` fills one in: `encoded` is the body in
+    /// the method's image, and `locals` its local signature. `_methodBase` is left null, for the
+    /// managed caller to set.
+    let private allocateMethodBody
+        (loggerFactory : ILoggerFactory)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (operation : string)
+        (context : ReflectedMethodContext)
+        (encoded : EncodedMethodBody)
+        (locals : ImmutableArray<TypeDefn>)
+        (state : IlMachineState)
+        : ManagedHeapAddress * IlMachineState
+        =
+        let int32 (value : int) : CliType =
+            CliType.Numeric (CliNumericType.Int32 value)
+
+        let boolean (value : bool) : CliType =
+            CliType.Bool (if value then 1uy else 0uy)
+
+        let allocate (name : string) (state : IlMachineState) : ManagedHeapAddress * IlMachineState =
+            let state, typeInfo, typeHandle =
+                NativeRuntimeTypeHelpers.concretizeNonGenericCorelibType
+                    loggerFactory
+                    baseClassTypes
+                    state
+                    "System.Reflection"
+                    name
+
+            NativeRuntimeTypeHelpers.allocateManagedObjectOfConcreteType
+                loggerFactory
+                baseClassTypes
+                state
+                typeInfo
+                typeHandle
+
+        // CoreCLR allocates each array with the runtime's own class as its element type, not with the
+        // public base class its field is declared with.
+        let allocateObjectArray
+            (elementName : string)
+            (elements : ManagedHeapAddress list)
+            (state : IlMachineState)
+            : ManagedHeapAddress * IlMachineState
+            =
+            let state, _, elementHandle =
+                NativeRuntimeTypeHelpers.concretizeNonGenericCorelibType
+                    loggerFactory
+                    baseClassTypes
+                    state
+                    "System.Reflection"
+                    elementName
+
+            let arrayAddr, state =
+                IlMachineState.allocateArray
+                    (ConcreteTypeHandle.OneDimArrayZero elementHandle)
+                    (fun () -> CliType.ObjectRef None)
+                    elements.Length
+                    state
+
+            let state =
+                (state, List.indexed elements)
+                ||> List.fold (fun state (index, element) ->
+                    IlMachineState.setArrayValue arrayAddr (CliType.ObjectRef (Some element)) index state
+                )
+
+            arrayAddr, state
+
+        let bodyAddr, state = allocate "RuntimeMethodBody" state
+
+        let ilAddr, state =
+            NativeCall.allocateManagedByteArray baseClassTypes (Seq.toArray encoded.Code) state
+
+        let clauseAddrs, state =
+            (state, encoded.Clauses)
+            ||> Seq.mapFold (fun state clause ->
+                let addr, state = allocate "RuntimeExceptionHandlingClause" state
+
+                // `CorExceptionFlag`, whose values `ExceptionRegionKind` and
+                // `ExceptionHandlingClauseOptions` share.
+                let flags, lastColumn =
+                    match clause.Kind with
+                    | ExceptionRegionKind.Catch -> 0, "_catchMetadataToken"
+                    | ExceptionRegionKind.Filter -> 1, "_filterOffset"
+                    | ExceptionRegionKind.Finally -> 2, "_catchMetadataToken"
+                    | ExceptionRegionKind.Fault -> 4, "_catchMetadataToken"
+                    | kind ->
+                        failwith
+                            $"%s{operation}: %s{context.Method.Name} has an exception clause of kind %O{kind}, which is none of catch, filter, finally and fault"
+
+                let state =
+                    state
+                    |> IlMachineState.setOwnInstanceField addr "_methodBody" (CliType.ObjectRef (Some bodyAddr))
+                    |> IlMachineState.setOwnInstanceField addr "_flags" (int32 flags)
+                    |> IlMachineState.setOwnInstanceField addr "_tryOffset" (int32 clause.TryOffset)
+                    |> IlMachineState.setOwnInstanceField addr "_tryLength" (int32 clause.TryLength)
+                    |> IlMachineState.setOwnInstanceField addr "_handlerOffset" (int32 clause.HandlerOffset)
+                    |> IlMachineState.setOwnInstanceField addr "_handlerLength" (int32 clause.HandlerLength)
+                    |> IlMachineState.setOwnInstanceField addr lastColumn (int32 clause.ClassTokenOrFilterOffset)
+
+                addr, state
+            )
+
+        let clausesAddr, state =
+            allocateObjectArray "RuntimeExceptionHandlingClause" (List.ofSeq clauseAddrs) state
+
+        let environment = ReflectedMethodContext.environment operation context
+
+        let localAddrs, state =
+            (state, Seq.indexed locals)
+            ||> Seq.mapFold (fun state (index, local) ->
+                let isPinned, ty = splitPinnedLocal local
+
+                let state, target =
+                    ReflectedTypeTarget.reflectedTypeTarget
+                        loggerFactory
+                        baseClassTypes
+                        operation
+                        $"local %d{index} of %s{context.Method.Name}"
+                        context.Assembly
+                        environment
+                        state
+                        ty
+
+                let typeAddr, state =
+                    IlMachineState.getOrAllocateType loggerFactory baseClassTypes target state
+
+                let addr, state = allocate "RuntimeLocalVariableInfo" state
+
+                let state =
+                    state
+                    |> IlMachineState.setOwnInstanceField addr "_type" (CliType.ObjectRef (Some typeAddr))
+                    |> IlMachineState.setOwnInstanceField addr "_localIndex" (int32 index)
+                    |> IlMachineState.setOwnInstanceField addr "_isPinned" (boolean isPinned)
+
+                addr, state
+            )
+
+        let localsAddr, state =
+            allocateObjectArray "RuntimeLocalVariableInfo" (List.ofSeq localAddrs) state
+
+        let state =
+            state
+            |> IlMachineState.setOwnInstanceField bodyAddr "_IL" (CliType.ObjectRef (Some ilAddr))
+            |> IlMachineState.setOwnInstanceField
+                bodyAddr
+                "_exceptionHandlingClauses"
+                (CliType.ObjectRef (Some clausesAddr))
+            |> IlMachineState.setOwnInstanceField bodyAddr "_localVariables" (CliType.ObjectRef (Some localsAddr))
+            |> IlMachineState.setOwnInstanceField
+                bodyAddr
+                "_localSignatureMetadataToken"
+                (int32 encoded.LocalSignatureToken)
+            |> IlMachineState.setOwnInstanceField bodyAddr "_maxStackSize" (int32 encoded.MaxStack)
+            |> IlMachineState.setOwnInstanceField bodyAddr "_initLocals" (boolean encoded.LocalsInit)
+
+        bodyAddr, state
+
+    let private getMethodBody (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeMethodHandleInternal", handleGenerics)
+            CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                                                        "QCallTypeHandle",
+                                                        typeHandleGenerics)
+            CorelibType state.TypeSystem.ConcreteTypes ("System.Runtime.CompilerServices",
+                                                        "ObjectHandleOnStack",
+                                                        objectHandleGenerics) ],
+          MethodReturnType.Void when
+            handleGenerics.IsEmpty
+            && typeHandleGenerics.IsEmpty
+            && objectHandleGenerics.IsEmpty
+            ->
+            let operation = "RuntimeMethodHandle.GetMethodBody"
+
+            if instruction.Arguments.Length <> 3 then
+                failwith $"%s{operation}: expected three native arguments, got %d{instruction.Arguments.Length}"
+
+            // The second argument is the type the method was reflected from, out of which CoreCLR
+            // recovers the instantiation of the method's declaring type, because a `MethodDesc` whose
+            // code is shared does not record it. A PawPrint method handle names its declaring type
+            // exactly, so there is nothing to recover.
+            let result =
+                NativeCall.objectHandleOnStackTarget operation state "result" instruction.Arguments.[2]
+
+            // CoreCLR reports null for a method `MethodDesc::IsIL` does not hold of (a P/Invoke, an FCall,
+            // a delegate's, an array type's or a dynamic method), and for one whose row names no body (an
+            // abstract method, or an `[UnsafeAccessor]`).
+            let body =
+                match MethodHandleResolution.resolveMethodHandleFromArg operation state instruction.Arguments.[0] with
+                | MethodHandle.FromDynamic _
+                | MethodHandle.FromArray _ -> None
+                | MethodHandle.FromMetadata identity ->
+
+                let context = ReflectedMethodContext.ofIdentity operation state identity
+
+                match context.Method.Body with
+                | MethodBody.InternalCall
+                | MethodBody.PInvoke
+                | MethodBody.RuntimeProvided _
+                | MethodBody.Abstract
+                | MethodBody.MissingIl -> None
+                // Reflection names a runtime-async method by its ordinary variant, whichever variant
+                // runs the row's IL, and the row's body is reported for it.
+                | MethodBody.Il instructions
+                | MethodBody.AsyncIl instructions ->
+
+                match EncodedMethodBody.read context.Assembly.PeReader (identity.GetMethodDefinitionHandle().Get) with
+                | Some encoded -> Some (context, encoded, instructions.LocalVars)
+                | None ->
+                    failwith
+                        $"%s{operation}: %s{context.Method.Name} was read with an IL body, but its row in %s{context.Assembly.Name.Name} names none"
+
+            let value, state =
+                match body with
+                | None -> None, state
+                | Some (context, encoded, locals) ->
+                    let bodyAddr, state =
+                        allocateMethodBody
+                            ctx.LoggerFactory
+                            ctx.BaseClassTypes
+                            operation
+                            context
+                            encoded
+                            (locals |> Option.defaultValue ImmutableArray.Empty)
+                            state
+
+                    Some bodyAddr, state
+
+            IlMachineState.writeManagedByrefWithBase
+                ctx.BaseClassTypes
+                state
+                (ManagedPointerSource.requireAddressed result)
+                (CliType.ObjectRef value)
+            |> NativeHandlerResult.completed
+        | _ ->
+            NativeCall.refuseDeclaration ctx "void (RuntimeMethodHandleInternal, QCallTypeHandle, ObjectHandleOnStack)"
+
     /// `System.RuntimeMethodHandle`'s natives, keyed by the native each implements.
     let handlers : (NativeIdentity * KeyedNativeHandler) list =
         [
@@ -2793,6 +3047,7 @@ module NativeRuntimeMethodHandle =
             getTypicalMethodDefinition
             NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeMethodHandle_StripMethodInstantiation"),
             stripMethodInstantiation
+            NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeMethodHandle_GetMethodBody"), getMethodBody
             NativeIdentity.CoreLib (TabulatedNative.QCall "RuntimeMethodHandle_GetStubIfNeededSlow"),
             getStubIfNeededSlow
             NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeMethodHandle", "GetUtf8NameInternal")),
