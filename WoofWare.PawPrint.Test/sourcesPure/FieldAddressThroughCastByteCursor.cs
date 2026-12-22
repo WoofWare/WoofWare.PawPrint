@@ -19,6 +19,12 @@ public unsafe struct Stream
     public double Ratio;
 }
 
+public unsafe struct PointerPair
+{
+    public int* First;
+    public int* Second;
+}
+
 public struct Pair
 {
     public int First;
@@ -270,8 +276,7 @@ public class Program
         return 0;
     }
 
-    // `result` is 0 or a number up to 16, so each section's failures have numbers of their own, and
-    // the last section's still fit the byte that an exit code is.
+    // `result` is 0 or a number up to 16, so each section's failures have numbers of their own.
     static int Code (int section, int result) => section * 16 + result;
 
     public static unsafe int Main (string[] args)
@@ -372,6 +377,24 @@ public class Program
             result = ExerciseOuter (p, bytes, ints, 13);
             if (result != 0)
                 return Code (14, result);
+        }
+
+        // Elements of an array of pointers, two of them viewed as one struct.
+        int*[] pointers = new int*[3];
+        fixed (int** p = pointers)
+        {
+            PointerPair* pair = (PointerPair*) p;
+            pair->First = ints;
+            pair->Second = ints + 1;
+            if (pointers[0] != ints || pointers[1] != ints + 1 || pointers[2] != null)
+                return Code (15, 1);
+            if (pair->First != ints || *pair->Second != 2000)
+                return Code (15, 2);
+
+            pair = (PointerPair*) ((byte*) p + sizeof (int*));
+            pair->Second = ints;
+            if (pointers[1] != ints + 1 || pointers[2] != ints || *(&pair->Second) != ints)
+                return Code (15, 3);
         }
 
         // Raw memory, which holds no struct at all until something is stored.

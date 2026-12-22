@@ -3064,8 +3064,9 @@ module IlMachineManagedByref =
 
     /// Element-precise byte-view write for an array element: when the destination cell
     /// is non-byte-addressable (object reference, runtime pointer) and the new value is
-    /// the same CLI constructor of the same size at exactly `byteOffset = 0`, update the
-    /// element directly. This is the array-element analogue of `tryWriteHeapValueFieldPrecise`
+    /// the same CLI constructor of the same size, starting exactly where a cell does, update that
+    /// element directly. `byteOffset` is measured from the element at `index`, and may reach a later
+    /// or an earlier one. This is the array-element analogue of `tryWriteHeapValueFieldPrecise`
     /// and exists for the same reason: the byte-scatter path
     /// (`writeArrayBytes` → `withByteAddressableCellBytesAtIfChanged`) refuses
     /// non-byte-addressable cells, but the typed-cell write preserves their identity.
@@ -3080,13 +3081,13 @@ module IlMachineManagedByref =
         (newValue : CliType)
         : IlMachineState option
         =
-        if byteOffset <> 0 then
-            None
-        else
-
         let shape = ManagedHeap.getArrayShape arr state.ManagedHeap
+        let elementAdvance, inElement = floorDivRem byteOffset shape.ElementStride
+        let index = index + elementAdvance
 
-        if index < 0 || index >= shape.Length then
+        if inElement <> 0 then
+            None
+        elif index < 0 || index >= shape.Length then
             None
         else
 
