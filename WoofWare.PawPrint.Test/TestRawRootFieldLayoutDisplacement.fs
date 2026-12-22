@@ -626,7 +626,7 @@ public unsafe struct Nest
 
     /// How a store through a field chain is served when the block already holds a value of the
     /// chain's declaring type at the root, so that the chain is resolved in that value by identity
-    /// rather than read from the type's layout (see `tryAnchorRawRootFieldPrefix`). The address is
+    /// rather than read from the type's layout (see `tryAnchorFieldSteps`). The address is
     /// the same either way; this is the rule `TestPointerStructByteViewCells` states for a typed
     /// root, applied along the chain.
     [<RequireQualifiedAccess>]
