@@ -119,6 +119,8 @@ module TestPureCases =
         [
             "MarshalDestroyStructurePointerOrEmpty.cs",
             """On .NET 10, `Marshal.DestroyStructure` asks `MarshalNative_TryGetStructMarshalStub`, which hands back no stub for a blittable struct. PawPrint's arm of it calls blittable only a struct it can copy as bytes, so for a struct holding a pointer, or one without fields, it builds a stub, and its plan refuses both, the pointer field first: "TODO MarshalNative_TryGetStructMarshalStub: type 95 has layout but is not blittable, and PawPrint has not implemented its marshalling: field P is neither blittable nor a marshalling case PawPrint implements (contents RuntimePointer (Managed Null))", and a struct without fields because "the type has raw-byte storage rather than declared fields". Un-park when that arm answers blittable as `Blittability.ofValue` does. Verified to exit 0 on real .NET 10."""
+            "AtCallsSeeded.cs",
+            """The guest calls `SystemNative_OpenAt`, `SystemNative_MkDirAt` and `SystemNative_UnlinkAt`, none of which .NET 10's libSystem.Native exports, so real .NET 10 raises `EntryPointNotFoundException` at the first call and the guest exits 100. PawPrint raises no `EntryPointNotFoundException` for a missing export: "SystemNative_OpenAt: .NET 10's libSystem.Native exports no such function". Un-park with `FileSystemSupportsLockingDirect.cs`. Verified to exit 100 on real .NET 10."""
             "FileSystemSupportsLockingDirect.cs",
             """The guest calls `SystemNative_FileSystemSupportsLocking`, which .NET 10's libSystem.Native does not export, so real .NET 10 raises `EntryPointNotFoundException` at the first call and the guest exits 100. PawPrint raises no `EntryPointNotFoundException` for a missing export: "SystemNative_FileSystemSupportsLocking: .NET 10's libSystem.Native exports no such function". Un-park when PawPrint knows which exports each runtime's native libraries carry and raises it. Verified to exit 100 on real .NET 10."""
             "DelegateBindOpenGenericDefinitionStaticVirtual.cs",
@@ -141,6 +143,7 @@ module TestPureCases =
             "RuntimeAsyncTraceHidesThunk.cs", GuestEnding.ExitCode 7
             "ThreadStateOfEntryThreadAfterMain.cs", GuestEnding.ExitCode 11
             "DelegateOpenStaticVirtualInvoke.cs", GuestEnding.ExitCode 10
+            "AtCallsSeeded.cs", GuestEnding.ExitCode 100
             "FileSystemSupportsLockingDirect.cs", GuestEnding.ExitCode 100
             "MarshalStructureToPtrEnum.cs", GuestEnding.ExitCode 10
             "ReflectionInvokeAsyncCallMethod.cs", GuestEnding.ExitCode 10
@@ -500,6 +503,12 @@ module TestPureCases =
                     // name it is about to bind.
                     name "dang", SeedEntry.Symlink (target "nx", None)
                     name "cyc", SeedEntry.Symlink (target "cyc", None)
+                ]
+            "AtCallsSeeded.cs",
+            Map.ofList
+                [
+                    name "g", file "top"
+                    name "d", SeedEntry.directory (Map.ofList [ name "g", file "nested" ])
                 ]
             "OpenDirectoryFlagSeeded.cs",
             Map.ofList [ name "f", file "hello" ; name "d", SeedEntry.directory Map.empty ]
