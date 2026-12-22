@@ -639,7 +639,9 @@
     <Compile Include="TestHostPath.fs" />
     <Compile Include="TestCalliSuspensionOutcome.fs" />
     <Compile Include="TestStepEffectStreaming.fs" />
+    <Compile Include="UserGuideGuest.fs" />
     <Compile Include="TestUserGuide.fs" />
+    <Compile Include="TestUserGuideSweeps.fs" />
     <Compile Include="TestMultiProgram.fs" />
     <Compile Include="TestProgramChoice.fs" />
     <Compile Include="TestSeveralPrograms.fs" />
