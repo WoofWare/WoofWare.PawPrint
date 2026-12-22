@@ -207,10 +207,20 @@ module ConsumerGuest =
             |> List.ofSeq
 
         let published =
-            GuestPublish.publish guest.ProjectName guest.ProjectFile guest.ProjectName (shared :: packs)
+            GuestPublish.publish
+                GuestPublish.thisHost
+                guest.ProjectName
+                guest.ProjectFile
+                guest.ProjectName
+                (shared :: packs)
 
         checkPublish guest published
         published
+
+    /// Removes what `publish` wrote for `guest`, if it was called. Each fixture calls this once its
+    /// tests have finished.
+    let removePublish (guest : ConsumerGuest) : unit =
+        GuestPublish.remove GuestPublish.thisHost guest.ProjectName
 
     /// `text` as the oracle captures standard output: lines, each ended by `Environment.NewLine`,
     /// a last unterminated line included, with any of `\r`, `\n` and `\r\n` ending a line.
@@ -437,6 +447,9 @@ module TestConsumerCases =
 
     let private published : Lazy<PublishedGuest> = lazy (ConsumerGuest.publish guest)
 
+    [<OneTimeTearDown>]
+    let removePublish () : unit = ConsumerGuest.removePublish guest
+
     let running () : string list = ConsumerGuest.running guest
     let unimplemented () : string list = ConsumerGuest.unimplemented guest
 
@@ -523,6 +536,9 @@ module TestFSharpConsumerCases =
         }
 
     let private published : Lazy<PublishedGuest> = lazy (ConsumerGuest.publish guest)
+
+    [<OneTimeTearDown>]
+    let removePublish () : unit = ConsumerGuest.removePublish guest
 
     let running () : string list = ConsumerGuest.running guest
     let unimplemented () : string list = ConsumerGuest.unimplemented guest

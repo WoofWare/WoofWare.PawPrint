@@ -31,6 +31,7 @@
     <Compile Include="SleepAndJoinStatus.fs" />
     <Compile Include="FramelessThread.fs" />
     <Compile Include="TestFrameworkLocatorRatchet.fs" />
+    <Compile Include="TestGuestPublish.fs" />
     <Compile Include="TestDispatchFailureRatchet.fs" />
     <Compile Include="PatchedCoreLib.fs" />
     <Compile Include="Roslyn.fs" />
@@ -140,6 +141,7 @@
     <Compile Include="TestMarshalOffsetOf.fs" />
     <Compile Include="TestMarshalLayoutClass.fs" />
     <Compile Include="TestMarshalBoolCharFields.fs" />
+    <Compile Include="TestMarshalFixedStringFields.fs" />
     <Compile Include="TestMarshalIllegalFieldNesting.fs" />
     <Compile Include="TestMarshalByValArrayLayout.fs" />
     <Compile Include="TestStructureMarshalerRefusal.fs" />
@@ -372,6 +374,7 @@
     <Compile Include="TestUserBufferCheck.fs" />
     <Compile Include="TestUserBufferFault.fs" />
     <Compile Include="TestPlatformSocketSupport.fs" />
+    <Compile Include="TestSystemNativePlatformConstants.fs" />
     <Compile Include="TestPipeCreationSupport.fs" />
     <Compile Include="TestBufferRangeFit.fs" />
     <Compile Include="TestNonCryptoRandom.fs" />
@@ -481,6 +484,7 @@
     <Compile Include="TestFabricatedArrayByrefAdd.fs" />
     <Compile Include="TestFabricatedCpblk.fs" />
     <Compile Include="TestNullBlockOperationRefusals.fs" />
+    <Compile Include="TestNativeHeapRefusals.fs" />
     <Compile Include="TestSinCosOverlapRefusals.fs" />
     <Compile Include="TestMathFTruncateSignallingNaN.fs" />
     <Compile Include="TestFusedMultiplyAddNaN.fs" />

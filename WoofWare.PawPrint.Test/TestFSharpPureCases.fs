@@ -17,16 +17,23 @@ open WoofWare.PawPrint.Test
 [<Explicit>]
 module TestFSharpPureCases =
 
+    let private projectName = "WoofWare.PawPrint.Test.FSharpPureCases"
+
     /// The cases' publish. Checked against the shared framework only, not against every directory
     /// the guest runs along: that list also holds the test assembly's own directory, whose
     /// FSharp.Core the publish's is meant to shadow.
     let private published : Lazy<PublishedGuest> =
         lazy
             GuestPublish.publish
-                "WoofWare.PawPrint.Test.FSharpPureCases"
-                "WoofWare.PawPrint.Test.FSharpPureCases.fsproj"
-                "WoofWare.PawPrint.Test.FSharpPureCases"
+                GuestPublish.thisHost
+                projectName
+                $"%s{projectName}.fsproj"
+                projectName
                 [ FrameworkUnderTest.sharedFrameworkDirectory () ]
+
+    [<OneTimeTearDown>]
+    let removePublish () : unit =
+        GuestPublish.remove GuestPublish.thisHost projectName
 
     /// The cases' assembly, read from the publish.
     let private loadImage () : PublishedGuest * byte array =
