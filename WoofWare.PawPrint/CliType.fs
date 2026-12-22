@@ -165,7 +165,7 @@ type CliByteAddressabilityRejection =
     | ObjectReference
     | RuntimePointer
     | NativeIntSourceNotByteAddressable of NativeIntSource
-    /// A byte that names a position in a native int rather than holding a number.
+    /// A byte that names a position in a native int or a reference rather than holding a number.
     | UInt8SourceNotByteAddressable of UInt8Source
     | Int64SourceNotByteAddressable of Int64Source
     /// The handle is the value type supplied to the classifier, not necessarily
@@ -182,7 +182,8 @@ type CliByteAddressabilityRejection =
         | CliByteAddressabilityRejection.RuntimePointer -> "runtime pointer"
         | CliByteAddressabilityRejection.NativeIntSourceNotByteAddressable source ->
             $"native int with non-byte-addressable provenance %O{source}"
-        | CliByteAddressabilityRejection.UInt8SourceNotByteAddressable source -> $"byte naming a native int %O{source}"
+        | CliByteAddressabilityRejection.UInt8SourceNotByteAddressable source ->
+            $"byte that is a position in an identity rather than a number, %O{source}"
         | CliByteAddressabilityRejection.Int64SourceNotByteAddressable source ->
             $"int64 with non-byte-addressable provenance %O{source}"
         | CliByteAddressabilityRejection.ValueTypeContainsObjectReferences _ ->
@@ -193,14 +194,18 @@ type CliByteAddressabilityRejection =
 
 type CliByteAddressability =
     | ByteAddressable
-    /// Every byte of this value can be *named*, but at least one of them is a byte of a native
-    /// int PawPrint models as an identity rather than as an address, so it is not a number. The
-    /// payload says which — it is the same obstruction `Rejected` would have reported.
+    /// Every byte of this value has a number or a name (see `UInt8Source`), but the value cannot
+    /// be handled as a `byte[]`: it is or contains an object reference, a runtime pointer, or an
+    /// integer PawPrint carries as an identity rather than as an address. The payload says
+    /// which — it is the same obstruction `Rejected` would have reported.
+    ///
+    /// A null reference and a pointer of known bits are included. Each of their bytes is a
+    /// number, but arbitrary bytes written over one need not leave a reference or a pointer.
     ///
     /// The distinction is what a caller can do about it. A byte image is still exact here: it is
     /// a `UInt8Source[]` rather than a `byte[]`, and `CliType.TryNamedBytesAt` reads one. A
     /// caller whose currency is `byte[]` must refuse this as it refuses `Rejected`, since there
-    /// is no number to hand back.
+    /// may be no number to hand back.
     | SymbolicallyAddressable of CliByteAddressabilityRejection
     | Rejected of CliByteAddressabilityRejection
 
@@ -217,8 +222,8 @@ type CliByteAddressability =
 type internal CliImageByte =
     /// The byte is this number.
     | Value of byte
-    /// The byte is no number, and can be named: it is `name`, a position in a native int PawPrint
-    /// models as an identity rather than as an address. `obstruction` is why it is no number.
+    /// The byte is no number, and can be named: it is `name`, a position in a reference or a
+    /// native int PawPrint models as an identity rather than as an address. `obstruction` is why it is no number.
     | Named of name : UInt8Source * obstruction : CliByteAddressabilityRejection
     /// The byte is no number and has no name, for the reason given.
     | Absent of CliByteAddressabilityRejection
@@ -247,28 +252,21 @@ module private ByteAddressabilityClassifier =
         | NativeIntSource.WaitHandlePtr _
         | NativeIntSource.EvpMdPtr _
         | NativeIntSource.EvpMdCtxPtr _
-        | NativeIntSource.AssemblyBinderPtr _ ->
-            // Named, not refused: each of these is a *handle*, an identity PawPrint carries in
-            // place of an address, so byte i of it is a position within that identity.
+        | NativeIntSource.AssemblyBinderPtr _
+        | NativeIntSource.ManagedPointer _ ->
+            // Named, not refused: each of these is an identity PawPrint carries in place of an
+            // address, so byte i of it is a position within that identity.
             // `SignatureHelper.InternalAddRuntimeType` copies exactly that, one byte at a time,
             // into a `Reflection.Emit` signature blob for a type it has no module to spell as a
             // token.
             CliByteAddressability.SymbolicallyAddressable (
                 CliByteAddressabilityRejection.NativeIntSourceNotByteAddressable source
             )
-        // The three below stay refused, and the line is not "how much provenance is there" but
-        // "is there an identity for a byte to be a position in".
-        //
-        // A byref is a storage location, and PawPrint already carries it through a narrowing
-        // intact (`Int32Source.NarrowedManagedPointer`) so that the alignment masks managed code
-        // applies stay answerable. Giving it a second route into a byte would widen that model
-        // with nothing asking for it.
-        //
-        // The other two are numbers rather than identities: a cross-storage offset is a
-        // deterministic sentinel standing in for a distance that does not exist, and
-        // `OpaqueHashBits` is synthesised. Naming byte i of either would imply the whole has a
-        // value worth taking a byte of.
-        | NativeIntSource.ManagedPointer _
+        // The two below are refused, and the line is not "how much provenance is there" but "is
+        // there an identity for a byte to be a position in". Both are numbers rather than
+        // identities: a cross-storage offset is a deterministic sentinel standing in for a
+        // distance that does not exist, and `OpaqueHashBits` is synthesised. Naming byte i of
+        // either would imply the whole has a value worth taking a byte of.
         | NativeIntSource.SyntheticCrossArrayOffset _
         | NativeIntSource.OpaqueHashBits _ ->
             CliByteAddressability.Rejected (CliByteAddressabilityRejection.NativeIntSourceNotByteAddressable source)
@@ -276,13 +274,17 @@ module private ByteAddressabilityClassifier =
     let int64Source (source : Int64Source) : CliByteAddressability =
         match source with
         | Int64Source.Verbatim _ -> CliByteAddressability.ByteAddressable
-        // `WidenedNativeInt` is itself provenance: `CliNumericType.ToBytes`
-        // refuses every widened value, even non-canonical wrappers around a
-        // byte-renderable native-int source. `OpaqueHashBits` is a synthesised
-        // hash with no meaningful byte interpretation — spilling it to memory
-        // would imply it's a real numeric value, which it isn't.
-        | Int64Source.SyntheticCrossArrayOffset _
+        // The widening keeps every bit, so byte i of the int64 is byte i of the native int, and is
+        // named exactly when that is. `CliNumericType.ToBytes` refuses every widened value, so a
+        // non-canonical wrapper around a number is refused rather than called byte-addressable.
+        | Int64Source.WidenedNativeInt (widened, _) when (nativeIntSource widened).IsSymbolicallyAddressable ->
+            CliByteAddressability.SymbolicallyAddressable (
+                CliByteAddressabilityRejection.Int64SourceNotByteAddressable source
+            )
+        // `OpaqueHashBits` is a synthesised hash with no meaningful byte interpretation —
+        // spilling it to memory would imply it's a real numeric value, which it isn't.
         | Int64Source.WidenedNativeInt _
+        | Int64Source.SyntheticCrossArrayOffset _
         | Int64Source.OpaqueHashBits _ ->
             CliByteAddressability.Rejected (CliByteAddressabilityRejection.Int64SourceNotByteAddressable source)
 
@@ -296,9 +298,10 @@ module private ByteAddressabilityClassifier =
         | CliNumericType.UInt16 _
         | CliNumericType.Float32 _
         | CliNumericType.Float64 _ -> CliByteAddressability.ByteAddressable
-        // A cell already holding a named byte is exactly as unrenderable as the native int it
+        // A cell already holding a named byte is exactly as unrenderable as the identity it
         // names, and for the same reason; storing one does not turn it into a number.
-        | CliNumericType.UInt8 (UInt8Source.NativeIntByte _ as source) ->
+        | CliNumericType.UInt8 (UInt8Source.NativeIntByte _ as source)
+        | CliNumericType.UInt8 (UInt8Source.ReferenceByte _ as source) ->
             CliByteAddressability.SymbolicallyAddressable (
                 CliByteAddressabilityRejection.UInt8SourceNotByteAddressable source
             )
@@ -435,8 +438,10 @@ type CliType =
         | CliType.Numeric numeric -> ByteAddressabilityClassifier.numeric numeric
         | CliType.Bool _
         | CliType.Char _ -> CliByteAddressability.ByteAddressable
-        | CliType.ObjectRef _ -> CliByteAddressability.Rejected CliByteAddressabilityRejection.ObjectReference
-        | CliType.RuntimePointer _ -> CliByteAddressability.Rejected CliByteAddressabilityRejection.RuntimePointer
+        | CliType.ObjectRef _ ->
+            CliByteAddressability.SymbolicallyAddressable CliByteAddressabilityRejection.ObjectReference
+        | CliType.RuntimePointer _ ->
+            CliByteAddressability.SymbolicallyAddressable CliByteAddressabilityRejection.RuntimePointer
         | CliType.ValueType vt -> CliValueType.ByteAddressability vt
 
     static member TryFindMarshalSizeDifference (t : CliType) : string option =
@@ -579,27 +584,28 @@ type CliType =
 
     static member OfBytesAsType (targetType : ConcreteTypeHandle) (bytes : byte[]) : CliType = failwith "TODO"
 
-    /// Reconstruct a `CliType` from a byte image in which some bytes may name a native int rather
-    /// than holding a number (see <see cref="UInt8Source" />).
+    /// Reconstruct a `CliType` from a byte image in which some bytes may be named rather than
+    /// holding a number (see <see cref="UInt8Source" />), or say why there is no such value.
     ///
-    /// An image whose bytes all have values is <see cref="OfBytesLike" />, unchanged. Otherwise
-    /// the only template this can serve is a single byte, which is what a `ldind.u1` through a
-    /// byte cursor asks for and what `SignatureHelper.InternalAddRuntimeType` then stores.
-    /// Reassembling several named bytes back into the native int they came from is a different
-    /// question — it has to check that they are consecutive, in order, and all from one source —
-    /// and belongs with the consumer that knows it is looking at one.
-    static member OfSymbolicBytesLike (template : CliType) (bytes : UInt8Source[]) : CliType =
+    /// An image whose bytes all have values is <see cref="OfBytesLike" />, unchanged, which raises
+    /// for a template it does not serve. Otherwise the only template this can serve is a single
+    /// byte, which is what a `ldind.u1` through a byte cursor asks for and what
+    /// `SignatureHelper.InternalAddRuntimeType` then stores. Reassembling several named bytes back
+    /// into the identity they came from is a different question — it has to check that they are
+    /// consecutive, in order, and all from one source — and belongs with the consumer that knows
+    /// it is looking at one.
+    static member TryOfSymbolicBytesLike (template : CliType) (bytes : UInt8Source[]) : Result<CliType, string> =
         match UInt8Source.tryValues bytes with
-        | ValueSome plain -> CliType.OfBytesLike template plain
+        | ValueSome plain -> Ok (CliType.OfBytesLike template plain)
         | ValueNone ->
 
         match template, bytes with
-        | CliType.Numeric (CliNumericType.UInt8 _), [| single |] -> CliType.Numeric (CliNumericType.UInt8 single)
+        | CliType.Numeric (CliNumericType.UInt8 _), [| single |] -> Ok (CliType.Numeric (CliNumericType.UInt8 single))
         | _ ->
             let described = bytes |> Array.map (sprintf "%O") |> String.concat ", "
 
-            failwith
-                $"CliType.OfSymbolicBytesLike: cannot read [%s{described}] as %O{template}; a byte naming a native int can only be read back as a single byte, because PawPrint has no numeric value to widen or combine"
+            Error
+                $"cannot read [%s{described}] as %O{template}; a named byte can only be read back as a single byte, because PawPrint has no numeric value to widen or combine"
 
     /// Reconstruct a primitive `CliType` from its byte encoding, using
     /// `template` only for its shape (which primitive flavour to produce).
@@ -774,12 +780,33 @@ type CliType =
         | CliType.ObjectRef None ->
             checkRange NATIVE_INT_SIZE
             Array.create count (CliImageByte.Value 0uy)
-        | CliType.ObjectRef (Some _) ->
+        | CliType.ObjectRef (Some target) ->
             checkRange NATIVE_INT_SIZE
-            Array.create count (CliImageByte.Absent CliByteAddressabilityRejection.ObjectReference)
-        | CliType.RuntimePointer _ ->
+
+            Array.init
+                count
+                (fun i ->
+                    CliImageByte.Named (
+                        UInt8Source.ReferenceByte (target, offset + i),
+                        CliByteAddressabilityRejection.ObjectReference
+                    )
+                )
+        | CliType.RuntimePointer pointer ->
             checkRange (CliType.SizeOf(value).Size)
-            Array.create count (CliImageByte.Absent CliByteAddressabilityRejection.RuntimePointer)
+
+            // A pointer and the native int converted from it have the same bits, so their bytes
+            // must have the same names.
+            CliRuntimePointer.toNativeIntSource pointer
+            |> CliNumericType.NativeInt
+            |> CliType.Numeric
+            |> CliType.ByteImageAt offset count
+            |> Array.map (fun byte ->
+                match byte with
+                | CliImageByte.Value b -> CliImageByte.Value b
+                | CliImageByte.Named (name, _) ->
+                    CliImageByte.Named (name, CliByteAddressabilityRejection.RuntimePointer)
+                | CliImageByte.Absent _ -> CliImageByte.Absent CliByteAddressabilityRejection.RuntimePointer
+            )
         | CliType.Numeric _
         | CliType.Bool _
         | CliType.Char _ ->
@@ -794,7 +821,8 @@ type CliType =
             match value with
             | CliType.Numeric (CliNumericType.UInt8 source) ->
                 Array.create count (CliImageByte.Named (source, obstruction))
-            | CliType.Numeric (CliNumericType.NativeInt source) ->
+            | CliType.Numeric (CliNumericType.NativeInt source)
+            | CliType.Numeric (CliNumericType.Int64 (Int64Source.WidenedNativeInt (source, _))) ->
                 Array.init
                     count
                     (fun i -> CliImageByte.Named (UInt8Source.NativeIntByte (source, offset + i), obstruction))
@@ -802,17 +830,18 @@ type CliType =
                 // `ByteAddressability` says this value is nameable, so every arm it can reach must
                 // be handled above.
                 failwith
-                    $"CliType.ByteImageAt: %O{value} reports nameable bytes but is neither a byte nor a native int (this is an interpreter bug)"
+                    $"CliType.ByteImageAt: %O{value} reports nameable bytes but is neither a byte, a native int nor an int64 widened from one (this is an interpreter bug)"
 
     /// The bytes of `[offset, offset + count)`, if every byte in that range has a value.
     ///
     /// Slice-precise, where <see cref="BytesAt" /> refuses the whole value on the strength of
     /// `ByteAddressability`: a range that misses every byte without a value is answered, and
     /// the two agree byte for byte wherever `BytesAt` succeeds. A null reference has the
-    /// all-zero image `ToBytes` gives it, so a range over one is answered too. A byte that is
-    /// only nameable (see <see cref="TryNamedBytesAt" />) has no value, and nor does one
-    /// inside a non-null reference or a runtime pointer, so a range reaching any of those is
-    /// refused with the obstruction on the first such byte. Each byte is judged by the field
+    /// all-zero image `ToBytes` gives it, and a runtime pointer of known bits has the bytes of
+    /// those bits, so a range over either is answered too. A byte that is only nameable (see
+    /// <see cref="TryNamedBytesAt" />) has no value, such as one inside a non-null reference or a
+    /// pointer into storage, so a range reaching one is refused with the obstruction on the
+    /// first such byte. Each byte is judged by the field
     /// that last wrote it, however deeply nested, so in an explicit-layout union a byte-valued
     /// field written over a reference gives the bytes it covers values. A range outside the
     /// value is a caller bug and fails.
@@ -841,15 +870,15 @@ type CliType =
         | None -> Ok bytes
 
     /// The bytes of `[offset, offset + count)`, if every byte in that range has a value or a
-    /// name: a byte of a native int PawPrint models as an identity rather than as an address
-    /// comes back naming that native int and its own position in it, and every other byte comes
-    /// back verbatim.
+    /// name: a byte of a reference, a pointer or an integer that PawPrint models as an identity
+    /// rather than as an address comes back naming that identity and its own position in it, and
+    /// every other byte comes back verbatim.
     ///
     /// <see cref="TryBytesAt" />, for a caller that can carry a named byte: the two judge each
     /// byte by the same field and return the same bytes wherever `TryBytesAt` answers, and this
-    /// also answers a range that reaches named bytes. A byte inside a non-null reference, a
-    /// runtime pointer or any other value with no byte image has neither a value nor a name,
-    /// so a range reaching one is refused with the obstruction on the first such byte. A range
+    /// also answers a range that reaches named bytes. A byte inside a synthesised number, such as
+    /// `Int64Source.OpaqueHashBits`, has neither a value nor a name, so a range reaching one is
+    /// refused with the obstruction on the first such byte. A range
     /// outside the value is a caller bug and fails.
     static member TryNamedBytesAt
         (offset : int)
@@ -3751,55 +3780,41 @@ and CliValueType =
                     match CliType.ByteAddressability field.Contents with
                     | CliByteAddressability.ByteAddressable -> None
                     | CliByteAddressability.SymbolicallyAddressable obstruction -> Some (field, obstruction, false)
-                    | CliByteAddressability.SymbolicallyAddressable rejection
                     | CliByteAddressability.Rejected rejection -> Some (field, rejection, true)
                 )
 
-            // A field with no byte image at all decides the whole value: naming the struct
-            // symbolically would promise a `UInt8Source` for every byte, and an object reference
-            // has none. Only when every obstruction is a nameable one does the struct become
-            // nameable too.
-            let firstRejectedField =
-                classified
-                |> List.tryPick (fun (field, reason, isRejection) -> if isRejection then Some (field, reason) else None)
-
-            let wrapSymbolic (obstruction : CliByteAddressabilityRejection) : CliByteAddressability =
-                CliByteAddressability.SymbolicallyAddressable obstruction
-
-            match firstRejectedField with
-            | None ->
-                match classified with
-                | [] -> CliByteAddressability.ByteAddressable
-                | (field, obstruction, _) :: _ ->
-                    wrapSymbolic (
-                        CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (
-                            vt._Declared,
-                            field.Id,
-                            obstruction
-                        )
-                    )
-            | Some (_, CliByteAddressabilityRejection.ObjectReference)
-            | Some (_, CliByteAddressabilityRejection.ValueTypeContainsObjectReferences _) ->
-                CliByteAddressability.Rejected (
+            // Object-reference and pointer containment use the coarse outer-type obstructions.
+            // Every other obstruction means a field's own byte renderer would fail, so preserve
+            // that nested reason instead of collapsing it to a containment predicate.
+            let ofThis (field : CliConcreteField) (obstruction : CliByteAddressabilityRejection) =
+                match obstruction with
+                | CliByteAddressabilityRejection.ObjectReference
+                | CliByteAddressabilityRejection.ValueTypeContainsObjectReferences _ ->
                     CliByteAddressabilityRejection.ValueTypeContainsObjectReferences vt._Declared
-                )
-            | Some (_, CliByteAddressabilityRejection.RuntimePointer)
-            | Some (_, CliByteAddressabilityRejection.ValueTypeContainsRuntimePointers _) ->
-                CliByteAddressability.Rejected (
+                | CliByteAddressabilityRejection.RuntimePointer
+                | CliByteAddressabilityRejection.ValueTypeContainsRuntimePointers _ ->
                     CliByteAddressabilityRejection.ValueTypeContainsRuntimePointers vt._Declared
-                )
-            | Some (field, rejection) ->
-                // Object-reference and pointer containment use the coarse
-                // outer-type rejections above. Every other rejection means a
-                // field's own byte renderer would fail, so preserve that nested
-                // reason instead of collapsing it to a containment predicate.
-                CliByteAddressability.Rejected (
+                | CliByteAddressabilityRejection.NativeIntSourceNotByteAddressable _
+                | CliByteAddressabilityRejection.UInt8SourceNotByteAddressable _
+                | CliByteAddressabilityRejection.Int64SourceNotByteAddressable _
+                | CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField _ ->
                     CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (
                         vt._Declared,
                         field.Id,
-                        rejection
+                        obstruction
                     )
-                )
+
+            // A field with no byte image at all decides the whole value: naming the struct
+            // symbolically would promise a `UInt8Source` for every byte, and such a field has
+            // none. Only when every obstruction is a nameable one does the struct become nameable
+            // too.
+            match classified |> List.tryFind (fun (_, _, isRejection) -> isRejection) with
+            | Some (field, rejection, _) -> CliByteAddressability.Rejected (ofThis field rejection)
+            | None ->
+
+            match classified with
+            | [] -> CliByteAddressability.ByteAddressable
+            | (field, obstruction, _) :: _ -> CliByteAddressability.SymbolicallyAddressable (ofThis field obstruction)
 
     static member IsTightlyPacked (vt : CliValueType) : bool =
         match vt._Storage with
@@ -5357,9 +5372,6 @@ module CliType =
     /// `template` only for its shape (which primitive flavour to produce).
     /// Delegates to `CliType.OfBytesLike`; see the static member for details.
     let ofBytesLike (template : CliType) (bytes : byte[]) : CliType = CliType.OfBytesLike template bytes
-
-    let ofSymbolicBytesLike (template : CliType) (bytes : UInt8Source[]) : CliType =
-        CliType.OfSymbolicBytesLike template bytes
 
     let zeroOfPrimitive
         (concreteTypes : AllConcreteTypes)

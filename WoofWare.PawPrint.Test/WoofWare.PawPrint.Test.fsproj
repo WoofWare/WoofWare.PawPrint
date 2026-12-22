@@ -155,6 +155,7 @@
     <Compile Include="TestByrefContainer.fs" />
     <Compile Include="TestByteViewCrossesContainer.fs" />
     <Compile Include="TestWholeCellBytesWrite.fs" />
+    <Compile Include="PointerByteModel.fs" />
     <Compile Include="TestPointerArrayCellByteView.fs" />
     <Compile Include="TestPointerFieldByteView.fs" />
     <Compile Include="TestPointerStructByteViewCells.fs" />

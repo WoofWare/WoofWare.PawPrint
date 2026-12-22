@@ -16,11 +16,11 @@ open WoofWare.PawPrint
 /// array.
 ///
 /// The oracle is a byte image of the container built from the layout as stated here rather than
-/// as PawPrint computes it, in which a pointer's bytes have no values, together with the rule
+/// as PawPrint computes it, in which a pointer's bytes are as `PointerByteModel` says, together with the rule
 /// that decides whether an access has an answer at all.
 ///
-/// A load is served exactly when it reaches none of a pointer's bytes, and it reads the image's
-/// bytes. Every byte it asks for then has a value, whatever else the cells it lands in hold.
+/// A load is served exactly when every byte it asks for has a number, whatever else the cells it
+/// lands in hold, or when it asks for a single byte; and it reads the image's bytes.
 ///
 /// A store is stricter. Such storage cannot be written bytewise, so a store to it is served by
 /// naming the cell it lands on: the innermost cell on the byref's own field chain that contains
@@ -39,8 +39,8 @@ open WoofWare.PawPrint
 /// covers only part of a pointer, which is refused.
 ///
 /// So a served load always returns the image's bytes, a store changes exactly its bytes and
-/// leaves every pointer it does not clear as it was, and no access reaching a pointer's bytes is
-/// ever served except a store clearing the whole pointer. The refusals of stores that miss the
+/// leaves every pointer it does not clear as it was, and no store reaching a pointer's bytes is
+/// ever served except one clearing the whole pointer. The refusals of stores that miss the
 /// pointer (a byte of an `int` field, say, or a clear that has a field chain) are where naming and
 /// clearing stop rather than a claim about the real runtime, which serves them.
 ///
@@ -246,22 +246,27 @@ module TestPointerStructByteViewCells =
         let pathOffset, _, _ = pathExtent case.Path
         rootOffset case + pathOffset + case.Displacement
 
-    /// The container's bytes, with `None` for a byte of a pointer.
-    let private image (cells : ModelCell list) : byte option[] =
+    /// The container's bytes.
+    let private image (cells : ModelCell list) : UInt8Source[] =
         [|
             for cell in cells do
                 match cell with
-                | ModelCell.Int32 v -> yield! GuestBytes.GetBytes v |> Array.map Some
-                | ModelCell.Int64 v -> yield! GuestBytes.GetBytes v |> Array.map Some
-                | ModelCell.Gap bytes -> yield! bytes |> Array.map Some
-                | ModelCell.Outer (ints, _) ->
-                    let bytes = Array.create<byte option> outerSize None
+                | ModelCell.Int32 v -> yield! GuestBytes.GetBytes v |> Array.map UInt8Source.Verbatim
+                | ModelCell.Int64 v -> yield! GuestBytes.GetBytes v |> Array.map UInt8Source.Verbatim
+                | ModelCell.Gap bytes -> yield! bytes |> Array.map UInt8Source.Verbatim
+                | ModelCell.Outer (ints, pointer) ->
+                    let bytes = Array.create<UInt8Source option> outerSize None
 
                     for (_, offset), value in List.zip intFields (List.ofArray ints) do
                         GuestBytes.GetBytes (value)
-                        |> Array.iteri (fun i b -> bytes.[offset + i] <- Some b)
+                        |> Array.iteri (fun i b -> bytes.[offset + i] <- Some (UInt8Source.Verbatim b))
 
-                    yield! bytes
+                    PointerByteModel.bytesOf pointer
+                    |> Array.iteri (fun i b -> bytes.[fst pointerExtent + i] <- Some b)
+
+                    yield!
+                        bytes
+                        |> Array.map (Option.defaultWith (fun () -> failwith "an Outer has no padding"))
         |]
 
     /// Whether naming gives a store an answer; see the fixture's docstring.
@@ -321,18 +326,6 @@ module TestPointerStructByteViewCells =
     /// A byte view is refused by the reader that found a byte with no value where it needed one,
     /// or by the writer that found a cell with no byte image and could name none.
     let private refusedByteView : Outcome = Outcome.Refused "refusing byte view"
-
-    /// A load is served exactly when every byte it asks for has a value.
-    let private loadOutcome (case : Case) : Outcome =
-        let address = accessAddress case
-
-        if
-            (image case.Cells).[address .. address + viewSize case.View - 1]
-            |> Array.forall Option.isSome
-        then
-            Outcome.Served
-        else
-            refusedByteView
 
     /// Whether a store is a clear; see the fixture's docstring. A field chain before the view sends
     /// the store to the writer that lifts through the chain, which does not clear.
@@ -853,14 +846,11 @@ module TestPointerStructByteViewCells =
                     (ManagedPointerSource.requireAddressed ptr)
                     (viewTemplate case.View)
 
-            match loadOutcome case with
-            | Outcome.Served ->
-                let bytes =
-                    (image case.Cells).[address .. address + viewSize case.View - 1]
-                    |> Array.map (Option.defaultWith (fun () -> failwith "a served access reached a pointer byte"))
+            let bytes = (image case.Cells).[address .. address + viewSize case.View - 1]
 
-                read () |> shouldEqual (viewValue case.View bytes)
-            | Outcome.Refused fragment -> assertRefused fragment read
+            match PointerByteModel.load (viewTemplate case.View) bytes with
+            | Some expected -> read () |> shouldEqual expected
+            | None -> assertRefused "refusing byte view" read
 
         Check.One (config, Prop.forAll (Arb.fromGen (caseGen spelling false)) property)
 

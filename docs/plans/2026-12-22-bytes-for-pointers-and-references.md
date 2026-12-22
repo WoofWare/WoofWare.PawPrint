@@ -1,13 +1,13 @@
 # Give pointers and references bytes
 
-Status: options for Patrick to choose between. Nothing here is implemented.
+Status: Patrick chose option 1, staged, on 2026-12-22. Stage 1 is done.
 
 Measured 2026-12-22 on .NET 10, macOS arm64, unless it says otherwise. "The experiment" is a throwaway version of
 option 1, about 290 added lines over 13 files. It is on the local branch `spike/named-bytes-for-pointers` and is
 evidence, not code to merge. It is built on the unmerged `e93529e0d` (branch `pointer-read-from-plain-bytes`), which
 reads a null pointer out of zeroed raw memory, so a few of its gains may belong to that commit. "Before" in the table is
-`c61d09bb1`, without either; for the existing suites it means
-that commit passed CI, not a local run. The default suite was not run on the experiment, beyond the unit tests shown.
+`c61d09bb1`, without either; for the existing suites it means that commit passed CI, not a local run. The default suite
+was not run on the experiment, beyond the unit tests shown.
 
 ## The problem
 
@@ -80,7 +80,7 @@ with an `int64`.
 * **Not measured:** the cost of building named images on the byte paths.
 
 **A choice inside this option:** what an eight-byte cell does when it is half overwritten. Raw memory and `byte[]` can
-hold a mixture, since they store single bytes. A pointer-typed local, field or element cannot. I recommend refusing: of
+hold a mixture, since they store single bytes. A pointer-typed local, field or element cannot. It refuses: of
 the 76 guests only a hand-written byte-by-byte copy and a deliberate half-overwrite could need it, and block copies move
 whole values.
 
@@ -113,9 +113,8 @@ address to storage. Pointers and references then have ordinary bytes.
 ### 4. Fix only the reflection case
 
 Name the bytes of references and pointers, but only so that a single byte can be read and moved. That is the first stage
-of option 1, stopping there. It should un-park `RuntimeHelpersBoxReferenceContainingStruct.cs` and
-`ReflectionInvokeByRefNonNullReferenceStruct.cs` (the latter is on the unmerged branch `unpark-byref-reference-struct`).
-It leaves the silent wrong answers. The experiment did not try this stage by itself.
+of option 1, stopping there. It makes `RuntimeHelpersBoxReferenceContainingStruct.cs` and
+`ReflectionInvokeByRefNonNullReferenceStruct.cs` run. It leaves the silent wrong answers.
 
 ## Recommendation
 

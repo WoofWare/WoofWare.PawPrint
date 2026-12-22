@@ -10,12 +10,12 @@ open WoofWare.PawPrint
 /// Reading a cell of a pointer-element array (`int*[]`) through a byte cursor over the array's
 /// data, which is what `MemoryMarshal.GetArrayDataReference(Array)` hands out.
 ///
-/// A pointer cell has no byte image, so the only reads such a cursor can serve are the ones that
-/// cover exactly one cell at the width of a native int: those hand back the pointer the cell
-/// holds, provenance and all. `sourcesPure/PointerArrayCellThroughByteView.cs` checks the guest
+/// A read that covers exactly one cell at the width of a native int hands back the pointer the cell
+/// holds, provenance and all. Any other is a read of some of the pointer's bytes, which have numbers
+/// only if the pointer is of known bits. `sourcesPure/PointerArrayCellThroughByteView.cs` checks the guest
 /// sees the right pointee. This file checks the two things a guest cannot: that the value read is
-/// *the same value* a plain `ldind.i` of the cell would push, and that the reads which would
-/// need the cell's bytes are still refused rather than answered with invented ones. Real .NET
+/// *the same value* a plain `ldind.i` of the cell would push, and that a read needing the number
+/// of a byte that has none is refused rather than answered with an invented one. Real .NET
 /// answers those, so a differential guest could only ever be parked.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
@@ -198,87 +198,84 @@ module TestPointerArrayCellByteView =
 
         Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
 
-    /// A native-int-wide read that starts partway into a pointer cell would need that cell's
-    /// bytes, and there are none to give.
+    /// The bytes of the whole array.
+    let private image (case : Case) : UInt8Source[] =
+        case.Cells |> List.toArray |> Array.collect PointerByteModel.bytesOf
+
+    /// Which way a load went.
+    [<RequireQualifiedAccess>]
+    type private LoadKind =
+        | Number
+        | NamedByte
+        | RefusedForAName
+        | RefusedPastTheEnd
+
+    /// A load that covers no cell exactly at a native int's width reads the bytes it reaches: as a
+    /// number if they all are numbers, as a name if it is of one byte, and otherwise not at all.
     [<Test>]
-    let ``a misaligned native-int read of a pointer cell is refused`` () : unit =
-        let gen =
-            gen {
-                let! case = caseGen
-                let! residue = Gen.choose (1, pointerStride - 1)
-                return case, residue
-            }
-
-        let property (case : Case, residue : int) : unit =
-            let state, arr = pointerArray case.Cells
-
-            let cursor =
-                byteCursor state arr case.Root ((case.Target - case.Root) * pointerStride + residue)
-
-            messageOf (fun () ->
-                IlMachineManagedByref.readManagedByrefBytesAs
-                    baseClassTypes
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    nativeIntTemplate
-            )
-            |> shouldContainText "refusing byte view over runtime pointer"
-
-        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
-
-    /// A read narrower than a cell, even one starting on the cell boundary, is a read of some of
-    /// the pointer's bytes.
-    [<Test>]
-    let ``a cell-aligned read narrower than a pointer is refused`` () : unit =
+    let ``a load that is not of a whole pointer reads its bytes, or is refused`` () : unit =
         let gen =
             gen {
                 let! case = caseGen
 
-                let! template =
+                let! template, residues =
                     Gen.elements
                         [
-                            CliType.Numeric (CliNumericType.Int32 0)
-                            CliType.Numeric (CliNumericType.UInt16 0us)
-                            CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy))
+                            // At residue 0 this is the whole cell, which is handed over as such.
+                            nativeIntTemplate, (1, pointerStride - 1)
+                            CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)), (0, pointerStride - 1)
+                            CliType.Numeric (CliNumericType.Int32 0), (0, pointerStride - 1)
+                            CliType.Numeric (CliNumericType.UInt16 0us), (0, pointerStride - 1)
+                            CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy)), (0, pointerStride - 1)
                         ]
 
-                return case, template
+                let! residue = Gen.choose residues
+                return case, template, residue
             }
 
-        let property (case : Case, template : CliType) : unit =
+        let property (cover : LoadKind -> unit) (case : Case, template : CliType, residue : int) : unit =
             let state, arr = pointerArray case.Cells
+            let offset = case.Target * pointerStride + residue
+            let cursor = byteCursor state arr case.Root (offset - case.Root * pointerStride)
 
-            let cursor =
-                byteCursor state arr case.Root ((case.Target - case.Root) * pointerStride)
-
-            messageOf (fun () ->
+            let load () =
                 IlMachineManagedByref.readManagedByrefBytesAs
                     baseClassTypes
                     state
                     (ManagedPointerSource.requireAddressed cursor)
                     template
-            )
-            |> shouldContainText "refusing byte view over runtime pointer"
 
-        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+            let image = image case
+            let size = CliType.sizeOf template
 
-    /// A pointer-wide read of a pointer cell as a *number* of the same width is a read of the
-    /// pointer's bytes too, however the eval stack would later widen it.
-    [<Test>]
-    let ``a cell-aligned int64 read of a pointer cell is refused`` () : unit =
-        let property (case : Case) : unit =
-            let state, arr = pointerArray case.Cells
+            if offset + size > image.Length then
+                cover LoadKind.RefusedPastTheEnd
+                messageOf load |> shouldContainText "past array bounds"
+            else
 
-            let cursor =
-                byteCursor state arr case.Root ((case.Target - case.Root) * pointerStride)
+            match PointerByteModel.load template image.[offset .. offset + size - 1] with
+            | Some expected ->
+                match expected with
+                | CliType.Numeric (CliNumericType.UInt8 (UInt8Source.NativeIntByte _)) -> cover LoadKind.NamedByte
+                | _ -> cover LoadKind.Number
 
-            messageOf (fun () ->
-                IlMachineManagedByref.readManagedByrefBytesAs
-                    baseClassTypes
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
-            )
-            |> shouldContainText "refusing byte view over runtime pointer"
+                load () |> shouldEqual expected
+            | None ->
+                cover LoadKind.RefusedForAName
 
-        Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
+                messageOf load
+                |> shouldContainText "refusing byte view over runtime pointer in array"
+
+        let coverage =
+            CoverageSample.check (config.WithMaxTest 500) (Arb.fromGen gen) property
+
+        // Counted over a fixed sample: a run cannot miss one by chance.
+        for kind in
+            [
+                LoadKind.Number
+                LoadKind.NamedByte
+                LoadKind.RefusedForAName
+                LoadKind.RefusedPastTheEnd
+            ] do
+            if coverage.Count kind = 0 then
+                failwith $"the property never reached %A{kind}"
