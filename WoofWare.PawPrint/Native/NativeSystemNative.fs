@@ -1432,6 +1432,7 @@ module NativeSystemNative =
         (ctx : NativeCallContext)
         (operation : string)
         (advice : string)
+        (pathIndex : int)
         (call :
             PathArgumentBytes
                 -> UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
@@ -1440,7 +1441,7 @@ module NativeSystemNative =
         : NativeHandlerResult
         =
         let path =
-            pathArgumentBytes ctx operation "path" ctx.Instruction.Arguments.[0] state
+            pathArgumentBytes ctx operation "path" ctx.Instruction.Arguments.[pathIndex] state
 
         let answer =
             try
@@ -3928,6 +3929,75 @@ module NativeSystemNative =
             statLike ctx "SystemNative_LStat" SymlinkPolicy.NoFollowFinal fileStatusHandle state
         | _ -> NativeCall.refuseDeclaration ctx "int (byte*, FileStatus*)"
 
+    /// `openat(2)` as the shim's `SystemNative_Open` and `SystemNative_OpenAt`
+    /// make it: the path, the PAL flags and the mode are the arguments from
+    /// `pathIndex` on.
+    let private openFrom
+        (ctx : NativeCallContext)
+        (operation : string)
+        (dirfd : int)
+        (pathIndex : int)
+        : NativeHandlerResult
+        =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+
+        let flags = NativeCall.int32Argument operation instruction.Arguments.[pathIndex + 1]
+
+        let fail (error : UnixError) : NativeHandlerResult =
+            let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
+
+            state.MapKernel (EmulatedKernel.withLastSystemError ctx.Thread (UnixError.toRawErrnoUnder numbering error))
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim -1L)) ctx.Thread
+            |> NativeHandlerResult.completed
+
+        // `Interop.Sys.OpenFlags` is a **PAL** enum, which the shim's
+        // `ConvertOpenFlags` screens and translates to the platform's own
+        // `<fcntl.h>` bits; `OpenFlagsPal` is that translation. Its EINVAL
+        // (an unknown bit, or an access mode that is none of the three) is
+        // the C's own, made without reaching the kernel. A checked build
+        // `assert`s first and aborts instead -- the same
+        // retail-behaviour-only reasoning `SystemNative_GetCwd` records.
+        let runtime = EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
+
+        match OpenFlagsPal.openWord runtime state.Kernel.UnixPlatform flags with
+        | None -> fail UnixError.EINVAL
+        | Some openFlags ->
+
+        // Read before the kernel sees the flags. That changes no answer:
+        // the kernel is told of an unreadable path rather than answering
+        // for it, so it can still refuse the flags first. But a pointer
+        // `pathArgumentBytes` itself refuses, such as a function pointer,
+        // stops the run even where real .NET's kernel answers EINVAL for
+        // the flags (`O_CREAT|O_DIRECTORY`) without reading the path.
+        let path =
+            pathArgumentBytes ctx operation "path" instruction.Arguments.[pathIndex] state
+
+        // The `mode` argument crosses raw and unvalidated; see
+        // `UnixNamespace.openPath` for why refusing a nonzero one without
+        // `O_CREAT` would refuse the BCL's own read path.
+        let mode = NativeCall.int32Argument operation instruction.Arguments.[pathIndex + 2]
+
+        let opened =
+            try
+                UnixNamespace.openat (state.Kernel.Caller ctx.Thread) dirfd path openFlags mode state.Kernel.System
+            with :? UnmodelledException as e ->
+                KernelRefusal.failAdvising operation (darwinRowAdvice state.Kernel.UnixPlatform) e
+
+        match opened with
+        | OpenOutcome.WouldBlock condition, _ ->
+            failwith
+                $"%s{operation}: thread %O{ctx.Thread}'s open would sleep until %A{condition}, and PawPrint does not yet park a thread in an open."
+        | OpenOutcome.Answered (DescriptorAnswer.Failed error), system ->
+            withErrno ctx error system state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim -1L)) ctx.Thread
+            |> NativeHandlerResult.completed
+        | OpenOutcome.Answered (DescriptorAnswer.Returned fd), system ->
+
+        withAnswered system state
+        |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim (int64 fd))) ctx.Thread
+        |> NativeHandlerResult.completed
+
     let private openNative (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -3941,65 +4011,10 @@ module NativeSystemNative =
         // boxing, so both reach the same decode.
         | [ ConcretePointer _ ; _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
-            let operation = "SystemNative_Open"
-            let flags = NativeCall.int32Argument operation instruction.Arguments.[1]
+            let atFdCwd =
+                AtDirectory.atFdCwd (SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform)
 
-            let fail (error : UnixError) : NativeHandlerResult =
-                let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
-
-                state.MapKernel (
-                    EmulatedKernel.withLastSystemError ctx.Thread (UnixError.toRawErrnoUnder numbering error)
-                )
-                |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim -1L)) ctx.Thread
-                |> NativeHandlerResult.completed
-
-            // `Interop.Sys.OpenFlags` is a **PAL** enum, which the shim's
-            // `ConvertOpenFlags` screens and translates to the platform's own
-            // `<fcntl.h>` bits; `OpenFlagsPal` is that translation. Its EINVAL
-            // (an unknown bit, or an access mode that is none of the three) is
-            // the C's own, made without reaching the kernel. A checked build
-            // `assert`s first and aborts instead -- the same
-            // retail-behaviour-only reasoning `SystemNative_GetCwd` records.
-            let runtime = EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
-
-            match OpenFlagsPal.openWord runtime state.Kernel.UnixPlatform flags with
-            | None -> fail UnixError.EINVAL
-            | Some openFlags ->
-
-            // Read before the kernel sees the flags. That changes no answer:
-            // the kernel is told of an unreadable path rather than answering
-            // for it, so it can still refuse the flags first. But a pointer
-            // `pathArgumentBytes` itself refuses, such as a function pointer,
-            // stops the run even where real .NET's kernel answers EINVAL for
-            // the flags (`O_CREAT|O_DIRECTORY`) without reading the path.
-            let path = pathArgumentBytes ctx operation "path" instruction.Arguments.[0] state
-
-            // The `mode` argument crosses raw and unvalidated; see
-            // `UnixNamespace.openPath` for why refusing a nonzero one without
-            // `O_CREAT` would refuse the BCL's own read path.
-            let mode = NativeCall.int32Argument operation instruction.Arguments.[2]
-
-            let opened =
-                try
-                    UnixNamespace.openPath (state.Kernel.Caller ctx.Thread) path openFlags mode state.Kernel.System
-                with :? UnmodelledException as e ->
-                    KernelRefusal.failAdvising operation (darwinRowAdvice state.Kernel.UnixPlatform) e
-
-            match opened with
-            | OpenOutcome.WouldBlock condition, _ ->
-                failwith
-                    $"%s{operation}: thread %O{ctx.Thread}'s open would sleep until %A{condition}, and PawPrint does not yet park a thread in an open."
-            | OpenOutcome.Answered (DescriptorAnswer.Failed error), system ->
-                withErrno ctx error system state
-                |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim -1L)) ctx.Thread
-                |> NativeHandlerResult.completed
-            | OpenOutcome.Answered (DescriptorAnswer.Returned fd), system ->
-
-            withAnswered system state
-            |> IlMachineState.pushToEvalStack'
-                (EvalStackValue.NativeInt (NativeIntSource.Verbatim (int64 fd)))
-                ctx.Thread
-            |> NativeHandlerResult.completed
+            openFrom ctx "SystemNative_Open" atFdCwd 0
         | _ -> NativeCall.refuseDeclaration ctx "nint (byte*, OpenFlags, int)"
 
     let private mkDir (ctx : NativeCallContext) : NativeHandlerResult =
@@ -4028,6 +4043,7 @@ module NativeSystemNative =
                 ctx
                 operation
                 ""
+                0
                 (fun path system ->
                     let atFdCwd =
                         AtDirectory.atFdCwd (SimulatedUnixPlatform.flavour (UnixSystem.platform system))
@@ -4055,6 +4071,7 @@ module NativeSystemNative =
                 ctx
                 "SystemNative_Unlink"
                 (darwinRowAdvice state.Kernel.UnixPlatform)
+                0
                 (fun path system ->
                     let atFdCwd =
                         AtDirectory.atFdCwd (SimulatedUnixPlatform.flavour (UnixSystem.platform system))
@@ -4080,6 +4097,7 @@ module NativeSystemNative =
                 ctx
                 "SystemNative_ChDir"
                 ""
+                0
                 (fun path system -> UnixPathResolution.chdir (state.Kernel.Caller ctx.Thread) path system)
                 state
         | _ -> NativeCall.refuseDeclaration ctx "int (byte*)"
@@ -4100,6 +4118,7 @@ module NativeSystemNative =
                 ctx
                 "SystemNative_RmDir"
                 (darwinRowAdvice state.Kernel.UnixPlatform)
+                0
                 (fun path system ->
                     let flavour = SimulatedUnixPlatform.flavour (UnixSystem.platform system)
 
@@ -4139,6 +4158,7 @@ module NativeSystemNative =
                 ctx
                 operation
                 (privilegedDarwinAdvice state.Kernel)
+                0
                 (fun path system ->
                     UnixPathResolution.fchmodat (state.Kernel.Caller ctx.Thread) atFdCwd path mode 0 system
                 )
@@ -4615,6 +4635,102 @@ module NativeSystemNative =
                 |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "uint (nint)"
 
+    /// Stops a call that .NET 10's library does not export.
+    let private requireNet11Export (ctx : NativeCallContext) (operation : string) : unit =
+        match EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib with
+        | EmulatedRuntime.Net11 -> ()
+        | EmulatedRuntime.Net10 ->
+            failwith
+                $"%s{operation}: .NET 10's libSystem.Native exports no such function, so a real process's P/Invoke of it throws EntryPointNotFoundException; PawPrint does not raise that"
+
+    // The three `*At` shims are in .NET 11.0.0's shipped library but not in the
+    // source at the public v11.0.0 tag. Their C is at v11.0.1, whose pal_io.c
+    // the shipped machine code matches.
+
+    let private openAt (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `intptr_t SystemNative_OpenAt(intptr_t dirfd, const char* path,
+        // int32_t flags, int32_t mode)`: `SystemNative_Open` from `dirfd`. The
+        // flags are matched loosely, as they are there.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
+            let operation = "SystemNative_OpenAt"
+            requireNet11Export ctx operation
+            openFrom ctx operation (fdArgument operation instruction.Arguments.[0]) 1
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint, byte*, OpenFlags, int)"
+
+    let private mkDirAt (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_MkDirAt(intptr_t dirfd, const char* path,
+        // int32_t mode)`: an EINTR-retrying `mkdirat(2)`, given the mode raw.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "SystemNative_MkDirAt"
+            requireNet11Export ctx operation
+            let dirfd = fdArgument operation instruction.Arguments.[0]
+            let mode = NativeCall.int32Argument operation instruction.Arguments.[2]
+
+            pathSyscall
+                ctx
+                operation
+                ""
+                1
+                (fun path system -> UnixNamespace.mkdirat (state.Kernel.Caller ctx.Thread) dirfd path mode system)
+                state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
+
+    let private unlinkAt (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_UnlinkAt(intptr_t dirfd, const char* path,
+        // int32_t flags)`: `unlinkat(2)`, given the platform's `AT_REMOVEDIR`
+        // for PAL_AT_REMOVEDIR (1), and EINVAL without the syscall for any word
+        // but that and 0. The flags are matched loosely because CoreLib
+        // declares them as an enum.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "SystemNative_UnlinkAt"
+            requireNet11Export ctx operation
+            let platform = state.Kernel.UnixPlatform
+
+            let flags =
+                match NativeCall.int32Argument operation instruction.Arguments.[2] with
+                | 0 -> Some 0
+                | 1 -> Some (UnlinkAtRules.atRemoveDir (SimulatedUnixPlatform.flavour platform))
+                | _ -> None
+
+            match flags with
+            | None ->
+                withErrno ctx UnixError.EINVAL state.Kernel.System state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+                |> NativeHandlerResult.completed
+            | Some flags ->
+
+            let dirfd = fdArgument operation instruction.Arguments.[0]
+
+            pathSyscall
+                ctx
+                operation
+                (darwinRowAdvice platform)
+                1
+                (fun path system -> UnixNamespace.unlinkat (state.Kernel.Caller ctx.Thread) dirfd path flags system)
+                state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, UnlinkAtFlags)"
+
     let private fileSystemSupportsLocking (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -4637,11 +4753,7 @@ module NativeSystemNative =
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32) ->
             let operation = "SystemNative_FileSystemSupportsLocking"
 
-            match EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib with
-            | EmulatedRuntime.Net11 -> ()
-            | EmulatedRuntime.Net10 ->
-                failwith
-                    $"%s{operation}: .NET 10's libSystem.Native exports no such function, so a real process's P/Invoke of it throws EntryPointNotFoundException; PawPrint does not raise that"
+            requireNet11Export ctx operation
 
             let fd = fdArgument operation instruction.Arguments.[0]
             let lockOperation = NativeCall.int32Argument operation instruction.Arguments.[1]
@@ -10631,6 +10743,9 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Stat"), stat
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LStat"), lStat
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Open"), openNative
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_OpenAt"), openAt
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkDirAt"), mkDirAt
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_UnlinkAt"), unlinkAt
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkDir"), mkDir
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Unlink"), unlink
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ChDir"), chDir
