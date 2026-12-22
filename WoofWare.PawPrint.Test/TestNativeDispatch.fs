@@ -1,7 +1,14 @@
 namespace WoofWare.PawPrint.Test
 
+open System
 open System.Collections.Immutable
 open System.IO
+open System.Reflection
+open System.Reflection.Emit
+open System.Reflection.Metadata
+open System.Reflection.Metadata.Ecma335
+open System.Reflection.PortableExecutable
+open System.Runtime.InteropServices
 open FsCheck
 open FsCheck.FSharp
 open FsUnitTyped
@@ -256,6 +263,8 @@ public static class Entry
             Identity : NativeIdentity
             /// Whether the method is marked `[Intrinsic]`.
             IsIntrinsic : bool
+            /// `NativeDispatch.unsupportedDeclaration` of a P/Invoke.
+            UnsupportedDeclaration : string list
         }
 
     /// Every named native that some supported runtime's linux-x64 or osx-arm64 pack declares, once per
@@ -286,6 +295,11 @@ public static class Entry
                                                 Assembly = Path.GetFileNameWithoutExtension path
                                                 Identity = identity
                                                 IsIntrinsic = IntrinsicBody.isIntrinsic assembly handle
+                                                UnsupportedDeclaration =
+                                                    if method.TryNativeImport.IsSome then
+                                                        NativeDispatch.unsupportedDeclaration assembly handle
+                                                    else
+                                                        []
                                             }
                                     | Error _ -> ()
                                 | MethodBody.Il _
@@ -401,3 +415,472 @@ public static class Entry
                         yield runtime, identity
         ]
         |> shouldEqual []
+
+    /// Declarations of one native, which answers the process id whatever it is passed: one for each way a
+    /// declaration can have CoreCLR do more than pass each argument and the result as its type says, or refuse
+    /// the call, and some that have it do neither. `attributes` is of the assembly.
+    ///
+    /// The program calls each, and exits with 0 if those that answer the process id are exactly those its
+    /// arguments name.
+    let private declarations (attributes : string) : string =
+        $$"""
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+{{attributes}}
+
+public static unsafe class Declarations
+{
+    private const string Lib = "libSystem.Native";
+    private const string Pid = "SystemNative_GetPid";
+
+    [DllImport(Lib, EntryPoint = Pid)] static extern int Plain(int x, byte* p);
+    [DllImport(Lib, EntryPoint = Pid, CallingConvention = CallingConvention.Cdecl)] static extern int Cdecl();
+    [DllImport(Lib, EntryPoint = Pid, CallingConvention = CallingConvention.StdCall)] static extern int Stdcall();
+    [DllImport(Lib, EntryPoint = Pid, CallingConvention = CallingConvention.ThisCall)] static extern int Thiscall(int x);
+    [DllImport(Lib, EntryPoint = Pid), UnmanagedCallConv(CallConvs = new[] { typeof(CallConvMemberFunction) })] static extern int MemberFunction(int x);
+    [DllImport(Lib, EntryPoint = Pid, SetLastError = true)] static extern int SetsLastError();
+    [DllImport(Lib, EntryPoint = Pid)] [return: MarshalAs(UnmanagedType.I4)] static extern int MarshalsReturnAsItself();
+    [DllImport(Lib, EntryPoint = Pid)] [return: MarshalAs(UnmanagedType.LPStr)] static extern int MarshalsReturn();
+    [DllImport(Lib, EntryPoint = Pid)] static extern int MarshalsParameter(int x, [MarshalAs(UnmanagedType.LPStr)] int y);
+
+    [DllImport(Lib, EntryPoint = Pid, PreserveSig = false)] static extern int NoPreserveSig();
+    [DllImport(Lib, EntryPoint = Pid), LCIDConversion(0)] static extern int PassesLocale(int x);
+    [DllImport(Lib, EntryPoint = Pid)] static extern int TakesVariableArguments(__arglist);
+    [DllImport(Lib, EntryPoint = Pid), MethodImpl(MethodImplOptions.Synchronized)] static extern int Synchronized();
+    [DllImport(Lib, EntryPoint = Pid, CallingConvention = CallingConvention.ThisCall)] static extern int ThiscallWithoutArguments();
+    [DllImport(Lib, EntryPoint = Pid, CallingConvention = CallingConvention.FastCall)] static extern int Fastcall(int x);
+    [DllImport(Lib, EntryPoint = Pid), UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl), typeof(CallConvStdcall) })] static extern int TwoConventions();
+    [DllImport(Lib, EntryPoint = Pid), UnmanagedCallersOnly] static extern int CallersOnly();
+
+    static readonly Dictionary<string, Func<int>> Calls = new()
+    {
+        ["Plain"] = () => Plain(1, null),
+        ["Cdecl"] = () => Cdecl(),
+        ["Stdcall"] = () => Stdcall(),
+        ["Thiscall"] = () => Thiscall(1),
+        ["MemberFunction"] = () => MemberFunction(1),
+        ["SetsLastError"] = () => SetsLastError(),
+        ["MarshalsReturnAsItself"] = () => MarshalsReturnAsItself(),
+        ["MarshalsReturn"] = () => MarshalsReturn(),
+        ["MarshalsParameter"] = () => MarshalsParameter(1, 2),
+        ["NoPreserveSig"] = () => NoPreserveSig(),
+        ["PassesLocale"] = () => PassesLocale(1),
+        ["TakesVariableArguments"] = () => TakesVariableArguments(__arglist(1)),
+        ["Synchronized"] = () => Synchronized(),
+        ["ThiscallWithoutArguments"] = () => ThiscallWithoutArguments(),
+        ["Fastcall"] = () => Fastcall(1),
+        ["TwoConventions"] = () => TwoConventions(),
+        ["CallersOnly"] = () => ((delegate* unmanaged<int>)&CallersOnly)(),
+    };
+
+    public static int Main(string[] args)
+    {
+        var answering = new HashSet<string>();
+        foreach (var (name, call) in Calls)
+        {
+            try
+            {
+                if (call() == Environment.ProcessId) answering.Add(name);
+            }
+            catch (Exception e) when (e is TypeLoadException or InvalidProgramException or MarshalDirectiveException or NotSupportedException)
+            {
+            }
+        }
+
+        return answering.SetEquals(args) ? 0 : 1;
+    }
+}
+"""
+
+    /// As `declarations`, those that C# cannot make: each is the `GetPid` of the type of its name.
+    let private fabricatedDeclarations () : byte[] =
+        let builder =
+            PersistedAssemblyBuilder (AssemblyName "FabricatedDeclarations", typeof<obj>.Assembly)
+
+        let modul = builder.DefineDynamicModule "FabricatedDeclarations"
+
+        let define
+            (name : string)
+            (attributes : MethodAttributes)
+            (implementation : MethodImplAttributes)
+            (generalise : TypeBuilder -> MethodBuilder -> unit)
+            : unit
+            =
+            let declaring = modul.DefineType (name, TypeAttributes.Public)
+
+            declaring.DefineDefaultConstructor MethodAttributes.Public
+            |> ignore<ConstructorBuilder>
+
+            let method =
+                declaring.DefinePInvokeMethod (
+                    "GetPid",
+                    "libSystem.Native",
+                    "SystemNative_GetPid",
+                    MethodAttributes.Public ||| MethodAttributes.PinvokeImpl ||| attributes,
+                    (if attributes.HasFlag MethodAttributes.Static then
+                         CallingConventions.Standard
+                     else
+                         CallingConventions.HasThis),
+                    typeof<int>,
+                    Type.EmptyTypes,
+                    CallingConvention.Winapi,
+                    CharSet.Ansi
+                )
+
+            method.SetImplementationFlags (MethodImplAttributes.PreserveSig ||| implementation)
+            generalise declaring method
+            declaring.CreateType () |> ignore<Type>
+
+        let ungeneric (_ : TypeBuilder) (_ : MethodBuilder) : unit = ()
+
+        define "Static" MethodAttributes.Static MethodImplAttributes.IL ungeneric
+        define "Instance" MethodAttributes.PrivateScope MethodImplAttributes.IL ungeneric
+        define "Async" MethodAttributes.Static MethodImplAttributes.Async ungeneric
+
+        define
+            "GenericMethod"
+            MethodAttributes.Static
+            MethodImplAttributes.IL
+            (fun _ method ->
+                method.DefineGenericParameters [| "T" |]
+                |> ignore<GenericTypeParameterBuilder[]>
+            )
+
+        define
+            "GenericType"
+            MethodAttributes.Static
+            MethodImplAttributes.IL
+            (fun declaring _ ->
+                declaring.DefineGenericParameters [| "T" |]
+                |> ignore<GenericTypeParameterBuilder[]>
+            )
+
+        use stream = new MemoryStream ()
+        builder.Save stream
+        stream.ToArray ()
+
+    /// Calls the `GetPid` of each type of `image`, an assembly, and exits with 0 if those that answer the
+    /// process id are exactly those of the types its arguments name.
+    let private callEach (image : byte[]) : string =
+        $$"""
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+
+public static class CallEach
+{
+    public static int Main(string[] args)
+    {
+        var assembly = Assembly.Load(Convert.FromBase64String("{{Convert.ToBase64String image}}"));
+        var answering = new HashSet<string>();
+        foreach (string name in new[] { "Static", "Instance", "Async", "GenericMethod", "GenericType" })
+        {
+            try
+            {
+                Type type = assembly.GetType(name, throwOnError: true);
+                if (type.IsGenericTypeDefinition) type = type.MakeGenericType(typeof(int));
+                MethodInfo method = type.GetMethod("GetPid");
+                if (method.IsGenericMethodDefinition) method = method.MakeGenericMethod(typeof(int));
+                object receiver = method.IsStatic ? null : Activator.CreateInstance(type);
+                if (Environment.ProcessId.Equals(method.Invoke(receiver, null))) answering.Add(name);
+            }
+            catch (Exception e) when (e is TypeLoadException or BadImageFormatException or TargetInvocationException { InnerException: InvalidProgramException })
+            {
+            }
+        }
+
+        return answering.SetEquals(args) ? 0 : 1;
+    }
+}
+"""
+
+    /// What is unsupported in the P/Invoke that is row `row` of `image`'s MethodDef table.
+    let private unsupportedIn (image : byte[]) (row : int) : string list =
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+        use stream = new MemoryStream (image)
+        use assembly = Assembly.read loggerFactory (Some "Altered.dll") stream
+        NativeDispatch.unsupportedDeclaration assembly (MetadataTokens.MethodDefinitionHandle row)
+
+    /// CoreCLR reads nearly every bit of a P/Invoke's rows, so a bit that `unsupportedDeclaration` does not know
+    /// the meaning of must not be let through.
+    [<Test>]
+    let ``a P/Invoke with any bit of its metadata altered is unsupported, but for those that change nothing``
+        ()
+        : unit
+        =
+        let image =
+            Roslyn.compileAssembly
+                "Altered"
+                OutputKind.DynamicallyLinkedLibrary
+                []
+                [
+                    """
+using System.Runtime.InteropServices;
+
+public static class Altered
+{
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetPid")]
+    [return: MarshalAs(UnmanagedType.I4)]
+    static extern int GetPid();
+}
+"""
+                ]
+
+        use peReader = new PEReader (new MemoryStream (image))
+        let metadata = peReader.GetMetadataReader ()
+        let start = peReader.PEHeaders.MetadataStartOffset
+
+        let row =
+            metadata.MethodDefinitions
+            |> Seq.filter (fun handle ->
+                metadata.GetMethodDefinition(handle).Attributes.HasFlag MethodAttributes.PinvokeImpl
+            )
+            |> Seq.exactlyOne
+            |> MetadataTokens.GetRowNumber
+
+        let altered (offset : int) (value : byte) (image : byte[]) : byte[] =
+            let image = Array.copy image
+            image.[offset] <- value
+            image
+
+        /// The offset in the image of the first byte of a row.
+        let rowAt (table : TableIndex) (row : int) : int =
+            start
+            + metadata.GetTableMetadataOffset table
+            + (row - 1) * metadata.GetTableRowSize table
+
+        // Without its descriptor the declaration is supported.
+        metadata.GetTableRowCount TableIndex.FieldMarshal |> shouldEqual 1
+        let marshal = rowAt TableIndex.FieldMarshal 1
+        metadata.GetTableRowSize TableIndex.FieldMarshal |> shouldEqual 4
+        unsupportedIn image row |> shouldEqual [ "its return value has a `MarshalAs`" ]
+
+        // The row is there, and says nothing: its blob is the empty one.
+        unsupportedIn (image |> altered (marshal + 2) 0uy |> altered (marshal + 3) 0uy) row
+        |> shouldEqual [ "its return value has a `MarshalAs`" ]
+
+        // The row is of parameter 0x7FF, which there is not, in place of the first.
+        let image = image |> altered marshal 0xFFuy |> altered (marshal + 1) 0x0Fuy
+        unsupportedIn image row |> shouldEqual []
+
+        let accepted (image : byte[]) : bool =
+            try
+                (unsupportedIn image row).IsEmpty
+            with _ ->
+                // Reading the assembly refuses some that contradict themselves.
+                false
+
+        // ECMA-335 II.22.26: a method's RVA is 4 bytes, and its ImplFlags and Flags are 2 each.
+        let flags = rowAt TableIndex.MethodDef row + 4
+
+        [
+            for bit in 0..31 do
+                let offset = flags + bit / 8
+
+                let altered = image |> altered offset (image.[offset] ^^^ (1uy <<< (bit % 8)))
+
+                if accepted altered then
+                    yield bit
+        ]
+        // The accessibility, and `HideBySig`.
+        |> shouldEqual [ 16 ; 17 ; 18 ; 23 ]
+
+        let signature =
+            let blob =
+                metadata.GetMethodDefinition(MetadataTokens.MethodDefinitionHandle row).Signature
+
+            // The blob's length, in one byte, comes first.
+            start
+            + metadata.GetHeapMetadataOffset HeapIndex.Blob
+            + MetadataTokens.GetHeapOffset blob
+            + 1
+
+        image.[signature] |> shouldEqual 0uy
+
+        // The other conventions of II.23.2.1 that a method may have, and the instance flags.
+        [
+            for header in [ 0uy ; 1uy ; 2uy ; 3uy ; 4uy ; 5uy ; 9uy ; 0x20uy ; 0x60uy ] do
+                if accepted (altered signature header image) then
+                    yield header
+        ]
+        |> shouldEqual [ 0uy ]
+
+    [<Test>]
+    let ``a declaration that only hand-written metadata can make, and real .NET refuses, is unsupported`` () : unit =
+        let image = fabricatedDeclarations ()
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+        use stream = new MemoryStream (image)
+
+        use assembly =
+            Assembly.read loggerFactory (Some "FabricatedDeclarations.dll") stream
+
+        let expected =
+            [
+                "Async", [ "its implementation flags are 0x2080, and not `PreserveSig` alone" ]
+                "GenericMethod", [ "its signature begins with the byte 0x10, and not with 0" ]
+                "GenericType", [ "its type is generic" ]
+                "Instance",
+                [
+                    "its attributes are `Public, PinvokeImpl`"
+                    "its signature begins with the byte 0x20, and not with 0"
+                ]
+                "Static", []
+            ]
+
+        [
+            for KeyValue (handle, method) in assembly.Methods do
+                if method.TryNativeImport.IsSome then
+                    yield method.RequiredDeclaringType.Name, NativeDispatch.unsupportedDeclaration assembly handle
+        ]
+        |> List.sort
+        |> shouldEqual expected
+
+        let answering =
+            expected
+            |> List.choose (fun (name, reasons) -> if reasons.IsEmpty then Some name else None)
+
+        Roslyn.compileAssembly "CallEach" OutputKind.ConsoleApplication [] [ callEach image ]
+        |> RealRuntime.executeWithRealRuntime (Array.ofList answering)
+        |> shouldEqual (RealRuntimeResult.NormalExit 0)
+
+    /// Checks that `expected` says, of each of `declarations attributes`, what is unsupported in it, and whether
+    /// a call of it answers the process id on real .NET.
+    let private judge (attributes : string) (expected : (string * string list * bool) list) : unit =
+        let image =
+            Roslyn.compileAssembly "Declarations" OutputKind.ConsoleApplication [] [ declarations attributes ]
+
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+        use stream = new MemoryStream (image)
+        use assembly = Assembly.read loggerFactory (Some "Declarations.dll") stream
+
+        let actual =
+            [
+                for KeyValue (handle, method) in assembly.Methods do
+                    if method.TryNativeImport.IsSome then
+                        yield method.Name, NativeDispatch.unsupportedDeclaration assembly handle
+            ]
+            |> List.sort
+
+        let expectedReasons =
+            expected |> List.map (fun (name, reasons, _) -> name, reasons) |> List.sort
+
+        List.map fst actual |> shouldEqual (List.map fst expectedReasons)
+
+        // One at a time, so that a failure shows the one that differs.
+        for actual, expected in List.zip actual expectedReasons do
+            actual |> shouldEqual expected
+
+        let answering =
+            expected
+            |> List.choose (fun (name, _, answers) -> if answers then Some name else None)
+
+        RealRuntime.executeWithRealRuntime (Array.ofList answering) image
+        |> shouldEqual (RealRuntimeResult.NormalExit 0)
+
+    /// What `judge` expects whether or not the assembly disables runtime marshalling.
+    let private judgedAlike : (string * string list * bool) list =
+        let refusesConvention = [ "CoreCLR refuses its calling convention" ]
+
+        [
+            "Plain", [], true
+            "Cdecl", [], true
+            "Stdcall", [], true
+            "Thiscall", [], true
+            "MemberFunction", [], true
+            "NoPreserveSig", [ "its implementation flags are 0x0000, and not `PreserveSig` alone" ], false
+            "TakesVariableArguments", [ "its signature begins with the byte 0x05, and not with 0" ], false
+            "Synchronized", [ "its implementation flags are 0x00a0, and not `PreserveSig` alone" ], false
+            "ThiscallWithoutArguments", refusesConvention, false
+            "Fastcall", refusesConvention, false
+            "TwoConventions", refusesConvention, false
+            "CallersOnly", [ "it is `UnmanagedCallersOnly`" ], false
+        ]
+
+    [<Test>]
+    let ``a declaration that real .NET marshals or refuses is unsupported`` () : unit =
+        judgedAlike
+        @ [
+            "SetsLastError", [], true
+            // The native ignores the locale that CoreCLR passes it in the place of the argument.
+            "PassesLocale", [ "it has an `LCIDConversion`" ], true
+            // The descriptor changes nothing here, but is refused without asking whether it does.
+            "MarshalsReturnAsItself", [ "its return value has a `MarshalAs`" ], true
+            "MarshalsReturn", [ "its return value has a `MarshalAs`" ], false
+            "MarshalsParameter", [ "its parameter 2 has a `MarshalAs`" ], false
+        ]
+        |> judge ""
+
+    [<Test>]
+    let ``a declaration that real .NET refuses without runtime marshalling is unsupported`` () : unit =
+        judgedAlike
+        @ [
+            "SetsLastError",
+            [
+                "it says `SetLastError = true`, and its assembly disables runtime marshalling"
+            ],
+            false
+            "PassesLocale", [ "it has an `LCIDConversion`" ], false
+            "MarshalsReturnAsItself", [], true
+            "MarshalsReturn", [], true
+            "MarshalsParameter", [], true
+        ]
+        |> judge "[assembly: DisableRuntimeMarshalling]"
+
+    [<Test>]
+    let ``no framework declares an unsupported P/Invoke`` () : unit =
+        declaredNatives.Force ()
+        |> Seq.filter (fun native -> native.UnsupportedDeclaration <> [])
+        |> Seq.map (fun native -> native.Assembly, native.Identity, native.UnsupportedDeclaration)
+        |> Set.ofSeq
+        |> shouldEqual Set.empty
+
+    /// The handler would answer the process id. Real .NET takes that for a successful HRESULT, and the call
+    /// returns 0.
+    [<Test>]
+    let ``a guest calling an unsupported declaration is refused before its handler runs`` () : unit =
+        let source =
+            """
+using System.Runtime.InteropServices;
+
+public static class Program
+{
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetPid", PreserveSig = false)]
+    private static extern int GetPid();
+
+    public static int Main(string[] args)
+    {
+        return GetPid() == 0 ? 1 : 2;
+    }
+}
+"""
+
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+        use peImage = new MemoryStream (Roslyn.compile [ source ])
+
+        let host =
+            HostConfig.Default (
+                FrameworkUnderTest.assembliesFor
+                    (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                    GuestApplication.InMemory
+            )
+
+        let name = "NoPreserveSig.cs"
+
+        let exc =
+            Assert.Throws<GuestFailureException> (fun () ->
+                BoundedRun.runWith loggerFactory BoundedRun.defaultMaxSteps name (Some name) peImage host
+                |> ignore<RunEnd>
+            )
+
+        exc.Message
+        |> shouldContainText "SystemNative_GetPid: refusing the declaration PawPrintTestAssembly .Program::GetPid"
+
+        exc.Message
+        |> shouldContainText "its implementation flags are 0x0000, and not `PreserveSig` alone"
