@@ -41,7 +41,8 @@ BRANCH=feat/one
 NOISE="NOISE-MARKER-7f3a"
 
 # The stand-in codex. FAKE_MODE picks what goes wrong; FAKE_VERDICT and
-# FAKE_EFFORT pick what the review says.
+# FAKE_EFFORT pick what the review says; and FAKE_ERROR, when set, is the kind
+# of error which cuts the review off, for which codex exits FAKE_ERROR_STATUS.
 write_fake_codex() { # path
   cat >"$1" <<'FAKE'
 #!/usr/bin/env bash
@@ -87,7 +88,7 @@ verdict() { # correctness
   fi
 }
 
-rollout() { # file parent correctness
+rollout() { # file parent correctness [error]
   local message
   message="$(verdict "$3")"
   case "$mode" in
@@ -97,14 +98,17 @@ rollout() { # file parent correctness
       overall_explanation: "Hard to say."} | tojson')" ;;
     *) message="$(jq -n --argjson v "$message" '$v | tojson')" ;;
   esac
+  [[ -z "${4:-}" ]] || message=null
   {
     jq -cn --arg p "$2" '{type: "session_meta", payload: {parent_thread_id: $p,
       source: {subagent: "review"}, cli_version: "0.0.0-fake"}}'
     jq -cn --arg e "$effort" '{type: "turn_context",
       payload: {model: "fake-model", effort: $e}}'
     jq -cn --arg t "$NOISE" '{type: "response_item", payload: {type: "message", text: $t}}'
-    jq -cn --argjson m "$message" '{type: "event_msg", payload: {type: "task_complete",
-      last_agent_message: $m, duration_ms: 1234}}'
+    jq -cn --argjson m "$message" --arg error "${4:-}" --arg root "$root" '{type: "event_msg",
+      payload: ({type: "task_complete", last_agent_message: $m, duration_ms: 1234}
+        + if $error == "" then {} else
+            {error: {message: "Cut off in \($root)/f.txt.", codex_error_info: $error}} end)}'
     if [[ "$mode" == two-verdicts ]]; then
       jq -cn --argjson v "$(verdict "patch is correct")" '{type: "event_msg",
         payload: {type: "task_complete", last_agent_message: ($v | tojson), duration_ms: 1}}'
@@ -115,7 +119,7 @@ rollout() { # file parent correctness
 jq -cn --arg s "$session" '{type: "session_meta", payload: {id: $s, source: "exec"}}' \
   >"$dir/rollout-$n-parent.jsonl"
 if [[ "$mode" != no-rollout ]]; then
-  rollout "$dir/rollout-$n-review.jsonl" "$session" "${FAKE_VERDICT:-patch is incorrect}"
+  rollout "$dir/rollout-$n-review.jsonl" "$session" "${FAKE_VERDICT:-patch is incorrect}" "${FAKE_ERROR:-}"
 fi
 if [[ "$mode" == two-rollouts ]]; then
   rollout "$dir/rollout-$n-review-again.jsonl" "$session" "patch is correct"
@@ -151,6 +155,9 @@ The summary, twice, as the real one prints it.
 OUT
 if [[ "$mode" == exits-nonzero ]]; then
   exit 1
+fi
+if [[ -n "${FAKE_ERROR:-}" ]]; then
+  exit "${FAKE_ERROR_STATUS:-1}"
 fi
 FAKE
   chmod +x "$1"
@@ -216,7 +223,7 @@ check() { # w
   git clone --quiet "$w/origin.git" "$ci" 2>/dev/null
   (
     cd "$ci" && git checkout --quiet --detach "origin/$BRANCH" && eval "${check_setup:-:}" &&
-      env -u GITHUB_EVENT_NAME HOME="$w/home" ${check_env[@]+"${check_env[@]}"} bash "$script" check \
+      env -u GITHUB_EVENT_NAME -u GITHUB_ACTIONS HOME="$w/home" ${check_env[@]+"${check_env[@]}"} bash "$script" check \
         "$BRANCH" "$(git rev-parse origin/main)" "$(git rev-parse "origin/$BRANCH")" >"$w/check.out" 2>&1
     echo "$?"
   )
@@ -274,8 +281,8 @@ assert_eq "beside round 1" 2 "$(records "$w")"
 
 # --- run records nothing it cannot stand behind --------------------------------
 
-refuses() { # name [VAR=value...]: `run` exits 2 and leaves no record
-  local name="$1" w out
+refuses() { # name [VAR=value...]: `run` exits 2 and leaves no record; its output is left in `out`
+  local name="$1" w
   shift
   nworld=$((nworld + 1))
   w="$(world "refuses$nworld")"
@@ -285,6 +292,7 @@ refuses() { # name [VAR=value...]: `run` exits 2 and leaves no record
 }
 nworld=0
 refuses "codex exits non-zero" FAKE_MODE=exits-nonzero
+assert_eq "which is reported" yes "$(mentions "$out" "codex exited with status 1")"
 refuses "the review ends without a verdict" FAKE_MODE=no-verdict
 refuses "the verdict is prose" FAKE_MODE=not-json
 refuses "the verdict has another shape" FAKE_MODE=wrong-shape
@@ -425,6 +433,135 @@ git -C "$w/work" replace "$base_tree" "$disguise"
 out="$(review "$w")"
 assert_eq "a checkout's replacement objects do not hide a file from the reviewer" "0 f.txt g.txt" \
   "$(status_of "$out") $(tr '\n' ' ' <"$w/codex-home/diffed" | sed 's/ $//')"
+
+# --- an interrupted review is recorded as one -------------------------------------
+
+w="$(world interrupted)"
+head="$(git -C "$w/work" rev-parse HEAD)"
+base="$(git -C "$w/work" rev-parse main)"
+out="$(review "$w" FAKE_ERROR=cyber_policy)"
+assert_eq "a review codex's content filter cut off has an exit status of its own" 3 "$(status_of "$out")"
+r="$(record "$w" 1)"
+assert_eq "and is recorded, with what was being reviewed" "1 $BRANCH $head $base fake-model high 00000001-0000-0000 1234" \
+  "$(jq -r '"\(.round) \(.branch) \(.head) \(.base) \(.model) \(.effort) \(.codex.session) \(.duration_ms)"' <<<"$r")"
+assert_eq "and codex's error, without this machine's paths" "cyber_policy Cut off in f.txt." \
+  "$(jq -r '.interruption | "\(.kind) \(.message)"' <<<"$r")"
+assert_eq "and no verdict" false "$(jq 'has("verdict")' <<<"$r")"
+assert_eq "the caller is told" yes "$(mentions "$out" "the review was interrupted (cyber_policy)")"
+assert_eq "an interrupted review does not pass the gate" 1 "$(check "$w")"
+assert_eq "which reports it" yes "$(mentions "$(cat "$w/check.out")" "round 1: was interrupted while reviewing this change (cyber_policy)")"
+review "$w" >/dev/null
+assert_eq "a review which completes passes the gate all the same" 0 "$(check "$w")"
+
+w="$(world interruptedquietly)"
+assert_eq "an interruption is one whatever codex's exit status" "3 1" \
+  "$(status_of "$(review "$w" FAKE_ERROR=cyber_policy FAKE_ERROR_STATUS=0)") $(records "$w")"
+
+# Trying again is the answer to any other error, so it is not evidence.
+refuses "the review ran out of usage" FAKE_ERROR=usage_limit_exceeded
+refuses "an interrupted review edited the checkout" FAKE_ERROR=cyber_policy FAKE_MODE=edits-tree
+refuses "an interrupted review moved HEAD" FAKE_ERROR=cyber_policy FAKE_MODE=moves-head
+refuses "an interrupted review was of another directory" FAKE_ERROR=cyber_policy FAKE_MODE=other-workdir
+
+# --- waive ------------------------------------------------------------------------
+
+waive() { # w [argument...]: as `review`, for `waive`
+  local w="$1"
+  shift
+  (
+    cd "$w/work" &&
+      env -u GITHUB_EVENT_NAME HOME="$w/home" bash "$script" waive "$@" 2>&1
+    echo "$?"
+  )
+}
+interrupt() { # w [VAR=value...]
+  local w="$1"
+  shift
+  review "$w" FAKE_ERROR=cyber_policy "$@" >/dev/null
+}
+
+w="$(world waived)"
+out="$(waive "$w" --reason "no attempt was made")"
+assert_eq "a change codex was never asked to review cannot be waived" "2 0" "$(status_of "$out") $(records "$w")"
+interrupt "$w"
+out="$(waive "$w" --reason "one attempt")"
+assert_eq "nor can one interrupted once" "2 1" "$(status_of "$out") $(records "$w")"
+interrupt "$w"
+assert_eq "two interruptions do not pass the gate by themselves" 1 "$(check "$w")"
+for reason in "" "  " $'two\nlines' $'an\rother' $'esc\e[2K'; do
+  out="$(waive "$w" --reason "$reason")"
+  assert_eq "a reason of $(printf %q "$reason") is refused" "2 2" "$(status_of "$out") $(records "$w")"
+done
+assert_eq "so is none" "2 2" "$(status_of "$(waive "$w")") $(records "$w")"
+out="$(waive "$w" --reason "Pat agreed: 100% stuck")"
+assert_eq "one interrupted twice can" 0 "$(status_of "$out")"
+head="$(git -C "$w/work" rev-parse HEAD)"
+base="$(git -C "$w/work" rev-parse main)"
+assert_eq "the waiver is recorded with its reason" "3 $BRANCH $head $base Pat agreed: 100% stuck" \
+  "$(record "$w" 3 | jq -r '"\(.round) \(.branch) \(.head) \(.base) \(.waiver.reason)"')"
+assert_eq "over the waived commit" "$head" "$(git -C "$w/origin.git" log -1 --format=%P "refs/reviews/$BRANCH/3")"
+assert_eq "and claims no verdict" false "$(record "$w" 3 | jq 'has("verdict")')"
+assert_eq "a waived change passes the gate" 0 "$(check "$w")"
+assert_eq "which says that nothing reviewed it" yes "$(mentions "$(cat "$w/check.out")" "WAIVED, not reviewed: round 3")"
+assert_eq "and why" yes "$(mentions "$(cat "$w/check.out")" "Pat agreed: 100% stuck")"
+assert_eq "and does not say that it was reviewed" no "$(mentions "$(cat "$w/check.out")" "reviewed this change at")"
+assert_eq "outside CI there is no annotation" no "$(mentions "$(cat "$w/check.out")" "::warning")"
+check_env=(GITHUB_ACTIONS=true)
+check "$w" >/dev/null
+check_env=()
+assert_eq "in CI there is one, escaped" yes \
+  "$(mentions "$(cat "$w/check.out")" "::warning title=Codex review waived::WAIVED, not reviewed: round 3: Pat agreed: 100%25 stuck")"
+out="$(waive "$w" --reason "again")"
+assert_eq "a waived change is not waived twice" "2 3" "$(status_of "$out") $(records "$w")"
+
+# It covers what a review of the same commit would.
+git -C "$w/work" checkout --quiet main
+printf 'other, moved\n' >"$w/work/g.txt"
+commit "$w/work" "main moves"
+git -C "$w/work" push --quiet origin main
+git -C "$w/work" checkout --quiet "$BRANCH"
+git -C "$w/work" rebase --quiet main
+assert_eq "a rebase which keeps the change keeps the waiver" 0 "$(check "$w")"
+echo more >>"$w/work/g.txt"
+commit "$w/work" "a change after the waiver"
+assert_eq "a commit after the waiver fails the gate" 1 "$(check "$w")"
+out="$(waive "$w" --reason "still stuck")"
+assert_eq "and the old interruptions do not let it be waived" "2 3" "$(status_of "$out") $(records "$w")"
+interrupt "$w"
+interrupt "$w"
+assert_eq "nor does the old waiver cover it once it has interruptions of its own" 1 "$(check "$w")"
+out="$(waive "$w" --reason "stuck again")"
+assert_eq "it needs a waiver of its own" "0 0" "$(status_of "$out") $(check "$w")"
+
+w="$(world waivedreviewed)"
+interrupt "$w"
+interrupt "$w"
+review "$w" >/dev/null
+out="$(waive "$w" --reason "I dislike the findings")"
+assert_eq "a change with a completed review cannot be waived" "2 3" "$(status_of "$out") $(records "$w")"
+w="$(world waivedthenreviewed)"
+interrupt "$w"
+interrupt "$w"
+waive "$w" --reason "stuck" >/dev/null
+review "$w" >/dev/null
+check "$w" >/dev/null
+assert_eq "a review after the waiver is what the gate reports" "yes no" \
+  "$(mentions "$(cat "$w/check.out")" "round 4 reviewed this change") $(mentions "$(cat "$w/check.out")" "WAIVED")"
+
+w="$(world waivedmedium)"
+interrupt "$w" FAKE_EFFORT=medium
+interrupt "$w"
+assert_eq "an interruption at an effort the gate does not count is no evidence" 2 \
+  "$(status_of "$(waive "$w" --reason "stuck")")"
+
+# The gate counts the interruptions itself, rather than take the waiver's word.
+w="$(world unsupported)"
+interrupt "$w"
+interrupt "$w"
+waive "$w" --reason "stuck" >/dev/null
+git -C "$w/origin.git" update-ref -d "refs/reviews/$BRANCH/2"
+assert_eq "a waiver without its interruptions does not pass the gate" 1 "$(check "$w")"
+assert_eq "which says so" yes "$(mentions "$(cat "$w/check.out")" "round 3: waives this change, but only 1 interrupted")"
 
 # --- two writers ---------------------------------------------------------------
 
@@ -714,44 +851,75 @@ assert_eq "another event has no pull request" 2 "$(event_check GITHUB_EVENT_NAME
 
 # --- check reads only what it can report -----------------------------------------
 
-# Every record one edit away from a good one: each value, at every path, removed
-# or replaced by one of several others. `check` either finds the record
-# unreadable or reports it in full; it never fails, and never reports a field
-# that is not there.
-w="$(world mutants)"
-review "$w" >/dev/null
-git -C "$w/work" push --quiet origin "$BRANCH"
-reviewed="$(git -C "$w/work" rev-parse HEAD)"
-good="$(record "$w" 1 | jq -c .)"
-check_here() { (cd "$w/work" && env -u GITHUB_EVENT_NAME HOME="$w/home" bash "$script" check 2>&1); }
-accepted=0 rejected=0 bad=0
-while IFS= read -r mutant; do
-  [[ "$mutant" != "$good" ]] || continue
-  commit="$(printf '%s\n' "$mutant" |
-    git -C "$w/origin.git" -c user.name=t -c user.email=t@example.invalid commit-tree "$reviewed^{tree}" -p "$reviewed")"
-  git -C "$w/origin.git" update-ref "refs/reviews/$BRANCH/1" "$commit"
-  out="$(check_here)"
-  status=$?
-  if ((status == 0)) &&
-    awk 'NR == 1 && !/^round 1 reviewed this change at (high|xhigh) reasoning effort:$/ { bad = 1 }
-      NR == 2 && !/^  patch is (in)?correct, [0-9]+ finding\(s\)$/ { bad = 1 }
-      NR > 2 && !/^  - / { bad = 1 }
-      /null/ { bad = 1 }
-      END { exit bad }' <<<"$out"; then
-    accepted=$((accepted + 1))
-  elif ((status == 1)) && grep -q '^round 1: ' <<<"$out" && ! grep -q null <<<"$out"; then
-    rejected=$((rejected + 1))
-  else
-    bad=$((bad + 1))
-    if ((bad <= 3)); then
-      printf '    mutant: %s\n    status %s, output:\n%s\n' "$mutant" "$status" "$out"
+# Every record one edit away from round ROUND's in the world W: each value, at
+# every path, removed or replaced by one of several others. `check` either finds
+# the record unreadable or reports what it holds; it never fails, and never
+# reports a field that is not there. When the gate passes, its report must match
+# the awk program PASSING, which exits non-zero on a line it does not expect.
+sweep() { # w round passing name
+  local w="$1" round="$2" passing="$3" good reviewed mutant commit out status accepted=0 rejected=0 bad=0
+  git -C "$w/work" push --quiet origin "$BRANCH"
+  reviewed="$(git -C "$w/work" rev-parse HEAD)"
+  good="$(record "$w" "$round" | jq -c .)"
+  while IFS= read -r mutant; do
+    [[ "$mutant" != "$good" ]] || continue
+    commit="$(printf '%s\n' "$mutant" |
+      git -C "$w/origin.git" -c user.name=t -c user.email=t@example.invalid commit-tree "$reviewed^{tree}" -p "$reviewed")"
+    git -C "$w/origin.git" update-ref "refs/reviews/$BRANCH/$round" "$commit"
+    out="$(cd "$w/work" && env -u GITHUB_EVENT_NAME -u GITHUB_ACTIONS HOME="$w/home" bash "$script" check 2>&1)"
+    status=$?
+    if ((status == 0)) && ! grep -q null <<<"$out" && awk "$passing" <<<"$out"; then
+      accepted=$((accepted + 1))
+    elif ((status == 1)) && grep -q "^round $round: " <<<"$out" && ! grep -q null <<<"$out"; then
+      rejected=$((rejected + 1))
+    else
+      bad=$((bad + 1))
+      if ((bad <= 3)); then
+        printf '    mutant: %s\n    status %s, output:\n%s\n' "$mutant" "$status" "$out"
+      fi
     fi
-  fi
-done < <(jq -c '[paths] as $ps | $ps[] as $p
-  | (delpaths([$p]), setpath($p; null, 0, "x", [], {}, [0]))' <<<"$good" | sort -u)
-assert_eq "no record one edit from a good one breaks or misleads the report" 0 "$bad"
-assert_eq "and the sweep both accepts and rejects some" "yes yes" \
-  "$( ((accepted > 0)) && echo yes || echo no) $( ((rejected > 0)) && echo yes || echo no)"
+  done < <(jq -c '[paths] as $ps | $ps[] as $p
+    | (delpaths([$p]), setpath($p; null, 0, "x", [], {}, [0]))' <<<"$good" | sort -u)
+  assert_eq "no record one edit from a good $4 breaks or misleads the report" 0 "$bad"
+  assert_eq "and the sweep both accepts and rejects some" "yes yes" \
+    "$( ((accepted > 0)) && echo yes || echo no) $( ((rejected > 0)) && echo yes || echo no)"
+}
+# The sweeps are the slow part of this test, and each has a world of its own, so
+# they run side by side. Each counts its own failures, and exits with the count.
+# shellcheck disable=SC2030,SC2031
+(
+  fails=0
+  w="$(world mutants)"
+  review "$w" >/dev/null
+  sweep "$w" 1 'NR == 1 && !/^round 1 reviewed this change at (high|xhigh) reasoning effort:$/ { bad = 1 }
+    NR == 2 && !/^  patch is (in)?correct, [0-9]+ finding\(s\)$/ { bad = 1 }
+    NR > 2 && !/^  - / { bad = 1 }
+    END { exit bad }' review
+  exit "$fails"
+) >"$tmp/sweep-review" 2>&1 &
+sweeps=("$!:review")
+for swept in "waiver 3" "interruption 1"; do
+  read -r kind round <<<"$swept"
+  # shellcheck disable=SC2030,SC2031
+  (
+    fails=0
+    w="$(world "${kind}mutants")"
+    interrupt "$w"
+    interrupt "$w"
+    waive "$w" --reason "stuck" >/dev/null
+    sweep "$w" "$round" '/^round [12]: was interrupted while reviewing this change \(cyber_policy\)$/ { next }
+      /^WAIVED, not reviewed: round 3: (stuck|x)$/ { seen = 1; next }
+      { bad = 1 }
+      END { exit bad || !seen }' "$kind"
+    exit "$fails"
+  ) >"$tmp/sweep-$kind" 2>&1 &
+  sweeps+=("$!:$kind")
+done
+for sweep in "${sweeps[@]}"; do
+  # shellcheck disable=SC2031
+  wait "${sweep%%:*}" || fails=$((fails + $?))
+  cat "$tmp/sweep-${sweep#*:}"
+done
 
 # --- the branch a round is recorded against --------------------------------------
 

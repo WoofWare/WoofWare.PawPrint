@@ -17,6 +17,10 @@
 #   refs/reviews/<branch>/<round>
 #
 # (GitHub refuses a tag object outside refs/tags, so the record is not one.)
+# There are three kinds of record. A review holds a verdict. An interruption
+# says that codex's content filter cut the review off, so there is none. A
+# waiver says that somebody chose to go without, and why.
+#
 # Each round is its own ref, created once and never updated, so two writers
 # cannot lose one another's record: a ref that already exists refuses the
 # push, and the loser takes the next number. Pushing the ref pushes the
@@ -34,7 +38,16 @@
 # does not judge it: whether a finding is in the change's domain is the
 # author's call.
 #
-# Every question either command asks of the history (which tree a commit has,
+# A change which no round reviewed also passes when a round waives it, and
+# codex was interrupted while reviewing that same change at least twice (`check`
+# counts the interruptions itself). That is for the change which codex cannot
+# get to the end of; no other failure of codex's is recorded, since trying again
+# later answers it. The gate then says WAIVED, and in CI annotates the run with
+# a warning. A waiver covers what a review of the same commit would, so a later
+# edit is not waived. Who may waive is not checked, and cannot be: anyone who can
+# push can write any record. CLAUDE.md says who decides.
+#
+# Every question a command asks of the history (which tree a commit has,
 # a merge base, a replay) is put to a scratch repository which has no refs,
 # configuration, attributes, hooks or replacement objects of its own, and
 # reads this one's objects through an alternate, by a git whose environment
@@ -63,7 +76,12 @@
 #     or anyone else) is not seen: codex may then have reviewed something
 #     else, and the round is recorded all the same. The transcript
 #     goes to FILE, which must not exist and must be outside the checkout
-#     (default: a new temporary file); the verdict is printed.
+#     (default: a new temporary file); the verdict is printed. A review which
+#     codex's content filter cut off is recorded as an interruption.
+#   codex-review.sh waive --reason TEXT
+#     Record that HEAD's change is to pass the gate without a review, and why
+#     (one line). Refused unless codex was interrupted at least twice while
+#     reviewing this change, and when a round did review it.
 #   codex-review.sh check [BRANCH BASE HEAD]
 #     Without arguments: in CI, the pull request's (GITHUB_HEAD_REF,
 #     GITHUB_PR_BASE_SHA, GITHUB_PR_HEAD_SHA); otherwise the current branch's
@@ -74,10 +92,11 @@
 #   PAWPRINT_CODEX  the codex binary (default: ~/.local/bin/codex)
 #   CODEX_HOME    codex's state directory (default: ~/.codex)
 #
-# Exit status: 0 when the round is recorded (`run`) or the change is reviewed
-# (`check`); 1 when `check` finds no round for the change; 2 when the command
-# cannot do its job, in which case `run` has recorded nothing, and `check`
-# found no round for the change but could not check some round.
+# Exit status: 0 when the round is recorded (`run`, `waive`) or the change is
+# reviewed or waived (`check`); 1 when `check` finds no round for the change; 2
+# when the command cannot do its job, in which case `run` and `waive` have
+# recorded nothing, and `check` found no round for the change but could not check
+# some round; 3 when `run` recorded an interruption.
 
 set -euo pipefail
 export LC_ALL=C
@@ -91,6 +110,8 @@ remote=origin
 ref_root=refs/reviews
 # A lost race for a round number takes the next one; this bounds the retries.
 max_push_attempts=5
+# How many interrupted reviews of a change let it be waived.
+min_interruptions=2
 
 die() {
   echo "codex-review: $*" >&2
@@ -222,17 +243,65 @@ def is_finding:
   and (.title | is_text) and (.body | is_text) and (.path | is_text)
   and (.line_range | type == "object"
        and (.start | type == "number") and (.end | type == "number"));
-def is_unnumbered_record:
-  type == "object" and .schema == 1
-  and (.branch | is_text) and (.head | is_sha) and (.base | is_sha)
-  and (.model | is_text) and (.effort | is_text)
+def is_line: is_text and test("[^[:space:]]") and (test("[[:cntrl:]]") | not);
+def is_from_codex: (.model | is_text) and (.effort | is_text);
+def is_review:
+  is_from_codex
   and (.verdict | type == "object"
        and (.overall_correctness | IN("patch is correct", "patch is incorrect"))
        and (.overall_explanation | is_text)
        and (.findings | type == "array" and all(.[]; is_finding)));
+def is_interruption:
+  is_from_codex
+  and (.interruption | type == "object"
+       and .kind == "cyber_policy" and (.message | is_text));
+def is_waiver: .waiver | type == "object" and (.reason | is_line);
+# The one kind of thing a record is, by which field it has.
+def kind:
+  [("verdict", "interruption", "waiver") as $k | select(has($k)) | $k]
+  | if length == 1 then .[0] else "none" end;
+def is_unnumbered_record:
+  type == "object" and .schema == 1
+  and (.branch | is_text) and (.head | is_sha) and (.base | is_sha)
+  and (kind as $kind
+       | if $kind == "verdict" then is_review
+         elif $kind == "interruption" then is_interruption
+         elif $kind == "waiver" then is_waiver
+         else false end);
 def is_record:
   is_unnumbered_record and (.round | type == "number" and . >= 1 and . == floor);
 JQ
+
+# Record the unnumbered record in FILE as BRANCH's next round, over the commit
+# HEAD. Its number is left in `pushed_round`.
+pushed_round=""
+push_record() { # branch head file
+  local attempt round commit ref
+  for ((attempt = 1; attempt <= max_push_attempts; attempt++)); do
+    round="$(next_round "$1")" || exit 2
+    ref="$ref_root/$1/$round"
+    jq --argjson round "$round" "$record_defs"' .round = $round
+      | if is_record then . else error("the numbered record is malformed") end' \
+      "$3" >"$scratch/record.json" || die "cannot number the record"
+    commit="$(git commit-tree "$2^{tree}" -p "$2" -F "$scratch/record.json")" ||
+      die "cannot write the record's commit"
+    # The empty expected value makes the push create-only. Only the record's
+    # ref is pushed: no tags it reaches, whatever push.followTags says, and no
+    # submodule's commits.
+    if git push --quiet --no-follow-tags --no-recurse-submodules \
+      "$remote" "--force-with-lease=$ref:" "$commit:$ref" 2>"$scratch/push.err"; then
+      pushed_round="$round"
+      return 0
+    fi
+    # Refused because another writer took this number: try the next. Anything
+    # else is a failure to report.
+    remote_rounds "$1" | grep -qx "$round" || {
+      cat "$scratch/push.err" >&2
+      die "cannot push $ref to $remote"
+    }
+  done
+  die "lost the race for a round number $max_push_attempts times"
+}
 
 # --- run ----------------------------------------------------------------------
 
@@ -282,11 +351,11 @@ find_rollout() { # session before after
   printf '%s\n' "${found[0]}"
 }
 
-# The record of one round, from the review's rollout file. A rollout that does
-# not hold exactly one verdict of the expected shape is an error, never a
-# record. Paths inside the checkout are made relative to it, and the home
-# directory is abbreviated, so a record does not publish where the checkout
-# was.
+# The record of one round, from the review's rollout file. A rollout that holds
+# neither exactly one verdict of the expected shape, nor an interruption, is an
+# error, never a record. Paths inside the checkout are made relative to it, and
+# the home directory is abbreviated, so a record does not publish where the
+# checkout was.
 read -r -d '' record_program <<'JQ' || true
 def text($what): if type == "string" then . else error("\($what) is not a string") end;
 def scrub: split($root + "/") | join("") | split($home + "/") | join("~/");
@@ -307,14 +376,6 @@ reduce inputs as $r (
     error("expected one task_complete event, found \(.completes | length)")
   else . end
 | .completes[0] as $done
-| ($done.last_agent_message
-   | if type == "string" then . else error("the review ended without a verdict") end
-   | try fromjson catch error("the verdict is not JSON")) as $v
-| if ($v | type) != "object" then error("the verdict is not an object") else . end
-| if ($v.overall_correctness | IN("patch is correct", "patch is incorrect") | not) then
-    error("the verdict has no overall_correctness")
-  else . end
-| if ($v.findings | type) != "array" then error("the verdict has no findings list") else . end
 | {
     schema: 1,
     branch: $branch,
@@ -324,36 +385,60 @@ reduce inputs as $r (
     model: ($contexts[0].model | text("the model")),
     effort: ($contexts[0].effort | text("the reasoning effort")),
     codex: {cli_version: .meta.cli_version, session: $session},
-    duration_ms: $done.duration_ms,
-    verdict: {
-      overall_correctness: $v.overall_correctness,
-      overall_explanation: ($v.overall_explanation | text("the explanation") | scrub),
-      overall_confidence_score: $v.overall_confidence_score,
-      findings: [
-        $v.findings[]
-        | {
-            title: (.title | text("a finding's title") | scrub),
-            body: (.body | text("a finding's body") | scrub),
-            priority,
-            confidence_score,
-            path: (.code_location.absolute_file_path | text("a finding's path") | scrub),
-            line_range: .code_location.line_range
-          }
-      ]
+    duration_ms: $done.duration_ms
+  } as $round
+| if $done.last_agent_message == null and ($done.error | type) == "object"
+     and $done.error.codex_error_info == "cyber_policy" then
+    $round + {
+      interruption: {
+        kind: "cyber_policy",
+        message: ($done.error.message | text("the error's message") | scrub)
+      }
     }
-  }
-| if is_unnumbered_record then . else error("the verdict does not make a well-formed record") end
+  else
+    ($done.last_agent_message
+       | if type == "string" then . else error("the review ended without a verdict") end
+       | try fromjson catch error("the verdict is not JSON")) as $v
+    | if ($v | type) != "object" then error("the verdict is not an object") else . end
+    | if ($v.overall_correctness | IN("patch is correct", "patch is incorrect") | not) then
+        error("the verdict has no overall_correctness")
+      else . end
+    | if ($v.findings | type) != "array" then error("the verdict has no findings list") else . end
+    | $round + {
+        verdict: {
+          overall_correctness: $v.overall_correctness,
+          overall_explanation: ($v.overall_explanation | text("the explanation") | scrub),
+          overall_confidence_score: $v.overall_confidence_score,
+          findings: [
+            $v.findings[]
+            | {
+                title: (.title | text("a finding's title") | scrub),
+                body: (.body | text("a finding's body") | scrub),
+                priority,
+                confidence_score,
+                path: (.code_location.absolute_file_path | text("a finding's path") | scrub),
+                line_range: .code_location.line_range
+              }
+          ]
+        }
+      }
+  end
+| if is_unnumbered_record then . else error("the review does not make a well-formed record") end
 JQ
 
 read -r -d '' summary_program <<'JQ' || true
-"\(.verdict.overall_correctness), \(.verdict.findings | length) finding(s), "
-  + "\(.model) at \(.effort) effort",
-"",
-.verdict.overall_explanation,
-(.verdict.findings[]
- | "",
-   "- \(.title) — \(.path):\(.line_range.start)-\(.line_range.end)",
-   "  \(.body)")
+if has("interruption") then
+  "the review was interrupted (\(.interruption.kind)): \(.interruption.message)"
+else
+  "\(.verdict.overall_correctness), \(.verdict.findings | length) finding(s), "
+    + "\(.model) at \(.effort) effort",
+  "",
+  .verdict.overall_explanation,
+  (.verdict.findings[]
+   | "",
+     "- \(.title) — \(.path):\(.line_range.start)-\(.line_range.end)",
+     "  \(.body)")
+end
 JQ
 
 # Whether DIR, a physical path, is ROOT or beneath it. Each ancestor is
@@ -449,8 +534,11 @@ cmd_run() {
     "Do not edit, stash, commit or switch branches here: codex reads the working tree," \
     "and a round after which it differs is printed but not recorded, while one changed and restored meanwhile" \
     "is recorded though codex may have reviewed something else." >&2
-  "$codex" -C "$root" -p nix-review review -c "model_reasoning_effort=\"$effort\"" --base "$base" >&3 2>&1 ||
-    die "codex review failed; its transcript is $log"
+  local codex_status=0
+  "$codex" -C "$root" -p nix-review review -c "model_reasoning_effort=\"$effort\"" --base "$base" >&3 2>&1 || {
+    codex_status=$?
+    echo "codex-review: codex exited with status $codex_status; its transcript is $log" >&2
+  }
   rollout_files "$sessions" >"$work/after"
 
   local session rollout
@@ -462,10 +550,16 @@ cmd_run() {
   jq -n \
     --arg branch "$branch" --arg head "$head" --arg base "$base" \
     --arg session "$session" --arg root "$root" --arg home "$HOME" \
-    "$record_defs $record_program" "$rollout" >"$work/verdict.json" ||
+    "$record_defs $record_program" "$rollout" >"$work/unnumbered.json" ||
     die "cannot read a verdict from $rollout"
+  # codex fails when it is interrupted, but a verdict from a codex which failed
+  # is not to be trusted.
+  local interrupted
+  interrupted="$(jq 'has("interruption")' "$work/unnumbered.json")" || exit 2
+  [[ "$codex_status" == 0 || "$interrupted" == true ]] ||
+    die "codex failed, so the verdict it left is not recorded"
   # The review is paid for by now: print it before anything else can fail.
-  jq -r "$summary_program" "$work/verdict.json"
+  jq -r "$summary_program" "$work/unnumbered.json"
   echo
 
   # Whatever changed the checkout meanwhile, the reviewer's own experiments or
@@ -478,34 +572,108 @@ cmd_run() {
     die "the checkout changed during the review, so the round reviewed no one commit and is not recorded"
   }
 
-  local attempt round commit ref
-  for ((attempt = 1; attempt <= max_push_attempts; attempt++)); do
-    round="$(next_round "$branch")" || exit 2
-    ref="$ref_root/$branch/$round"
-    jq --argjson round "$round" "$record_defs"' .round = $round
-      | if is_record then . else error("the numbered record is malformed") end' \
-      "$work/verdict.json" >"$work/record.json" || die "cannot number the record"
-    commit="$(git commit-tree "$head^{tree}" -p "$head" -F "$work/record.json")" ||
-      die "cannot write the record's commit"
-    # The empty expected value makes the push create-only. Only the record's
-    # ref is pushed: no tags it reaches, whatever push.followTags says, and no
-    # submodule's commits.
-    if git push --quiet --no-follow-tags --no-recurse-submodules \
-      "$remote" "--force-with-lease=$ref:" "$commit:$ref" 2>"$work/push.err"; then
-      echo "recorded as round $round of $branch at $ref on $remote; transcript in $log"
-      return 0
-    fi
-    # Refused because another writer took this number: try the next. Anything
-    # else is a failure to report.
-    remote_rounds "$branch" | grep -qx "$round" || {
-      cat "$work/push.err" >&2
-      die "cannot push $ref to $remote"
-    }
-  done
-  die "lost the race for a round number $max_push_attempts times"
+  push_record "$branch" "$head" "$work/unnumbered.json"
+  echo "recorded as round $pushed_round of $branch at $ref_root/$branch/$pushed_round on $remote; transcript in $log"
+  [[ "$interrupted" != true ]] || exit 3
 }
 
 # --- check --------------------------------------------------------------------
+
+# What the rounds of BRANCH say of the change from MERGE_BASE to the tree WANT.
+# It stops at the first which reviewed it, leaving that record in `scan_review`
+# and its number in `scan_round`. Otherwise it says why each round did not, and
+# leaves the last to waive the change in `scan_waiver` and `scan_waiver_round`,
+# and the count of its interrupted reviews in `scan_interruptions`. `scan_seen`
+# counts the rounds, and `scan_unchecked` those which git could not check.
+scan_rounds() { # branch merge_base want
+  local prefix="$ref_root/$1/"
+  git fetch --quiet --prune "$remote" "+$prefix*:$prefix*" || die "cannot fetch $prefix* from $remote"
+
+  # TARGET is the record's one parent, the reviewed commit. A round which git
+  # cannot check (an object this clone lacks, in a partial clone) is counted
+  # in SCAN_UNCHECKED, and the scan goes on to the next: any round which reviewed
+  # the change passes it, and only when none did is an unchecked round an
+  # error rather than a missing review.
+  local ref object type raw target round record rbase rhead effort kind did replayed status
+  scan_seen=0 scan_unchecked=0 scan_interruptions=0 scan_waiver="" scan_waiver_round="" scan_review="" scan_round=""
+  while read -r ref object; do
+    round="${ref#"$prefix"}"
+    [[ "$round" =~ ^[1-9][0-9]{0,8}$ ]] || continue
+    scan_seen=$((scan_seen + 1))
+    record="" target=""
+    type="$(pure_git cat-file -t "$object")" || {
+      echo "round $round: cannot be checked: git cannot read $object"
+      scan_unchecked=$((scan_unchecked + 1))
+      continue
+    }
+    if [[ "$type" == commit ]]; then
+      raw="$(pure_git cat-file commit "$object")" || {
+        echo "round $round: cannot be checked: git cannot read the commit $object"
+        scan_unchecked=$((scan_unchecked + 1))
+        continue
+      }
+      target="$(commit_parents <<<"$raw")"
+      record="$(commit_message <<<"$raw" |
+        jq -c -s "$record_defs"' if length == 1 and (.[0] | is_record) then .[0] else empty end' 2>/dev/null)" ||
+        record=""
+    fi
+    if [[ -z "$record" ]] || ! is_sha "$target"; then
+      echo "round $round: not a readable record"
+      continue
+    fi
+    rbase="$(jq -r .base <<<"$record")"
+    rhead="$(jq -r .head <<<"$record")"
+    effort="$(jq -r .effort <<<"$record")"
+    kind="$(jq -r "$record_defs"' kind' <<<"$record")"
+    case "$kind" in
+      verdict) did="reviewed" ;;
+      interruption) did="was interrupted while reviewing" ;;
+      waiver) did="waives" ;;
+      *) die "a readable record of no known kind: $kind" ;;
+    esac
+    if [[ "$rhead" != "$target" ]]; then
+      echo "round $round: not a readable record: it names the head $rhead, but its commit's parent is $target"
+      continue
+    fi
+    if ! pure_git cat-file -e "$rbase^{commit}" 2>/dev/null; then
+      echo "round $round: $did a change from $rbase, which this clone does not have"
+      continue
+    fi
+    status=0
+    replayed="$(replayed_tree "$rbase" "$target" "$2")" || status=$?
+    case "$status" in
+      0) ;;
+      1)
+        echo "round $round: $did $target, whose change does not replay without conflict onto $2"
+        continue
+        ;;
+      *)
+        echo "round $round: cannot be checked: git cannot replay its change (above)"
+        scan_unchecked=$((scan_unchecked + 1))
+        continue
+        ;;
+    esac
+    if [[ "$replayed" != "$3" ]]; then
+      echo "round $round: $did $target, a different change"
+      continue
+    fi
+    if [[ "$kind" == waiver ]]; then
+      scan_waiver="$record" scan_waiver_round="$round"
+      continue
+    fi
+    if [[ "$effort" != high && "$effort" != xhigh ]]; then
+      echo "round $round: $did this change, but at $effort reasoning effort"
+      continue
+    fi
+    if [[ "$kind" == interruption ]]; then
+      echo "round $round: $did this change ($(jq -r .interruption.kind <<<"$record"))"
+      scan_interruptions=$((scan_interruptions + 1))
+      continue
+    fi
+    scan_review="$record" scan_round="$round"
+    return 0
+  done < <(git for-each-ref --sort=version:refname --format='%(refname) %(objectname)' "$prefix")
+}
 
 cmd_check() {
   local branch base head
@@ -543,84 +711,69 @@ cmd_check() {
   want="$(tree_of "$head")"
   [[ "$want" != "$(tree_of "$merge_base")" ]] || die "$head does not differ from its merge base with $base"
 
-  local prefix="$ref_root/$branch/"
-  git fetch --quiet --prune "$remote" "+$prefix*:$prefix*" || die "cannot fetch $prefix* from $remote"
-
-  # TARGET is the record's one parent, the reviewed commit. A round which git
-  # cannot check (an object this clone lacks, in a partial clone) is counted
-  # in UNCHECKED, and the gate goes on to the next: any round which reviewed
-  # the change passes it, and only when none did is an unchecked round an
-  # error rather than a missing review.
-  local ref object type raw target round record rbase rhead effort replayed status seen=0 unchecked=0
-  while read -r ref object; do
-    round="${ref#"$prefix"}"
-    [[ "$round" =~ ^[1-9][0-9]{0,8}$ ]] || continue
-    seen=$((seen + 1))
-    record="" target=""
-    type="$(pure_git cat-file -t "$object")" || {
-      echo "round $round: cannot be checked: git cannot read $object"
-      unchecked=$((unchecked + 1))
-      continue
-    }
-    if [[ "$type" == commit ]]; then
-      raw="$(pure_git cat-file commit "$object")" || {
-        echo "round $round: cannot be checked: git cannot read the commit $object"
-        unchecked=$((unchecked + 1))
-        continue
-      }
-      target="$(commit_parents <<<"$raw")"
-      record="$(commit_message <<<"$raw" |
-        jq -c -s "$record_defs"' if length == 1 and (.[0] | is_record) then .[0] else empty end' 2>/dev/null)" ||
-        record=""
-    fi
-    if [[ -z "$record" ]] || ! is_sha "$target"; then
-      echo "round $round: not a readable record"
-      continue
-    fi
-    rbase="$(jq -r .base <<<"$record")"
-    rhead="$(jq -r .head <<<"$record")"
-    effort="$(jq -r .effort <<<"$record")"
-    if [[ "$rhead" != "$target" ]]; then
-      echo "round $round: not a readable record: it names the head $rhead, but its commit's parent is $target"
-      continue
-    fi
-    if ! pure_git cat-file -e "$rbase^{commit}" 2>/dev/null; then
-      echo "round $round: reviewed from $rbase, which this clone does not have"
-      continue
-    fi
-    status=0
-    replayed="$(replayed_tree "$rbase" "$target" "$merge_base")" || status=$?
-    case "$status" in
-      0) ;;
-      1)
-        echo "round $round: reviewed $target, whose change does not replay without conflict onto $merge_base"
-        continue
-        ;;
-      *)
-        echo "round $round: cannot be checked: git cannot replay its change (above)"
-        unchecked=$((unchecked + 1))
-        continue
-        ;;
-    esac
-    if [[ "$replayed" != "$want" ]]; then
-      echo "round $round: reviewed $target, a different change"
-      continue
-    fi
-    if [[ "$effort" != high && "$effort" != xhigh ]]; then
-      echo "round $round: reviewed this change, but at $effort reasoning effort"
-      continue
-    fi
-    echo "round $round reviewed this change at $effort reasoning effort:"
+  scan_rounds "$branch" "$merge_base" "$want"
+  if [[ -n "$scan_review" ]]; then
+    echo "round $scan_round reviewed this change at $(jq -r .effort <<<"$scan_review") reasoning effort:"
     jq -r '"  \(.verdict.overall_correctness), \(.verdict.findings | length) finding(s)",
-      (.verdict.findings[] | "  - \(.title)")' <<<"$record"
+      (.verdict.findings[] | "  - \(.title)")' <<<"$scan_review"
     return 0
-  done < <(git for-each-ref --sort=version:refname --format='%(refname) %(objectname)' "$prefix")
-
-  ((unchecked == 0)) ||
-    die "$unchecked of the $seen recorded round(s) of $branch could not be checked, and none of the others reviewed the change from $merge_base to $head"
-  echo "codex-review: none of the $seen recorded round(s) of $branch reviewed the change from $merge_base to $head." >&2
+  fi
+  if [[ -n "$scan_waiver" ]]; then
+    if ((scan_interruptions >= min_interruptions)); then
+      local waived
+      waived="WAIVED, not reviewed: round $scan_waiver_round: $(jq -r .waiver.reason <<<"$scan_waiver")"
+      echo "$waived"
+      # A workflow command, in which % is the one character of a line to escape.
+      [[ "${GITHUB_ACTIONS:-}" != true ]] || echo "::warning title=Codex review waived::${waived//%/%25}"
+      return 0
+    fi
+    echo "round $scan_waiver_round: waives this change, but only $scan_interruptions interrupted review(s) of it are recorded, not $min_interruptions"
+  fi
+  ((scan_unchecked == 0)) ||
+    die "$scan_unchecked of the $scan_seen recorded round(s) of $branch could not be checked, and none of the others reviewed the change from $merge_base to $head"
+  echo "codex-review: none of the $scan_seen recorded round(s) of $branch reviewed the change from $merge_base to $head." >&2
   echo "Run \`bash scripts/codex-review.sh run\` on the branch's head, then rerun this check." >&2
   return 1
+}
+
+# --- waive ---------------------------------------------------------------------
+
+cmd_waive() {
+  local reason=""
+  while (($# > 0)); do
+    case "$1" in
+      --reason)
+        (($# >= 2)) || die "--reason needs a value"
+        reason="$2"
+        shift 2
+        ;;
+      *) die "waive: unexpected argument $1" ;;
+    esac
+  done
+  jq -en --arg reason "$reason" "$record_defs"' $reason | is_line' >/dev/null ||
+    die "waive needs --reason TEXT, one line saying who agreed to it and why"
+
+  local current branch head main_tip base
+  current="$(git branch --show-current)"
+  [[ -n "$current" ]] || die "HEAD is detached: a waiver is recorded against a branch"
+  [[ "$current" != main ]] || die "on main: waive a branch"
+  branch="$(remote_name "$current")"
+  head="$(git rev-parse HEAD)"
+  main_tip="$(remote_main)" || exit 2
+  base="$(pure_git merge-base "$head" "$main_tip")" || die "no merge base of HEAD and $remote's main"
+
+  scan_rounds "$branch" "$base" "$(tree_of "$head")" >&2
+  [[ -z "$scan_review" ]] || die "round $scan_round reviewed this change: there is nothing to waive"
+  [[ -z "$scan_waiver" ]] || die "round $scan_waiver_round waives this change already"
+  ((scan_interruptions >= min_interruptions)) ||
+    die "$scan_interruptions interrupted review(s) of this change are recorded, and a waiver needs $min_interruptions: use \`run\`"
+
+  jq -n --arg branch "$branch" --arg head "$head" --arg base "$base" --arg reason "$reason" \
+    "$record_defs"' {schema: 1, branch: $branch, round: null, head: $head, base: $base, waiver: {reason: $reason}}
+      | if is_unnumbered_record then . else error("the waiver is malformed") end' \
+    >"$scratch/unnumbered.json" || die "cannot write the waiver"
+  push_record "$branch" "$head" "$scratch/unnumbered.json"
+  echo "waived as round $pushed_round of $branch at $ref_root/$branch/$pushed_round on $remote"
 }
 
 case "${1:-}" in
@@ -632,5 +785,9 @@ case "${1:-}" in
     shift
     cmd_check "$@"
     ;;
-  *) die "usage: codex-review.sh run [--log FILE] | check [BRANCH BASE HEAD]" ;;
+  waive)
+    shift
+    cmd_waive "$@"
+    ;;
+  *) die "usage: codex-review.sh run [--effort high|xhigh] [--log FILE] | waive --reason TEXT | check [BRANCH BASE HEAD]" ;;
 esac
