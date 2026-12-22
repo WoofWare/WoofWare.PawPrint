@@ -30,28 +30,28 @@ module TestNativeEnumDeclarations =
                 Declaration =
                     "[DllImport(Lib, EntryPoint = \"SystemNative_ConvertErrorPlatformToPal\")] static extern Error Native(int raw);"
                 Call = "Native(0).Equals(default(Error))"
-                Implemented = "Error (int)"
+                Implemented = "Error (int), where Error is an enum over int"
             }
             {
                 EnumName = "Error"
                 Declaration =
                     "[DllImport(Lib, EntryPoint = \"SystemNative_ConvertErrorPalToPlatform\")] static extern int Native(Error pal);"
                 Call = "Native(default) == 0"
-                Implemented = "int (Error)"
+                Implemented = "int (Error), where Error is an enum over int"
             }
             {
                 EnumName = "SysLogPriority"
                 Declaration =
                     "[DllImport(Lib, EntryPoint = \"SystemNative_SysLog\")] static extern void Native(SysLogPriority priority, byte* message, byte* argument);"
                 Call = "Log()"
-                Implemented = "void (SysLogPriority, byte*, byte*)"
+                Implemented = "void (SysLogPriority, byte*, byte*), where SysLogPriority is an enum over int"
             }
             {
                 EnumName = "Signals"
                 Declaration =
                     "[DllImport(Lib, EntryPoint = \"SystemNative_Kill\")] static extern int Native(int pid, Signals signal);"
                 Call = "Native(Environment.ProcessId, default) == 0"
-                Implemented = "int (int, Signals) or int (int, int)"
+                Implemented = "int (int, Signals) or int (int, int), where Signals is an enum over int"
             }
         ]
 

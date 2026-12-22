@@ -2130,7 +2130,7 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (int*, int*, int*, int*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (int*, int*, int*, int*), where Error is an enum over int"
 
     let private getAddressFamily (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2199,7 +2199,7 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, int*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, int*), where Error is an enum over int"
 
     let private setAddressFamily (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2273,7 +2273,7 @@ module NativeSystemNative =
                     (EvalStackValue.Int32 (Int32Source.Verbatim (UnixErrorPal.toPal UnixError.EAFNOSUPPORT)))
                     ctx.Thread
                 |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, int)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, int), where Error is an enum over int"
 
     let private getPort (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2355,7 +2355,7 @@ module NativeSystemNative =
 
             writeBytesThrough ctx operation portStorage (ImmutableArray.CreateRange output) state
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, ushort*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, ushort*), where Error is an enum over int"
 
     let private setPort (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2421,7 +2421,7 @@ module NativeSystemNative =
                 (ImmutableArray.CreateRange bytes)
                 state
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, ushort)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, ushort), where Error is an enum over int"
 
     let private getIPv4Address (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2484,7 +2484,7 @@ module NativeSystemNative =
 
             writeBytesThrough ctx operation (requireStorage operation "address" addressOut) bytes state
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, uint*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, uint*), where Error is an enum over int"
 
     let private setIPv4Address (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2544,7 +2544,7 @@ module NativeSystemNative =
                 (ImmutableArray.CreateRange bytes)
                 state
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, uint)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, uint), where Error is an enum over int"
 
     let private getIPv6Address (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2633,7 +2633,7 @@ module NativeSystemNative =
             state
             |> writeBytesThrough ctx operation (requireStorage operation "scopeId" scopeIdOut) scopeIdBytes
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, byte*, int, uint*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, byte*, int, uint*), where Error is an enum over int"
 
     let private setIPv6Address (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2735,7 +2735,7 @@ module NativeSystemNative =
                 (bufferFieldAt ctx operation blobStorage InternetV6Sockaddr.scopeId.Offset state)
                 (ImmutableArray.CreateRange scopeIdBytes)
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, byte*, int, uint)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (byte*, int, byte*, int, uint), where Error is an enum over int"
 
     let private getMaximumAddressSize (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2878,7 +2878,10 @@ module NativeSystemNative =
                     }
             )
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "void (SysLogPriority, byte*, byte*)"
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "void (SysLogPriority, byte*, byte*), where SysLogPriority is an enum over int"
 
     let private getErrNo (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2927,7 +2930,7 @@ module NativeSystemNative =
             let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
 
             pushInt32 (UnixErrorPal.ofRawErrnoUnder numbering raw) ctx
-        | _ -> NativeCall.refuseDeclaration ctx "Error (int)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (int), where Error is an enum over int"
 
     let private convertErrorPalToPlatform (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -2949,7 +2952,7 @@ module NativeSystemNative =
 
             let numbering = SimulatedUnixPlatform.rawErrnoNumbering state.Kernel.UnixPlatform
             pushInt32 (UnixErrorPal.toRawErrnoUnder numbering pal) ctx
-        | _ -> NativeCall.refuseDeclaration ctx "int (Error)"
+        | _ -> NativeCall.refuseDeclaration ctx "int (Error), where Error is an enum over int"
 
     let private strErrorR (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -3643,7 +3646,8 @@ module NativeSystemNative =
                 |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 -1)) ctx.Thread
                 |> NativeHandlerResult.completed
             | Some signo -> NativeLibc.kill operation ctx pid signo
-        | _ -> NativeCall.refuseDeclaration ctx "int (int, Signals) or int (int, int)"
+        | _ ->
+            NativeCall.refuseDeclaration ctx "int (int, Signals) or int (int, int), where Signals is an enum over int"
 
     let private getEUid (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -6194,7 +6198,7 @@ module NativeSystemNative =
             state.MapKernel (EmulatedKernel.withUnix unix)
             |> storeCreatedSocket (int64 fd)
             |> completeWith UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (int, int, int, nint*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (int, int, int, nint*), where Error is an enum over int"
 
     let private bind (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -6348,7 +6352,8 @@ module NativeSystemNative =
             match answer with
             | BindAnswer.Failed error -> failFromSyscall error state
             | BindAnswer.Bound _ -> complete UnixErrorPal.palSuccess state
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, ProtocolType, byte*, int)"
+        | _ ->
+            NativeCall.refuseDeclaration ctx "Error (nint, ProtocolType, byte*, int), where Error is an enum over int"
 
     let private listen (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -6403,7 +6408,7 @@ module NativeSystemNative =
 
                 state.MapKernel (EmulatedKernel.withLastSystemError ctx.Thread raw)
                 |> complete (UnixErrorPal.toPal error)
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, int)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, int), where Error is an enum over int"
 
     let private accept (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -6730,7 +6735,7 @@ module NativeSystemNative =
                     refusing fd e
 
             settle fd declaredLength outcome
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int*, nint*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int*, nint*), where Error is an enum over int"
 
     let private connect (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -6839,7 +6844,7 @@ module NativeSystemNative =
             // The system comes back on the failing arms too: several of
             // connect's failures latch a phase change first.
             answer outcome (state.MapKernel (EmulatedKernel.withUnix unix))
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int), where Error is an enum over int"
 
     let private getSockName (operation : string) (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -6963,7 +6968,7 @@ module NativeSystemNative =
             state
             |> writeBytesThrough ctx operation lengthCell (ImmutableArray.CreateRange reported)
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int*), where Error is an enum over int"
 
     let private getSocketErrorOption (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7061,7 +7066,7 @@ module NativeSystemNative =
             state.MapKernel (EmulatedKernel.withUnix unix)
             |> writeBytesThrough ctx operation errorCell (ImmutableArray.CreateRange bytes)
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, Error*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, Error*), where Error is an enum over int"
 
     let private shutdown (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7123,7 +7128,7 @@ module NativeSystemNative =
             | ShutdownAnswer.Shut, system -> withAnswered system state |> complete UnixErrorPal.palSuccess
             | ShutdownAnswer.Failed error, system ->
                 withErrno ctx error system state |> complete (UnixErrorPal.toPal error)
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, SocketShutdown)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, SocketShutdown), where Error is an enum over int"
 
     let private disconnect (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7296,7 +7301,10 @@ module NativeSystemNative =
                     refusing fd false e
 
             settle fd outcome
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int, SocketFlags, int*)"
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "Error (nint, byte*, int, SocketFlags, int*), where Error is an enum over int"
 
     let private send (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7516,7 +7524,10 @@ module NativeSystemNative =
                         refusing fd false e
 
                 finish fd fate
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, byte*, int, SocketFlags, int*)"
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "Error (nint, byte*, int, SocketFlags, int*), where Error is an enum over int"
 
     let private sendMessage (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7914,7 +7925,10 @@ module NativeSystemNative =
                 }
 
             send fd flags header
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, MessageHeader*, SocketFlags, long*)"
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "Error (nint, MessageHeader*, SocketFlags, long*), where Error is an enum over int"
 
     let private getBytesAvailable (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -7976,7 +7990,7 @@ module NativeSystemNative =
             | BytesAvailableAnswer.Failed error ->
                 withErrnoOnly ctx error state |> store 0 |> complete (UnixErrorPal.toPal error)
             | BytesAvailableAnswer.Reported count -> state |> store count |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, int*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, int*), where Error is an enum over int"
 
     let private setSockOpt (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8099,7 +8113,10 @@ module NativeSystemNative =
                     >> EmulatedKernel.withLastSystemError ctx.Thread errno
                 )
                 |> complete (UnixErrorPal.toPal error)
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, SocketOptionLevel, SocketOptionName, byte*, int)"
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "Error (nint, SocketOptionLevel, SocketOptionName, byte*, int), where Error is an enum over int"
 
     let private getSockOpt (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8242,7 +8259,10 @@ module NativeSystemNative =
             state
             |> writeBytesThrough ctx operation lengthCell (ImmutableArray.CreateRange length)
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, SocketOptionLevel, SocketOptionName, byte*, int*)"
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "Error (nint, SocketOptionLevel, SocketOptionName, byte*, int*), where Error is an enum over int"
 
     let private setLingerOption (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8334,7 +8354,7 @@ module NativeSystemNative =
                     complete UnixErrorPal.palSuccess state
                 else
                     complete (UnixErrorPal.toPal error) state
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, LingerOption*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, LingerOption*), where Error is an enum over int"
 
     let private getLingerOption (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8422,7 +8442,7 @@ module NativeSystemNative =
                 (requireStorage operation "option" optionArgument)
                 (ImmutableArray.CreateRange (SocketOptionPal.encodeLingerOption option))
             |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, LingerOption*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, LingerOption*), where Error is an enum over int"
 
     let private createSocketEventPort (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8498,7 +8518,7 @@ module NativeSystemNative =
             writeBytesThrough ctx operation port (ImmutableArray.CreateRange bytes) state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint*), where Error is an enum over int"
 
     let private closeSocketEventPort (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8535,7 +8555,7 @@ module NativeSystemNative =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim error)) ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint), where Error is an enum over int"
 
     let private createSocketEventBuffer (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8679,7 +8699,7 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (int, SocketEvent**)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (int, SocketEvent**), where Error is an enum over int"
 
     let private freeSocketEventBuffer (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8718,7 +8738,7 @@ module NativeSystemNative =
                 (EvalStackValue.Int32 (Int32Source.Verbatim UnixErrorPal.palSuccess))
                 ctx.Thread
             |> NativeHandlerResult.completed
-        | _ -> NativeCall.refuseDeclaration ctx "Error (SocketEvent*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (SocketEvent*), where Error is an enum over int"
 
     let private tryChangeSocketEventRegistration (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -8904,7 +8924,10 @@ module NativeSystemNative =
                 // before the next scheduling decision.
                 state.MapKernel (EmulatedKernel.withUnix system)
                 |> complete UnixErrorPal.palSuccess
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, nint, SocketEvents, SocketEvents, nint)"
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "Error (nint, nint, SocketEvents, SocketEvents, nint), where Error is an enum over int"
 
     let private waitForSocketEvents (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -9299,7 +9322,7 @@ module NativeSystemNative =
                     refusing e
 
             settleKevent outcome system
-        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, SocketEvent*, int*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (nint, SocketEvent*, int*), where Error is an enum over int"
 
     let private poll (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -9665,7 +9688,7 @@ module NativeSystemNative =
                             milliseconds
                             system
                     ))
-        | _ -> NativeCall.refuseDeclaration ctx "Error (PollEvent*, uint, int, uint*)"
+        | _ -> NativeCall.refuseDeclaration ctx "Error (PollEvent*, uint, int, uint*), where Error is an enum over int"
 
     let private isATty (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
