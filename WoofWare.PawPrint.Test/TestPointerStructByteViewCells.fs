@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint.Test
 open System
 open System.Collections.Immutable
 open System.Runtime.InteropServices
+open System.Threading
 open FsCheck
 open FsCheck.FSharp
 open FsUnitTyped
@@ -19,8 +20,9 @@ open WoofWare.PawPrint
 /// as PawPrint computes it, in which a pointer's bytes have no values, together with the rule
 /// that decides whether an access has an answer at all.
 ///
-/// A load is served exactly when it reaches none of a pointer's bytes, and it reads the image's
-/// bytes. Every byte it asks for then has a value, whatever else the cells it lands in hold.
+/// A load is served when it reaches none of a pointer's bytes, and it reads the image's bytes.
+/// Every byte it asks for then has a value, whatever else the cells it lands in hold. A load of an
+/// `int64` over exactly a pointer is served too, with the pointer that `conv.i8` widens.
 ///
 /// A store is stricter. Such storage cannot be written bytewise, so a store to it is served by
 /// naming the cell it lands on: the innermost cell on the byref's own field chain that contains
@@ -38,9 +40,9 @@ open WoofWare.PawPrint
 /// holding references. Such a store is served, nulling any pointer it covers whole, unless it
 /// covers only part of a pointer, which is refused.
 ///
-/// So a served load always returns the image's bytes, a store changes exactly its bytes and
-/// leaves every pointer it does not clear as it was, and no access reaching a pointer's bytes is
-/// ever served except a store clearing the whole pointer. The refusals of stores that miss the
+/// So a served load returns the image's bytes or a whole pointer, a store changes exactly its bytes
+/// and leaves every pointer it does not clear as it was, and no access reaching some of a pointer's
+/// bytes is ever served. The refusals of stores that miss the
 /// pointer (a byte of an `int` field, say, or a clear that has a field chain) are where naming and
 /// clearing stop rather than a claim about the real runtime, which serves them.
 ///
@@ -322,7 +324,23 @@ module TestPointerStructByteViewCells =
     /// or by the writer that found a cell with no byte image and could name none.
     let private refusedByteView : Outcome = Outcome.Refused "refusing byte view"
 
-    /// A load is served exactly when every byte it asks for has a value.
+    /// The pointer an `int64` load covers exactly, if it does.
+    let private pointerLoaded (case : Case) : CliRuntimePointer option =
+        let address = accessAddress case
+        let pointerOffset, _ = pointerExtent
+
+        if case.View <> View.Int64 then
+            None
+        else
+            List.zip (cellOffsets case.Cells) case.Cells
+            |> List.tryPick (fun (offset, cell) ->
+                match cell with
+                | ModelCell.Outer (_, pointer) when offset + pointerOffset = address -> Some pointer
+                | _ -> None
+            )
+
+    /// Whether a load that covers no whole pointer is served: exactly when every byte it asks for has
+    /// a value.
     let private loadOutcome (case : Case) : Outcome =
         let address = accessAddress case
 
@@ -841,6 +859,8 @@ module TestPointerStructByteViewCells =
         ex.Message |> shouldContainText fragment
 
     let private loadProperty (spelling : Spelling) : unit =
+        let pointersLoaded = ref 0
+
         let property (case : Case) : unit =
             let state, atRoot = allocate case
             let ptr = build spelling case state atRoot
@@ -853,6 +873,25 @@ module TestPointerStructByteViewCells =
                     (ManagedPointerSource.requireAddressed ptr)
                     (viewTemplate case.View)
 
+            match pointerLoaded case with
+            | Some pointer ->
+                Interlocked.Increment pointersLoaded |> ignore<int>
+
+                let expected =
+                    match
+                        CliType.RuntimePointer pointer
+                        |> EvalStackValue.ofCliType
+                        |> EvalStackValue.toCliTypeCoerced (
+                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
+                        )
+                    with
+                    | CliType.Numeric (CliNumericType.NativeInt source) ->
+                        CliType.Numeric (CliNumericType.Int64 (Int64Source.widenedNativeInt source true))
+                    | other -> failwith $"expected a native int, got %O{other}"
+
+                read () |> shouldEqual expected
+            | None ->
+
             match loadOutcome case with
             | Outcome.Served ->
                 let bytes =
@@ -863,6 +902,7 @@ module TestPointerStructByteViewCells =
             | Outcome.Refused fragment -> assertRefused fragment read
 
         Check.One (config, Prop.forAll (Arb.fromGen (caseGen spelling false)) property)
+        pointersLoaded.Value |> shouldBeGreaterThan 10
 
     let private checkStore (spelling : Spelling) (case : Case) : unit =
         let state, atRoot = allocate case

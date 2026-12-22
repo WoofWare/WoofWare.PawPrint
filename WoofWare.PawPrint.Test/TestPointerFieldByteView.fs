@@ -13,8 +13,8 @@ open WoofWare.PawPrint
 ///
 /// A pointer field has no byte image, and nor does a struct holding one, so such a view reaches the
 /// field only by naming it. The only reads it can serve are the ones that cover exactly one pointer
-/// field at the width of a native int: those hand back the pointer the field holds, provenance and
-/// all. `sourcesPure/PointerFieldThroughByteView.cs` checks the guest sees the right pointee from
+/// field, as a native int or as an `int64`: those hand back the pointer the field holds, provenance
+/// and all. `sourcesPure/PointerFieldThroughByteView.cs` checks the guest sees the right pointee from
 /// every root a struct can live in. This file checks the two things a guest cannot: that the value
 /// read is *the same value* a plain read of the field would push, and that the reads which would
 /// need the field's bytes are still refused rather than answered with invented ones. Real .NET
@@ -389,21 +389,29 @@ module TestPointerFieldByteView =
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
 
-    /// A pointer-wide read of a pointer field as a *number* of the same width is a read of the
-    /// pointer's bytes too, however the eval stack would later widen it.
+    /// A read of a pointer field as an `int64` agrees with a plain `ldind.i` of the field followed by
+    /// `conv.i8`, which widens the pointer without losing its provenance.
     [<Test>]
-    let ``a field-aligned int64 read of a pointer field is refused`` () : unit =
+    let ``a field-aligned int64 read of a pointer field hands over the widened pointer`` () : unit =
         let property (case : Case) : unit =
             let state, cursor = case.CursorAt case.TargetOffset
 
-            messageOf (fun () ->
-                IlMachineState.readManagedByrefBytesAs
-                    bct
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
-            )
-            |> shouldContainText "refusing byte view"
+            let expected =
+                match
+                    CliType.RuntimePointer case.Pointers.[case.Target]
+                    |> EvalStackValue.ofCliType
+                    |> EvalStackValue.toCliTypeCoerced nativeIntTemplate
+                with
+                | CliType.Numeric (CliNumericType.NativeInt source) ->
+                    CliType.Numeric (CliNumericType.Int64 (Int64Source.widenedNativeInt source true))
+                | other -> failwith $"expected a native int, got %O{other}"
+
+            IlMachineState.readManagedByrefBytesAs
+                bct
+                state
+                (ManagedPointerSource.requireAddressed cursor)
+                (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
+            |> shouldEqual expected
 
         Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
 
@@ -411,7 +419,7 @@ module TestPointerFieldByteView =
     /// an `nint` field can hold one naming a handle. Such a field has named bytes but no number, so
     /// a byte view can hand it over only as a whole native int — the same value a plain read of the
     /// field pushes — and it does so whether the storage's other fields have a byte image, hold a
-    /// reference, or hold a pointer. Read as an `int64` it is refused.
+    /// reference, or hold a pointer. Read as an `int64` it is that native int, widened.
     ///
     /// Compared as the evaluation stack sees it: a top-level field of a box is served by a reader
     /// that hands back the field in its own shape rather than the template's, which flattens to the
@@ -475,14 +483,12 @@ module TestPointerFieldByteView =
             |> EvalStackValue.ofCliType
             |> shouldEqual (EvalStackValue.ofCliType handleCell)
 
-            messageOf (fun () ->
-                IlMachineState.readManagedByrefBytesAs
-                    bct
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
-            )
-            |> ignore<string>
+            IlMachineState.readManagedByrefBytesAs
+                bct
+                state
+                (ManagedPointerSource.requireAddressed cursor)
+                (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
+            |> shouldEqual (CliType.Numeric (CliNumericType.Int64 (Int64Source.widenedNativeInt source true)))
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
 

@@ -11,7 +11,7 @@ open WoofWare.PawPrint
 /// data, which is what `MemoryMarshal.GetArrayDataReference(Array)` hands out.
 ///
 /// A pointer cell has no byte image, so the only reads such a cursor can serve are the ones that
-/// cover exactly one cell at the width of a native int: those hand back the pointer the cell
+/// cover exactly one cell, as a native int or as an `int64`: those hand back the pointer the cell
 /// holds, provenance and all. `sourcesPure/PointerArrayCellThroughByteView.cs` checks the guest
 /// sees the right pointee. This file checks the two things a guest cannot: that the value read is
 /// *the same value* a plain `ldind.i` of the cell would push, and that the reads which would
@@ -262,23 +262,31 @@ module TestPointerArrayCellByteView =
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
 
-    /// A pointer-wide read of a pointer cell as a *number* of the same width is a read of the
-    /// pointer's bytes too, however the eval stack would later widen it.
+    /// A read of a pointer cell as an `int64` agrees with a plain `ldind.i` of the cell followed by
+    /// `conv.i8`, which widens the pointer without losing its provenance.
     [<Test>]
-    let ``a cell-aligned int64 read of a pointer cell is refused`` () : unit =
+    let ``a cell-aligned int64 read of a pointer cell hands over the widened pointer`` () : unit =
         let property (case : Case) : unit =
             let state, arr = pointerArray case.Cells
 
             let cursor =
                 byteCursor state arr case.Root ((case.Target - case.Root) * pointerStride)
 
-            messageOf (fun () ->
-                IlMachineManagedByref.readManagedByrefBytesAs
-                    baseClassTypes
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
-            )
-            |> shouldContainText "refusing byte view over runtime pointer"
+            let expected =
+                match
+                    CliType.RuntimePointer case.Cells.[case.Target]
+                    |> EvalStackValue.ofCliType
+                    |> EvalStackValue.toCliTypeCoerced nativeIntTemplate
+                with
+                | CliType.Numeric (CliNumericType.NativeInt source) ->
+                    CliType.Numeric (CliNumericType.Int64 (Int64Source.widenedNativeInt source true))
+                | other -> failwith $"expected a native int, got %O{other}"
+
+            IlMachineManagedByref.readManagedByrefBytesAs
+                baseClassTypes
+                state
+                (ManagedPointerSource.requireAddressed cursor)
+                (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
+            |> shouldEqual expected
 
         Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)

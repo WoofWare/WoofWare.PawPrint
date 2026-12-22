@@ -375,24 +375,25 @@ module TestSameWidthReadFromNamedCell =
 
     /// A native-int cell whose bytes are a pointer's identity rather than a number has no bits to
     /// reinterpret. Read as a native int it comes back verbatim, provenance and all; read as an
-    /// `int64` or a `double` it is refused.
+    /// `int64` it is what `conv.i8` makes of the pointer; and read as a `double` it is refused.
     [<Test>]
     let ``a provenance-bearing native int in reference-holding storage is never reinterpreted`` () : unit =
         let intPtrKind = kindNamed "IntPtr"
         let int64Kind = kindNamed "Int64"
         let doubleKind = kindNamed "Double"
 
-        let pointer =
-            CliType.Numeric (
-                CliNumericType.NativeInt (
-                    NativeIntSource.ManagedPointer (
-                        {
-                            Root = ByrefRoot.HeapValue (ManagedHeapAddress.ManagedHeapAddress 9)
-                            Projections = []
-                        }
-                    )
-                )
+        let pointerSource =
+            NativeIntSource.ManagedPointer (
+                {
+                    Root = ByrefRoot.HeapValue (ManagedHeapAddress.ManagedHeapAddress 9)
+                    Projections = []
+                }
             )
+
+        let pointer = CliType.Numeric (CliNumericType.NativeInt pointerSource)
+
+        let widened =
+            CliType.Numeric (CliNumericType.Int64 (Int64Source.widenedNativeInt pointerSource true))
 
         let storage = storageOf intPtrKind.Handle true pointer
         let cellOffset, _ = CliValueType.GetFieldLayoutById cellId storage
@@ -423,9 +424,12 @@ module TestSameWidthReadFromNamedCell =
 
                 Assert.That (got, Is.EqualTo pointer)
 
-                for view, template in [ int64Kind, int64Kind.Zero ; doubleKind, doubleKind.Zero ] do
-                    let state, src = viewAs view
+                for shape in [ Shape.Ldobj ; Shape.Ldind int64Kind.Zero ] do
+                    let state, src = viewAs int64Kind
+                    Assert.That (read state src shape int64Kind.Zero, Is.EqualTo widened)
 
-                    for shape in [ Shape.Ldobj ; Shape.Ldind template ] do
-                        Assert.Throws<System.Exception> (fun () -> read state src shape template |> ignore<CliType>)
-                        |> ignore<System.Exception>
+                for shape in [ Shape.Ldobj ; Shape.Ldind doubleKind.Zero ] do
+                    let state, src = viewAs doubleKind
+
+                    Assert.Throws<System.Exception> (fun () -> read state src shape doubleKind.Zero |> ignore<CliType>)
+                    |> ignore<System.Exception>
