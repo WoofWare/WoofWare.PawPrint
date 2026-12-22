@@ -977,11 +977,11 @@ module TestCliTypeCellPaths =
         for b in 11..15 do
             CliType.TryPaddingRunAt b value |> shouldEqual (Some (11, 5))
 
-        // The runs are readable and writable even though the value as a whole has no byte image,
-        // which is the entire reason the primitive exists.
+        // The runs are readable and writable even though the value as a whole cannot be handled as
+        // a `byte[]`, which is the entire reason the primitive exists.
         match CliType.ByteAddressability value with
-        | CliByteAddressability.Rejected _ -> ()
-        | other -> failwith $"expected a reference-containing value to be rejected, got %O{other}"
+        | CliByteAddressability.SymbolicallyAddressable _ -> ()
+        | other -> failwith $"expected a reference-containing value not to be byte-addressable, got %O{other}"
 
         let updated =
             CliType.WithPaddingBytesAtIfChanged 11 [| 1uy ; 2uy ; 3uy ; 4uy ; 5uy |] value

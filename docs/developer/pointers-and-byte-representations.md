@@ -51,8 +51,10 @@ The byte representation is not a process address. It is a deterministic reconstr
 - Strings are treated as contiguous UTF-16 character cells. Byte writes reconstruct chars from two bytes.
 - Localloc storage is already raw bytes.
 - PE byte ranges expose read-only bytes from the loaded PE image.
-- Boxed value-type byte views are allowed when the boxed payload is byte-addressable: value types containing object references or runtime pointers are rejected.
-- Object references and runtime pointers are not ordinary byte payloads; reinterpret writes over them fail loudly.
+- A byte of an object reference, of a pointer into storage or of a handle has no number, only a *name*: which identity it belongs to, and its position in it (`UInt8Source`). It can be read as a single unsigned byte and stored as one, and that is all. Using it as a number, comparing it, or reading several of them as one value is refused, and so is writing bytes over the reference or pointer.
+- An integer converted from a pointer has the pointer's bytes, so theirs have the same names. A null reference, a null pointer and a pointer of known bits have ordinary numeric bytes.
+
+In the code, a value's *byte image* means its bytes as numbers, a `byte[]`. `CliType.ByteAddressability` says whether a value has one, or can only be read through `CliType.TryNamedBytesAt`.
 
 Unrepresented storage and reference-containing values are intentionally not guessed. If a storage shape has bytes that PawPrint does not represent, the byte-view path should fail rather than silently inventing or dropping data. Padding bytes are usable only when they are part of the value type's preserved byte image.
 
@@ -109,5 +111,5 @@ When extending this area, keep the model honest:
 - Keep object references out of `ManagedPointerSource`.
 - Add roots or projections when the storage relationship is real; do not coerce one identity into another just to reuse a lookup.
 - Normalise byte cursors before structural equality or `ceq`-style byref comparison.
-- Fail loudly for byte views over unrepresented storage, object references, runtime pointers, or unsupported field-layout cases. Preserved padding is represented storage; do not discard it.
+- Never give a named byte a number, and fail loudly for byte views over unrepresented storage or unsupported field-layout cases. Preserved padding is represented storage; do not discard it.
 - Extend the primitive boundary where the runtime primitive lives. Do not mock a higher-level managed method just because it happens to reach byte or pointer operations.

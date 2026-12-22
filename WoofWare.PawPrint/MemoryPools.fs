@@ -406,12 +406,12 @@ module MemoryBlock =
 
             if readable then ValueSome result else ValueNone
 
-    /// The bytes of `[offset, offset + count)`, where a byte of a native int PawPrint models as an
+    /// The bytes of `[offset, offset + count)`, where a byte of anything PawPrint models as an
     /// identity rather than as an address is named rather than materialised. See
     /// <see cref="UInt8Source" />.
     ///
     /// Throws if the range is out of bounds, or reaches a byte with neither a value nor a name: one
-    /// of a pointer or of a non-null reference, say. A cell holding such a value is read wherever
+    /// of a synthesised hash, say. A cell holding such a value is read wherever
     /// the range misses those bytes.
     let readNamedBytes (containerDesc : string) (offset : int) (count : int) (block : MemoryBlock) : UInt8Source[] =
         checkRange "MemoryBlock.readBytes" containerDesc block.Size offset count
@@ -457,8 +457,8 @@ module MemoryBlock =
 
         result
 
-    /// <see cref="readNamedBytes" />, for callers whose currency is a `byte[]`: a byte that names a
-    /// native int rather than holding a number is refused by name. Defined in terms of it so the
+    /// <see cref="readNamedBytes" />, for callers whose currency is a `byte[]`: a byte that is
+    /// named rather than holding a number is refused by name. Defined in terms of it so the
     /// two cannot disagree about which bytes a range contains.
     let readBytes (containerDesc : string) (offset : int) (count : int) (block : MemoryBlock) : byte[] =
         readNamedBytes containerDesc offset count block

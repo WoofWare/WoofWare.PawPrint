@@ -823,6 +823,25 @@ type CliRuntimePointer =
     /// match the `NativeIntSource` form.
     | GcHandlePtr of handle : GcHandleAddress * tag : int64
 
+[<RequireQualifiedAccess>]
+module CliRuntimePointer =
+
+    /// The native int with this pointer's bits, as `conv.u` gives it: a pointer of known bits is
+    /// `Verbatim`, and any other keeps the identity it carries.
+    let toNativeIntSource (ptr : CliRuntimePointer) : NativeIntSource =
+        match ptr with
+        | CliRuntimePointer.Verbatim bits -> NativeIntSource.Verbatim bits
+        | CliRuntimePointer.TypeHandlePtr target -> NativeIntSource.TypeHandlePtr target
+        | CliRuntimePointer.TypeDescPtr target -> NativeIntSource.TypeDescPtr target
+        | CliRuntimePointer.FieldRegistryHandle handle -> NativeIntSource.FieldHandlePtr handle
+        | CliRuntimePointer.MethodRegistryHandle handle -> NativeIntSource.MethodHandlePtr handle
+        | CliRuntimePointer.MethodTablePtr target -> NativeIntSource.MethodTablePtr target
+        | CliRuntimePointer.MethodTableAuxiliaryDataPtr target -> NativeIntSource.MethodTableAuxiliaryDataPtr target
+        | CliRuntimePointer.PerInstInfoPtr handle -> NativeIntSource.PerInstInfoPtr handle
+        | CliRuntimePointer.PerInstDictPtr handle -> NativeIntSource.PerInstDictPtr handle
+        | CliRuntimePointer.Managed ptr -> NativeIntSource.ofManagedPointer ptr
+        | CliRuntimePointer.GcHandlePtr (handle, tag) -> NativeIntSource.GcHandlePtr (handle, tag)
+
 /// The provenance of a value in an int32 evaluation-stack slot.
 ///
 /// Almost every int32 on the stack is an ordinary number. The exception is a
@@ -872,12 +891,16 @@ type Int32Source =
     /// but no guest reaches them on this route: `m_signature[m_currSig++] = phandle[i]` stores a
     /// byte into a `byte[]` element with no conversion in between.
     | NativeIntByte of source : NativeIntSource * index : int
+    /// One byte of an object reference, zero-extended as `NativeIntByte` is and carried by the
+    /// same conversions. Mirrors `UInt8Source.ReferenceByte`.
+    | ReferenceByte of target : ManagedHeapAddress * index : int
 
     override this.ToString () : string =
         match this with
         | Int32Source.Verbatim i -> $"%i{i}"
         | Int32Source.NarrowedManagedPointer ptr -> $"<managed pointer %O{ptr}, truncated to 32 bits>"
         | Int32Source.NativeIntByte (source, index) -> $"<byte %i{index} of %O{source}>"
+        | Int32Source.ReferenceByte (target, index) -> $"<byte %i{index} of a reference to %O{target}>"
 
 [<RequireQualifiedAccess>]
 module Int32Source =
@@ -905,3 +928,6 @@ module Int32Source =
         | Int32Source.NativeIntByte (source, index) ->
             failwith
                 $"%s{operation}: refusing to use byte %i{index} of %O{source} as a number; PawPrint models that native int as an identity rather than as an address, so it has no byte value"
+        | Int32Source.ReferenceByte (target, index) ->
+            failwith
+                $"%s{operation}: refusing to use byte %i{index} of a reference to %O{target} as a number; PawPrint models a reference as an identity rather than as an address, so it has no byte value"

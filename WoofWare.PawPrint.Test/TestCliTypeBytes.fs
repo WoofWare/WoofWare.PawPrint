@@ -439,10 +439,17 @@ module TestCliTypeBytes =
         | NativeIntSource.SyntheticCrossArrayOffset offset -> offset
         | other -> failwith $"Expected synthetic cross-storage offset, got %O{other}"
 
-    /// Native ints that are *handles*: an identity PawPrint carries in place of an address, so
-    /// each byte of one is a position within that identity and can be named.
+    let private pointerIntoStorage : AddressedByref =
+        {
+            Root = ByrefRoot.StackMemoryByte (ThreadId 0, FrameId 0, StackMemoryBlockId 0, 0)
+            Projections = []
+        }
+
+    /// Native ints that are an identity PawPrint carries in place of an address, so each byte of
+    /// one is a position within that identity and can be named.
     let private namedByteNativeIntSources () : NativeIntSource list =
         [
+            NativeIntSource.ManagedPointer pointerIntoStorage
             NativeIntSource.TypeHandlePtr (RuntimeTypeHandleTarget.Closed int32Handle)
             NativeIntSource.MethodTablePtr (RuntimeTypeHandleTarget.Closed int32Handle)
             NativeIntSource.MethodTableAuxiliaryDataPtr (RuntimeTypeHandleTarget.Closed int32Handle)
@@ -454,18 +461,12 @@ module TestCliTypeBytes =
             NativeIntSource.GcHandlePtr (GcHandleAddress 0, 0L)
         ]
 
-    /// Native ints with no byte image at all: a byref is a storage location rather than an
-    /// identity, and the synthetic cross-storage offset is a sentinel standing in for a distance
-    /// that does not exist.
+    /// Native ints with no byte image at all: the synthetic cross-storage offset is a sentinel
+    /// standing in for a distance that does not exist, and hash bits are synthesised.
     let private refusedNativeIntSources () : NativeIntSource list =
         [
-            NativeIntSource.ManagedPointer (
-                {
-                    Root = ByrefRoot.StackMemoryByte (ThreadId 0, FrameId 0, StackMemoryBlockId 0, 0)
-                    Projections = []
-                }
-            )
             syntheticCrossStorageNativeIntSource ()
+            NativeIntSource.OpaqueHashBits 0x1122334455667788L
         ]
 
     let private nonByteRenderableNativeIntSources () : NativeIntSource list =
@@ -481,11 +482,15 @@ module TestCliTypeBytes =
                 Gen.constant (rawSizedValueType 8)
                 Gen.constant (fieldBackedBoolValueType ())
                 Gen.constant (CliType.ObjectRef None)
-                Gen.constant (
-                    CliType.RuntimePointer (
+                Gen.constant (CliType.ObjectRef (Some (ManagedHeapAddress 11)))
+                Gen.elements
+                    [
                         CliRuntimePointer.MethodTablePtr (RuntimeTypeHandleTarget.Closed int32Handle)
-                    )
-                )
+                        CliRuntimePointer.Managed (ManagedPointerSource.Byref pointerIntoStorage)
+                        CliRuntimePointer.Managed ManagedPointerSource.Null
+                        CliRuntimePointer.Verbatim 0x1122334455667788L
+                    ]
+                |> Gen.map CliType.RuntimePointer
                 Gen.constant (objectReferenceValueType () |> CliType.ValueType)
                 Gen.constant (runtimePointerValueType () |> CliType.ValueType)
                 nonByteRenderableNativeIntSources ()
@@ -635,25 +640,23 @@ module TestCliTypeBytes =
                 failwith $"Expected native int source %O{source} to be addressable only as named bytes, got %O{other}"
 
         // The control that keeps the line above meaningful: not every native int PawPrint refuses
-        // to render becomes nameable. A byref is a storage location rather than an identity, so
-        // there is nothing for a byte to be a position in.
+        // to render becomes nameable. A synthesised number is no identity, so there is nothing for
+        // a byte to be a position in.
         for source in refusedNativeIntSources () do
             match CliType.ByteAddressability (CliType.Numeric (CliNumericType.NativeInt source)) with
             | CliByteAddressability.Rejected rejection -> rejection.Description |> shouldContainText "native int"
             | other -> failwith $"Expected native int source %O{source} to stay refused outright, got %O{other}"
 
-        match
-            CliType.ByteAddressability (
-                CliType.Numeric (
-                    CliNumericType.Int64 (Int64Source.widenedNativeInt (NativeIntSource.FieldHandlePtr 1234L) true)
+        for source in namedByteNativeIntSources () do
+            match
+                CliType.ByteAddressability (
+                    CliType.Numeric (CliNumericType.Int64 (Int64Source.widenedNativeInt source true))
                 )
-            )
-        with
-        | CliByteAddressability.SymbolicallyAddressable obstruction ->
-            failwith $"int64 provenance has no per-byte naming rule, so it must stay refused outright: %O{obstruction}"
-        | CliByteAddressability.Rejected rejection -> rejection.Description |> shouldContainText "int64"
-        | CliByteAddressability.ByteAddressable ->
-            failwith "Expected widened FieldHandlePtr int64 to be rejected as byte-unaddressable"
+            with
+            | CliByteAddressability.SymbolicallyAddressable obstruction ->
+                obstruction.Description |> shouldContainText "int64"
+            | other ->
+                failwith $"Expected %O{source} widened to an int64 to be addressable only as named bytes, got %O{other}"
 
         match
             CliType.ByteAddressability (
@@ -663,7 +666,7 @@ module TestCliTypeBytes =
             )
         with
         | CliByteAddressability.SymbolicallyAddressable obstruction ->
-            failwith $"int64 provenance has no per-byte naming rule, so it must stay refused outright: %O{obstruction}"
+            failwith $"this int64 is no identity, so it must stay refused outright: %O{obstruction}"
         | CliByteAddressability.Rejected rejection -> rejection.Description |> shouldContainText "int64"
         | CliByteAddressability.ByteAddressable ->
             failwith "Expected synthetic cross-storage int64 to be rejected as byte-unaddressable"
@@ -676,24 +679,24 @@ module TestCliTypeBytes =
             )
         with
         | CliByteAddressability.SymbolicallyAddressable obstruction ->
-            failwith $"int64 provenance has no per-byte naming rule, so it must stay refused outright: %O{obstruction}"
+            failwith $"this int64 is no identity, so it must stay refused outright: %O{obstruction}"
         | CliByteAddressability.Rejected rejection -> rejection.Description |> shouldContainText "int64"
         | CliByteAddressability.ByteAddressable ->
             failwith "Expected non-canonical widened verbatim int64 to be rejected as byte-unaddressable"
 
         CliType.ByteAddressability (CliType.ObjectRef None)
-        |> shouldEqual (CliByteAddressability.Rejected CliByteAddressabilityRejection.ObjectReference)
+        |> shouldEqual (CliByteAddressability.SymbolicallyAddressable CliByteAddressabilityRejection.ObjectReference)
 
         CliType.ByteAddressability (
             CliType.RuntimePointer (CliRuntimePointer.MethodTablePtr (RuntimeTypeHandleTarget.Closed int32Handle))
         )
-        |> shouldEqual (CliByteAddressability.Rejected CliByteAddressabilityRejection.RuntimePointer)
+        |> shouldEqual (CliByteAddressability.SymbolicallyAddressable CliByteAddressabilityRejection.RuntimePointer)
 
         let objectValueType = objectReferenceValueType ()
 
         CliValueType.ByteAddressability objectValueType
         |> shouldEqual (
-            CliByteAddressability.Rejected (
+            CliByteAddressability.SymbolicallyAddressable (
                 CliByteAddressabilityRejection.ValueTypeContainsObjectReferences objectValueType.Declared
             )
         )
@@ -702,7 +705,7 @@ module TestCliTypeBytes =
 
         CliType.ByteAddressability (CliType.ValueType pointerValueType)
         |> shouldEqual (
-            CliByteAddressability.Rejected (
+            CliByteAddressability.SymbolicallyAddressable (
                 CliByteAddressabilityRejection.ValueTypeContainsRuntimePointers pointerValueType.Declared
             )
         )
@@ -733,7 +736,7 @@ module TestCliTypeBytes =
 
         CliType.ByteAddressability (CliType.ValueType nestedObjectValueType)
         |> shouldEqual (
-            CliByteAddressability.Rejected (
+            CliByteAddressability.SymbolicallyAddressable (
                 CliByteAddressabilityRejection.ValueTypeContainsObjectReferences nestedObjectValueType.Declared
             )
         )
@@ -744,7 +747,7 @@ module TestCliTypeBytes =
 
         CliValueType.ByteAddressability mixedValueType
         |> shouldEqual (
-            CliByteAddressability.Rejected (
+            CliByteAddressability.SymbolicallyAddressable (
                 CliByteAddressabilityRejection.ValueTypeContainsObjectReferences mixedValueType.Declared
             )
         )
@@ -854,13 +857,17 @@ module TestCliTypeBytes =
     [<RequireQualifiedAccess>]
     type private Rendering =
         | Renderable
+        /// Refused by `ToBytes`, though every byte is a number: a pointer of known bits.
+        | PointerOfKnownBits
         | Unrenderable
 
     [<Test>]
     let ``TryBytesAt agrees with ToBytes wherever ToBytes answers`` () : unit =
         // `ToBytes` is the renderer of record, and the one that gives a null reference its
         // all-zero image. Where it renders a value, every slice of that value has bytes and
-        // `TryBytesAt` must produce them; where it does not, the whole-value slice has none.
+        // `TryBytesAt` must produce them; where it does not, the whole-value slice has none, unless
+        // the value is a pointer of known bits, which `ToBytes` refuses along with every other
+        // pointer.
         let genValueAndSlice : Gen<CliType * int * int> =
             gen {
                 let! value = genByteAddressabilityCliType
@@ -886,6 +893,21 @@ module TestCliTypeBytes =
                 |> expectBytes
                 |> shouldEqual (Array.sub bytes offset count)
             | None ->
+
+            match value with
+            | CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null) ->
+                cover Rendering.PointerOfKnownBits
+
+                CliType.TryBytesAt offset count value
+                |> expectBytes
+                |> shouldEqual (Array.zeroCreate count)
+            | CliType.RuntimePointer (CliRuntimePointer.Verbatim bits) ->
+                cover Rendering.PointerOfKnownBits
+
+                CliType.TryBytesAt offset count value
+                |> expectBytes
+                |> shouldEqual (Array.sub (GuestBytes.GetBytes bits) offset count)
+            | _ ->
                 cover Rendering.Unrenderable
                 CliType.TryBytesAt 0 size value |> expectRefusal |> ignore
 
@@ -893,12 +915,15 @@ module TestCliTypeBytes =
 
         // Counted over a fixed sample: a run cannot miss one by chance.
         coverage.Count Rendering.Renderable > 0 |> shouldEqual true
+        coverage.Count Rendering.PointerOfKnownBits > 0 |> shouldEqual true
         coverage.Count Rendering.Unrenderable > 0 |> shouldEqual true
 
-    /// `struct { IntPtr Handle; object B; int N; }` with explicit layout, `Handle` a tagged native
-    /// int and `B` a live reference: the bytes at [0, 8) are only nameable, those at [8, 16) are
-    /// neither numbers nor names, and those at [16, 20) have values.
-    let private handleThenReferenceThenIntValueType () : CliValueType =
+    let private hashBits : Int64Source = Int64Source.OpaqueHashBits 0x1122334455667788L
+
+    /// `struct { IntPtr Handle; long B; int N; }` with explicit layout, `Handle` a tagged native
+    /// int and `B` synthesised hash bits: the bytes at [0, 8) are only nameable, those at [8, 16)
+    /// are neither numbers nor names, and those at [16, 20) have values.
+    let private handleThenHashBitsThenIntValueType () : CliValueType =
         SynthesisedLayoutKind.ofFields
             bct
             allCt
@@ -911,7 +936,7 @@ module TestCliTypeBytes =
                     (CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.FieldHandlePtr 1234L)))
                     (Some 0)
                     intPtrHandle
-                cliField "B" (CliType.ObjectRef (Some (ManagedHeapAddress 11))) (Some 8) objectHandle
+                cliField "B" (CliType.Numeric (CliNumericType.Int64 hashBits)) (Some 8) int64Handle
                 cliField "N" (CliType.Numeric (CliNumericType.Int32 0x11223344)) (Some 16) int32Handle
             ]
 
@@ -934,7 +959,7 @@ module TestCliTypeBytes =
                     Gen.frequency
                         [
                             8, genByteAddressabilityCliType
-                            1, Gen.constant (handleThenReferenceThenIntValueType () |> CliType.ValueType)
+                            1, Gen.constant (handleThenHashBitsThenIntValueType () |> CliType.ValueType)
                         ]
 
                 let! offset, count = genSliceRange (CliType.SizeOf(value).Size)
@@ -943,7 +968,8 @@ module TestCliTypeBytes =
 
         let isNamed (b : UInt8Source) : bool =
             match b with
-            | UInt8Source.NativeIntByte _ -> true
+            | UInt8Source.NativeIntByte _
+            | UInt8Source.ReferenceByte _ -> true
             | UInt8Source.Verbatim _ -> false
 
         let property (cover : NamedSlice -> unit) (value : CliType, offset : int, count : int) : unit =
@@ -994,8 +1020,8 @@ module TestCliTypeBytes =
                 failwith $"the property never reached %A{kind}"
 
     [<Test>]
-    let ``TryNamedBytesAt names a handle, reads a number and refuses a live reference, all in one value`` () : unit =
-        let value = handleThenReferenceThenIntValueType () |> CliType.ValueType
+    let ``TryNamedBytesAt names a handle, reads a number and refuses synthesised bits, all in one value`` () : unit =
+        let value = handleThenHashBitsThenIntValueType () |> CliType.ValueType
         let handle = NativeIntSource.FieldHandlePtr 1234L
         let number = GuestBytes.GetBytes 0x11223344
 
@@ -1021,17 +1047,19 @@ module TestCliTypeBytes =
             match CliType.TryNamedBytesAt offset count value with
             | Error (CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (_,
                                                                                               field,
-                                                                                              CliByteAddressabilityRejection.ObjectReference)) ->
+                                                                                              CliByteAddressabilityRejection.Int64SourceNotByteAddressable source)) ->
                 field |> shouldEqual (FieldId.named "B")
-            | other -> failwith $"slice [%d{offset}, %d{offset + count}) should be refused for the reference: %O{other}"
+                source |> shouldEqual hashBits
+            | other -> failwith $"slice [%d{offset}, %d{offset + count}) should be refused for the hash bits: %O{other}"
 
-        // What it answers that nothing else does: a named byte is no number, and a live
-        // reference denies the value as a whole a byte image.
+        // What it answers that nothing else does: a named byte is no number, and synthesised
+        // bits deny the value as a whole a byte image.
         CliType.TryBytesAt 6 2 value |> expectRefusal |> ignore
 
         match CliType.ByteAddressability value with
-        | CliByteAddressability.Rejected (CliByteAddressabilityRejection.ValueTypeContainsObjectReferences _) -> ()
-        | other -> failwith $"expected the live reference to deny the whole value a byte image, got %O{other}"
+        | CliByteAddressability.Rejected (CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField _) ->
+            ()
+        | other -> failwith $"expected the hash bits to deny the whole value a byte image, got %O{other}"
 
         // A null reference is eight zero bytes.
         CliType.TryNamedBytesAt 3 2 (CliType.ObjectRef None)
@@ -1319,7 +1347,8 @@ module TestCliTypeBytes =
             runtimePointerValueType () |> CliValueType.DescribeByteLayout (Some allCt)
 
         rejectedDiagnostic
-        |> shouldContainText "byte-addressability: rejected: value type containing runtime pointers"
+        |> shouldContainText
+            "byte-addressability: addressable only as named bytes: value type containing runtime pointers"
 
         rejectedDiagnostic |> shouldContainText "Ptr: range=[0, 8), size=8"
 
@@ -2320,7 +2349,7 @@ module TestCliTypeBytes =
             |> CliType.ValueType
 
         match CliType.ByteAddressability vt with
-        | CliByteAddressability.Rejected _ -> ()
+        | CliByteAddressability.SymbolicallyAddressable _ -> ()
         | other -> failwith $"test premise broken: this struct is supposed to have no byte rendering, got %O{other}"
 
         match CliType.WithZeroedRangeIfChanged 0 (CliType.SizeOf vt).Size vt with
@@ -2429,42 +2458,38 @@ module TestCliTypeBytes =
         | other -> failwith $"expected a symbolically-addressable struct, got %O{other}"
 
     [<Test>]
-    let ``An object reference is still rejected outright, not named`` () : unit =
-        // The discriminating control for the classifier: a reference has no byte image *at all*,
-        // so widening "name it instead of refusing" to cover every non-addressable value would
-        // promise a byte for something that has none.
-        match CliType.ByteAddressability (CliType.ObjectRef None) with
-        | CliByteAddressability.Rejected CliByteAddressabilityRejection.ObjectReference -> ()
-        | other -> failwith $"expected an object reference to stay rejected, got %O{other}"
+    let ``A null reference and a pointer of known bits are no more writable as bytes than any other`` () : unit =
+        // Every byte of each is a number, so a classifier that asked only that would call them
+        // byte-addressable, and a caller holding a `byte[]` would then write arbitrary numbers into
+        // a slot that must go on holding a reference or a pointer.
+        for value, obstruction in
+            [
+                CliType.ObjectRef None, CliByteAddressabilityRejection.ObjectReference
+                CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null),
+                CliByteAddressabilityRejection.RuntimePointer
+                CliType.RuntimePointer (CliRuntimePointer.Verbatim 0x1122334455667788L),
+                CliByteAddressabilityRejection.RuntimePointer
+            ] do
+            CliType.ByteAddressability value
+            |> shouldEqual (CliByteAddressability.SymbolicallyAddressable obstruction)
 
-        match CliType.ByteAddressability (objectReferenceValueType () |> CliType.ValueType) with
-        | CliByteAddressability.Rejected (CliByteAddressabilityRejection.ValueTypeContainsObjectReferences _) -> ()
-        | other -> failwith $"expected a reference-containing struct to stay rejected, got %O{other}"
+            (fun () -> CliType.WithBytesAtIfChanged 0 [| 1uy |] value |> ignore)
+            |> shouldFail<exn>
 
     [<Test>]
     let ``A rejected field dominates a nameable one`` () : unit =
         // Order matters here: the nameable field comes first, so an implementation that reports
         // whichever obstruction it met first would call this whole struct nameable and then owe a
-        // `UInt8Source` for the reference's bytes, which do not exist.
-        let mixed =
-            SynthesisedLayoutKind.ofFields
-                bct
-                allCt
-                declaredHandle
-                (Layout.Custom (size = 16, packingSize = 0))
-                CharSet.Ansi
-                [
-                    cliField
-                        "_value"
-                        (CliType.Numeric (CliNumericType.NativeInt typeHandleSource))
-                        (Some 0)
-                        intPtrHandle
-                    cliField "Obj" (CliType.ObjectRef None) (Some 8) objectHandle
-                ]
+        // `UInt8Source` for the hash bits' bytes, which do not exist.
+        match CliType.ByteAddressability (handleThenHashBitsThenIntValueType () |> CliType.ValueType) with
+        | CliByteAddressability.Rejected (CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (_,
+                                                                                                                   field,
+                                                                                                                   inner)) ->
+            field |> shouldEqual (FieldId.named "B")
 
-        match CliType.ByteAddressability (mixed |> CliType.ValueType) with
-        | CliByteAddressability.Rejected (CliByteAddressabilityRejection.ValueTypeContainsObjectReferences _) -> ()
-        | other -> failwith $"expected the object reference to dominate, got %O{other}"
+            inner
+            |> shouldEqual (CliByteAddressabilityRejection.Int64SourceNotByteAddressable hashBits)
+        | other -> failwith $"expected the hash bits to dominate, got %O{other}"
 
     [<Test>]
     let ``TryNamedBytesAt names every byte of a type handle, in ascending order`` () : unit =
@@ -2621,37 +2646,12 @@ module TestCliTypeBytes =
 
     [<Test>]
     let ``TryNamedBytesAt refuses a byte with neither a value nor a name`` () : unit =
-        // A null reference has the all-zero image (see `TryNamedBytesAt names a handle, reads a
-        // number and refuses a live reference, all in one value`); these have none.
-        let live = CliType.ObjectRef (Some (ManagedHeapAddress 11))
-
-        CliType.TryNamedBytesAt 0 8 live
-        |> shouldEqual (Error CliByteAddressabilityRejection.ObjectReference)
-
-        CliType.TryNamedBytesAt 3 1 live
-        |> shouldEqual (Error CliByteAddressabilityRejection.ObjectReference)
-
-        let pointer =
-            CliType.RuntimePointer (CliRuntimePointer.MethodTablePtr (RuntimeTypeHandleTarget.Closed int32Handle))
-
-        CliType.TryNamedBytesAt 0 8 pointer
-        |> shouldEqual (Error CliByteAddressabilityRejection.RuntimePointer)
-
         for source in refusedNativeIntSources () do
             CliType.TryNamedBytesAt 2 4 (CliType.Numeric (CliNumericType.NativeInt source))
             |> shouldEqual (Error (CliByteAddressabilityRejection.NativeIntSourceNotByteAddressable source))
 
-        let liveInStruct =
-            objectReferenceValueType ()
-            |> CliValueType.WithFieldSet "Obj" live
-            |> CliType.ValueType
-
-        match CliType.TryNamedBytesAt 4 4 liveInStruct with
-        | Error (CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (_,
-                                                                                          field,
-                                                                                          CliByteAddressabilityRejection.ObjectReference)) ->
-            field |> shouldEqual (FieldId.named "Obj")
-        | other -> failwith $"expected the live reference in the struct to be refused, got %O{other}"
+        CliType.TryNamedBytesAt 3 1 (CliType.Numeric (CliNumericType.Int64 hashBits))
+        |> shouldEqual (Error (CliByteAddressabilityRejection.Int64SourceNotByteAddressable hashBits))
 
     [<Test>]
     let ``TryNamedBytesAt spells each byte of every slice as written out by hand`` () : unit =
@@ -2670,6 +2670,40 @@ module TestCliTypeBytes =
 
         let fieldHandle = NativeIntSource.FieldHandlePtr 1234L
         let int32Bytes = GuestBytes.GetBytes 0x11223344
+        let int64Bytes = GuestBytes.GetBytes 0x1122334455667788L
+        let target = ManagedHeapAddress 11
+
+        let reference (first : int) (count : int) : UInt8Source option list =
+            List.init count (fun i -> Some (UInt8Source.ReferenceByte (target, first + i)))
+
+        let pointer = NativeIntSource.ManagedPointer pointerIntoStorage
+
+        // `struct { long N; object B; }`, `B` a live reference.
+        let longThenReference = liveReferenceHighSlotValueType ()
+
+        // An explicit-layout union of a live reference at [0, 8) and an int at [4, 8), whichever
+        // `lastWritten` names having been written last.
+        let referenceUnion (lastWritten : string) : CliValueType =
+            let members =
+                [
+                    "Reference", CliType.ObjectRef (Some target)
+                    "Alias", CliType.Numeric (CliNumericType.Int32 0x11223344)
+                ]
+
+            let empty =
+                SynthesisedLayoutKind.ofFields
+                    bct
+                    allCt
+                    declaredHandle
+                    (Layout.Custom (size = 8, packingSize = 0))
+                    CharSet.Ansi
+                    [
+                        cliField "Reference" (CliType.ObjectRef None) (Some 0) objectHandle
+                        cliField "Alias" (CliType.Numeric (CliNumericType.Int32 0)) (Some 4) int32Handle
+                    ]
+
+            (empty, members |> List.sortBy (fun (name, _) -> name = lastWritten))
+            ||> List.fold (fun value (name, contents) -> CliValueType.WithFieldSet name contents value)
 
         // `struct { int Head; IntThenHandle Inner; }`: the handle is at offset 8 of a struct at
         // offset 8, so its byte 0 is at offset 16 of the whole.
@@ -2717,6 +2751,54 @@ module TestCliTypeBytes =
                 for source in namedByteNativeIntSources () do
                     $"a bare %O{source}", CliType.Numeric (CliNumericType.NativeInt source), named source 0 8
 
+                    for signed in [ true ; false ] do
+                        $"%O{source} widened to an int64 (signed: %b{signed})",
+                        CliType.Numeric (CliNumericType.Int64 (Int64Source.widenedNativeInt source signed)),
+                        named source 0 8
+
+                "a null reference", CliType.ObjectRef None, zeros 8
+                "a live reference", CliType.ObjectRef (Some target), reference 0 8
+
+                "a byte naming byte 2 of a reference",
+                CliType.Numeric (CliNumericType.UInt8 (UInt8Source.ReferenceByte (target, 2))),
+                reference 2 1
+
+                "a long, then a live reference at offset 8",
+                longThenReference |> CliType.ValueType,
+                numbers int64Bytes @ reference 0 8
+
+                "a union whose int was written after its reference",
+                referenceUnion "Alias" |> CliType.ValueType,
+                reference 0 4 @ numbers int32Bytes
+
+                "a union whose reference was written after its int",
+                referenceUnion "Reference" |> CliType.ValueType,
+                reference 0 8
+
+                "a null pointer", CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null), zeros 8
+
+                "a pointer of known bits",
+                CliType.RuntimePointer (CliRuntimePointer.Verbatim 0x1122334455667788L),
+                numbers int64Bytes
+
+                "a byref of known bits",
+                CliType.RuntimePointer (
+                    CliRuntimePointer.Managed (ManagedPointerSource.NativeIntPlaceholder 0x1122334455667788L)
+                ),
+                numbers int64Bytes
+
+                "a pointer into storage",
+                CliType.RuntimePointer (CliRuntimePointer.Managed (ManagedPointerSource.Byref pointerIntoStorage)),
+                named pointer 0 8
+
+                "a pointer that is a type handle",
+                CliType.RuntimePointer (CliRuntimePointer.TypeHandlePtr typeHandleTarget),
+                named typeHandleSource 0 8
+
+                "a pointer that is a field handle",
+                CliType.RuntimePointer (CliRuntimePointer.FieldRegistryHandle 1234L),
+                named fieldHandle 0 8
+
                 "a byte naming byte 2 of a type handle",
                 CliType.Numeric (CliNumericType.UInt8 (UInt8Source.NativeIntByte (typeHandleSource, 2))),
                 named typeHandleSource 2 1
@@ -2739,8 +2821,8 @@ module TestCliTypeBytes =
                 @ zeros 4
                 @ named typeHandleSource 0 8
 
-                "a handle, a live reference and an int",
-                handleThenReferenceThenIntValueType () |> CliType.ValueType,
+                "a handle, synthesised hash bits and an int",
+                handleThenHashBitsThenIntValueType () |> CliType.ValueType,
                 named fieldHandle 0 8 @ absent 8 @ numbers int32Bytes @ zeros 4
 
                 "a union whose int was written after its handle",

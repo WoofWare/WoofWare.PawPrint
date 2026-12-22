@@ -280,81 +280,98 @@ module TestPointerFieldByteView =
 
         Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
 
-    /// A native-int-wide read that starts partway into a pointer field would need that field's
-    /// bytes, and there are none to give.
+    /// The bytes of the storage, padding included.
+    let private image (case : Case) : UInt8Source[] =
+        let storage = case.Storage
+
+        let bytes =
+            Array.create (CliValueType.SizeOf(storage).Size) (UInt8Source.Verbatim 0uy)
+
+        let write (id : FieldId) (contents : UInt8Source[]) : unit =
+            let offset = fst (CliValueType.GetFieldLayoutById id storage)
+            Array.blit contents 0 bytes offset contents.Length
+
+        if case.WithLead then
+            write leadId [| UInt8Source.Verbatim 0xA5uy |]
+
+        for i, pointer in List.indexed case.Pointers do
+            write (pointerId i) (PointerByteModel.bytesOf pointer)
+
+        if case.WithReference then
+            write refId (Array.init 8 (fun i -> UInt8Source.ReferenceByte (ManagedHeapAddress.ManagedHeapAddress 7, i)))
+
+        bytes
+
+    /// Which way a load went.
+    [<RequireQualifiedAccess>]
+    type private LoadKind =
+        | Number
+        | NamedByte
+        | RefusedForAName
+        | RefusedPastTheEnd
+
+    /// A load that covers no field exactly at a native int's width reads the bytes it reaches: as a
+    /// number if they all are numbers, as a name if it is of one byte, and otherwise not at all.
     [<Test>]
-    let ``a misaligned native-int read of a pointer field is refused`` () : unit =
+    let ``a load that is not of a whole pointer reads its bytes, or is refused`` () : unit =
         let gen =
             gen {
                 let! case = caseGen
-                let! residue = Gen.choose (1, pointerSize - 1)
-                return case, residue
-            }
 
-        let property (case : Case, residue : int) : unit =
-            let state, cursor = case.CursorAt (case.TargetOffset + residue)
-
-            messageOf (fun () ->
-                IlMachineState.readManagedByrefBytesAs
-                    bct
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    nativeIntTemplate
-            )
-            |> shouldContainText "refusing byte view"
-
-        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
-
-    /// A read narrower than a pointer, even one starting on the field's boundary, is a read of some
-    /// of the pointer's bytes.
-    [<Test>]
-    let ``a field-aligned read narrower than a pointer is refused`` () : unit =
-        let gen =
-            gen {
-                let! case = caseGen
-
-                let! template =
+                let! template, residues =
                     Gen.elements
                         [
-                            CliType.Numeric (CliNumericType.Int32 0)
-                            CliType.Numeric (CliNumericType.UInt16 0us)
-                            CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy))
+                            // At residue 0 this is the whole field, which is handed over as such.
+                            nativeIntTemplate, (1, pointerSize - 1)
+                            CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)), (0, pointerSize - 1)
+                            CliType.Numeric (CliNumericType.Int32 0), (0, pointerSize - 1)
+                            CliType.Numeric (CliNumericType.UInt16 0us), (0, pointerSize - 1)
+                            CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy)), (0, pointerSize - 1)
                         ]
 
-                return case, template
+                let! residue = Gen.choose residues
+                return case, template, residue
             }
 
-        let property (case : Case, template : CliType) : unit =
-            let state, cursor = case.CursorAt case.TargetOffset
+        let property (cover : LoadKind -> unit) (case : Case, template : CliType, residue : int) : unit =
+            let offset = case.TargetOffset + residue
+            let state, cursor = case.CursorAt offset
 
-            messageOf (fun () ->
-                IlMachineState.readManagedByrefBytesAs
-                    bct
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    template
-            )
-            |> shouldContainText "refusing byte view"
+            let load () =
+                IlMachineState.readManagedByrefBytesAs bct state (ManagedPointerSource.requireAddressed cursor) template
 
-        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+            let image = image case
+            let size = CliType.sizeOf template
 
-    /// A pointer-wide read of a pointer field as a *number* of the same width is a read of the
-    /// pointer's bytes too, however the eval stack would later widen it.
-    [<Test>]
-    let ``a field-aligned int64 read of a pointer field is refused`` () : unit =
-        let property (case : Case) : unit =
-            let state, cursor = case.CursorAt case.TargetOffset
+            if offset + size > image.Length then
+                cover LoadKind.RefusedPastTheEnd
+                messageOf load |> ignore<string>
+            else
 
-            messageOf (fun () ->
-                IlMachineState.readManagedByrefBytesAs
-                    bct
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
-            )
-            |> shouldContainText "refusing byte view"
+            match PointerByteModel.load template image.[offset .. offset + size - 1] with
+            | Some expected ->
+                match expected with
+                | CliType.Numeric (CliNumericType.UInt8 (UInt8Source.NativeIntByte _)) -> cover LoadKind.NamedByte
+                | _ -> cover LoadKind.Number
 
-        Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
+                load () |> shouldEqual expected
+            | None ->
+                cover LoadKind.RefusedForAName
+                messageOf load |> shouldContainText "refusing byte view"
+
+        let coverage =
+            CoverageSample.check (config.WithMaxTest 500) (Arb.fromGen gen) property
+
+        // Counted over a fixed sample: a run cannot miss one by chance.
+        for kind in
+            [
+                LoadKind.Number
+                LoadKind.NamedByte
+                LoadKind.RefusedForAName
+                LoadKind.RefusedPastTheEnd
+            ] do
+            if coverage.Count kind = 0 then
+                failwith $"the property never reached %A{kind}"
 
     /// A `delegate*` field holds a native int naming its method rather than a `RuntimePointer`, and
     /// an `nint` field can hold one naming a handle. Such a field has named bytes but no number, so
