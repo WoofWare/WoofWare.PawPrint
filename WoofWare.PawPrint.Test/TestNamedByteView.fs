@@ -147,54 +147,62 @@ module TestNamedByteView =
         IlMachineState.readManagedByref baseClassTypes st (ManagedPointerSource.requireAddressed wholeCell)
         |> shouldEqual (CliType.Numeric (CliNumericType.NativeInt handleSource))
 
+    /// A byte of a handle and one of a reference, each as a cell holds it and as the evaluation
+    /// stack does. Neither is byte 0, so that an index reset on the way shows.
+    let private namedBytes : (UInt8Source * Int32Source) list =
+        let target = ManagedHeapAddress.ManagedHeapAddress 11
+
+        [
+            UInt8Source.NativeIntByte (handleSource, 5), Int32Source.NativeIntByte (handleSource, 5)
+            UInt8Source.ReferenceByte (target, 3), Int32Source.ReferenceByte (target, 3)
+        ]
+
     [<Test>]
     let ``a named byte survives the evaluation stack round trip`` () : unit =
         // `ldind.u1` pushes an int32 and `stelem.i1` narrows it back, so a byte that has no number
         // has to cross a slot that only holds numbers. This is the pair that carries it.
-        let stored =
-            CliType.Numeric (CliNumericType.UInt8 (UInt8Source.NativeIntByte (handleSource, 5)))
+        for inCell, onStack in namedBytes do
+            let stored = CliType.Numeric (CliNumericType.UInt8 inCell)
+            let pushed = EvalStackValue.ofCliType stored
 
-        let pushed = EvalStackValue.ofCliType stored
-
-        pushed
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.NativeIntByte (handleSource, 5)))
-
-        EvalStackValue.toCliTypeCoerced byteTemplate pushed |> shouldEqual stored
+            pushed |> shouldEqual (EvalStackValue.Int32 onStack)
+            EvalStackValue.toCliTypeCoerced byteTemplate pushed |> shouldEqual stored
 
     [<Test>]
     let ``a named byte on the stack has no number for anything that wants one`` () : unit =
-        let pushed = EvalStackValue.Int32 (Int32Source.NativeIntByte (handleSource, 5))
+        for _, onStack in namedBytes do
+            let pushed = EvalStackValue.Int32 onStack
 
-        (fun () -> Int32Source.value "test" (Int32Source.NativeIntByte (handleSource, 5)) |> ignore)
-        |> shouldFail<exn>
+            (fun () -> Int32Source.value "test" onStack |> ignore) |> shouldFail<exn>
 
-        // Storing it anywhere wider is refused: the widening would need the seven bytes either
-        // side, which belong to the same handle but are not this value.
-        (fun () ->
-            EvalStackValue.toCliTypeCoerced (CliType.Numeric (CliNumericType.Int16 0s)) pushed
-            |> ignore
-        )
-        |> shouldFail<exn>
+            // Storing it anywhere wider is refused: the widening would need the seven bytes either
+            // side, which belong to the same handle or reference but are not this value.
+            (fun () ->
+                EvalStackValue.toCliTypeCoerced (CliType.Numeric (CliNumericType.Int16 0s)) pushed
+                |> ignore
+            )
+            |> shouldFail<exn>
 
-        (fun () ->
-            EvalStackValue.toCliTypeCoerced (CliType.Numeric (CliNumericType.Int32 0)) pushed
-            |> ignore
-        )
-        |> shouldFail<exn>
+            (fun () ->
+                EvalStackValue.toCliTypeCoerced (CliType.Numeric (CliNumericType.Int32 0)) pushed
+                |> ignore
+            )
+            |> shouldFail<exn>
 
     [<Test>]
     let ``conversions carry a named byte exactly as far as their return type allows`` () : unit =
-        let pushed = EvalStackValue.Int32 (Int32Source.NativeIntByte (handleSource, 5))
-
         // `conv.i4`/`conv.u4` return an `EvalStackValue`, and the value is already a zero-extended
         // byte in a 32-bit slot, so both are the identity on it.
-        EvalStackValue.convToUInt32 pushed PointerHashState.empty
-        |> fst
-        |> shouldEqual pushed
+        for _, onStack in namedBytes do
+            let pushed = EvalStackValue.Int32 onStack
 
-        EvalStackValue.convToInt32 pushed PointerHashState.empty
-        |> fst
-        |> shouldEqual pushed
+            EvalStackValue.convToUInt32 pushed PointerHashState.empty
+            |> fst
+            |> shouldEqual pushed
+
+            EvalStackValue.convToInt32 pushed PointerHashState.empty
+            |> fst
+            |> shouldEqual pushed
 
         // The narrow conversions return a bare `int32`, so they can carry no provenance at all and
         // refuse. That is the shape of the conversion layer rather than anything about this case:
@@ -222,7 +230,9 @@ module TestNamedByteView =
                 EvalStackValue.convToInt16
             ]
             |> List.map (fun convert -> convert (NarrowFloatConversion.ofRuntime (FrameworkUnderTest.runtime ()))) do
-            (fun () -> convert pushed PointerHashState.empty |> ignore) |> shouldFail<exn>
+            for _, onStack in namedBytes do
+                (fun () -> convert (EvalStackValue.Int32 onStack) PointerHashState.empty |> ignore)
+                |> shouldFail<exn>
 
             (fun () -> convert narrowedByref PointerHashState.empty |> ignore)
             |> shouldFail<exn>
