@@ -383,38 +383,80 @@ module AllConcreteTypes =
     let getRequiredNonGenericHandle (allConcreteTypes : AllConcreteTypes) (ty : TypeInfo<'a, 'b>) : ConcreteTypeHandle =
         findExistingNonGenericConcreteType allConcreteTypes ty.Identity |> Option.get
 
+    /// Whether `predicate` holds of `handle` and of every type it is built from, reading a nominal type's
+    /// arguments with `argumentsOf`. Each object is asked once, however many positions it stands in, and
+    /// nothing is asked after the first that fails.
+    let private forallParts
+        (argumentsOf : ConcreteTypeHandle -> ConcreteTypeHandle seq)
+        (predicate : ConcreteTypeHandle -> bool)
+        (handle : ConcreteTypeHandle)
+        : bool
+        =
+        // By object, because hashing a handle's structure would walk every occurrence of a shared part.
+        let asked = HashSet<ConcreteTypeHandle> HashIdentity.Reference
+
+        // A worklist rather than recursion, so that a deep type does not exhaust the stack.
+        let pending = Stack<ConcreteTypeHandle> ()
+        pending.Push handle
+
+        let mutable holds = true
+
+        while holds && pending.Count > 0 do
+            let handle = pending.Pop ()
+
+            if asked.Add handle then
+                if not (predicate handle) then
+                    holds <- false
+                else
+                    match handle with
+                    | ConcreteTypeHandle.Concrete _ -> argumentsOf handle |> Seq.iter pending.Push
+                    | ConcreteTypeHandle.Byref element
+                    | ConcreteTypeHandle.Pointer element
+                    | ConcreteTypeHandle.OneDimArrayZero element
+                    | ConcreteTypeHandle.Array (element, _) -> pending.Push element
+                    | ConcreteTypeHandle.Continuation layout -> layout.Result |> Option.iter pending.Push
+                    | ConcreteTypeHandle.FunctionPointer signature ->
+                        signature.ParameterTypes |> List.iter pending.Push
+
+                        match signature.ReturnType with
+                        | MethodReturnType.Void -> ()
+                        | MethodReturnType.Returns returned -> pending.Push returned
+
+        holds
+
     /// Whether every function pointer type among the types `handle` is built from has the header that
     /// identifies it (`ComparableSignatureHeader.ForFunctionPointerType`). A handle without that is a
     /// second handle for one type. Every handle concretisation makes has it, and so do the arguments of
     /// every interned type, so a nominal handle always does.
     let hasCanonicalHeaders (handle : ConcreteTypeHandle) : bool =
-        // By object, so that a part standing in many positions is asked once; and with a worklist, so that
-        // a deep handle does not exhaust the stack.
-        let asked = HashSet<ConcreteTypeHandle> HashIdentity.Reference
-
-        let rec go (pending : ConcreteTypeHandle list) : bool =
-            match pending with
-            | [] -> true
-            | handle :: pending when not (asked.Add handle) -> go pending
-            | handle :: pending ->
-                match handle with
-                // `intern` checked its arguments.
-                | ConcreteTypeHandle.Concrete _ -> go pending
-                | ConcreteTypeHandle.Byref element
-                | ConcreteTypeHandle.Pointer element
-                | ConcreteTypeHandle.OneDimArrayZero element
-                | ConcreteTypeHandle.Array (element, _) -> go (element :: pending)
-                | ConcreteTypeHandle.Continuation layout -> go (Option.toList layout.Result @ pending)
+        handle
+        |> forallParts
+            // `intern` checked them.
+            (fun _ -> Seq.empty)
+            (fun part ->
+                match part with
                 | ConcreteTypeHandle.FunctionPointer signature ->
-                    let returned =
-                        match signature.ReturnType with
-                        | MethodReturnType.Void -> []
-                        | MethodReturnType.Returns ty -> [ ty ]
-
                     signature.Header.ForFunctionPointerType = signature.Header
-                    && go (returned @ signature.ParameterTypes @ pending)
+                | _ -> true
+            )
 
-        go [ handle ]
+    /// Whether an unmanaged function pointer is among the types `handle` is built from. Every nominal
+    /// type among them must be interned in `this`.
+    let mentionsUnmanagedFunctionPointer (this : AllConcreteTypes) (handle : ConcreteTypeHandle) : bool =
+        handle
+        |> forallParts
+            (fun nominal ->
+                match lookup nominal this with
+                | Some concrete -> concrete.Generics
+                | None -> failwith $"BUG: a type is built from %O{nominal}, which is not interned"
+            )
+            (fun part ->
+                match part with
+                | ConcreteTypeHandle.FunctionPointer signature ->
+                    signature.Header.Get.CallingConvention <> SignatureCallingConvention.Unmanaged
+                | _ -> true
+            )
+        |> not
 
     let private intern
         (loaded : LoadedAssemblies)
@@ -2073,39 +2115,6 @@ module TypeConcretization =
 
         go ctx 0
 
-    /// Is an unmanaged function pointer among the types `handle` is built from?
-    let private mentionsUnmanagedFunctionPointer
-        (concreteTypes : AllConcreteTypes)
-        (handle : ConcreteTypeHandle)
-        : bool
-        =
-        // A type may name one part many times over, at every level. By object, because hashing a handle's
-        // structure would walk every occurrence.
-        let visited = HashSet<ConcreteTypeHandle> HashIdentity.Reference
-
-        let rec go (handle : ConcreteTypeHandle) : bool =
-            visited.Add handle
-            && match handle with
-               | ConcreteTypeHandle.Byref element
-               | ConcreteTypeHandle.Pointer element
-               | ConcreteTypeHandle.OneDimArrayZero element
-               | ConcreteTypeHandle.Array (element, _) -> go element
-               | ConcreteTypeHandle.FunctionPointer signature ->
-                   signature.Header.Get.CallingConvention = SignatureCallingConvention.Unmanaged
-                   || List.exists go signature.ParameterTypes
-                   || (
-                       match signature.ReturnType with
-                       | MethodReturnType.Void -> false
-                       | MethodReturnType.Returns returned -> go returned
-                   )
-               | ConcreteTypeHandle.Concrete _ ->
-                   match AllConcreteTypes.lookup handle concreteTypes with
-                   | Some concrete -> Seq.exists go concrete.Generics
-                   | None -> failwith $"BUG: signature comparison met the unregistered type handle %O{handle}"
-               | ConcreteTypeHandle.Continuation layout -> layout.Result |> Option.exists go
-
-        go handle
-
     /// Do two signature elements, at least one of which a substitution supplied as a runtime type,
     /// compare equal? Distinct types are spelled differently. Equal ones are taken to be spelled alike,
     /// except that `MetaSig::CompareElementType` separates function pointers by the unmanaged calling
@@ -2119,7 +2128,7 @@ module TypeConcretization =
         =
         if left <> right then
             Ok false
-        elif mentionsUnmanagedFunctionPointer ctx.ConcreteTypes left then
+        elif AllConcreteTypes.mentionsUnmanagedFunctionPointer ctx.ConcreteTypes left then
             // Only the head is named: an instantiation may name one argument many times over at every
             // level, and writing the type out in full would write each occurrence out again.
             let head =

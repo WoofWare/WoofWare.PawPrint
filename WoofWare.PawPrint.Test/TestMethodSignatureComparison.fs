@@ -1437,6 +1437,46 @@ public class OpenGeneric<T>
         equivalentBetween fixture context context (takesFormal 0) (takesFormal 0)
         |> shouldEqual true
 
+    [<Test>]
+    let ``comparing a deeply nested type argument does not exhaust the stack`` () =
+        let fixture = fixture ()
+        let openGeneric = openGenericIdentity fixture
+        let typeSystem = fixture.State.TypeSystem
+
+        let handle, concreteTypes =
+            ((int32Handle fixture, typeSystem.ConcreteTypes), [ 1..50_000 ])
+            ||> List.fold (fun (inner, concreteTypes) _ ->
+                let instantiation =
+                    ConcreteType.makeFromIdentity openGeneric "" "OpenGeneric`1" (ImmutableArray.Create inner)
+
+                match
+                    AllConcreteTypes.add
+                        fixture.BaseClassTypes
+                        typeSystem._LoadedAssemblies
+                        instantiation
+                        concreteTypes
+                with
+                | Ok added -> added
+                | Error refusal -> failwith (TypeLoadRefusal.describe refusal)
+            )
+
+        let fixture =
+            { fixture with
+                State =
+                    { fixture.State with
+                        TypeSystem =
+                            { typeSystem with
+                                ConcreteTypes = concreteTypes
+                            }
+                    }
+            }
+
+        let context =
+            TypeConcretization.SubstitutionContext.ofClosed (ImmutableArray.Create handle)
+
+        equivalentBetween fixture context context (takesFormal 0) (takesFormal 0)
+        |> shouldEqual true
+
     /// An extends clause may apply the base to a type *built from* the derived type's variable rather
     /// than to the variable itself — `WhenAllPromise<T> : Task<T[]>` in corelib. The substitution has
     /// to carry that whole spelling, not just a choice between "closed" and "a variable".
