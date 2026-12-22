@@ -445,8 +445,8 @@ module EvalStackValue =
             convI4FromInt64 bits |> Int32Source.Verbatim |> EvalStackValue.Int32, counters
         // A byref keeps more than hash bits would: `NarrowedManagedPointer` still
         // answers a mask, which is what managed code narrowing an address is usually
-        // about, and `materialiseHashBits` refuses byrefs precisely so that a
-        // synthesised number can never stand in for an address PawPrint doesn't model.
+        // about, and `materialiseHashBits` refuses byrefs precisely so that no
+        // conversion makes up a number for an address PawPrint doesn't model.
         | EvalStackValue.Int64 (Int64Source.WidenedNativeInt (NativeIntSource.ManagedPointer ptr, _))
         | EvalStackValue.NativeInt (NativeIntSource.ManagedPointer ptr) ->
             narrowByrefTo32 convI4FromInt64 (ManagedPointerSource.Byref ptr), counters

@@ -831,9 +831,9 @@ type CliRuntimePointer =
 /// `String.wcslen` and hence `new string(char*)` runs first, opens with
 /// `((int)searchSpace & 1) != 0`. The mask is answerable (see `TaggedPointerBits`,
 /// and `ManagedPointerSource.tryContainerAlignmentBits` for the guarantee it rests
-/// on), but only if the byref survives the narrowing, and PawPrint must not invent
-/// the address bits an `int32` would need (see
-/// `docs/developer/pointers-and-byte-representations.md`).
+/// on), but only if the byref survives the narrowing: PawPrint does not invent the
+/// address bits an `int32` would need, except to multiply the address of a stack slot
+/// (see `docs/developer/pointers-and-byte-representations.md`).
 ///
 /// This DU is why the int32 stack slot carries provenance at all. Making it a case
 /// *here*, rather than smuggling the narrowed pointer into the wider native-int
@@ -844,8 +844,9 @@ type CliRuntimePointer =
 type Int32Source =
     | Verbatim of int32
     /// A byref that `conv.i4` / `conv.u4` truncated to 32 bits, whose address
-    /// PawPrint does not model. Only `and` against a mask can say anything about
-    /// it; everything else must refuse.
+    /// PawPrint does not model. `and` can answer some masks against it, and `mul` takes
+    /// the address of a whole stack slot for a made-up number
+    /// (`PointerHashSynthesis.tryStackSlotAddress32`); everything else must refuse.
     ///
     /// Always construct via `Int32Source.narrowManagedPointer`, which sends byrefs
     /// with an exactly-known bit pattern (`Null`, and the `NativeIntPlaceholder`

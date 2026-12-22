@@ -86,7 +86,7 @@ Low bits are always computed from the *source*, never stored on the identity. Th
 
 ## Narrowing A Byref
 
-Managed code asks whether a pointer is aligned by narrowing it and masking: `SpanHelpers.IndexOfNullCharacter` — which `String.wcslen`, and hence `new string(char*)`, runs first — opens with `((int)searchSpace & 1) != 0`. The mask is answerable, but only if the byref survives the `conv.i4`; an `int32` cannot carry one, and filling it with an address would be the fabrication this document forbids.
+Managed code asks whether a pointer is aligned by narrowing it and masking: `SpanHelpers.IndexOfNullCharacter` — which `String.wcslen`, and hence `new string(char*)`, runs first — opens with `((int)searchSpace & 1) != 0`. The mask is answerable, but only if the byref survives the `conv.i4`; an `int32` cannot carry one, and filling it with an address would be the fabrication this document forbids (with one exception, at the end of this section).
 
 So the int32 evaluation-stack slot carries provenance: `EvalStackValue.Int32` holds an `Int32Source`, which is either an ordinary `Verbatim` number or a `NarrowedManagedPointer`. Byrefs whose bit pattern is exactly known — `Null`, and the `Unsafe.AsRef<T>((void*)bits)` placeholder — are values rather than addresses, so `Int32Source.narrowManagedPointer` truncates them to `Verbatim`; the narrowed case is only ever an *unknown* address.
 
@@ -101,11 +101,13 @@ That mask is decided by pairing two halves of the byref model:
 
 A byref with no alignment claim, or no stable offset, is not outside this model: it is an unknown address with an empty tag region, so `p & 0` and `p & -1` are still answerable and everything else is refused. Declining those would be refusing a question the model can answer, which is the one thing the decision procedure must not do.
 
+The exception is `mul`, which takes the narrowed address of a whole local variable or argument for a number. .NET 11's `System.Threading.Backoff.Exponential` multiplies the low 32 bits of its argument's address to get a number that differs from thread to thread, so threads that contend for a lock need an answer. `PointerHashSynthesis.tryStackSlotAddress32` makes the bits up from the slot's identity: its thread, its frame and which slot it is. This gives up nothing the model protects. Thirty-two bits can never be made a pointer again, so no provenance is lost, and real .NET promises nothing about where a stack slot is except its alignment, which the made-up bits respect. Nothing else about a narrowed address is answered from them. A mask, a comparison or a distance has an answer that the model either knows or must refuse, and a made-up number could contradict it; and a checked multiplication asks how big the address is.
+
 ## Extension Rules
 
 When extending this area, keep the model honest:
 
-- Represent identity as structured storage plus offset, not as fabricated host addresses. Where managed code imposes a *view* on an identity (tag bits on a handle), carry the view beside the identity rather than collapsing both into a bit pattern.
+- Represent identity as structured storage plus offset, not as fabricated host addresses. The bits `mul` makes up for a stack slot are only for hashing: do not answer a mask, a comparison or a distance from them. Where managed code imposes a *view* on an identity (tag bits on a handle), carry the view beside the identity rather than collapsing both into a bit pattern.
 - Keep object references out of `ManagedPointerSource`.
 - Add roots or projections when the storage relationship is real; do not coerce one identity into another just to reuse a lookup.
 - Normalise byte cursors before structural equality or `ceq`-style byref comparison.

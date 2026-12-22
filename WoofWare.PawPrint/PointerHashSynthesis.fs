@@ -277,10 +277,49 @@ module PointerHashSynthesis =
             Map.tryFind key assigned
             |> Option.map (fun bits -> Operators.int64 (bits ||| tagBits))
 
+    /// The low 32 bits PawPrint makes up for the address of a whole local variable or argument;
+    /// `ValueNone` if `ptr` is not the address of one.
+    ///
+    /// A slot's bits never change, and are a multiple of 8, so a slot of any type might have them.
+    /// Two slots of one frame never have the same bits; two slots of different frames might.
+    ///
+    /// Only for a value already truncated to 32 bits, which can never be made a pointer again.
+    let internal tryStackSlotAddress32 (ptr : ManagedPointerSource) : int32 voption =
+        let bits (ThreadId.ThreadId thread) (FrameId.FrameId frame) (cell : uint32) : int32 =
+            // Frame numbers count up from zero on every thread; splitmix64 scatters them.
+            let frameBase, _ =
+                NonCryptoRandom.step (
+                    ((uint64<uint32> (uint32<int> thread)) <<< 32)
+                    ||| uint64<uint32> (uint32<int> frame)
+                )
+
+            int32<uint32> ((uint32<uint64> frameBase &&& ~~~7u) + 8u * cell)
+
+        match ptr with
+        | ManagedPointerSource.Null
+        | ManagedPointerSource.NativeIntPlaceholder _ -> ValueNone
+        | ManagedPointerSource.Byref ptr when not ptr.Projections.IsEmpty -> ValueNone
+        | ManagedPointerSource.Byref ptr ->
+            match ptr.Root with
+            // A frame has at most 2^17 cells, so none wraps round onto another.
+            | ByrefRoot.LocalVariable (thread, frame, index) ->
+                ValueSome (bits thread frame (2u * uint32<uint16> index))
+            | ByrefRoot.Argument (thread, frame, index) ->
+                ValueSome (bits thread frame (2u * uint32<uint16> index + 1u))
+            | ByrefRoot.StackMemoryByte _
+            | ByrefRoot.NativeMemoryByte _
+            | ByrefRoot.HeapValue _
+            | ByrefRoot.HeapObjectField _
+            | ByrefRoot.ArrayElement _
+            | ByrefRoot.PeByteRange _
+            | ByrefRoot.StaticField _
+            | ByrefRoot.StringCharAt _
+            | ByrefRoot.ExposedClassObject _ -> ValueNone
+
     /// Synthesise deterministic 64-bit hash bits for a `NativeIntSource`.
-    /// This is the single named site at which synthesised bits come into
-    /// existence; every bit-mixing or arithmetic op that lifts a pointer
-    /// shape into the numeric domain routes through here.
+    /// Every bit-mixing or arithmetic op that lifts a pointer shape into the
+    /// numeric domain routes through here, except `mul` of a stack slot's
+    /// truncated address, which `tryStackSlotAddress32` answers.
     ///
     /// `reason` is woven into the diagnostic if a non-canonicalisable
     /// source (non-null managed pointer, cross-array offset) reaches this

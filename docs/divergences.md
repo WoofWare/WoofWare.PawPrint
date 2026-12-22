@@ -1509,6 +1509,40 @@ Console.WriteLine(p == q);
 // PawPrint: False.
 ```
 
+## A stack address multiplied as an `int` or `uint` is a made-up number
+
+**CoreCLR**: a local variable or argument has an address, which a guest can take, truncate to 32 bits
+and do arithmetic on. The address is different in each run, and usually the same for two calls from the
+same place.
+
+**PawPrint**: gives no stack slot a number for its address, and refuses arithmetic that needs one, except
+to multiply its low 32 bits with `mul`. It makes those bits up from the thread, the frame and the slot, so
+they are the same in each run with the same seed, and almost always different from one call to the next.
+They are a multiple of 8, as the address of an 8-byte slot has to be; CoreCLR may put a smaller slot at an
+address that is not.
+
+**Spec status**: Compliant. Nothing says where a stack slot is, and 32 bits of its address cannot be
+turned back into a pointer on a 64-bit machine.
+
+**Why we chose this**: .NET 11's CoreLib gets a random-looking number this way, in
+`System.Threading.Backoff.Exponential`, to decide how long a thread waits before it tries again for
+something contended. No program can rely on the number. Most other uses of a truncated address, such as
+testing its alignment or subtracting another address from it, have answers which a made-up number could
+contradict, so PawPrint refuses those it cannot work out.
+
+**Observable example**:
+
+```csharp
+int x = 0;
+uint three = 3;
+Console.WriteLine((uint)&x * three);
+// CoreCLR:  a different number in each run, as measured on macOS.
+// PawPrint: the same number in each run.
+```
+
+**Where this lives in code**: `PointerHashSynthesis.tryStackSlotAddress32` makes the bits up, for
+`BinaryArithmetic.numberStackSlotAddress`.
+
 ## An unwritten byte of `localloc` or `malloc` memory reads as `0xCD`
 
 **CoreCLR**: `localloc` in a method without the `localsinit` flag (all of CoreLib, which is

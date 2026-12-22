@@ -1920,6 +1920,8 @@ module NullaryIlOp =
         | Mul ->
             let val2, state = IlMachineState.popEvalStack currentThread state
             let val1, state = IlMachineState.popEvalStack currentThread state
+            let val1 = BinaryArithmetic.numberStackSlotAddress val1
+            let val2 = BinaryArithmetic.numberStackSlotAddress val2
 
             let result, state =
                 BinaryArithmetic.execute corelib ArithmeticOperation.mul state val1 val2

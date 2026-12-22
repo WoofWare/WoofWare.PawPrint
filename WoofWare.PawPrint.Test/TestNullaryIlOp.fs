@@ -2167,6 +2167,217 @@ module TestNullaryIlOp =
             | Ok value -> failwith $"%O{op} widened a truncated byref instead of refusing: got %O{value}"
             | Error message -> message |> shouldContainText "truncat"
 
+    // --- Multiplying the truncated address of a stack slot ---
+    //
+    // .NET 11's `System.Threading.Backoff.Exponential` multiplies the low 32 bits of an argument's
+    // address, to get a number that differs from thread to thread. `StackAddressMultiplied.cs`
+    // checks what real .NET guarantees whatever the address is; these pin what a guest cannot
+    // check, the refusals included.
+
+    let private multiplicand (value : int32) : EvalStackValue =
+        EvalStackValue.Int32 (Int32Source.Verbatim value)
+
+    let private narrowedRoot (root : ByrefRoot) : EvalStackValue =
+        ManagedPointerSource.Byref
+            {
+                Root = root
+                Projections = []
+            }
+        |> Int32Source.NarrowedManagedPointer
+        |> EvalStackValue.Int32
+
+    /// The number `mul` takes the truncated address of `slot` for.
+    let private truncatedAddress (slot : ByrefRoot) : int32 =
+        match runBinary NullaryIlOp.Mul (narrowedRoot slot) (multiplicand 1) with
+        | EvalStackValue.Int32 (Int32Source.Verbatim address) -> address
+        | other -> failwith $"mul of the truncated address of %O{slot} by 1 gave %O{other}, which is not a number"
+
+    let private localSlot (thread : int) (frame : int) (index : uint16) : ByrefRoot =
+        ByrefRoot.LocalVariable (ThreadId.ThreadId thread, FrameId.FrameId frame, index)
+
+    let private argumentSlot (thread : int) (frame : int) (index : uint16) : ByrefRoot =
+        ByrefRoot.Argument (ThreadId.ThreadId thread, FrameId.FrameId frame, index)
+
+    /// Two slots of one frame, which are the same slot about one time in twenty.
+    let private genSlotsOfOneFrame : Gen<ByrefRoot * ByrefRoot> =
+        gen {
+            let! thread = Gen.frequency [ 4, Gen.choose (0, 40) ; 1, Gen.choose (0, Int32.MaxValue) ]
+            let! frame = Gen.frequency [ 4, Gen.choose (0, 5000) ; 1, Gen.choose (0, Int32.MaxValue) ]
+
+            let genSlot : Gen<ByrefRoot> =
+                gen {
+                    let! index = Gen.frequency [ 4, Gen.choose (0, 8) ; 1, Gen.choose (0, int UInt16.MaxValue) ]
+                    let! slot = Gen.elements [ localSlot ; argumentSlot ]
+                    return slot thread frame (uint16 index)
+                }
+
+            return! Gen.two genSlot
+        }
+
+    [<Test>]
+    let ``mul takes the truncated address of a stack slot for one number, on either side`` () : unit =
+        let property (slot : ByrefRoot, multiplier : int32) : unit =
+            let address = truncatedAddress slot
+
+            // The JIT aligns no slot to more than 8 bytes, bar vectors, so any slot might have
+            // this address.
+            address % 8 |> shouldEqual 0
+
+            let product = multiplicand (address * multiplier)
+
+            runBinary NullaryIlOp.Mul (narrowedRoot slot) (multiplicand multiplier)
+            |> shouldEqual product
+
+            runBinary NullaryIlOp.Mul (multiplicand multiplier) (narrowedRoot slot)
+            |> shouldEqual product
+
+        Gen.zip (Gen.map fst genSlotsOfOneFrame) (Gen.choose (Int32.MinValue, Int32.MaxValue))
+        |> Arb.fromGen
+        |> fun arb -> Prop.forAll arb property
+        |> Check.QuickThrowOnFailure
+
+    [<Test>]
+    let ``slots of one frame have the same truncated address only if they are the same slot`` () : unit =
+        let property (first : ByrefRoot, second : ByrefRoot) : unit =
+            (truncatedAddress first = truncatedAddress second)
+            |> shouldEqual (first = second)
+
+            // The product of two addresses is that of the numbers `mul` takes them for.
+            runBinary NullaryIlOp.Mul (narrowedRoot first) (narrowedRoot second)
+            |> shouldEqual (multiplicand (truncatedAddress first * truncatedAddress second))
+
+        Prop.forAll (Arb.fromGen genSlotsOfOneFrame) property
+        |> Check.QuickThrowOnFailure
+
+    [<Test>]
+    let ``threads in the same frame have different truncated addresses`` () : unit =
+        // Threads that wait on one another call `Backoff.Exponential` so as not to retry in step.
+        for frame in [ 0 ; 1 ; 100 ; 5000 ] do
+            [ 0..63 ]
+            |> List.map (fun thread -> truncatedAddress (argumentSlot thread frame 0us))
+            |> List.distinct
+            |> List.length
+            |> shouldEqual 64
+
+    [<Test>]
+    let ``only an unchecked mul takes the truncated address of a stack slot for a number`` () : unit =
+        let slot = narrowedRoot (argumentSlot 1 2 0us)
+
+        let refusal (description : string) (run : unit -> EvalStackValue) : string =
+            let result =
+                try
+                    Ok (run ())
+                with e ->
+                    Error e.Message
+
+            match result with
+            | Ok value -> failwith $"%s{description} accepted the truncated address of a stack slot: got %O{value}"
+            | Error message -> message
+
+        for op in
+            [
+                NullaryIlOp.Neg
+                NullaryIlOp.Not
+                NullaryIlOp.Conv_I1
+                NullaryIlOp.Conv_I2
+                NullaryIlOp.Conv_I8
+                NullaryIlOp.Conv_U1
+                NullaryIlOp.Conv_U2
+                NullaryIlOp.Conv_U8
+                NullaryIlOp.Conv_R4
+                NullaryIlOp.Conv_R8
+                NullaryIlOp.Conv_ovf_i
+                NullaryIlOp.Conv_ovf_u
+            ] do
+            refusal $"%O{op}" (fun () -> runUnary op slot)
+            |> shouldContainText "truncated to 32 bits"
+
+        for op in
+            [
+                NullaryIlOp.Add
+                NullaryIlOp.Add_ovf
+                NullaryIlOp.Add_ovf_un
+                NullaryIlOp.Sub
+                NullaryIlOp.Sub_ovf
+                NullaryIlOp.Sub_ovf_un
+                // These ask whether the product fits, which depends on how big the address is.
+                NullaryIlOp.Mul_ovf
+                NullaryIlOp.Mul_ovf_un
+                NullaryIlOp.Div
+                NullaryIlOp.Div_un
+                NullaryIlOp.Rem
+                NullaryIlOp.Rem_un
+                NullaryIlOp.Or
+                NullaryIlOp.Xor
+                NullaryIlOp.Clt
+                NullaryIlOp.Clt_un
+                NullaryIlOp.Cgt
+                NullaryIlOp.Cgt_un
+            ] do
+            refusal $"%O{op}, on the left," (fun () -> runBinary op slot (multiplicand 3))
+            |> shouldContainText "truncated to 32 bits"
+
+            refusal $"%O{op}, on the right," (fun () -> runBinary op (multiplicand 3) slot)
+            |> shouldContainText "truncated to 32 bits"
+
+        refusal "ceq, on the left," (fun () -> runBinary NullaryIlOp.Ceq slot (multiplicand 3))
+        |> shouldContainText "bad ceq"
+
+        refusal "ceq, on the right," (fun () -> runBinary NullaryIlOp.Ceq (multiplicand 3) slot)
+        |> shouldContainText "bad ceq"
+
+    [<Test>]
+    let ``mul refuses the truncated address of anything but a whole stack slot`` () : unit =
+        let object = ManagedHeapAddress.ManagedHeapAddress 1
+
+        let others : ManagedPointerSource list =
+            [
+                nativeBlockByref 0
+                stringByref 0
+                ManagedPointerSource.Byref
+                    {
+                        Root = ByrefRoot.HeapValue object
+                        Projections = []
+                    }
+                ManagedPointerSource.Byref
+                    {
+                        Root = ByrefRoot.ArrayElement (object, 0)
+                        Projections = []
+                    }
+                ManagedPointerSource.Byref
+                    {
+                        Root =
+                            ByrefRoot.StackMemoryByte (
+                                ThreadId.ThreadId 0,
+                                FrameId.FrameId 0,
+                                StackMemoryBlockId.StackMemoryBlockId 0,
+                                0
+                            )
+                        Projections = []
+                    }
+                // Four bytes into a local.
+                ManagedPointerSource.Byref
+                    {
+                        Root = localSlot 0 0 0us
+                        Projections =
+                            [
+                                ByrefProjection.ReinterpretAs (
+                                    AllConcreteTypes.getRequiredNonGenericHandle concreteTypes baseClassTypes.Byte
+                                )
+                                ByrefProjection.ByteOffset 4
+                            ]
+                    }
+            ]
+
+        for other in others do
+            let narrowed = EvalStackValue.Int32 (Int32Source.NarrowedManagedPointer other)
+
+            for first, second in [ narrowed, multiplicand 3 ; multiplicand 3, narrowed ] do
+                let exn =
+                    Assert.Throws (fun () -> runBinary NullaryIlOp.Mul first second |> ignore<EvalStackValue>)
+
+                exn.Message |> shouldContainText "truncated to 32 bits"
+
     /// The six unchecked narrowing conversions, paired with the destination width
     /// their diagnostics name. `TestEvalStack` pins what each *computes* from a
     /// pointer-shaped source; these cases pin that the op arm writes the resulting

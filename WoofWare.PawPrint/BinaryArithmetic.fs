@@ -1512,6 +1512,17 @@ module BinaryArithmetic =
             val1, zeroExtended v
         | _ -> val1, val2
 
+    /// `mul` takes the truncated address of a local variable or argument for the number
+    /// `PointerHashSynthesis.tryStackSlotAddress32` makes up. `execute` refuses every truncated
+    /// address, so `mul` replaces such an operand here first. Any other value is left alone.
+    let internal numberStackSlotAddress (value : EvalStackValue) : EvalStackValue =
+        match value with
+        | EvalStackValue.Int32 (Int32Source.NarrowedManagedPointer ptr) ->
+            match PointerHashSynthesis.tryStackSlotAddress32 ptr with
+            | ValueSome bits -> EvalStackValue.Int32 (Int32Source.Verbatim bits)
+            | ValueNone -> value
+        | _ -> value
+
     /// Apply a binary arithmetic operation. Returns the result together with
     /// the (possibly updated) machine state — the WidenedNativeInt arms that
     /// materialise synthesised pointer-hash bits register new
