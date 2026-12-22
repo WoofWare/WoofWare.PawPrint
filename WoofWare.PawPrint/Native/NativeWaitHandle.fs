@@ -798,10 +798,10 @@ module NativeWaitHandle =
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        | [ _ ], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
-            // The single argument is declared as `SafeWaitHandle` in
-            // CoreLib's `Interop.Mutex.cs`, but the LibraryImport stub
-            // marshals it as an `IntPtr` at the QCall boundary. Decode
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // CoreLib's `Interop.Mutex.cs` takes a `SafeWaitHandle`, which its
+            // LibraryImport stub passes to the QCall as an `IntPtr`. Decode
             // through `waitHandleOfArgument`, which already accepts the
             // `NativeIntSource.WaitHandlePtr` representation produced
             // by `PAL_CreateMutexW`.
@@ -880,10 +880,10 @@ module NativeWaitHandle =
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        | [ _ ], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
-            // The single argument is declared as `SafeWaitHandle` in
-            // `Interop.EventWaitHandle.cs`; the LibraryImport stub
-            // marshals it as `IntPtr` at the QCall boundary. Decode
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `Interop.EventWaitHandle.cs` takes a `SafeWaitHandle`, which its
+            // LibraryImport stub passes to the QCall as an `IntPtr`. Decode
             // through `eventHandleOfArgument`, which kind-checks the
             // handle and rejects null / non-event handles loudly.
             let operation = "SetEvent"
@@ -902,7 +902,8 @@ module NativeWaitHandle =
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        | [ _ ], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "ResetEvent"
             let id = eventHandleOfArgument operation instruction.Arguments.[0] state
             let state = WaitHandle.resetEvent id state
