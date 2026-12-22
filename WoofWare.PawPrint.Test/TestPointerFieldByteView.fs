@@ -39,6 +39,32 @@ module TestPointerFieldByteView =
 
     let private loggerFactory = snd (LoggerFactory.makeTest ())
 
+    /// `System.ByReference`: a struct of CoreLib's whose only field, `Value`, is a pointer cell.
+    let private byReference : TypeInfo<GenericParamFromMetadata, TypeDefn> =
+        bct.ByReference
+        |> Option.defaultWith (fun () -> failwith "this CoreLib has no System.ByReference")
+
+    let private concreteTypes : AllConcreteTypes =
+        // `Corelib.concretizeAll` does not register `System.ByReference`.
+        let ctx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
+            {
+                TypeConcretization.ConcretizationContext.ConcreteTypes =
+                    Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
+                TypeConcretization.ConcretizationContext.LoadedAssemblies = loaded
+                TypeConcretization.ConcretizationContext.BaseTypes = bct
+            }
+
+        let _handle, ctx =
+            TypeConcretization.concretizeType
+                ctx
+                IAssemblyLoad.alreadyLoadedOnly
+                byReference.AssemblyFullName
+                ImmutableArray.Empty
+                ImmutableArray.Empty
+                (TypeDefn.FromDefinition (byReference.Identity, LoadedTypeInfo.signatureTypeKind bct loaded byReference))
+
+        ctx.ConcreteTypes
+
     let private preparedState : IlMachineState =
         let initialState =
             IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
@@ -46,7 +72,7 @@ module TestPointerFieldByteView =
         { initialState with
             TypeSystem =
                 { initialState.TypeSystem with
-                    ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
+                    ConcreteTypes = concreteTypes
                 }
         }
 
@@ -59,8 +85,23 @@ module TestPointerFieldByteView =
     let private intPtrHandle : ConcreteTypeHandle =
         AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes bct.IntPtr
 
+    let private int64Handle : ConcreteTypeHandle =
+        AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes bct.Int64
+
     let private objectHandle : ConcreteTypeHandle =
         AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes bct.Object
+
+    let private byReferenceHandle : ConcreteTypeHandle =
+        AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes byReference
+
+    /// `System.ByReference::Value`, keyed as `ldfld` keys it.
+    let private byReferenceValue : FieldId =
+        let value =
+            byReference.Fields
+            |> List.filter (fun field -> field.Name = "Value" && not field.IsStatic)
+            |> List.exactlyOne
+
+        FieldId.metadata byReferenceHandle value.Handle value.Name
 
     let private storageDeclared : ConcreteTypeHandle =
         AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes bct.TypedReference
@@ -434,3 +475,184 @@ module TestPointerFieldByteView =
             |> ignore<string>
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+    /// `cursor` viewed as a struct whose only field is a pointer: what the guest's
+    /// `(Lone*)cursor` is once something has dereferenced or indexed it as a `Lone`.
+    let private asPointerStruct (cursor : ManagedPointerSource) : AddressedByref =
+        cursor
+        |> ManagedPointerSource.appendProjection (ByrefProjection.ReinterpretAs byReferenceHandle)
+        |> ManagedPointerSource.requireAddressed
+
+    /// `ldfld` of a pointer-typed field through a byte view hands over the very pointer the storage
+    /// holds there, and so agrees with `ldflda` of the field followed by an indirect load.
+    [<Test>]
+    let ``ldfld of a pointer field through a byte view hands over the pointer`` () : unit =
+        let property (case : Case) : unit =
+            let state, cursor = case.CursorAt case.TargetOffset
+            let src = asPointerStruct cursor
+            let expected = CliType.RuntimePointer case.Pointers.[case.Target]
+
+            IlMachineState.readManagedByrefField bct state src byReferenceValue
+            |> shouldEqual expected
+
+            src
+            |> AddressedByref.appendProjection (ByrefProjection.Field byReferenceValue)
+            |> IlMachineState.readManagedByref bct state
+            |> shouldEqual expected
+
+        Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
+
+    /// An `ldfld` starting partway into a stored pointer names no cell.
+    [<Test>]
+    let ``ldfld of a pointer field misaligned with the stored pointer is refused`` () : unit =
+        let gen =
+            gen {
+                let! case = caseGen
+                let! residue = Gen.choose (1, pointerSize - 1)
+                return case, residue
+            }
+
+        let property (case : Case, residue : int) : unit =
+            let state, cursor = case.CursorAt (case.TargetOffset + residue)
+
+            messageOf (fun () ->
+                IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
+            )
+            |> shouldContainText "refusing byte view"
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+    /// Storage which holds a number where the view has a pointer has bytes to give, zero included,
+    /// but a pointer is never made from them.
+    [<Test>]
+    let ``ldfld of a pointer field over a number is refused`` () : unit =
+        let gen =
+            gen {
+                let! case = caseGen
+
+                let! number = Gen.oneof [ Gen.constant 0L ; ArbMap.defaults |> ArbMap.generate<int64> ]
+
+                let! besidePointer = Gen.elements [ true ; false ]
+                return case, number, besidePointer
+            }
+
+        let property (case : Case, number : int64, besidePointer : bool) : unit =
+            let numberId = FieldId.named "Number"
+
+            let storage =
+                [
+                    if case.WithLead then
+                        yield
+                            field leadId byteHandle (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy)))
+                    yield
+                        field
+                            numberId
+                            int64Handle
+                            (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim number)))
+                    if besidePointer then
+                        yield
+                            field
+                                (pointerId 0)
+                                (ConcreteTypeHandle.Pointer int32Handle)
+                                (CliType.RuntimePointer case.Pointers.[0])
+                ]
+                |> synthesise
+
+            let offset = fst (CliValueType.GetFieldLayoutById numberId storage)
+            let state, cursor = cursorAt case.Root case.Nested storage offset
+
+            messageOf (fun () ->
+                IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
+            )
+            |> shouldContainText "CliType.OfBytesLike: non-primitive template"
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+    [<RequireQualifiedAccess>]
+    type private UnionStore =
+        | Pointer of CliRuntimePointer
+        /// Over all of the pointer's bytes.
+        | Bits of int64
+        /// Over the upper half of the pointer's bytes.
+        | High of int32
+
+    /// Explicit layout lets a number share a pointer's bytes, and then the last store to any of
+    /// them says what the slot holds. The pointer is read back only when that store was of the
+    /// pointer itself; after a store of a number the slot holds bits no pointer can be made from,
+    /// and the pointer stored before it is not an answer.
+    [<Test>]
+    let ``ldfld of a pointer field in a boxed union reads the pointer only if it was stored last`` () : unit =
+        let bitsId = FieldId.named "Bits"
+        let highId = FieldId.named "High"
+
+        let storeGen =
+            Gen.oneof
+                [
+                    pointerGen |> Gen.map UnionStore.Pointer
+                    ArbMap.defaults |> ArbMap.generate<int64> |> Gen.map UnionStore.Bits
+                    ArbMap.defaults |> ArbMap.generate<int32> |> Gen.map UnionStore.High
+                ]
+
+        let gen =
+            gen {
+                let! declarationOrder =
+                    Gen.shuffle
+                        [
+                            { field
+                                  (pointerId 0)
+                                  (ConcreteTypeHandle.Pointer int32Handle)
+                                  (CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null)) with
+                                Offset = Some 0u
+                            }
+                            { field
+                                  bitsId
+                                  int64Handle
+                                  (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L))) with
+                                Offset = Some 0u
+                            }
+                            { field highId int32Handle (CliType.Numeric (CliNumericType.Int32 0)) with
+                                Offset = Some 4u
+                            }
+                        ]
+
+                let! stores = Gen.nonEmptyListOf storeGen
+                return List.ofArray declarationOrder, stores
+            }
+
+        let served = ref 0
+        let refused = ref 0
+
+        let property (declarationOrder : CliField list, stores : UnionStore list) : unit =
+            let union =
+                (synthesise declarationOrder, stores)
+                ||> List.fold (fun union store ->
+                    match store with
+                    | UnionStore.Pointer pointer ->
+                        CliValueType.WithFieldSetById (pointerId 0) (CliType.RuntimePointer pointer) union
+                    | UnionStore.Bits bits ->
+                        CliValueType.WithFieldSetById
+                            bitsId
+                            (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim bits)))
+                            union
+                    | UnionStore.High high ->
+                        CliValueType.WithFieldSetById highId (CliType.Numeric (CliNumericType.Int32 high)) union
+                )
+
+            let state, cursor = cursorAt Root.Boxed false union 0
+
+            let read () : CliType =
+                IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
+
+            match List.last stores with
+            | UnionStore.Pointer pointer ->
+                served.Value <- served.Value + 1
+                read () |> shouldEqual (CliType.RuntimePointer pointer)
+            | UnionStore.Bits _
+            | UnionStore.High _ ->
+                refused.Value <- refused.Value + 1
+                messageOf read |> ignore<string>
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+        served.Value |> shouldBeGreaterThan 20
+        refused.Value |> shouldBeGreaterThan 20
