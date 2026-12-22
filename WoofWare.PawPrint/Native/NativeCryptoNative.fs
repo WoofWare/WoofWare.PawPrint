@@ -11,10 +11,10 @@ open System.Collections.Immutable
 /// `Interop.Crypto` member is preceded by that class constructor), and
 /// `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`.
 ///
-/// Only SHA-256 is modelled. Both of the opaque pointers OpenSSL hands out are tagged
-/// `NativeIntSource` cases rather than numbers, so a guest cannot invent one: the `const
-/// EVP_MD*` is `NativeIntSource.EvpMdPtr`, naming the algorithm and nothing else, and each
-/// `EVP_MD_CTX` is a `NativeIntSource.EvpMdCtxPtr` naming an entry in
+/// The digests modelled are the cases of `EvpDigestAlgorithm`. Both of the opaque pointers
+/// OpenSSL hands out are tagged `NativeIntSource` cases rather than numbers, so a guest cannot
+/// invent one: the `const EVP_MD*` is `NativeIntSource.EvpMdPtr`, naming the algorithm and
+/// nothing else, and each `EVP_MD_CTX` is a `NativeIntSource.EvpMdCtxPtr` naming an entry in
 /// `IlMachineState.EvpDigests`.
 ///
 /// The C side (`pal_evp.c`) is not in the pinned runtime checkout, so the contracts here are
@@ -78,7 +78,7 @@ module NativeCryptoNative =
         | CliType.RuntimePointer (CliRuntimePointer.Verbatim 0L) -> EvpPointerArgument.Null
         | other ->
             failwith
-                $"%s{operation}: %s{argName} is %O{other}, which is not a pointer this shim handed out. Pass the EVP_MD CryptoNative_EvpSha256 returns, or an EVP_MD_CTX from CryptoNative_EvpMdCtxCreate/CopyEx; libcrypto's allocations have no numeric address a guest can compute, so an invented one names nothing on a real run."
+                $"%s{operation}: %s{argName} is %O{other}, which is not a pointer this shim handed out. Pass the EVP_MD an accessor such as CryptoNative_EvpSha256 returns, or an EVP_MD_CTX from CryptoNative_EvpMdCtxCreate/CopyEx; libcrypto's allocations have no numeric address a guest can compute, so an invented one names nothing on a real run."
 
     /// The algorithm a `const EVP_MD*` argument names.
     let private algorithmOfEvpMd (operation : string) (argName : string) (arg : CliType) : EvpDigestAlgorithm =
@@ -86,10 +86,10 @@ module NativeCryptoNative =
         | EvpPointerArgument.Md algorithm -> algorithm
         | EvpPointerArgument.Null ->
             failwith
-                $"%s{operation}: %s{argName} is a null EVP_MD. CoreLib never passes one: HashAlgorithmToEvp throws for a name it has no EVP_MD for, so this is a hand-rolled P/Invoke. Whether the shim screens a null type or hands it to EVP_DigestInit_ex -- which OpenSSL documents as reusing the context's existing digest -- is not decidable from the pinned source, since pal_evp.c is outside its sparse checkout; widen that checkout and answer this from the C rather than guessing. Pass the EVP_MD CryptoNative_EvpSha256 returns."
+                $"%s{operation}: %s{argName} is a null EVP_MD. CoreLib never passes one: HashAlgorithmToEvp throws for a name it has no EVP_MD for, so this is a hand-rolled P/Invoke. Whether the shim screens a null type or hands it to EVP_DigestInit_ex -- which OpenSSL documents as reusing the context's existing digest -- is not decidable from the pinned source, since pal_evp.c is outside its sparse checkout; widen that checkout and answer this from the C rather than guessing. Pass the EVP_MD an accessor such as CryptoNative_EvpSha256 returns."
         | EvpPointerArgument.MdCtx handle ->
             failwith
-                $"%s{operation}: %s{argName} is %O{handle}, which is an EVP_MD_CTX rather than an EVP_MD. Pass the EVP_MD CryptoNative_EvpSha256 returns."
+                $"%s{operation}: %s{argName} is %O{handle}, which is an EVP_MD_CTX rather than an EVP_MD. Pass the EVP_MD an accessor such as CryptoNative_EvpSha256 returns."
 
     /// The context an `EVP_MD_CTX*` argument names, for an entry point that dereferences it.
     let private ctxHandleOfArgument (operation : string) (argName : string) (arg : CliType) : EvpMdCtxHandle =
@@ -138,14 +138,14 @@ module NativeCryptoNative =
         |> NativeSystemNative.writeBytesThrough ctx operation sStorage (ImmutableArray.CreateRange size)
 
     /// A digest algorithm accessor this shim does not model. Named, so that a guest asking for
-    /// MD5 is told that MD5 is the gap rather than answered with SHA-256's `EVP_MD` or with a
-    /// null one. A null is no safer a stand-in: `HashAlgorithmSupported` reports MD5, SHA-1,
-    /// SHA-384 and SHA-512 as supported whatever these accessors answer, and
+    /// SHA-512 is told that SHA-512 is the gap rather than answered with another's `EVP_MD` or a
+    /// null one. A null is no safer a stand-in: `HashAlgorithmSupported` reports SHA-1, SHA-384
+    /// and SHA-512 as supported whatever these accessors answer, and
     /// `HashAlgorithmToEvp` passes the pointer on unchecked, so a null would surface as a
     /// failure somewhere further in rather than as "not supported on this platform".
     let private unmodelledAlgorithm (entryPoint : string) (algorithm : string) : NativeHandlerResult =
         failwith
-            $"%s{entryPoint}: the %s{algorithm} digest is not modelled; only SHA-256 (CryptoNative_EvpSha256) is. Implement %s{algorithm} in EvpDigestRegistry.fs and NativeCryptoNative.fs."
+            $"%s{entryPoint}: the %s{algorithm} digest is not modelled. Implement %s{algorithm} in EvpDigestRegistry.fs and NativeCryptoNative.fs."
 
     let private ensureOpenSslInitialized (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -171,24 +171,15 @@ module NativeCryptoNative =
             pushInt32 evpMaxMdSize ctx state
         | _ -> NativeCall.refuseDeclaration ctx "int ()"
 
-    let private evpSha256 (ctx : NativeCallContext) : NativeHandlerResult =
+    /// `const EVP_MD* CryptoNative_Evp<Algorithm>(void)`: the `EVP_MD` for `algorithm`.
+    let private evpMd (algorithm : EvpDigestAlgorithm) (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
         let signature = instruction.ExecutingMethod.Signature
 
         match signature.ParameterTypes, signature.ReturnType with
-        // `const EVP_MD* CryptoNative_EvpSha256(void)`: `EVP_sha256()`.
         | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
-            pushNativeInt (NativeIntSource.EvpMdPtr EvpDigestAlgorithm.Sha256) ctx state
-        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
-
-    let private evpMd5 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
-        let state = ctx.State
-        let instruction = ctx.Instruction
-        let signature = instruction.ExecutingMethod.Signature
-
-        match signature.ParameterTypes, signature.ReturnType with
-        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "MD5"
+            pushNativeInt (NativeIntSource.EvpMdPtr algorithm) ctx state
         | _ -> NativeCall.refuseDeclaration ctx "nint ()"
 
     let private evpSha1 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
@@ -561,9 +552,11 @@ module NativeCryptoNative =
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetMaxMdSize"),
             getMaxMdSize
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha256"),
-            evpSha256
+            evpMd EvpDigestAlgorithm.Sha256
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpMd5"),
-            evpMd5 "CryptoNative_EvpMd5"
+            // On a FIPS-enforcing system too: the shim fetches MD5 with the property query `-fips`,
+            // or on OpenSSL 1.x sets `EVP_MD_CTX_FLAG_NON_FIPS_ALLOW` (`pal_evp.c`).
+            evpMd EvpDigestAlgorithm.Md5
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha1"),
             evpSha1 "CryptoNative_EvpSha1"
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha384"),

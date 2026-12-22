@@ -10,7 +10,8 @@ open WoofWare.PawPrint.Test.LinuxCoreLibFlavour
 open WoofWare.PosixKernel
 
 /// The OpenSSL EVP digest natives (`libSystem.Security.Cryptography.Native.OpenSsl`), reached
-/// the way `System.Security.Cryptography` reaches them on Linux: `SHA256.Create().ComputeHash`
+/// the way `System.Security.Cryptography` reaches them on Linux, taking SHA-256 as the
+/// example: `SHA256.Create().ComputeHash`
 /// through `LiteHash` (`EvpMdCtxCreate`, one `EvpDigestUpdate` per stream read,
 /// `EvpDigestFinalEx`, `EvpDigestReset`, `EvpMdCtxDestroy`), `SHA256.HashData` through
 /// `EvpDigestOneShot`, and `IncrementalHash` through `EvpDigestCurrent` and `EvpMdCtxCopyEx`.
@@ -22,7 +23,7 @@ open WoofWare.PosixKernel
 module TestEvpDigestNatives =
 
     /// The guest's message, regenerated here rather than shared: 10000 bytes, which is 156
-    /// whole SHA-256 blocks and 16 bytes over, so the padding runs on a part-filled block.
+    /// whole 64-byte blocks and 16 bytes over, so the padding runs on a part-filled block.
     /// `ComputeHash(Stream)` reads in whole multiples of the 64-byte block, so it is the
     /// `IncrementalHash` section below — whose first append is 100 bytes — that makes an
     /// `EvpDigestUpdate` start 36 bytes into a block and so carries pending bytes between
@@ -33,25 +34,47 @@ module TestEvpDigestNatives =
     let private hex (bytes : byte[]) : string =
         Convert.ToHexString(bytes).ToLowerInvariant ()
 
-    // Pinned from the host: `SHA256.HashData` over `guestData ()`, its first 100 bytes, and
-    // nothing. Pinned as literals as well as recomputed below, so that a change to the
-    // generator on one side cannot silently move the expectation with it.
-    let private expectedWhole =
-        "a6e27cfd5a637ced279a6e2bdf85c44eb7b653085e70e3fad583628345243f0a"
+    /// The host's digests of `guestData ()`, of its first 100 bytes, and of nothing. Pinned as
+    /// literals as well as recomputed below, so that a change to the generator on one side
+    /// cannot silently move the expectation with it.
+    type Pinned =
+        {
+            /// The algorithm's name as the BCL spells both its class and its `HashAlgorithmName`.
+            Name : string
+            Host : byte[] -> byte[]
+            Whole : string
+            Prefix : string
+            Empty : string
+        }
 
-    let private expectedPrefix =
-        "598d642f4df8b16ceeb30a60da07a5927d544465279ef9a9e86f05669f530653"
+        override this.ToString () = this.Name
 
-    let private expectedEmpty =
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    let private pinned : Pinned list =
+        [
+            {
+                Name = "MD5"
+                Host = MD5.HashData
+                Whole = "69e6e1cbef06ebaa56c7636767390a1b"
+                Prefix = "af9f4648d2948a273e2f3a33e27ac42a"
+                Empty = "d41d8cd98f00b204e9800998ecf8427e"
+            }
+            {
+                Name = "SHA256"
+                Host = SHA256.HashData
+                Whole = "a6e27cfd5a637ced279a6e2bdf85c44eb7b653085e70e3fad583628345243f0a"
+                Prefix = "598d642f4df8b16ceeb30a60da07a5927d544465279ef9a9e86f05669f530653"
+                Empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+        ]
 
-    [<Test>]
-    let ``the pinned expectations are the host's digests of the guest's message`` () : unit =
+    [<TestCaseSource(nameof pinned)>]
+    let ``the pinned expectations are the host's digests of the guest's message`` (pinned : Pinned) : unit =
         let data = guestData ()
-        hex (SHA256.HashData data) |> shouldEqual expectedWhole
-        hex (SHA256.HashData data.[0..99]) |> shouldEqual expectedPrefix
-        hex (SHA256.HashData Array.empty<byte>) |> shouldEqual expectedEmpty
+        hex (pinned.Host data) |> shouldEqual pinned.Whole
+        hex (pinned.Host data.[0..99]) |> shouldEqual pinned.Prefix
+        hex (pinned.Host Array.empty<byte>) |> shouldEqual pinned.Empty
 
+    /// The guest for one algorithm: `ALGORITHM` stands for its name.
     let private guestSource =
         """
 using System;
@@ -101,21 +124,21 @@ public class Program
         // ComputeHash(Stream) reads a bufferful at a time: one EvpDigestUpdate per read, then
         // EvpDigestFinalEx and EvpDigestReset; Dispose reaches EvpMdCtxDestroy.
         byte[] streamed;
-        using (SHA256 sha = SHA256.Create())
+        using (ALGORITHM hash = ALGORITHM.Create())
         using (MemoryStream stream = new MemoryStream(data))
         {
-            streamed = sha.ComputeHash(stream);
+            streamed = hash.ComputeHash(stream);
         }
 
         // EvpDigestOneShot.
-        byte[] oneShot = SHA256.HashData(data);
+        byte[] oneShot = ALGORITHM.HashData(data);
 
         // EvpDigestFinalEx with no update at all.
         byte[] empty;
-        using (SHA256 sha = SHA256.Create())
+        using (ALGORITHM hash = ALGORITHM.Create())
         using (MemoryStream stream = new MemoryStream(Array.Empty<byte>()))
         {
-            empty = sha.ComputeHash(stream);
+            empty = hash.ComputeHash(stream);
         }
 
         // EvpDigestCurrent leaves the context running; EvpMdCtxCopyEx forks it; a context
@@ -124,7 +147,7 @@ public class Program
         byte[] cloneFinal;
         byte[] whole;
         byte[] afterReset;
-        using (IncrementalHash running = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+        using (IncrementalHash running = IncrementalHash.CreateHash(HashAlgorithmName.ALGORITHM))
         {
             running.AppendData(data, 0, 100);
             prefixCurrent = running.GetCurrentHash();
@@ -138,7 +161,7 @@ public class Program
             afterReset = running.GetHashAndReset();
         }
 
-        if (streamed.Length != 32) return 1;
+        if (!Same(oneShot, streamed)) return 1;
         if (!Same(whole, streamed)) return 2;
         if (!Same(cloneFinal, prefixCurrent)) return 3;
         if (!Same(afterReset, prefixCurrent)) return 4;
@@ -155,31 +178,35 @@ public class Program
 }
 """
 
-    [<Test>]
-    let ``SHA256 through the EVP digest natives agrees with the host on the linux-x64 CoreLib`` () : unit =
+    [<TestCaseSource(nameof pinned)>]
+    let ``a digest through the EVP digest natives agrees with the host on the linux-x64 CoreLib``
+        (pinned : Pinned)
+        : unit
+        =
         let frameworkDir = FrameworkUnderTest.requireLinuxFrameworkDirectory ()
 
         let terminalState =
-            runOnLinuxFramework "EvpDigestNatives.cs" frameworkDir guestSource
+            runOnLinuxFramework
+                $"EvpDigestNatives%s{pinned.Name}.cs"
+                frameworkDir
+                (guestSource.Replace ("ALGORITHM", pinned.Name))
 
         loadedCorelibPath terminalState |> shouldEqual (corelibPath frameworkDir)
 
-        let stdout =
-            OutputLogEntry.bytesFor FileDescriptorRole.StandardOutput terminalState.Kernel.OutputLog
-            |> Seq.toArray
+        // The guest's failure codes are 1 to 8, so a digest starting with one could not be told
+        // from a failure.
+        let expectedExitCode = int (Convert.FromHexString pinned.Whole).[0]
+        expectedExitCode |> shouldBeGreaterThan 8
+        terminalState.LatchedExitCode |> shouldEqual expectedExitCode
 
-        // Every sentinel in the guest is below 32, and no expected first byte is: 0xa6 = 166.
-        terminalState.LatchedExitCode |> shouldEqual 166
+        OutputLogEntry.bytesFor FileDescriptorRole.StandardOutput terminalState.Kernel.OutputLog
+        |> Seq.toArray
+        |> hex
+        |> shouldEqual (pinned.Whole + pinned.Whole + pinned.Empty + pinned.Prefix)
 
-        stdout.Length |> shouldEqual 128
-        hex stdout.[0..31] |> shouldEqual expectedWhole
-        hex stdout.[32..63] |> shouldEqual expectedWhole
-        hex stdout.[64..95] |> shouldEqual expectedEmpty
-        hex stdout.[96..127] |> shouldEqual expectedPrefix
-
-    /// Only SHA-256 is modelled. Asking for another algorithm must stop the run naming that
-    /// algorithm, rather than answer with SHA-256's `EVP_MD` or with a null one — which for MD5
-    /// CoreLib does not screen at all, so it would surface as a failure much further in.
+    /// Asking for an algorithm that is not modelled must stop the run naming that algorithm,
+    /// rather than answer with another's `EVP_MD` or with a null one — which for SHA-512 CoreLib
+    /// does not screen at all, so it would surface as a failure much further in.
     [<Test>]
     let ``an unmodelled algorithm is refused by name on the linux-x64 CoreLib`` () : unit =
         let frameworkDir = FrameworkUnderTest.requireLinuxFrameworkDirectory ()
@@ -192,7 +219,7 @@ public class Program
 {
     public static int Main(string[] args)
     {
-        byte[] digest = MD5.HashData(new byte[] { 1, 2, 3 });
+        byte[] digest = SHA512.HashData(new byte[] { 1, 2, 3 });
         return digest[0];
     }
 }
@@ -204,8 +231,8 @@ public class Program
                 |> ignore<IlMachineState>
             )
 
-        exn.Message |> shouldContainText "CryptoNative_EvpMd5"
-        exn.Message |> shouldContainText "MD5"
+        exn.Message |> shouldContainText "CryptoNative_EvpSha512"
+        exn.Message |> shouldContainText "SHA-512"
 
     /// Runs a guest on the default kernel, on the pinned pack of that kernel's flavour. The guests
     /// that use this declare every import themselves, so they need no particular flavour of
