@@ -78,6 +78,8 @@ type RuntimeHandles =
         EvpDigests : EvpDigestRegistry
         /// Every live HMAC context the OpenSSL HMAC natives have handed out to the guest.
         Hmacs : HmacRegistry
+        /// Every live `z_stream` the compression natives have handed out to the guest.
+        ZLibStreams : ZLibStreamRegistry
         FieldHandles : FieldHandleRegistry
         MethodHandles : MethodHandleRegistry
         /// Cache of RuntimeAssembly heap objects keyed by assembly full name, so that
@@ -289,6 +291,7 @@ type IlMachineState =
     member this.GcHandles : GcHandleRegistry = this.Handles.GcHandles
     member this.EvpDigests : EvpDigestRegistry = this.Handles.EvpDigests
     member this.Hmacs : HmacRegistry = this.Handles.Hmacs
+    member this.ZLibStreams : ZLibStreamRegistry = this.Handles.ZLibStreams
     member this.FieldHandles : FieldHandleRegistry = this.Handles.FieldHandles
     member this.MethodHandles : MethodHandleRegistry = this.Handles.MethodHandles
 

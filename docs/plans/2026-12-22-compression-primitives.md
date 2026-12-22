@@ -1,6 +1,6 @@
 # Implement the compression primitives behind System.IO.Compression
 
-Status: stage 1 done. The decisions listed under "Open decisions" are Patrick's, and the stages that need them wait for
+Status: stages 1 and 2 done. The decisions listed under "Open decisions" are Patrick's, and the stages that need them wait for
 them.
 
 Written 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
@@ -63,7 +63,8 @@ A `z_stream`, a Brotli decoder and the rest are allocated by the shim, and the g
 
 1. **A block of the emulated native heap, with the state in a registry beside it, keyed by the block (chosen).** The
    pointer the guest stores is an ordinary address, as on real .NET, so nothing that handles pointers learns a new case.
-   Use after free is caught by the heap, and a pointer the guest invents names no block.
+   Use after free is caught by the heap, and a pointer the guest invents names no block. The block has no bytes, so a
+   guest that looks inside it is refused.
 2. **A new `NativeIntSource` case per kind of object**, as `EVP_MD_CTX` has. The guest cannot forge one, but every match
    over pointer sources gains a case for each kind.
 3. **The state as bytes in the emulated heap**, laid out as the C lays it out. It reproduces the most, including reads

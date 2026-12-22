@@ -440,6 +440,7 @@ module IlMachineThreadState =
                         GcHandles = GcHandleRegistry.empty ()
                         EvpDigests = EvpDigestRegistry.empty ()
                         Hmacs = OpenSslObjectTable.empty ()
+                        ZLibStreams = ZLibStreamRegistry.empty
                         FieldHandles = FieldHandleRegistry.empty ()
                         MethodHandles = MethodHandleRegistry.empty ()
                         RuntimeAssemblyObjects = ImmutableDictionary.Empty
