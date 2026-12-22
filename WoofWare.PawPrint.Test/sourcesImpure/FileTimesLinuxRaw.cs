@@ -7,7 +7,8 @@ using Microsoft.Win32.SafeHandles;
 // arguments CoreLib never passes, and `File.SetLast*TimeUtc` given a
 // SafeFileHandle, which is how CoreLib reaches FUTimens. Linux only: the
 // numbering of UTIME_NOW and UTIME_OMIT, and what is screened before what,
-// are Linux's and glibc's.
+// are Linux's and glibc's. A null path is not among them, because what glibc
+// answers for one depends on its version.
 //
 // The exit code is the index of the first check that failed; 0 means all
 // passed.
@@ -91,7 +92,7 @@ unsafe class Program
         check = 4;
         if (ByPath("absent\0"u8, 0, UTIME_OMIT, 0, UTIME_OMIT) != 0) return check;
         check = 5;
-        if (ByPointer(null, 0, UTIME_OMIT, 0, UTIME_OMIT) != 0) return check;
+        if (ByPointer((byte*)123, 0, UTIME_OMIT, 0, UTIME_OMIT) != 0) return check;
 
         // Otherwise the path is looked at before the nanoseconds are checked.
         check = 6;
@@ -105,8 +106,6 @@ unsafe class Program
         check = 10;
         if (ByPath("\0"u8, 1, 0, 2, 0) != ENOENT) return check;
         check = 11;
-        if (ByPointer(null, 1, 0, 2, 0) != EFAULT) return check;
-        check = 12;
         if (ByPointer((byte*)123, 1, 0, 2, 0) != EFAULT) return check;
 
         // By descriptor, through the BCL: one opened only for reading will do.
