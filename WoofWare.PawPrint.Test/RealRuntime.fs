@@ -46,9 +46,16 @@ type ObservedFatalError =
 /// These cases mirror the terminal `WoofWare.PawPrint.RunOutcome` cases that a real process can
 /// actually reach, so that the oracle is comparable against PawPrint.
 type RealRuntimeResult =
-    /// The program exited with this status: by returning from `Main`, by falling off the end of a
+    /// The program exited with this code: by returning from `Main`, by falling off the end of a
     /// `void` entry point, or by calling `Environment.Exit`. Never a death by signal, even one
     /// whose `128 + signo` a shell would report as the same number.
+    ///
+    /// Where an entry point returning an integer decided the code, it is that whole integer, so 256
+    /// is not reported as 0. Where the program chose the code any other way, it is only the low 8
+    /// bits, which are all a wait status keeps: by `Environment.Exit`, or by an
+    /// `Environment.ExitCode` which a `void` entry point left standing or which was assigned after
+    /// the entry point returned. An assignment that late which leaves the low 8 bits as they were
+    /// is not noticed.
     | NormalExit of exitCode : int
     /// The runtime terminated the program because an exception escaped: the process died of
     /// SIGABRT after the runtime's report. The payload is that report, from stderr, which names the
@@ -128,6 +135,55 @@ module RealRuntime =
     /// the process then dies by SIGABRT or SIGSEGV.
     [<Literal>]
     let private StackOverflowBanner = "Stack overflow."
+
+    /// What hostpolicy's trace says before the integer the entry point returned, all 32 bits of it in
+    /// hexadecimal, or 0 for a `void` entry point whatever `Environment.ExitCode` holds
+    /// (`run_app_for_context`, native/corehost/hostpolicy/hostpolicy.cpp). It is written once the
+    /// entry point has returned and before the runtime shuts down, so a program which ends in
+    /// `Environment.Exit`, or of an unhandled exception, never writes it.
+    [<Literal>]
+    let private HostTraceExitCode = "Execute managed assembly exit code: 0x"
+
+    /// The variables which have the host trace a run to a directory, which the oracle sets for every
+    /// guest.
+    let private hostTraceEnvironment (traceDirectory : string) : (string * string) list =
+        [
+            "DOTNET_HOST_TRACE", "1"
+            // Informational messages, `HostTraceExitCode` among them.
+            "DOTNET_HOST_TRACE_VERBOSITY", "3"
+            "DOTNET_HOST_TRACEFILE", traceDirectory
+        ]
+
+    /// The code `HostTraceExitCode` reports in the host's trace, in `traceDirectory`, of the process
+    /// `pid`, which has ended.
+    let private entryPointExitCode (description : string) (traceDirectory : string) (pid : int) : int option =
+        // The host names its file after its own process, so that of a .NET process the guest started,
+        // which inherits the variables, is another.
+        let tracePath =
+            match Directory.GetFiles (traceDirectory, $"*.%d{pid}.log") with
+            | [| path |] -> path
+            | paths ->
+                // Without this, a run which was not traced would pass off the wait status as the
+                // whole code.
+                failwith
+                    $"The host wrote %d{paths.Length} traces of guest %s{description}, so its exit code cannot be read whole."
+
+        let lines = File.ReadAllLines tracePath
+
+        let isRecord (line : string) : bool =
+            line.StartsWith (HostTraceExitCode, StringComparison.Ordinal)
+
+        match lines |> Array.filter isRecord with
+        | [||] -> None
+        | [| record |] when isRecord (Array.last lines) ->
+            Some (int (Convert.ToUInt32 (record.Substring HostTraceExitCode.Length, 16)))
+        | _ ->
+            // Before the guest runs, the host quotes its arguments and some variables, which may hold
+            // a line spelled like the record; but it goes on to write other lines. After the record
+            // it writes only what shutdown brings about, such as a `ProcessExit` handler resolving
+            // an assembly's dependencies. So a record followed by anything may be either.
+            failwith
+                $"The host's trace of guest %s{description} has a line spelled \"%s{HostTraceExitCode}\" which is not its only one or not its last, so it does not say for certain what the guest's exit code is."
 
     /// The numbering of this host's signals, in which `waitpid` reports the one that killed a
     /// child.
@@ -317,7 +373,8 @@ module RealRuntime =
     /// environment from the one PawPrint's kernel holds for the same
     /// description. It also fails on an entry no process could hold intact
     /// (see `EnvironmentPal.tryEncodeEntry`), which PawPrint's kernel refuses
-    /// and the child would receive altered.
+    /// and the child would receive altered, and on one naming a variable of
+    /// `hostTraceEnvironment`, whose value the oracle replaces.
     let private oracleEnvironment (entries : string list) : Map<string, string> =
         (Map.empty, entries)
         ||> List.fold (fun acc entry ->
@@ -330,6 +387,10 @@ module RealRuntime =
             match entry.IndexOf '=' with
             | index when index > 0 ->
                 let name = entry.Substring (0, index)
+
+                if hostTraceEnvironment "" |> List.exists (fun (reserved, _) -> reserved = name) then
+                    failwith
+                        $"RealRuntime: the environment names %s{name}, which the oracle sets for a purpose of its own, so the guest would not see the value given"
 
                 if Map.containsKey name acc then
                     failwith
@@ -347,7 +408,11 @@ module RealRuntime =
     ///
     /// `environment` is overlaid on the test host's own environment, which the
     /// child otherwise inherits whole: a name here replaces the host's value of
-    /// it, and every other host variable comes through untouched.
+    /// it, and every other host variable comes through untouched. The
+    /// `DOTNET_HOST_TRACE*` variables are the exception: the oracle sets them, to
+    /// have the whole exit code from the host.
+    ///
+    /// `exePath` must be the `dotnet` muxer, or something which execs it.
     ///
     /// `standardStreams` is PawPrint's `KernelConfig.StandardStreams`: its
     /// `Input` is written into the child's standard input, a pipe, and the pipe
@@ -369,6 +434,20 @@ module RealRuntime =
         (description : string)
         : CapturedRun
         =
+        // Outside the guest's working directory, which the guest may look at.
+        let traceDirectory =
+            Directory.CreateTempSubdirectory("pawprint-host-trace-").FullName
+
+        use _ =
+            { new IDisposable with
+                member _.Dispose () : unit =
+                    try
+                        Directory.Delete (traceDirectory, true)
+                    with
+                    | :? IOException
+                    | :? UnauthorizedAccessException -> ()
+            }
+
         let childEnvironment =
             let inherited =
                 Environment.GetEnvironmentVariables ()
@@ -376,7 +455,11 @@ module RealRuntime =
                 |> Seq.map (fun entry -> string entry.Key, string entry.Value)
                 |> Map.ofSeq
 
-            Map.fold (fun acc name value -> Map.add name value acc) inherited environment
+            let requested =
+                Map.fold (fun acc name value -> Map.add name value acc) inherited environment
+
+            (requested, hostTraceEnvironment traceDirectory)
+            ||> List.fold (fun acc (name, value) -> Map.add name value acc)
             |> Map.toList
 
         // A published app runs from its own directory; match that rather than leaking the test
@@ -513,7 +596,13 @@ module RealRuntime =
         // a method named in hand-written IL could spell a banner there.
         let result =
             match status with
-            | ChildWaitStatus.Exited exitCode -> RealRuntimeResult.NormalExit exitCode
+            | ChildWaitStatus.Exited status ->
+                match entryPointExitCode description traceDirectory child.Pid with
+                | Some exitCode when (exitCode &&& 0xFF) = status -> RealRuntimeResult.NormalExit exitCode
+                // The entry point did not decide the status: it is `void`, or another code was latched
+                // after it returned, or it never returned.
+                | Some _
+                | None -> RealRuntimeResult.NormalExit status
             | ChildWaitStatus.Signaled signo ->
                 let signal = signalOf signo
                 let aborted = signal = Signal.SIGABRT
