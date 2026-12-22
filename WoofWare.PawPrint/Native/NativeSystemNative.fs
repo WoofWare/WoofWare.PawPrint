@@ -882,7 +882,7 @@ module NativeSystemNative =
     /// no null check at all — `SystemNative_GetPort`'s `port` out-parameter, and
     /// its siblings.
     ///
-    /// Always a refusal when there is nothing to write through, and null is not
+    /// Always a refusal when the pointer names no storage, and null is not
     /// special: upstream would fault on a null exactly as it would on any other
     /// address naming nothing.
     let internal requireUnscreenedStorage
@@ -895,7 +895,7 @@ module NativeSystemNative =
         | Some storage -> storage
         | None ->
             failwith
-                $"%s{operation}: `%s{argName}` is %O{pointer}, which names no storage. The C never screens this parameter, so a real run would store through it and fault; PawPrint does not model that fault. Pass a real out-parameter."
+                $"%s{operation}: `%s{argName}` is %O{pointer}, which names no storage. A real run would dereference it and fault; PawPrint does not model that fault. Pass a pointer to real storage."
 
     /// The storage a buffer pointer names, for a pointer whose caller has already
     /// screened it for null.

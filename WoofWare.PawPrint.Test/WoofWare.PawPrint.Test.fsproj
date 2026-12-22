@@ -342,6 +342,7 @@
     <Compile Include="HostTypeTarget.fs" />
     <Compile Include="TestInterfaceVerification.fs" />
     <Compile Include="InterfaceCorpusGenerator.fs" />
+    <Compile Include="TestCrc32.fs" />
     <Compile Include="TestNumVirtualsAndStaticVirtuals.fs" />
     <Compile Include="TestInterfaceMethodImplementation.fs" />
     <Compile Include="TestGetInterfaceMethodImplementation.fs" />
