@@ -6,10 +6,10 @@ open System.Collections.Immutable
 
 /// The `libSystem.Security.Cryptography.Native.OpenSsl` shim: the EVP digest entry points
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
-/// `Interop.EVP.DigestAlgs.cs`) and the HMAC ones (`Interop.Hmac.cs`), plus the `CryptoNative_EnsureOpenSslInitialized` call that
-/// `Interop.CryptoInitializer`'s class constructor makes before any of them (every other
-/// `Interop.Crypto` member is preceded by that class constructor), and
-/// `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`.
+/// `Interop.EVP.DigestAlgs.cs`), the HMAC ones (`Interop.Hmac.cs`) and `CryptoNative_Pbkdf2`. Also
+/// the `CryptoNative_EnsureOpenSslInitialized` call that `Interop.CryptoInitializer`'s class
+/// constructor makes before any of them (every other `Interop.Crypto` member is preceded by that
+/// class constructor), and `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`.
 ///
 /// The digests modelled are the cases of `EvpDigestAlgorithm`. The opaque pointers
 /// OpenSSL hands out are `NativeIntSource.OpenSslPtr`s rather than numbers, so a guest cannot
@@ -776,6 +776,113 @@ module NativeCryptoNative =
             |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, byte*, int, byte*, int*)"
 
+    let private pbkdf2 (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_Pbkdf2(const char* password, int32_t passwordLength,
+        // const unsigned char* salt, int32_t saltLength, int32_t iterations, const EVP_MD* digest,
+        // unsigned char* destination, int32_t destinationLength)`: `PKCS5_PBKDF2_HMAC`, once the C has
+        // answered -1 for a negative length, for `iterations` that is not positive, for a null `digest`
+        // or `destination`, and for a null `salt` or `password` whose length is not 0.
+        | [ ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_Pbkdf2"
+            let passwordLength = NativeCall.int32Argument operation instruction.Arguments.[1]
+            let saltLength = NativeCall.int32Argument operation instruction.Arguments.[3]
+            let iterations = NativeCall.int32Argument operation instruction.Arguments.[4]
+            let destinationLength = NativeCall.int32Argument operation instruction.Arguments.[7]
+
+            let isNull (argName : string) (arg : CliType) : bool =
+                NativeSystemNative.bufferPointerArgument operation argName arg = BufferPointer.RawAddress 0UL
+
+            let screened =
+                passwordLength < 0
+                || saltLength < 0
+                || iterations <= 0
+                || destinationLength < 0
+                || isNull "destination" instruction.Arguments.[6]
+                || (saltLength <> 0 && isNull "salt" instruction.Arguments.[2])
+                || (passwordLength <> 0 && isNull "password" instruction.Arguments.[0])
+
+            if screened then
+                pushInt32 -1 ctx state
+            else
+
+            match screenedEvpMd operation "digest" instruction.Arguments.[5] with
+            | None -> pushInt32 -1 ctx state
+            | Some algorithm ->
+
+            if destinationLength = 0 then
+                failwith
+                    $"%s{operation}: destinationLength is 0. CoreLib returns before the call for an empty destination, so this is a hand-rolled P/Invoke. The shim's C passes the 0 on to OpenSSL, whose answer PawPrint does not model."
+
+            let password =
+                bytesArgument ctx operation "password" instruction.Arguments.[0] "passwordLength" passwordLength state
+
+            let salt =
+                bytesArgument ctx operation "salt" instruction.Arguments.[2] "saltLength" saltLength state
+
+            let destination =
+                NativeSystemNative.bufferPointerArgument operation "destination" instruction.Arguments.[6]
+                |> NativeSystemNative.requireStorage operation "destination"
+
+            // Refused before the derivation rather than after it, which can be long.
+            NativeSystemNative.requireBufferRoom
+                ctx
+                operation
+                NativeSystemNative.BufferTransfer.Into
+                destination
+                destinationLength
+                state
+
+            // Every version reads the whole password, and the salt for the first block, before it writes
+            // anything. OpenSSL 1.1.1 reads the salt again for each later block, after writing the blocks
+            // before it, where OpenSSL 3 reads a copy; so they differ if a block other than the last one
+            // overwrites any of the salt.
+            let writtenBeforeLastBlock =
+                (Pbkdf2.blockCount algorithm destinationLength - 1)
+                * EvpDigestAlgorithm.digestSize algorithm
+
+            if saltLength > 0 && writtenBeforeLastBlock > 0 then
+                let resolve (pointer : ManagedPointerSource) : StorageLocation.LocationResolution =
+                    StorageLocation.resolve ctx.BaseClassTypes state pointer
+
+                let saltSource =
+                    NativeSystemNative.bufferPointerArgument operation "salt" instruction.Arguments.[2]
+                    |> NativeSystemNative.requireStorage operation "salt"
+
+                match
+                    StorageLocation.rangeOverlap
+                        (resolve saltSource)
+                        saltLength
+                        (resolve destination)
+                        writtenBeforeLastBlock
+                with
+                | StorageLocation.RangeOverlap.Disjoint -> ()
+                | StorageLocation.RangeOverlap.Overlapping (storage, saltOffset, destinationOffset) ->
+                    failwith
+                        $"%s{operation}: salt and destination overlap: the salt is the %d{saltLength} bytes at offset %d{saltOffset} of %O{storage}, and the key's blocks before its last one are the %d{writtenBeforeLastBlock} bytes at offset %d{destinationOffset}. OpenSSL 1.1.1 reads the salt again for each block, after writing the ones before it, and OpenSSL 3 copies it first, so the key depends on the version, which PawPrint does not model. Derive the key into a buffer apart from the salt."
+                | StorageLocation.RangeOverlap.Undecidable sharedStorage ->
+                    failwith
+                        $"%s{operation}: PawPrint cannot tell whether salt and destination overlap: both lie in %A{sharedStorage}, but at least one has no flat byte offset to compare. If they do, the key depends on the version of OpenSSL, which PawPrint does not model. Derive the key into a buffer apart from the salt."
+
+            let key = Pbkdf2.derive algorithm password salt iterations destinationLength
+
+            state
+            |> NativeSystemNative.writeBytesThrough ctx operation destination key
+            |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int, byte*, int, int, nint, byte*, int)"
+
     let private getRandomBytes (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -884,6 +991,7 @@ module NativeCryptoNative =
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HmacCopy"), hmacCopy
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HmacOneShot"),
             hmacOneShot
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_Pbkdf2"), pbkdf2
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
             getRandomBytes
         ]
