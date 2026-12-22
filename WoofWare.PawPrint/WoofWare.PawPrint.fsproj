@@ -104,6 +104,7 @@
     <Compile Include="NativeRuntimePlatform.fs" />
     <Compile Include="IlMachineStateModel.fs" />
     <Compile Include="GuestLocation.fs" />
+    <Compile Include="RunEnd.fs" />
     <Compile Include="UnhandledExceptionReport.fs" />
     <Compile Include="TokenBindingStop.fs" />
     <Compile Include="IlMachineTypeResolution.fs" />

@@ -237,7 +237,8 @@ class Program
                 | RunOutcome.NormalExit (state, _, _)
                 | RunOutcome.ProcessExit (state, _, _) -> finish state (Some outcome) None
                 | _ -> finish prepared.State (Some outcome) None
-            | Program.ProgramStepOutcome.Deadlocked (prepared, stuck) -> finish prepared.State None (Some stuck)
+            | Program.ProgramStepOutcome.Deadlocked (prepared, stuck) ->
+                finish prepared.State None (Some (GuestLocation.renderThreads stuck))
             | Program.ProgramStepOutcome.WorkerTerminated (prepared, _) ->
                 loop prepared (steps + 1L) firstPark most (woke prepared.State)
             | Program.ProgramStepOutcome.InstructionStepped (prepared, _, _, _) ->
