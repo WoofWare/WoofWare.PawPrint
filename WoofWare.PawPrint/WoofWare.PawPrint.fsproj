@@ -129,6 +129,7 @@
     <Compile Include="MethodTokenBinding.fs" />
     <Compile Include="CallSiteBinding.fs" />
     <Compile Include="MethodHandleResolution.fs" />
+    <Compile Include="ReflectedMethodContext.fs" />
     <Compile Include="ExceptionDispatching.fs" />
     <Compile Include="ManagedPointerByteView.fs" />
     <Compile Include="StorageLocation.fs" />
