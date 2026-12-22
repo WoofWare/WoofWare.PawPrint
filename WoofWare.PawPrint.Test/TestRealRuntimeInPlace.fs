@@ -690,8 +690,9 @@ public static class Program
     [<TestCase("DOTNET_HOST_TRACE", "1")>]
     [<TestCase("COREHOST_TRACE", "1")>]
     [<TestCase("CORE_SERVICING", "/nonexistent")>]
+    [<TestCase("CORE_BREADCRUMBS", ".")>]
     [<TestCase("TMPDIR", "./")>]
-    [<TestCase("TMPDIR", "s/tmp")>]
+    [<TestCase("TMPDIR", "/tmp")>]
     [<TestCase("LC_ALL", "en_US.ISO-8859-1")>]
     [<TestCase("LC_MESSAGES", "en_US.US-ASCII")>]
     [<TestCase("LANG", "en_US.ISO-8859-1@euro")>]
@@ -704,9 +705,8 @@ public static class Program
         |> shouldContainText name
 
     /// The controls for the refusals above: neither a UTF-8 locale, nor one naming no encoding,
-    /// nor an absolute or empty `TMPDIR` changes what they refuse for. The guest's output has to
+    /// nor an empty `TMPDIR` changes what they refuse for. The guest's output has to
     /// survive the locale, so what it prints is not ASCII.
-    [<TestCase("TMPDIR", "/tmp")>]
     [<TestCase("TMPDIR", "")>]
     [<TestCase("LC_ALL", "")>]
     [<TestCase("LC_ALL", "C")>]
@@ -869,12 +869,15 @@ public static class Program
                 | other -> failwith $"expected a FailFast abort, got %A{other}"
             )
 
-    /// The oracle's scratch directory goes in the temp directory, so an assembly lying there
-    /// directly would see it in its own directory.
+    /// The oracle's scratch directory goes in the test host's temp directory, and the guest's
+    /// runtime creates files of its own in `/tmp`, so an assembly lying directly in either would see
+    /// them in its own directory.
     [<Test>]
-    let ``an assembly directly in the temp directory is refused, not run`` () : unit =
+    let ``an assembly directly in the temp directory is refused, not run`` ([<Values>] guests : bool) : unit =
+        let temp = if guests then "/tmp" else tempDirectory ()
+
         let dllPath =
-            Path.Combine (tempDirectory (), "pawprint-in-place-test-" + Path.GetRandomFileName () + ".dll")
+            Path.Combine (temp, "pawprint-in-place-test-" + Path.GetRandomFileName () + ".dll")
 
         File.WriteAllBytes (dllPath, endsAsToldImage.Value)
 

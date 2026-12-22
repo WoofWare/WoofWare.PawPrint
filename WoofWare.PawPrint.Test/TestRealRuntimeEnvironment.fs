@@ -23,7 +23,8 @@ type OracleEntryPoint =
 module TestRealRuntimeEnvironment =
 
     /// Exits 0 if its environment is exactly the `NAME=VALUE` entries its arguments give, and
-    /// otherwise prints the entries that differ and exits 1. On macOS, CoreFoundation sets
+    /// otherwise prints the names of the variables that differ and exits 1: a value that is not
+    /// expected could be a secret of the test host's. On macOS, CoreFoundation sets
     /// `__CF_USER_TEXT_ENCODING` within a process that loads it, as the runtime does, so the guest
     /// does not count that variable there; nor the ones by which the oracle has the host trace it,
     /// whose absence would fail the run anyway.
@@ -54,8 +55,8 @@ public static class Program
         }
 
         var expected = new HashSet<string>(args, StringComparer.Ordinal);
-        foreach (var entry in actual) if (!expected.Contains(entry)) Console.WriteLine("unexpected: " + entry);
-        foreach (var entry in expected) if (!actual.Contains(entry)) Console.WriteLine("missing: " + entry);
+        foreach (var entry in actual) if (!expected.Contains(entry)) Console.WriteLine("unexpected value of " + entry.Split('=')[0]);
+        foreach (var entry in expected) if (!actual.Contains(entry)) Console.WriteLine("missing: " + entry.Split('=')[0]);
         return actual.SetEquals(expected) ? 0 : 1;
     }
 }
