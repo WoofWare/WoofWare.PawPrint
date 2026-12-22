@@ -424,6 +424,7 @@
     <Compile Include="TestAtomicAccessWidth.fs" />
     <Compile Include="TestInterlockedAtACellOfAnotherType.fs" />
     <Compile Include="TestAtomicAccessAtRawMemory.fs" />
+    <Compile Include="TestReadNullTerminated.fs" />
     <Compile Include="TestFabricatedInterlockedOnWrappedEnumAtRawMemory.fs" />
     <Compile Include="TestObjectHeaderWord.fs" />
     <Compile Include="TestObjectHeaderInflation.fs" />

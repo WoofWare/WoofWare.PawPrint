@@ -262,6 +262,8 @@ module NativeCall =
         | CliType.Char (high, low) -> char (int high * 256 + int low)
         | other -> failwith $"%s{operation}: UTF-16 char read returned non-char value %O{other}"
 
+    /// The UTF-16 code units at `ptr` up to the first NUL, however many there are. Raises when the
+    /// storage `ptr` points into ends before a NUL does.
     let readNullTerminatedUtf16
         (operation : string)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -278,13 +280,9 @@ module NativeCall =
         | ManagedPointerSource.Byref _ ->
             let charConcreteType = requiredCharConcreteType operation baseClassTypes state
 
+            // Terminates without a bound of its own: a read past the end of the storage `ptr` points
+            // into raises.
             let rec loop (charIndex : int) (chars : char list) : string =
-                if charIndex > 32767 then
-                    // Defensive PawPrint bound against scanning guest memory
-                    // forever for unterminated strings. This is not a CLR
-                    // resource-name limit.
-                    failwith $"%s{operation}: unterminated UTF-16 string exceeded PawPrint's 32767-char scan limit"
-
                 let c = readUtf16Char operation baseClassTypes state charConcreteType ptr charIndex
 
                 if c = char 0 then
@@ -405,8 +403,9 @@ module NativeCall =
         readNamedByte operation baseClassTypes state byteConcreteType ptr byteIndex
         |> UInt8Source.value $"%s{operation}: byte read"
 
-    /// The bytes of a NUL-terminated C string, without the terminator and
-    /// without interpreting them.
+    /// The bytes of a NUL-terminated C string, however many there are, without
+    /// the terminator and without interpreting them. Raises when the storage
+    /// `ptr` points into ends before a NUL does.
     ///
     /// Separate from `readNullTerminatedUtf8` because not every caller wants
     /// the lenient decode: `Encoding.UTF8.GetString` silently replaces an
@@ -429,12 +428,9 @@ module NativeCall =
         | ManagedPointerSource.Byref _ ->
             let byteConcreteType = requiredByteConcreteType operation baseClassTypes state
 
+            // Terminates without a bound of its own: a read past the end of the storage `ptr` points
+            // into raises.
             let rec loop (byteIndex : int) (bytes : byte list) : byte array =
-                if byteIndex > 65535 then
-                    // Defensive PawPrint bound against scanning guest memory
-                    // forever for unterminated strings.
-                    failwith $"%s{operation}: unterminated UTF-8 string exceeded PawPrint's 65535-byte scan limit"
-
                 let b =
                     readNumericByte operation baseClassTypes state byteConcreteType ptr byteIndex
 
