@@ -144,12 +144,29 @@ module RealRuntime =
     [<Literal>]
     let private HostTraceExitCode = "Execute managed assembly exit code: 0x"
 
-    /// The code `HostTraceExitCode` reports in the host's trace of a run which has ended, if any.
-    let private entryPointExitCode (description : string) (tracePath : string) : int option =
-        // The host creates the file as it starts, so a run without one was not traced, and would
-        // otherwise pass off the wait status as the whole code.
-        if not (File.Exists tracePath) then
-            failwith $"The host wrote no trace of guest %s{description}, so its exit code cannot be read whole."
+    /// The variables which have the host trace a run to a directory, which the oracle sets for every
+    /// guest.
+    let private hostTraceEnvironment (traceDirectory : string) : (string * string) list =
+        [
+            "DOTNET_HOST_TRACE", "1"
+            // Informational messages, `HostTraceExitCode` among them.
+            "DOTNET_HOST_TRACE_VERBOSITY", "3"
+            "DOTNET_HOST_TRACEFILE", traceDirectory
+        ]
+
+    /// The code `HostTraceExitCode` reports in the host's trace, in `traceDirectory`, of the process
+    /// `pid`, which has ended.
+    let private entryPointExitCode (description : string) (traceDirectory : string) (pid : int) : int option =
+        // The host names its file after its own process, so that of a .NET process the guest started,
+        // which inherits the variables, is another.
+        let tracePath =
+            match Directory.GetFiles (traceDirectory, $"*.%d{pid}.log") with
+            | [| path |] -> path
+            | paths ->
+                // Without this, a run which was not traced would pass off the wait status as the
+                // whole code.
+                failwith
+                    $"The host wrote %d{paths.Length} traces of guest %s{description}, so its exit code cannot be read whole."
 
         let codes =
             File.ReadAllLines tracePath
@@ -160,7 +177,6 @@ module RealRuntime =
         | [||] -> None
         | [| code |] -> Some code
         | _ ->
-            // A .NET process the guest started inherits the variables that name the trace file.
             failwith
                 $"The host's trace of guest %s{description} reports %d{codes.Length} exit codes, so the guest's own is not known."
 
@@ -352,7 +368,8 @@ module RealRuntime =
     /// environment from the one PawPrint's kernel holds for the same
     /// description. It also fails on an entry no process could hold intact
     /// (see `EnvironmentPal.tryEncodeEntry`), which PawPrint's kernel refuses
-    /// and the child would receive altered.
+    /// and the child would receive altered, and on one naming a variable of
+    /// `hostTraceEnvironment`, whose value the oracle replaces.
     let private oracleEnvironment (entries : string list) : Map<string, string> =
         (Map.empty, entries)
         ||> List.fold (fun acc entry ->
@@ -365,6 +382,10 @@ module RealRuntime =
             match entry.IndexOf '=' with
             | index when index > 0 ->
                 let name = entry.Substring (0, index)
+
+                if hostTraceEnvironment "" |> List.exists (fun (reserved, _) -> reserved = name) then
+                    failwith
+                        $"RealRuntime: the environment names %s{name}, which the oracle sets for a purpose of its own, so the guest would not see the value given"
 
                 if Map.containsKey name acc then
                     failwith
@@ -408,16 +429,23 @@ module RealRuntime =
         (description : string)
         : CapturedRun
         =
-        // Outside the guest's working directory, which the guest may look at. Absolute, since the
-        // host opens it relative to that directory.
-        let tracePath =
-            Path.Combine (Path.GetFullPath (Path.GetTempPath ()), "pawprint-host-trace-" + Path.GetRandomFileName ())
+        // The host traces its command line too, so such an argument could be read as the exit code.
+        if
+            arguments
+            |> List.exists (fun argument -> argument.Contains (HostTraceExitCode, StringComparison.Ordinal))
+        then
+            failwith
+                $"RealRuntime: an argument of guest %s{description} contains \"%s{HostTraceExitCode}\", which the oracle looks for in the host's trace to learn the guest's exit code."
+
+        // Outside the guest's working directory, which the guest may look at.
+        let traceDirectory =
+            Directory.CreateTempSubdirectory("pawprint-host-trace-").FullName
 
         use _ =
             { new IDisposable with
                 member _.Dispose () : unit =
                     try
-                        File.Delete tracePath
+                        Directory.Delete (traceDirectory, true)
                     with
                     | :? IOException
                     | :? UnauthorizedAccessException -> ()
@@ -430,10 +458,11 @@ module RealRuntime =
                 |> Seq.map (fun entry -> string entry.Key, string entry.Value)
                 |> Map.ofSeq
 
-            Map.fold (fun acc name value -> Map.add name value acc) inherited environment
-            |> Map.add "DOTNET_HOST_TRACE" "1"
-            |> Map.add "DOTNET_HOST_TRACE_VERBOSITY" "3"
-            |> Map.add "DOTNET_HOST_TRACEFILE" tracePath
+            let requested =
+                Map.fold (fun acc name value -> Map.add name value acc) inherited environment
+
+            (requested, hostTraceEnvironment traceDirectory)
+            ||> List.fold (fun acc (name, value) -> Map.add name value acc)
             |> Map.toList
 
         // A published app runs from its own directory; match that rather than leaking the test
@@ -571,7 +600,7 @@ module RealRuntime =
         let result =
             match status with
             | ChildWaitStatus.Exited status ->
-                match entryPointExitCode description tracePath with
+                match entryPointExitCode description traceDirectory child.Pid with
                 | Some exitCode when (exitCode &&& 0xFF) = status -> RealRuntimeResult.NormalExit exitCode
                 // The entry point did not decide the status: it is `void`, or another code was latched
                 // after it returned, or it never returned.
