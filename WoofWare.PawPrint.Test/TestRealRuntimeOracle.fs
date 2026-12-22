@@ -207,7 +207,7 @@ public static class Program
 
     [<Test>]
     let ``a program the guest starts does not decide the guest's exit code`` () : unit =
-        // The guest runs its own image again, which returns 257, and then exits with 1 by the route
+        // The guest runs its own image, in its working directory, again, which returns 257, and then exits with 1 by the route
         // the host's trace does not report. 257 has the same low 8 bits.
         let image =
             guest
@@ -215,7 +215,7 @@ public static class Program
     {
         if (args.Length == 1) return 257;
         var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath);
-        start.ArgumentList.Add(typeof(Program).Assembly.Location);
+        start.ArgumentList.Add(typeof(Program).Assembly.GetName().Name + ".dll");
         start.ArgumentList.Add("child");
         using (var child = System.Diagnostics.Process.Start(start))
         {
