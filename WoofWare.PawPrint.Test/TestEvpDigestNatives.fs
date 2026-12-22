@@ -22,12 +22,11 @@ open WoofWare.PosixKernel
 [<Parallelizable(ParallelScope.All)>]
 module TestEvpDigestNatives =
 
-    /// The guest's message, regenerated here rather than shared: 10000 bytes, which is 156
-    /// whole 64-byte blocks and 16 bytes over, so the padding runs on a part-filled block.
-    /// `ComputeHash(Stream)` reads in whole multiples of the 64-byte block, so it is the
-    /// `IncrementalHash` section below — whose first append is 100 bytes — that makes an
-    /// `EvpDigestUpdate` start 36 bytes into a block and so carries pending bytes between
-    /// calls.
+    /// The guest's message, regenerated here rather than shared: 10000 bytes, which is
+    /// 16 bytes over a whole number of blocks, whether those are 64 bytes or 128, so the padding
+    /// runs on a part-filled block. `ComputeHash(Stream)` reads in whole multiples of the block, so
+    /// it is the `IncrementalHash` section below — whose first append is 100 bytes — that makes an
+    /// `EvpDigestUpdate` start inside a block and so carries pending bytes between calls.
     let private guestData () : byte[] =
         Array.init 10000 (fun i -> byte (((i * 31 + (i >>> 5)) ^^^ 0x5A) &&& 0xFF))
 
@@ -71,6 +70,26 @@ module TestEvpDigestNatives =
                 Whole = "a6e27cfd5a637ced279a6e2bdf85c44eb7b653085e70e3fad583628345243f0a"
                 Prefix = "598d642f4df8b16ceeb30a60da07a5927d544465279ef9a9e86f05669f530653"
                 Empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+            {
+                Name = "SHA384"
+                Host = SHA384.HashData
+                Whole =
+                    "6775fe64aa26c57328afe2dc907a50e6c47c9e19e66a6ddae23b9b25c4e6c6f264b791ca5448eb3f1f44e38390a3a901"
+                Prefix =
+                    "6d1ebf60b80dbd708803f398880cf7ead0b4d8870c9b0fbc4cc8068408c300ba57d2e91a4c486563bb27c357688e651e"
+                Empty =
+                    "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"
+            }
+            {
+                Name = "SHA512"
+                Host = SHA512.HashData
+                Whole =
+                    "1485d2eab64d8fe05ae9320f3db91a696e29b249a0baca4e9bdedfbfafc9e6db4aa2d31ce00d16a722ad88667eaa0286ef439784d71f1814aff0136f697bba15"
+                Prefix =
+                    "b929f242c9a80ed97dc1cbd5cd12fe7ce0610254f7ded32c75703156d7be4e05152206ace3eb1d386664d914701fd5f6c76174b67230e24dde4dcdc1610e358f"
+                Empty =
+                    "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
             }
         ]
 
@@ -212,8 +231,8 @@ public class Program
         |> shouldEqual (pinned.Whole + pinned.Whole + pinned.Empty + pinned.Prefix)
 
     /// Asking for an algorithm that is not modelled must stop the run naming that algorithm,
-    /// rather than answer with another's `EVP_MD` or with a null one — which for SHA-512 CoreLib
-    /// does not screen at all, so it would surface as a failure much further in.
+    /// rather than answer with another's `EVP_MD` or with a null one, which .NET 10's CoreLib
+    /// reads as an OpenSSL without the algorithm and .NET 11's does not check for.
     [<Test>]
     let ``an unmodelled algorithm is refused by name on the linux-x64 CoreLib`` () : unit =
         let frameworkDir = FrameworkUnderTest.requireLinuxFrameworkDirectory ()
@@ -226,7 +245,7 @@ public class Program
 {
     public static int Main(string[] args)
     {
-        byte[] digest = SHA512.HashData(new byte[] { 1, 2, 3 });
+        byte[] digest = SHA3_256.HashData(new byte[] { 1, 2, 3 });
         return digest[0];
     }
 }
@@ -238,8 +257,8 @@ public class Program
                 |> ignore<IlMachineState>
             )
 
-        exn.Message |> shouldContainText "CryptoNative_EvpSha512"
-        exn.Message |> shouldContainText "SHA-512"
+        exn.Message |> shouldContainText "CryptoNative_EvpSha3_256"
+        exn.Message |> shouldContainText "SHA3-256"
 
     /// Runs a guest on the default kernel, on the pinned pack of that kernel's flavour. The guests
     /// that use this declare every import themselves, so they need no particular flavour of

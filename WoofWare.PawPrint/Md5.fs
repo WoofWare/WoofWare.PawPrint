@@ -144,13 +144,13 @@ module Md5 =
     /// Feed `bytes`, in any chunking: a chunk may end in the middle of a block, and the partial
     /// block is carried to the next call.
     let update (bytes : ImmutableArray<byte>) (Md5State state : Md5State) : Md5State =
-        Md5State (MerkleDamgard.update compress bytes state)
+        Md5State (MerkleDamgard.update MerkleDamgardFormat.Block64LittleEndian compress bytes state)
 
     /// The digest of everything fed so far. Pure: the state is untouched, so feeding more bytes
     /// afterwards continues the same computation.
     let finish (Md5State state : Md5State) : ImmutableArray<byte> =
         let hash =
-            MerkleDamgard.finish MerkleDamgardLengthEncoding.LittleEndian compress state
+            MerkleDamgard.finish MerkleDamgardFormat.Block64LittleEndian compress state
 
         let digest = Array.zeroCreate<byte> DigestSize
 
