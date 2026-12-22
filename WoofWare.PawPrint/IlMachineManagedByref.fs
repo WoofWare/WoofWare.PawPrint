@@ -1254,8 +1254,10 @@ module IlMachineManagedByref =
     /// is what makes this a strict extension of the byte-walk path: byte-addressable
     /// fields are left to `CliValueType.BytesAt`, which resolves explicit-layout
     /// overlaps via `EditedAtTime` ordering. The uniqueness gate (single matching
-    /// candidate) refuses to guess between aliased fields. Returns `None` when no
-    /// such field exists, so the caller falls through to the byte-walk.
+    /// candidate) refuses to guess between aliased fields. A field that a later write to an
+    /// overlapping field has overwritten, even in part, no longer holds what the storage does,
+    /// so it is not returned either. Returns `None` when no such field exists, so the caller
+    /// falls through to the byte-walk.
     let private tryReadHeapValueFieldPrecise
         (state : IlMachineState)
         (addr : ManagedHeapAddress)
@@ -1270,11 +1272,22 @@ module IlMachineManagedByref =
             CliValueType.TryFieldsAt byteOffset obj.Contents
             |> List.filter (fun f -> f.Size = targetSize && haveSameCliShape f.Contents targetTemplate)
 
+        // The order in which `CliValueType.ToBytes` replays overlapping fields: the last of them
+        // owns every byte it covers.
+        let wroteLast (f : CliConcreteField) : bool =
+            CliValueType.TryAllFields obj.Contents
+            |> List.filter (fun g -> g.Offset < f.Offset + f.Size && f.Offset < g.Offset + g.Size)
+            |> List.sortBy _.EditedAtTime
+            |> List.last
+            |> fun winner -> FieldId.exactlyEqual winner.Id f.Id
+
         match candidates with
         | [ f ] ->
             match CliType.ByteAddressability f.Contents with
             | CliByteAddressability.SymbolicallyAddressable _
-            | CliByteAddressability.Rejected _ -> Some f.Contents
+            | CliByteAddressability.Rejected _ when wroteLast f -> Some f.Contents
+            | CliByteAddressability.SymbolicallyAddressable _
+            | CliByteAddressability.Rejected _
             | CliByteAddressability.ByteAddressable -> None
         | _ -> None
 

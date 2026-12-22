@@ -567,3 +567,92 @@ module TestPointerFieldByteView =
             |> shouldContainText "CliType.OfBytesLike: non-primitive template"
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+    [<RequireQualifiedAccess>]
+    type private UnionStore =
+        | Pointer of CliRuntimePointer
+        /// Over all of the pointer's bytes.
+        | Bits of int64
+        /// Over the upper half of the pointer's bytes.
+        | High of int32
+
+    /// Explicit layout lets a number share a pointer's bytes, and then the last store to any of
+    /// them says what the slot holds. The pointer is read back only when that store was of the
+    /// pointer itself; after a store of a number the slot holds bits no pointer can be made from,
+    /// and the pointer stored before it is not an answer.
+    [<Test>]
+    let ``ldfld of a pointer field in a boxed union reads the pointer only if it was stored last`` () : unit =
+        let bitsId = FieldId.named "Bits"
+        let highId = FieldId.named "High"
+
+        let storeGen =
+            Gen.oneof
+                [
+                    pointerGen |> Gen.map UnionStore.Pointer
+                    ArbMap.defaults |> ArbMap.generate<int64> |> Gen.map UnionStore.Bits
+                    ArbMap.defaults |> ArbMap.generate<int32> |> Gen.map UnionStore.High
+                ]
+
+        let gen =
+            gen {
+                let! declarationOrder =
+                    Gen.shuffle
+                        [
+                            { field
+                                  (pointerId 0)
+                                  (ConcreteTypeHandle.Pointer int32Handle)
+                                  (CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null)) with
+                                Offset = Some 0u
+                            }
+                            { field
+                                  bitsId
+                                  int64Handle
+                                  (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L))) with
+                                Offset = Some 0u
+                            }
+                            { field highId int32Handle (CliType.Numeric (CliNumericType.Int32 0)) with
+                                Offset = Some 4u
+                            }
+                        ]
+
+                let! stores = Gen.nonEmptyListOf storeGen
+                return List.ofArray declarationOrder, stores
+            }
+
+        let served = ref 0
+        let refused = ref 0
+
+        let property (declarationOrder : CliField list, stores : UnionStore list) : unit =
+            let union =
+                (synthesise declarationOrder, stores)
+                ||> List.fold (fun union store ->
+                    match store with
+                    | UnionStore.Pointer pointer ->
+                        CliValueType.WithFieldSetById (pointerId 0) (CliType.RuntimePointer pointer) union
+                    | UnionStore.Bits bits ->
+                        CliValueType.WithFieldSetById
+                            bitsId
+                            (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim bits)))
+                            union
+                    | UnionStore.High high ->
+                        CliValueType.WithFieldSetById highId (CliType.Numeric (CliNumericType.Int32 high)) union
+                )
+
+            let state, cursor = cursorAt Root.Boxed false union 0
+
+            let read () : CliType =
+                IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
+
+            match List.last stores with
+            | UnionStore.Pointer pointer ->
+                served.Value <- served.Value + 1
+                read () |> shouldEqual (CliType.RuntimePointer pointer)
+            | UnionStore.Bits _
+            | UnionStore.High _ ->
+                refused.Value <- refused.Value + 1
+                messageOf read |> ignore<string>
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+        served.Value |> shouldBeGreaterThan 20
+        refused.Value |> shouldBeGreaterThan 20
