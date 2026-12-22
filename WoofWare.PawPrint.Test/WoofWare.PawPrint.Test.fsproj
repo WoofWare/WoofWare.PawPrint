@@ -190,6 +190,7 @@
     <Compile Include="TestStackMemoryPool.fs" />
     <Compile Include="TestNativeMemoryPool.fs" />
     <Compile Include="TestMemoryPoolFill.fs" />
+    <Compile Include="TestMemoryPoolModel.fs" />
     <Compile Include="TestNativeAddressSpace.fs" />
     <Compile Include="TestSeedForOracle.fs" />
     <Compile Include="TestRealRuntimeCleanup.fs" />
