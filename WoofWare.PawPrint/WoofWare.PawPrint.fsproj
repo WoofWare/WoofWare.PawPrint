@@ -61,6 +61,7 @@
     <Compile Include="EvpDigestRegistry.fs" />
     <Compile Include="HmacRegistry.fs" />
     <Compile Include="Pbkdf2.fs" />
+    <Compile Include="Hkdf.fs" />
     <Compile Include="AesBlockCipher.fs" />
     <Compile Include="AesGcmState.fs" />
     <Compile Include="TripleDesBlockCipher.fs" />
