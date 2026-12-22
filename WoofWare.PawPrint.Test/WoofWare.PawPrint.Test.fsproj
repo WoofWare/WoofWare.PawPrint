@@ -483,6 +483,7 @@
     <Compile Include="TestFabricatedCpblk.fs" />
     <Compile Include="TestNullBlockOperationRefusals.fs" />
     <Compile Include="TestSinCosOverlapRefusals.fs" />
+    <Compile Include="TestChflagsRefusals.fs" />
     <Compile Include="TestMathFTruncateSignallingNaN.fs" />
     <Compile Include="TestFusedMultiplyAddNaN.fs" />
     <Compile Include="TestUnsafeAsPointerOperandRefusal.fs" />

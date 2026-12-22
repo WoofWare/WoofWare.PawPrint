@@ -4472,6 +4472,16 @@ module TestImpureCases =
             // branched on the flavour for a standard stream would show here.
             stdioNonBlockingCase SimulatedUnixPlatform.linuxX64
             stdioNonBlockingCase SimulatedUnixPlatform.macOsArm64
+            {
+                // Refused on Darwin: see `TestChflagsRefusals`.
+                FileName = "ChflagsLinuxRaw.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext = AppContextProperties.empty
+                Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
             pipeRawCase SimulatedUnixPlatform.linuxX64
             pipeRawCase SimulatedUnixPlatform.macOsArm64
             inotifyRawCase SimulatedUnixPlatform.linuxX64

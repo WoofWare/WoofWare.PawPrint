@@ -2104,6 +2104,49 @@ module NativeSystemNative =
             pushInt32 0 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int ()"
 
+    /// The shim's answer where it is built without `lchflags(2)`, as Linux's is:
+    /// ENOTSUP with no system call, whatever the arguments. A platform which has
+    /// `systemCall` is refused.
+    let private changeFileFlags
+        (ctx : NativeCallContext)
+        (operation : string)
+        (systemCall : string)
+        : NativeHandlerResult
+        =
+        match SimulatedUnixPlatform.flavour ctx.State.Kernel.UnixPlatform with
+        | SimulatedUnixFlavour.Linux ->
+            withErrnoOnly ctx UnixError.ENOTSUP ctx.State
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+            |> NativeHandlerResult.completed
+        | SimulatedUnixFlavour.Darwin ->
+            failwith
+                $"%s{operation}: the emulated kernel provides no %s{systemCall}(2), which Darwin's shim calls. Add the call to WoofWare.PosixKernel."
+
+    let private lChflags (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_LChflags(const char* path, uint32_t flags)`
+        // (pal_io.c:1778).
+        | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            changeFileFlags ctx "SystemNative_LChflags" "lchflags"
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, uint)"
+
+    let private fChflags (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_FChflags(intptr_t fd, uint32_t flags)`
+        // (pal_io.c:1791).
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            changeFileFlags ctx "SystemNative_FChflags" "fchflags"
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, uint)"
+
     let private getSocketAddressSizes (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -10572,6 +10615,8 @@ module NativeSystemNative =
     /// The `libSystem.Native` entry points this module implements, keyed by the native each implements.
     let handlers : (NativeIdentity * KeyedNativeHandler) list =
         [
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LChflags"), lChflags
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FChflags"), fChflags
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LChflagsCanSetHiddenFlag"),
             lChflagsCanSetHiddenFlag
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CanGetHiddenFlag"), lChflagsCanSetHiddenFlag
