@@ -156,9 +156,8 @@ Choices within it:
 
    First, one more place a native was implemented outside the map. An `[Intrinsic]` method reached
    `Intrinsics.call` before its body, and `Intrinsics.call` implemented 46 InternalCalls of `System.Math` and
-   `System.MathF` (`Cos`, `Pow`, `FusedMultiplyAdd`, ...): of the roughly 8,300 `[Intrinsic]` methods in a pack,
-   these and the two x86 `CpuId` QCalls are the only ones with no IL, and `Intrinsics.call` is a match that nothing
-   can list. Three options were considered:
+   `System.MathF` (`Cos`, `Pow`, `FusedMultiplyAdd`, ...). It is a match that nothing can list. Three options were
+   considered:
 
    * Move the 46 into `NativeMath`'s keyed handlers, and have the call path skip `Intrinsics.call` for an
      InternalCall or P/Invoke, so that the map is the one place a native is implemented.
