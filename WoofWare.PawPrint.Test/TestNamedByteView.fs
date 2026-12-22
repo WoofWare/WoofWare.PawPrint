@@ -303,7 +303,7 @@ module TestNamedByteView =
                     |> ignore
                 )
 
-            ex.Message |> shouldContainText "does not know whether this location is signed"
+            ex.Message |> shouldContainText "cannot keep the location's type"
 
             // A store that says it is of a `byte` leaves a `byte`.
             let seven = CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 7uy))
@@ -313,10 +313,11 @@ module TestNamedByteView =
             |> shouldEqual seven
 
     /// A store over the whole of a location puts the value there as it is, so a named byte over an
-    /// `sbyte` would leave a `byte`. However the byte is dressed, and however the field is named, it
-    /// goes only where a `byte` already is.
+    /// `sbyte` would leave a `byte`, and a number held as an `sbyte` over a named byte an `sbyte`.
+    /// However the byte is dressed, and however the field is named, it replaces and is replaced by
+    /// only a `byte`.
     [<Test>]
-    let ``a named byte is stored whole only over a byte`` () : unit =
+    let ``a named byte is stored whole only over a byte, and only a byte is stored whole over it`` () : unit =
         let fieldId = FieldId.named "B"
 
         let holding (declared : ConcreteTypeHandle) (fieldType : ConcreteTypeHandle) (contents : CliType) =
@@ -341,7 +342,7 @@ module TestNamedByteView =
 
             for value in [ bare ; wrapped ] do
                 for projected in [ false ; true ] do
-                    let store (fieldType : ConcreteTypeHandle) (contents : CliType) : unit =
+                    let store (fieldType : ConcreteTypeHandle) (contents : CliType) (value : CliType) : unit =
                         let addr, st =
                             IlMachineState.allocateManagedObject
                                 intPtrHandle
@@ -364,16 +365,24 @@ module TestNamedByteView =
                         |> fun st -> IlMachineState.readManagedByref baseClassTypes st field
                         |> shouldEqual value
 
-                    let ex =
-                        Assert.Throws<System.Exception> (fun () ->
-                            store sbyteHandle (CliType.Numeric (CliNumericType.Int8 0y))
-                        )
+                    let signed = CliType.Numeric (CliNumericType.Int8 -1y)
 
-                    ex.Message |> shouldContainText "which is not a byte"
+                    for refused in
+                        [
+                            fun () -> store sbyteHandle signed value
+                            fun () -> store byteHandle value signed
+                        ] do
+                        let ex = Assert.Throws<System.Exception> (fun () -> refused ())
+                        ex.Message |> shouldContainText "cannot keep the location's type"
 
                     match value with
-                    | CliType.Numeric _ -> store byteHandle byteTemplate
-                    | _ -> store intPtrHandle (CliType.ValueType (holding intPtrHandle byteHandle byteTemplate))
+                    | CliType.Numeric _ ->
+                        store byteHandle byteTemplate value
+                        store byteHandle value byteTemplate
+                    | _ ->
+                        let zero = CliType.ValueType (holding intPtrHandle byteHandle byteTemplate)
+                        store intPtrHandle zero value
+                        store intPtrHandle value zero
 
     [<Test>]
     let ``a named byte stored in a byte array reads back through the array byte view`` () : unit =
