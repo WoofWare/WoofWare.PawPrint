@@ -857,22 +857,6 @@ module TestImpureCases =
             },
             """Emitted rows whose blobs do not parse (a bad prolog, a truncated string, bytes after the arguments), instantiated through `GetCustomAttributes`, which real .NET refuses with `CustomAttributeFormatException`; measured on .NET 10 and 11 to exit 0, and a control expecting no exception for the third exits 3 on both. It stops at the first instantiation, with no guest exception (measured): "CustomAttribute.CreateCustomAttributeInstance: failed to parse fixed args from CustomAttrib blob: CustomAttrib blob has unexpected prolog 0x0002 (expected 0x0001)". Un-parked by raising `CustomAttributeFormatException` in the guest for a blob that does not parse."""
             {
-                FileName = "TypeBuilderCustomAttributeNamedArguments.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """An emitted attribute with named fields of type `Type`, `int[]` and an enum, instantiated through `GetCustomAttributes`; measured on .NET 10 and 11 to exit 0, and a control expecting another type exits 1 on both. It stops at the first instantiation (measured): "TODO: CustomAttribute.CreatePropertyOrFieldData: named argument has TYPE (0x50) type"; the array and the enum named argument stop likewise (measured in the main guest before it left them out). Un-parked by reading those named arguments in `NativeCustomAttribute`."""
-            {
                 FileName = "TypeBuilderDuplicateStaticVirtualOverride.cs"
                 ExpectedReturnCode = 0
                 KernelConfig = KernelConfig.Default
@@ -7814,6 +7798,24 @@ module TestImpureCases =
                 // A string constant of 32768 characters, read back. Measured on real .NET 10 and 11 to exit 0, and a
                 // control inverting the equality exits 2 on both.
                 FileName = "TypeBuilderSetConstantLongString.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
+                // An emitted attribute's named fields of type `Type`, `int[]` and an enum. Dynamic-code switch overridden
+                // to true like its siblings; measured on real .NET 10 and 11 to exit 0, and a control expecting another
+                // type exits 1 on both.
+                FileName = "TypeBuilderCustomAttributeNamedArguments.cs"
                 ExpectedReturnCode = 0
                 KernelConfig = KernelConfig.Default
                 AppContext =

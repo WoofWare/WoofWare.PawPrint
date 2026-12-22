@@ -1673,6 +1673,145 @@ module TestCustomAttributeBlob =
         Prop.forAll arb (fun (kind, name, value) -> property kind name value)
         |> Check.QuickThrowOnFailure
 
+    /// The type a named argument is declared with when its value is of type `tag`.
+    let private namedArgTypeOf (tag : CustomAttribTaggedType) : CustomAttribFieldOrPropType =
+        let element (element : CustomAttribTaggedElementType) : CustomAttribSerializationType =
+            match element with
+            | CustomAttribTaggedElementType.Primitive pt -> CustomAttribSerializationType.Primitive pt
+            | CustomAttribTaggedElementType.Type -> CustomAttribSerializationType.Type
+            | CustomAttribTaggedElementType.Object -> CustomAttribSerializationType.TaggedObject
+            | CustomAttribTaggedElementType.Enum name -> CustomAttribSerializationType.Enum (Some name)
+
+        match tag with
+        | CustomAttribTaggedType.Primitive pt ->
+            CustomAttribFieldOrPropType.Scalar (CustomAttribSerializationType.Primitive pt)
+        | CustomAttribTaggedType.Type -> CustomAttribFieldOrPropType.Scalar CustomAttribSerializationType.Type
+        | CustomAttribTaggedType.Enum name ->
+            CustomAttribFieldOrPropType.Scalar (CustomAttribSerializationType.Enum (Some name))
+        | CustomAttribTaggedType.SzArray elt ->
+            CustomAttribFieldOrPropType.SzArray (CustomAttribArrayElement.Element (element elt))
+
+    /// A named argument's type, the bytes of its value, and the value `readNamedArgValue` decodes:
+    /// of a member declared as the value's own type, or of one declared as `object`.
+    let private genNamedArgValue : Gen<CustomAttribFieldOrPropType * byte array * CustomAttribFixedArg> =
+        Gen.zip (genTagged 2) (Gen.elements [ true ; false ])
+        |> Gen.map (fun (tagged, asObject) ->
+            match tagged with
+            | CustomAttribFixedArg.Tagged (tag, value) ->
+                if asObject then
+                    CustomAttribFieldOrPropType.Scalar CustomAttribSerializationType.TaggedObject,
+                    encodeFixedArg tagged,
+                    tagged
+                else
+                    namedArgTypeOf tag, encodeFixedArg value, tagged
+            | other -> failwithf "genTagged produced the untagged value %A" other
+        )
+
+    /// Named arguments laid end to end, as a blob holds them, with each one's type and value.
+    let private genNamedArgs =
+        let genHeader =
+            Gen.zip (Gen.elements [ CustomAttribNamedArgKind.Field ; CustomAttribNamedArgKind.Property ]) genSerString
+
+        Gen.zip genHeader genNamedArgValue
+        |> Gen.map (fun ((kind, name), (elemType, valueBytes, value)) ->
+            let header =
+                {
+                    Kind = kind
+                    ElemType = elemType
+                    Name = name
+                }
+
+            // `encodeNamedArg` with a value that encodes to no bytes is the header alone.
+            let headerBytes =
+                encodeNamedArg header (CustomAttribFixedArg.Array (Some []))
+                |> fun bytes -> Array.sub bytes 0 (bytes.Length - 4)
+
+            header, value, Array.append headerBytes valueBytes
+        )
+        |> Gen.listOf
+
+    [<Test>]
+    let ``readNamedArgValue round-trips every kind of named argument, one after another`` () : unit =
+        let property (args : (CustomAttribNamedArgHeader * CustomAttribFixedArg * byte array) list) : unit =
+            let blob =
+                args |> List.map (fun (_, _, bytes) -> bytes) |> Array.concat |> immutable
+
+            let finish =
+                (0, args)
+                ||> List.fold (fun cursor (header, value, bytes) ->
+                    match CustomAttribute.readNamedArgHeader blob cursor with
+                    | Error e -> failwithf "header decode failed: %s" e
+                    | Ok (decodedHeader, valueOffset) ->
+
+                    decodedHeader |> shouldEqual header
+
+                    let answers = CustomAttribute.typeNamesToResolve [ value ] |> List.map answerFor
+
+                    CustomAttribute.readNamedArgValue header.ElemType answers blob valueOffset
+                    |> shouldEqual (Ok (CustomAttribNamedArgValueParse.Parsed (value, cursor + bytes.Length)))
+
+                    cursor + bytes.Length
+                )
+
+            finish |> shouldEqual blob.Length
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNamedArgs) property)
+
+    [<Test>]
+    let ``readNamedArgValue asks for names in the order of an object argument with the same tag and value`` () : unit =
+        // The member's name sits between the tag and the value, and holds no type name, so however
+        // many answers there are, a named argument asks for just what the `object` argument whose
+        // tag and value are contiguous asks for.
+        let property (elemType : CustomAttribFieldOrPropType, valueBytes : byte array, value : CustomAttribFixedArg) =
+            let answers = CustomAttribute.typeNamesToResolve [ value ] |> List.map answerFor
+            let contiguous = buildFixedArgsBlob [ value ] [||]
+
+            [ 0 .. answers.Length ]
+            |> List.forall (fun k ->
+                let answers = List.take k answers
+
+                match
+                    CustomAttribute.readNamedArgValue elemType answers (immutable valueBytes) 0,
+                    CustomAttribute.readFixedArgsResolving [ CustomAttribArgShape.TaggedObject ] answers contiguous
+                with
+                | Ok (CustomAttribNamedArgValueParse.Parsed (named, _)),
+                  Ok (CustomAttribFixedArgsParse.Parsed (fixedArgs, _)) -> [ named ] = fixedArgs
+                | Ok (CustomAttribNamedArgValueParse.AwaitingResolution named),
+                  Ok (CustomAttribFixedArgsParse.AwaitingResolution fixedArg) -> named = fixedArg
+                | _ -> false
+            )
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNamedArgValue) property)
+
+    [<Test>]
+    let ``readNamedArgValue rejects every truncation`` () : unit =
+        let property (elemType : CustomAttribFieldOrPropType, valueBytes : byte array, value : CustomAttribFixedArg) =
+            let answers = CustomAttribute.typeNamesToResolve [ value ] |> List.map answerFor
+
+            [ 0 .. valueBytes.Length - 1 ]
+            |> List.forall (fun length ->
+                CustomAttribute.readNamedArgValue elemType answers (immutable (Array.sub valueBytes 0 length)) 0
+                |> Result.isError
+            )
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNamedArgValue) property)
+
+    [<Test>]
+    let ``readNamedArgValue refuses the types it cannot name`` () : unit =
+        let nullEnum = CustomAttribSerializationType.Enum None
+
+        let cases =
+            [
+                CustomAttribFieldOrPropType.Scalar nullEnum, "null sentinel"
+                CustomAttribFieldOrPropType.SzArray (CustomAttribArrayElement.Element nullEnum), "null sentinel"
+                CustomAttribFieldOrPropType.SzArray (CustomAttribArrayElement.Unrecognised 0x1Duy), "0x1D"
+            ]
+
+        for elemType, expected in cases do
+            match CustomAttribute.readNamedArgValue elemType [] (immutable (Array.replicate 8 0xFFuy)) 0 with
+            | Error msg -> msg |> shouldContainText expected
+            | Ok other -> failwithf "%A: expected Error, got %A" elemType other
+
     /// Minimal `ICustomAttributeTypeProvider` for the oracle test below. The corpus is primitives
     /// and strings only, so the type-name-resolving members are unreachable and say so.
     type private OracleTypeProvider () =
