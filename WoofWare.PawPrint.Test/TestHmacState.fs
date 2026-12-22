@@ -117,6 +117,27 @@ module TestHmacState =
                         "fa73b0089d56a284efb0f0756c890be9b1b5dbdd8ee81a3655f83e33b2279d39bf3e848279a722c806b485a47e67c807b946a337bee8942674278859e13292fb"
                         "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598"
             }
+        | EvpDigestAlgorithm.Sha3_256 ->
+            {
+                Host = fun key message -> HMACSHA3_256.HashData (key, message)
+                BlockSize = 136
+                // The RFCs predate SHA-3. `TestSha3` has recorded answers.
+                KnownAnswers = []
+            }
+        | EvpDigestAlgorithm.Sha3_384 ->
+            {
+                Host = fun key message -> HMACSHA3_384.HashData (key, message)
+                BlockSize = 104
+                // The RFCs predate SHA-3. `TestSha3` has recorded answers.
+                KnownAnswers = []
+            }
+        | EvpDigestAlgorithm.Sha3_512 ->
+            {
+                Host = fun key message -> HMACSHA3_512.HashData (key, message)
+                BlockSize = 72
+                // The RFCs predate SHA-3. `TestSha3` has recorded answers.
+                KnownAnswers = []
+            }
 
     /// Every case of the union, so that a digest cannot be modelled without its HMAC being tested.
     let private algorithms : EvpDigestAlgorithm list =
@@ -175,6 +196,7 @@ module TestHmacState =
     /// second, and to start again.
     [<TestCaseSource(nameof algorithms)>]
     let ``every use of a state agrees with the host`` (algorithm : EvpDigestAlgorithm) : unit =
+        HostDigest.require algorithm
         let expected = expected algorithm
 
         let property (cover : HmacPath -> unit) (key : byte[], first : byte[], second : byte[]) : unit =

@@ -21,7 +21,7 @@ module TestPbkdf2Natives =
 
     /// The guest for one algorithm: `ALGORITHM` stands for the digest's name. It is never MD5, which
     /// `Rfc2898DeriveBytes` refuses before the native is reached.
-    let private guestSource =
+    let guestSource =
         """
 using System;
 using System.Runtime.InteropServices;

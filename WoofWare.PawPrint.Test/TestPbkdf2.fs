@@ -57,6 +57,9 @@ module TestPbkdf2 =
         | EvpDigestAlgorithm.Sha256 -> viaBcl HashAlgorithmName.SHA256
         | EvpDigestAlgorithm.Sha384 -> viaBcl HashAlgorithmName.SHA384
         | EvpDigestAlgorithm.Sha512 -> viaBcl HashAlgorithmName.SHA512
+        | EvpDigestAlgorithm.Sha3_256 -> viaBcl HashAlgorithmName.SHA3_256
+        | EvpDigestAlgorithm.Sha3_384 -> viaBcl HashAlgorithmName.SHA3_384
+        | EvpDigestAlgorithm.Sha3_512 -> viaBcl HashAlgorithmName.SHA3_512
 
     /// Every case of the union, so that a digest cannot be modelled without its PBKDF2 being tested.
     let private algorithms : EvpDigestAlgorithm list =
@@ -118,6 +121,7 @@ module TestPbkdf2 =
 
     [<TestCaseSource(nameof algorithms)>]
     let ``a derived key is the host's`` (algorithm : EvpDigestAlgorithm) : unit =
+        HostDigest.require algorithm
         let digestSize = EvpDigestAlgorithm.digestSize algorithm
 
         let genLength =

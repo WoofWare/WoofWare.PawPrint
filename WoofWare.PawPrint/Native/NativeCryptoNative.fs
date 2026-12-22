@@ -167,7 +167,7 @@ module NativeCryptoNative =
         |> writeDigestSize ctx operation s digest
 
     /// A digest algorithm accessor this shim does not model. Named, so that a guest asking for
-    /// SHA3-256 is told that SHA3-256 is the gap rather than answered with another's `EVP_MD` or a
+    /// SHAKE128 is told that SHAKE128 is the gap rather than answered with another's `EVP_MD` or a
     /// null one. A null is no safer a stand-in. .NET 10's CoreLib reads it as an OpenSSL without the
     /// algorithm, and reports `IsSupported` false; .NET 11's reports the algorithm supported whatever
     /// these accessors answer, and passes the pointer on unchecked.
@@ -208,33 +208,6 @@ module NativeCryptoNative =
         match signature.ParameterTypes, signature.ReturnType with
         | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.EvpMd algorithm)) ctx state
-        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
-
-    let private evpSha3_256 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
-        let state = ctx.State
-        let instruction = ctx.Instruction
-        let signature = instruction.ExecutingMethod.Signature
-
-        match signature.ParameterTypes, signature.ReturnType with
-        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHA3-256"
-        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
-
-    let private evpSha3_384 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
-        let state = ctx.State
-        let instruction = ctx.Instruction
-        let signature = instruction.ExecutingMethod.Signature
-
-        match signature.ParameterTypes, signature.ReturnType with
-        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHA3-384"
-        | _ -> NativeCall.refuseDeclaration ctx "nint ()"
-
-    let private evpSha3_512 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
-        let state = ctx.State
-        let instruction = ctx.Instruction
-        let signature = instruction.ExecutingMethod.Signature
-
-        match signature.ParameterTypes, signature.ReturnType with
-        | [], MethodReturnType.Returns _ -> unmodelledAlgorithm entryPoint "SHA3-512"
         | _ -> NativeCall.refuseDeclaration ctx "nint ()"
 
     let private evpShake128 (entryPoint : string) (ctx : NativeCallContext) : NativeHandlerResult =
@@ -1686,11 +1659,11 @@ module NativeCryptoNative =
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha512"),
             evpMd EvpDigestAlgorithm.Sha512
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha3_256"),
-            evpSha3_256 "CryptoNative_EvpSha3_256"
+            evpMd EvpDigestAlgorithm.Sha3_256
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha3_384"),
-            evpSha3_384 "CryptoNative_EvpSha3_384"
+            evpMd EvpDigestAlgorithm.Sha3_384
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha3_512"),
-            evpSha3_512 "CryptoNative_EvpSha3_512"
+            evpMd EvpDigestAlgorithm.Sha3_512
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpShake128"),
             evpShake128 "CryptoNative_EvpShake128"
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpShake256"),

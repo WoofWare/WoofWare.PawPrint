@@ -54,6 +54,7 @@
     <Compile Include="Sha1.fs" />
     <Compile Include="Sha256.fs" />
     <Compile Include="Sha512.fs" />
+    <Compile Include="Sha3.fs" />
     <Compile Include="OpenSslObjectTable.fs" />
     <Compile Include="EvpDigestRegistry.fs" />
     <Compile Include="HmacRegistry.fs" />

@@ -101,7 +101,7 @@ module TestEvpDigestNatives =
         hex (pinned.Host Array.empty<byte>) |> shouldEqual pinned.Empty
 
     /// The guest for one algorithm: `ALGORITHM` stands for its name.
-    let private guestSource =
+    let guestSource =
         """
 using System;
 using System.IO;
@@ -245,7 +245,7 @@ public class Program
 {
     public static int Main(string[] args)
     {
-        byte[] digest = SHA3_256.HashData(new byte[] { 1, 2, 3 });
+        byte[] digest = Shake128.HashData(new byte[] { 1, 2, 3 }, 16);
         return digest[0];
     }
 }
@@ -257,8 +257,8 @@ public class Program
                 |> ignore<IlMachineState>
             )
 
-        exn.Message |> shouldContainText "CryptoNative_EvpSha3_256"
-        exn.Message |> shouldContainText "SHA3-256"
+        exn.Message |> shouldContainText "CryptoNative_EvpShake128"
+        exn.Message |> shouldContainText "SHAKE128"
 
     /// Runs a guest on the default kernel, on the pinned pack of that kernel's flavour. The guests
     /// that use this declare every import themselves, so they need no particular flavour of
