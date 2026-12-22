@@ -1890,13 +1890,10 @@ module TestCliTypeBytes =
         Check.One (config, Prop.forAll (Arb.fromGen genByteAddressabilityCliType) property)
 
     [<Test>]
-    let ``ZeroLike agrees with OfBytesLike over zero bytes wherever that is defined`` () : unit =
+    let ``ZeroLike agrees with OfBytesLike over zero bytes, which refuses exactly the object references`` () : unit =
         // The oracle property. `OfBytesLike template (all zeros)` is the same value by
         // construction wherever it is defined at all; `ZeroLike` exists because it is *not*
-        // defined for object references, runtime pointers, or any struct transitively
-        // containing one -- shapes that do reach a bulk clear (raw pointers are not
-        // GC-tracked, so `struct S { int N; int* P; }[]` reports no GC pointers and clears
-        // through the byte-count path).
+        // defined for an object reference, or any struct transitively containing one.
         let property (template : CliType) : bool =
             let zeroBytes : byte[] = Array.zeroCreate (CliType.SizeOf template).Size
 
@@ -1907,23 +1904,50 @@ module TestCliTypeBytes =
                     None
 
             match viaBytes with
-            | None -> true
-            | Some viaBytes -> viaBytes = CliType.ZeroLike template
+            | None -> CliType.ContainsObjectReferences template
+            | Some viaBytes ->
+                not (CliType.ContainsObjectReferences template)
+                && viaBytes = CliType.ZeroLike template
 
         Check.One (config, Prop.forAll (Arb.fromGen genByteAddressabilityCliType) property)
 
     [<Test>]
-    let ``ZeroLike is total over shapes that have no byte rendering`` () : unit =
-        // These are exactly the shapes `OfBytesLike` cannot reconstruct, and the reason
-        // `ZeroLike` is structural rather than byte-driven. A struct holding an unmanaged
-        // pointer is not hypothetical: raw pointers are not GC-tracked, so `S[]` for
-        // `struct S { int N; int* P; }` reports `ContainsGCPointers = false` and `Array.Clear`
-        // sends it down the byte-count path that ends in a bulk zeroing.
+    let ``Plain bytes read as a pointer are the pointer a cast from their integer gives`` () : unit =
+        let property (bits : int64) : bool =
+            let bytes =
+                CliType.ToBytes (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim bits)))
+
+            // Only the template's shape may matter, so it holds something else entirely.
+            let template =
+                CliType.RuntimePointer (CliRuntimePointer.MethodTablePtr (RuntimeTypeHandleTarget.Closed int32Handle))
+
+            let read = CliType.OfBytesLike template bytes
+
+            let viaStruct =
+                CliValueType.OfBytesLike (runtimePointerValueType ()) bytes
+                |> CliValueType.DereferenceField "Ptr"
+
+            let expected =
+                if bits = 0L then
+                    // A cast of zero is a null pointer too, spelt `Verbatim 0L`; a zeroed cell is
+                    // spelt as `ZeroLike` spells it.
+                    CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null)
+                else
+                    EvalStackValue.NativeInt (NativeIntSource.Verbatim bits)
+                    |> EvalStackValue.toCliTypeCoerced template
+
+            read = expected && viaStruct = expected
+
+        property 0L |> shouldEqual true
+        property -1L |> shouldEqual true
+        property System.Int64.MinValue |> shouldEqual true
+        Check.One (config, property)
+
+    [<Test>]
+    let ``ZeroLike is total over shapes that OfBytesLike cannot reconstruct`` () : unit =
         let cases : CliType list =
             [
                 CliType.ObjectRef None
-                CliType.RuntimePointer (CliRuntimePointer.MethodTablePtr (RuntimeTypeHandleTarget.Closed int32Handle))
-                runtimePointerValueType () |> CliType.ValueType
                 objectReferenceValueType () |> CliType.ValueType
                 objectAndRuntimePointerValueType () |> CliType.ValueType
                 nestedObjectReferenceValueType () |> CliType.ValueType
@@ -1942,7 +1966,7 @@ module TestCliTypeBytes =
                     true
 
             if not viaBytesFailed then
-                failwith $"expected OfBytesLike to have no byte rendering for %O{case}"
+                failwith $"expected OfBytesLike to refuse to reconstruct %O{case}"
 
             let zero = CliType.ZeroLike case
             CliType.SizeOf zero |> shouldEqual (CliType.SizeOf case)

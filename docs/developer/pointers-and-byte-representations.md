@@ -53,6 +53,7 @@ The byte representation is not a process address. It is a deterministic reconstr
 - PE byte ranges expose read-only bytes from the loaded PE image.
 - Boxed value-type byte views are allowed when the boxed payload is byte-addressable: value types containing object references or runtime pointers are rejected.
 - Object references and runtime pointers are not ordinary byte payloads; reinterpret writes over them fail loudly.
+- Plain bytes can be read *as* a runtime pointer, though a runtime pointer has no bytes of its own to read. All-zero bytes are the null pointer. Any others are `CliRuntimePointer.Verbatim`, the address a cast from that integer gives: a number that names no storage. Bytes are never read as an object reference, not even as null.
 
 Unrepresented storage and reference-containing values are intentionally not guessed. If a storage shape has bytes that PawPrint does not represent, the byte-view path should fail rather than silently inventing or dropping data. Padding bytes are usable only when they are part of the value type's preserved byte image.
 

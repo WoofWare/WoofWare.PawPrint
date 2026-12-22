@@ -17,16 +17,6 @@ unsafe struct Nested
     public void* After;
 }
 
-[StructLayout(LayoutKind.Explicit)]
-unsafe struct IntegerOrPointer
-{
-    [FieldOffset(0)]
-    public void* Pointer;
-
-    [FieldOffset(0)]
-    public long Integer;
-}
-
 unsafe class Program
 {
     // The low bits of a plausible address, one with the sign bit set, and all ones.
@@ -113,17 +103,6 @@ unsafe class Program
         return 0;
     }
 
-    private static int Union()
-    {
-        IntegerOrPointer u = default;
-        u.Integer = 0x1234;
-        if ((long)u.Pointer != 0x1234) return 1;
-        u.Integer = 0;
-        if (u.Pointer != null) return 2;
-
-        return 0;
-    }
-
     static int Main(string[] args)
     {
         int result;
@@ -171,9 +150,6 @@ unsafe class Program
             result = PlainIntegers(arrayWords);
             if (result != 0) return 100 + result;
         }
-
-        result = Union();
-        if (result != 0) return 110 + result;
 
         return 0;
     }

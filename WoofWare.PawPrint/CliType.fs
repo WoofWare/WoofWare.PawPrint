@@ -601,13 +601,19 @@ type CliType =
             failwith
                 $"CliType.OfSymbolicBytesLike: cannot read [%s{described}] as %O{template}; a byte naming a native int can only be read back as a single byte, because PawPrint has no numeric value to widen or combine"
 
-    /// Reconstruct a primitive `CliType` from its byte encoding, using
-    /// `template` only for its shape (which primitive flavour to produce).
-    /// Inverse of `CliType.ToBytes` for the primitive cases it handles.
+    /// Reconstruct a `CliType` from its byte encoding, using `template` only
+    /// for its shape (which primitive flavour to produce).
+    /// Inverse of `CliType.ToBytes` for primitives and for value types made of them.
     /// `bytes` is little-endian, the guest's order and `CliType.ToBytes`'s,
-    /// whatever the host's. Value types delegate to `CliValueType.OfBytesLike`;
-    /// object refs, runtime pointers etc. are out of scope for this helper and
-    /// fall through to a specific `failwith`.
+    /// whatever the host's. Value types delegate to `CliValueType.OfBytesLike`.
+    ///
+    /// A runtime pointer is the null pointer when its bytes are all zero, and
+    /// otherwise `CliRuntimePointer.Verbatim`: an address with nothing known of
+    /// what it points at, as a cast from that integer gives. (`CliType.ToBytes`
+    /// renders no runtime pointer, so this has no inverse there.)
+    ///
+    /// Raises for a template that is or contains an object reference, even when
+    /// the bytes are all zero.
     static member OfBytesLike (template : CliType) (bytes : byte[]) : CliType =
         let expected = CliType.SizeOf(template).Size
 
@@ -674,15 +680,18 @@ type CliType =
                     )
                 )
             )
-        | CliType.ValueType vt -> CliValueType.OfBytesLike vt bytes |> CliType.ValueType
-        | CliType.ObjectRef _
         | CliType.RuntimePointer _ ->
+            match System.Buffers.Binary.BinaryPrimitives.ReadInt64LittleEndian (ReadOnlySpan bytes) with
+            | 0L -> CliType.ZeroLike template
+            | address -> CliType.RuntimePointer (CliRuntimePointer.Verbatim address)
+        | CliType.ValueType vt -> CliValueType.OfBytesLike vt bytes |> CliType.ValueType
+        | CliType.ObjectRef _ ->
             failwith
-                $"TODO: CliType.OfBytesLike: non-primitive template %O{template} (bytes reconstruction for non-primitive storage not yet modelled)"
+                $"TODO: CliType.OfBytesLike: object reference template %O{template} (reconstructing an object reference from bytes is not modelled)"
 
     /// The all-zero value of the same CLI shape as `template`: same primitive flavour, same
     /// declared struct type and field list, same storage form. Total, unlike `OfBytesLike`,
-    /// which has no byte rendering for object references or runtime pointers.
+    /// which reconstructs no object reference.
     ///
     /// This is derived from the *cell*, not from the cell's declared type via
     /// `CliType.zeroOf`. Both agree whenever the cell is a faithful instance of its declared
@@ -1236,8 +1245,8 @@ type CliType =
     /// refused: a byte with no value landing on a number or on padding, a reference or pointer
     /// with nothing of its kind under it, a managed pointer moving between fields that are not
     /// both byrefs or of one type, and a field moved whole that a later target field overlays.
-    /// Where the source's bytes all have values, the result is
-    /// `OfBytesLike template (ToBytes source)`.
+    /// Where the source's bytes all have values and the template holds no object reference or
+    /// runtime pointer, the result is `OfBytesLike template (ToBytes source)`.
     static member TryReinterpret
         (template : CliType)
         (templateType : ConcreteTypeHandle)
@@ -3634,9 +3643,9 @@ and CliValueType =
             let fieldBytes = CliValueType.BytesAt targetField.Offset targetField.Size cvt
 
             // `targetField.Contents` is the current value stored in the slot;
-            // its shape tells us which primitive flavour to reconstruct. For
-            // non-primitive field contents this still falls through to a
-            // specific `failwith` inside `OfBytesLike`.
+            // its shape tells us which primitive flavour to reconstruct. A field
+            // holding an object reference is refused by a specific `failwith`
+            // inside `OfBytesLike`.
             CliType.OfBytesLike targetField.Contents fieldBytes
 
     // TODO: use DereferenceFieldAt for the implementation.

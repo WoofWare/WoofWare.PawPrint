@@ -3667,12 +3667,9 @@ module IlMachineManagedByref =
         // cannot fill.
         let fill (cell : CliType) : CliType voption =
             match cell with
-            | CliType.RuntimePointer _ ->
-                // A pointer slot stays a pointer slot: all-zero bytes are the null pointer, and
-                // any others an address with nothing known of what it points at.
-                match BinaryPrimitives.ReadInt64LittleEndian (bytes.AsSpan ()) with
-                | 0L -> ValueSome (CliType.ZeroLike cell)
-                | address -> ValueSome (CliType.RuntimePointer (CliRuntimePointer.Verbatim address))
+            // `CliType.ByteAddressability` rejects every pointer, null included, but bytes do fill
+            // a pointer slot, and it stays one.
+            | CliType.RuntimePointer _ -> ValueSome (CliType.ofBytesLike cell (bytes.AsSpan().ToArray ()))
             | _ ->
 
             // The cell's shape with every provenance dropped: what is left to fill is its type.
