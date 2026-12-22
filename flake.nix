@@ -57,7 +57,7 @@
           sdk = pkgs.dotnetCorePackages.sdk_10_0;
           expectedRuntimeVersion = "10.0.15";
           sourceRev = "a3788b71495457354b64ca8040b6ded5ff6ca4f9"; # v10.0.15
-          sourceHash = "sha256-3AgPwILtQYRYWWV/i6Shaz4vARYNgnhkQ5P+SGWV5Q4=";
+          sourceHash = "sha256-CFb8Lf/w2zUGaR7yHLBodSYxJMgVk0dBa+a9XKj92e4=";
           frameworkPackTfm = "net10.0";
           linuxFrameworkHash = "sha256-T0gFGriVdZmfQmNAZl8foPdUWCmzMZAqnZk9UT/kozg=";
           osxFrameworkHash = "sha256-5GTo7TgSTBxVw7YKHF5oIBU+I2ZEBhcSJfui9gCkbO4=";
@@ -67,7 +67,7 @@
           sdk = pkgs.dotnetCorePackages.sdk_11_0;
           expectedRuntimeVersion = "11.0.0";
           sourceRev = "deae2e32bf0e018e09d64597b7c59b62b73bb3ce"; # v11.0.0
-          sourceHash = "sha256-ip3m0SAZxtkaqaJ9nE5PucsITKpvYx6lcfKcOF6kTis=";
+          sourceHash = "sha256-vGsGHrqJ7dF3XewpRTmcLx5RMv0f8F5sdAJFou5u8vk=";
           frameworkPackTfm = "net11.0";
           linuxFrameworkHash = "sha256-RY8Kfg3hB+TAiz83W5IM2UJ7u1RjhwGHtfiv/w64Zk8=";
           osxFrameworkHash = "sha256-uik93ADpwsDFAAXBTeHHQg3CCxt3DQzQGJyncvIHvlI=";
@@ -167,6 +167,14 @@
             "src/native/libs/System.Native"
             "src/native/libs/Common"
             "src/native/minipal"
+            # The `CryptoNative_*` boundary, which `Native/NativeCryptoNative.fs` reimplements: the C
+            # shim over OpenSSL, and the managed code that calls it. The shim's `opensslshim.h` says
+            # which OpenSSL functions must exist (`REQUIRED_FUNCTION`) and which may be missing
+            # (`LIGHTUP_FUNCTION`), and so which algorithms depend on the machine's OpenSSL. The
+            # library's own sources are split between its directory and `Common`.
+            "src/native/libs/System.Security.Cryptography.Native"
+            "src/libraries/System.Security.Cryptography/src"
+            "src/libraries/Common/src/System/Security/Cryptography"
             "eng"
           ];
         };

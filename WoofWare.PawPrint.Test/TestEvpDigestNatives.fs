@@ -282,9 +282,10 @@ public class Program
     /// both discard the length the shim writes through `s`/`mdSize` and report the size they
     /// already knew, so only a hand-rolled P/Invoke observes that write, the bytes beyond the
     /// digest being left alone, `GetMaxMdSize`, a zero-length update through a null pointer,
-    /// and `EvpMdCtxDestroy(NULL)` being a no-op. Every check has its own exit code.
+    /// and the nulls and negative size the shim's own C (`pal_evp.c`) screens. Every check has
+    /// its own exit code.
     [<Test>]
-    let ``the entry points answer a hand-rolled P/Invoke as OpenSSL's contract says`` () : unit =
+    let ``the entry points answer a hand-rolled P/Invoke as the shim's C and OpenSSL's contract say`` () : unit =
         let source =
             """
 using System;
@@ -422,9 +423,27 @@ public unsafe class Program
         if (oneShotLength != 32) return 24;
         if (!IsDigest(oneShot, AbcdDigest)) return 25;
 
+        // What the shim screens before OpenSSL sees it: each answers 0 and writes nothing.
+        byte[] screened = Scratch();
+        uint screenedLength = 0xFFFFFFFF;
+        fixed (byte* s = source)
+        fixed (byte* p = screened)
+        {
+            if (EvpDigestOneShot(IntPtr.Zero, s, source.Length, p, &screenedLength) != 0) return 26;
+            if (EvpDigestOneShot(sha256, s, -1, p, &screenedLength) != 0) return 27;
+            if (EvpDigestOneShot(sha256, s, source.Length, null, &screenedLength) != 0) return 28;
+            if (EvpDigestOneShot(sha256, s, source.Length, p, null) != 0) return 29;
+            if (EvpDigestCurrent(IntPtr.Zero, p, &screenedLength) != 0) return 30;
+        }
+        if (screenedLength != 0xFFFFFFFF) return 31;
+        foreach (byte b in screened)
+        {
+            if (b != 0xEE) return 32;
+        }
+        if (EvpMdCtxCopyEx(IntPtr.Zero) != IntPtr.Zero) return 33;
+
         EvpMdCtxDestroy(copy);
         EvpMdCtxDestroy(ctx);
-        // EVP_MD_CTX_free(NULL) is a documented no-op.
         EvpMdCtxDestroy(IntPtr.Zero);
 
         return 0;
