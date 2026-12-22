@@ -309,8 +309,8 @@ module RealRuntime =
         metadata.GetString (metadata.GetAssemblyDefinition().Name)
 
     /// The environment variables through which .NET's hosting layer (hostfxr and hostpolicy) lets
-    /// the environment change which runtime or files a framework-dependent guest runs on, or what
-    /// the host prints: those whose names are here, or begin with one of `hostingVariablePrefixes`.
+    /// the environment change which runtime or files a framework-dependent guest runs on, what the
+    /// host prints, or where it writes files of its own: those whose names are here, or begin with one of `hostingVariablePrefixes`.
     let private hostingVariables : Set<string> =
         [
             "DOTNET_ROLL_FORWARD"
@@ -322,6 +322,7 @@ module RealRuntime =
             "DOTNET_STARTUP_HOOKS"
             "DOTNET_RUNTIME_ID"
             "CORE_SERVICING"
+            "CORE_BREADCRUMBS"
         ]
         |> Set.ofList
 
@@ -338,14 +339,13 @@ module RealRuntime =
                |> List.exists (fun prefix -> name.StartsWith (prefix, StringComparison.Ordinal))
         then
             Some
-                ".NET's hosting layer reads it before the guest starts, and it can change which files the guest runs on or what is printed"
+                ".NET's hosting layer reads it before the guest starts, and it can change which files the guest runs on, what is printed, or what is written to disk"
         else
 
         match name with
-        // The runtime creates its diagnostics pipes in this directory.
-        | "TMPDIR" when value <> "" && not (value.StartsWith '/') ->
-            Some
-                "the runtime would create files of its own in the guest's working directory, which a relative TMPDIR is read against"
+        // Empty is as unset, for which the runtime uses `guestTempDirectory`.
+        | "TMPDIR" when value <> "" ->
+            Some "the runtime would create its diagnostics files in that directory, where the guest might see them"
         // The variables `EncodingHelper.GetCharset` in System.Console reads, and what it takes for
         // the charset. A charset .NET does not know leaves the console on UTF-8, so refusing
         // every other name refuses some that would do no harm.
@@ -362,6 +362,10 @@ module RealRuntime =
                 | charset ->
                     Some $"the guest's console would encode its output as %s{charset}, and the oracle reads it as UTF-8"
         | _ -> None
+
+    /// The directory in which a guest's runtime creates its diagnostics files (`clr-debug-pipe-*`
+    /// and `dotnet-diagnostic-*`), since no guest is given a `TMPDIR`.
+    let private guestTempDirectory : string = "/tmp"
 
     /// The whole environment of a guest launched with `entries`, by name: the variables they set,
     /// and each of `EmulatedKernel.defaultEnvironment` whose name they do not. It is what PawPrint's
@@ -1173,7 +1177,8 @@ module RealRuntime =
     /// with different properties. The guest's working directory is the assembly's directory. A
     /// relative `dllPath` is relative to the test host's working directory; a `dllPath` or temp
     /// directory with `..` in it is refused. An assembly in the temp directory, or in a
-    /// directory above it, is refused, since the scratch directories go there.
+    /// directory above it, is refused, since the scratch directories go there; and so is one in
+    /// `/tmp` or above it, where the guest's runtime creates files of its own.
     ///
     /// `environment` is `KernelConfig.Environment`, from which the guest's environment is made as for
     /// `executeWithTimeoutAndSeed`; an entry the oracle refuses fails before any process starts. The
@@ -1254,15 +1259,21 @@ module RealRuntime =
                 )
             )
 
+        // A directory of this call's own in the guest's temp directory, by which to recognise it.
+        let guestTempMarker =
+            Path.Combine (guestTempDirectory, "pawprint-oracle-marker-" + Guid.NewGuid().ToString "N")
+
         try
-            // Whether the guest could reach `scratch` by walking down from `candidate`, decided by
+            Directory.CreateDirectory guestTempMarker |> ignore<DirectoryInfo>
+
+            // Whether the guest could reach `target` by walking down from `candidate`, decided by
             // asking the filesystem rather than by comparing spellings, which links, case folding
-            // and Unicode normalisation can each defeat: for each directory above `scratch`, the
-            // path down from it to `scratch` is tried from `candidate`. The scratch directory's
-            // name is random, so that path exists from `candidate` only if it reaches `scratch`.
-            // The paths down are taken from `scratch` as spelled and with its links resolved,
+            // and Unicode normalisation can each defeat: for each directory above `target`, the
+            // path down from it to `target` is tried from `candidate`. The target's name must be
+            // random, so that path exists from `candidate` only if it reaches `target`.
+            // The paths down are taken from `target` as spelled and with its links resolved,
             // whose directories above it can differ.
-            let reachesScratch (candidate : string) : bool =
+            let reaches (target : string) (candidate : string) : bool =
                 let rec downFrom (above : string) (suffix : string) : bool =
                     match Path.GetDirectoryName above with
                     | null -> false
@@ -1270,7 +1281,7 @@ module RealRuntime =
                         let suffix = Path.Combine (Path.GetFileName above, suffix)
                         Directory.Exists (Path.Combine (candidate, suffix)) || downFrom parent suffix
 
-                [ scratch ; FrameworkUnderTest.resolveLinks scratch ]
+                [ target ; FrameworkUnderTest.resolveLinks target ]
                 |> List.exists (fun target ->
                     Directory.Exists (Path.Combine (candidate, Path.GetFileName target))
                     || downFrom (Path.GetDirectoryName target) (Path.GetFileName target)
@@ -1278,9 +1289,13 @@ module RealRuntime =
 
             // The guest's working directory, which is also the directory of the file the host runs,
             // since a linked assembly file is refused above.
-            if reachesScratch directory then
+            if reaches scratch directory then
                 failwith
                     $"Cannot run %s{dllPath} under the real runtime in place: its directory is the temp directory (%s{Path.GetDirectoryName scratch}) or above it, and the oracle makes its scratch directories there, so the guest would see them in its own directory tree. Move the assembly into a directory of its own."
+
+            if reaches guestTempMarker directory then
+                failwith
+                    $"Cannot run %s{dllPath} under the real runtime in place: its directory is the guest's temp directory (%s{guestTempDirectory}) or above it, and the guest's runtime creates files of its own there, so the guest would see them in its own directory tree. Move the assembly into a directory of its own."
 
             // The host looks for the dev runtimeconfig beside the runtimeconfig it is given, under a
             // name derived from it (`get_runtime_config_paths_from_arg` in hostfxr's fx_muxer.cpp),
@@ -1299,6 +1314,9 @@ module RealRuntime =
                 StandardStreamsConfig.piped
                 name
         finally
+            if Directory.Exists guestTempMarker then
+                Directory.Delete guestTempMarker
+
             try
                 deleteScratchTree scratch
             with

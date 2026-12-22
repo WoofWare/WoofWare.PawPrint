@@ -21,13 +21,10 @@
 // most one 2-char step, then at most a 1-char tail), with a mismatch landing in each.
 //
 // Non-ASCII *Ordinal* comparison is covered: it is a bitwise compare, so the two runtimes
-// agree by construction. Non-ASCII *OrdinalIgnoreCase* is deliberately not asserted. PawPrint
-// does answer it — it leaves `EqualsIgnoreCase_Scalar`'s ASCII fast path for
-// `Ordinal.CompareStringIgnoreCase`, which under the guest's
+// agree by construction. Non-ASCII *OrdinalIgnoreCase* is not covered: it leaves
+// `EqualsIgnoreCase_Scalar`'s ASCII fast path for `Ordinal.CompareStringIgnoreCase`, which under
 // DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 bottoms out in `InvariantModeCasing`'s managed
-// `CharUnicodeInfo` tables, and PawPrint runs those — but the runtime this is differenced
-// against runs without that variable and casts with ICU instead, so agreement would be a fact
-// about two casing tables rather than about `String.Equals`.
+// `CharUnicodeInfo` tables, so it would test those tables rather than `String.Equals`.
 
 using System;
 using System.Runtime.CompilerServices;

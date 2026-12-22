@@ -6,10 +6,9 @@ using System.Collections;
 // block from the `GetEnvironmentStringsW` QCall, walks it into a Hashtable, and
 // releases it through `FreeEnvironmentStringsW` in a finally.
 //
-// Pure, so every assertion below has to be true of *both* runtimes, and the two
-// environments differ: under PawPrint it is the seeded kernel table, and under
-// the real runtime it is whatever the test host was started with. So nothing
-// here names a variable or a count. What it does pin is the relationship
+// Nothing here names a variable or a count, which are the launch's rather than the
+// API's, and on macOS CoreFoundation adds a variable to the real process that
+// PawPrint's does not have. What it does pin is the relationship
 // between the two environment APIs, which is a fact about the block format and
 // the parse of it rather than about any particular table — and it is exactly the
 // relationship a wrongly-built block breaks, since an entry split at the wrong
@@ -29,11 +28,7 @@ public class TestEnvironmentGetVariables
 
         // Deliberately no "the dictionary is non-empty" assertion. An empty
         // process environment is legal — `env -i` produces one — so requiring
-        // otherwise would be asserting a property of however the suite was
-        // invoked rather than a property of either runtime, and the two sides
-        // would disagree: PawPrint always has its seeded
-        // DOTNET_SYSTEM_GLOBALIZATION_INVARIANT, while the oracle inherits the
-        // test host's environment and could in principle have none.
+        // otherwise would be asserting a property of the launch.
         //
         // That leaves the loop below able to run zero times, so it is not what
         // stops this file passing vacuously. What does is the PawPrint-only

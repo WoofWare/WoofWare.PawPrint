@@ -1935,8 +1935,8 @@ class Program
     [<Test>]
     let ``GetEnvironmentVariables reports exactly the emulated environment`` () =
         // Impure in spirit — the value asserted is PawPrint's own seeded table,
-        // which the real runtime cannot be an oracle for, since it would report
-        // whatever environment the test host was started with. The cross-runtime
+        // to which the real runtime on macOS adds a variable CoreFoundation
+        // sets. The cross-runtime
         // half of the contract lives in sourcesPure/EnvironmentGetVariables.cs.
         //
         // The strongest check here is the round-trip: every variable the
