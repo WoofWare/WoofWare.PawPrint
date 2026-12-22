@@ -76,6 +76,8 @@ type RuntimeHandles =
         GcHandles : GcHandleRegistry
         /// Every live `EVP_MD_CTX` the OpenSSL digest natives have handed out to the guest.
         EvpDigests : EvpDigestRegistry
+        /// Every live HMAC context the OpenSSL HMAC natives have handed out to the guest.
+        Hmacs : HmacRegistry
         FieldHandles : FieldHandleRegistry
         MethodHandles : MethodHandleRegistry
         /// Cache of RuntimeAssembly heap objects keyed by assembly full name, so that
@@ -286,6 +288,7 @@ type IlMachineState =
     member this.TypeHandles : TypeHandleRegistry = this.Handles.TypeHandles
     member this.GcHandles : GcHandleRegistry = this.Handles.GcHandles
     member this.EvpDigests : EvpDigestRegistry = this.Handles.EvpDigests
+    member this.Hmacs : HmacRegistry = this.Handles.Hmacs
     member this.FieldHandles : FieldHandleRegistry = this.Handles.FieldHandles
     member this.MethodHandles : MethodHandleRegistry = this.Handles.MethodHandles
 

@@ -6,7 +6,7 @@ open System.Collections.Immutable
 
 /// The `libSystem.Security.Cryptography.Native.OpenSsl` shim: the EVP digest entry points
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
-/// `Interop.EVP.DigestAlgs.cs`), plus the `CryptoNative_EnsureOpenSslInitialized` call that
+/// `Interop.EVP.DigestAlgs.cs`) and the HMAC ones (`Interop.Hmac.cs`), plus the `CryptoNative_EnsureOpenSslInitialized` call that
 /// `Interop.CryptoInitializer`'s class constructor makes before any of them (every other
 /// `Interop.Crypto` member is preceded by that class constructor), and
 /// `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`.
@@ -14,14 +14,19 @@ open System.Collections.Immutable
 /// The digests modelled are the cases of `EvpDigestAlgorithm`. The opaque pointers
 /// OpenSSL hands out are `NativeIntSource.OpenSslPtr`s rather than numbers, so a guest cannot
 /// invent one: the `const EVP_MD*` is `OpenSslPointer.EvpMd`, naming the algorithm and
-/// nothing else, and each `EVP_MD_CTX` is an `OpenSslPointer.EvpMdCtx` naming an entry in
-/// `IlMachineState.EvpDigests`.
+/// nothing else; each `EVP_MD_CTX` is an `OpenSslPointer.EvpMdCtx` naming an entry in
+/// `IlMachineState.EvpDigests`; and each HMAC context is an `OpenSslPointer.HmacCtx` naming one in
+/// `IlMachineState.Hmacs`.
 ///
 /// The contracts here are the shim's own C (`pal_evp.c`), whose digest entry points are the same
 /// on every runtime PawPrint emulates, and below it OpenSSL's documented `EVP_Digest*` ones (1 on
 /// success, 0 on failure; `EVP_DigestFinal_ex` writes the digest and its length; `EVP_MAX_MD_SIZE`
 /// is 64). An argument the C screens is answered as the C answers it. One it passes on to OpenSSL
 /// outside that documented contract is refused.
+///
+/// The HMAC entry points' C (`pal_hmac.c`) is not the same on every runtime: .NET 10's calls OpenSSL's
+/// `HMAC_*` functions, and .NET 11's its `EVP_MAC_*` ones where the OpenSSL has them. The two answer
+/// alike within the documented contract, and a call on which they could differ is refused.
 ///
 /// The OpenSSL under the shim is not pinned with the runtime. `opensslshim.c` `dlopen`s
 /// whichever `libssl` the machine has: the version `DOTNET_OPENSSL_VERSION_OVERRIDE` names if
@@ -80,7 +85,7 @@ module NativeCryptoNative =
         | CliType.RuntimePointer (CliRuntimePointer.Verbatim 0L) -> OpenSslPointerArgument.Null
         | other ->
             failwith
-                $"%s{operation}: %s{argName} is %O{other}, which is not a pointer this shim handed out. Pass the EVP_MD an accessor such as CryptoNative_EvpSha256 returns, or an EVP_MD_CTX from CryptoNative_EvpMdCtxCreate/CopyEx; libcrypto's allocations have no numeric address a guest can compute, so an invented one names nothing on a real run."
+                $"%s{operation}: %s{argName} is %O{other}, which is not a pointer this shim handed out. Pass the EVP_MD an accessor such as CryptoNative_EvpSha256 returns, or a context from CryptoNative_EvpMdCtxCreate/CopyEx or CryptoNative_HmacCreate/HmacCopy; libcrypto's allocations have no numeric address a guest can compute, so an invented one names nothing on a real run."
 
     /// The algorithm a `const EVP_MD*` argument names, for an entry point whose C screens a null one,
     /// which is `None`.
@@ -494,6 +499,267 @@ module NativeCryptoNative =
             state |> writeDigest ctx operation md mdSize digest |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, byte*, uint*)"
 
+    /// The handle an HMAC context argument names, for an entry point whose C screens a null one,
+    /// which is `None`.
+    let private screenedHmacCtx (operation : string) (argName : string) (arg : CliType) : HmacCtxHandle option =
+        match openSslPointerArgument operation argName arg with
+        | OpenSslPointerArgument.Pointer (OpenSslPointer.HmacCtx handle) -> Some handle
+        | OpenSslPointerArgument.Null -> None
+        | OpenSslPointerArgument.Pointer other ->
+            failwith
+                $"%s{operation}: %s{argName} is %O{other} rather than an HMAC context. Pass a context from CryptoNative_HmacCreate/HmacCopy."
+
+    /// The handle an HMAC context argument names, for an entry point whose C uses it unscreened.
+    let private hmacCtx (operation : string) (argName : string) (arg : CliType) : HmacCtxHandle =
+        match screenedHmacCtx operation argName arg with
+        | Some handle -> handle
+        | None ->
+            failwith
+                $"%s{operation}: %s{argName} is a null HMAC context. CoreLib never marshals one: CheckValidOpenSslHandle rejects an invalid SafeHmacCtxHandle at creation, so this is a hand-rolled P/Invoke. The shim's C uses the null unscreened, and PawPrint does not model what follows. Pass a context from CryptoNative_HmacCreate/HmacCopy."
+
+    let private withHmacs (registry : HmacRegistry) (state : IlMachineState) : IlMachineState =
+        { state with
+            Handles =
+                { state.Handles with
+                    Hmacs = registry
+                }
+        }
+
+    /// The `count` bytes an entry point is told are at the buffer argument `arg`. No bytes are read
+    /// for a `count` of 0, so any pointer will do then, including the null an empty span pins to.
+    let private bytesArgument
+        (ctx : NativeCallContext)
+        (operation : string)
+        (argName : string)
+        (arg : CliType)
+        (countName : string)
+        (count : int)
+        (state : IlMachineState)
+        : ImmutableArray<byte>
+        =
+        if count < 0 then
+            failwith
+                $"%s{operation}: %s{countName} is %d{count}, which is negative. CoreLib passes a span's length, so this is a hand-rolled P/Invoke. The shim's C does not screen it, and PawPrint does not model what OpenSSL does with it."
+        elif count = 0 then
+            ImmutableArray<byte>.Empty
+        else
+            let storage =
+                NativeSystemNative.bufferPointerArgument operation argName arg
+                |> NativeSystemNative.requireUnscreenedStorage operation argName
+
+            NativeSystemNative.readBytesThrough ctx operation storage count state
+
+    let private hmacCreate (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `HMAC_CTX* CryptoNative_HmacCreate(const uint8_t* key, int32_t keyLen, const EVP_MD* md)`,
+        // whose answer is a `DN_MAC_CTX*` on .NET 11. A `keyLen` of 0 is an empty key, whatever `key`
+        // is.
+        | [ ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            let operation = "CryptoNative_HmacCreate"
+            let keyLen = NativeCall.int32Argument operation instruction.Arguments.[1]
+
+            let key =
+                bytesArgument ctx operation "key" instruction.Arguments.[0] "keyLen" keyLen state
+
+            let algorithm = algorithmOfEvpMd operation "md" instruction.Arguments.[2]
+
+            let handle, registry =
+                OpenSslObjectTable.add HmacCtxHandle (HmacContext.Running (HmacState.create algorithm key)) state.Hmacs
+
+            withHmacs registry state
+            |> pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.HmacCtx handle)) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "nint (byte*, int, nint)"
+
+    let private hmacDestroy (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `void CryptoNative_HmacDestroy(HMAC_CTX* ctx)`: frees `ctx`, or does nothing for a null.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ], MethodReturnType.Void ->
+            let operation = "CryptoNative_HmacDestroy"
+
+            match screenedHmacCtx operation "ctx" instruction.Arguments.[0] with
+            | None -> NativeHandlerResult.completed state
+            | Some handle ->
+                withHmacs (OpenSslObjectTable.remove operation handle state.Hmacs) state
+                |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (nint)"
+
+    let private hmacReset (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_HmacReset(HMAC_CTX* ctx)`: `HMAC_Init_ex(ctx, NULL, 0, NULL, NULL)`,
+        // or on .NET 11 its `EVP_MAC_init` equivalent, both of which keep the key.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_HmacReset"
+            let handle = hmacCtx operation "ctx" instruction.Arguments.[0]
+
+            let context =
+                OpenSslObjectTable.get operation handle state.Hmacs |> HmacContext.reset
+
+            withHmacs (OpenSslObjectTable.set operation handle context state.Hmacs) state
+            |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint)"
+
+    let private hmacUpdate (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_HmacUpdate(HMAC_CTX* ctx, const uint8_t* data, int32_t len)`. A
+        // negative `len` answers 0.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_HmacUpdate"
+            let handle = hmacCtx operation "ctx" instruction.Arguments.[0]
+            let context = OpenSslObjectTable.get operation handle state.Hmacs
+            let len = NativeCall.int32Argument operation instruction.Arguments.[2]
+
+            if len < 0 then
+                pushInt32 0 ctx state
+            else
+
+            let data =
+                bytesArgument ctx operation "data" instruction.Arguments.[1] "len" len state
+
+            let context = HmacContext.update operation handle data context
+
+            withHmacs (OpenSslObjectTable.set operation handle context state.Hmacs) state
+            |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
+
+    /// `CryptoNative_HmacFinal` and `CryptoNative_HmacCurrent`, which differ only in whether the
+    /// context is finalised or a copy of it is. A null `len`, or a negative `*len`, answers 0.
+    let private hmacFinish (operation : string) (finalises : bool) (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_HmacFinal(HMAC_CTX* ctx, uint8_t* md, int32_t* len)`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let handle = hmacCtx operation "ctx" instruction.Arguments.[0]
+            let context = OpenSslObjectTable.get operation handle state.Hmacs
+
+            match NativeSystemNative.bufferPointerArgument operation "len" instruction.Arguments.[2] with
+            | BufferPointer.RawAddress 0UL -> pushInt32 0 ctx state
+            | len ->
+
+            let len = NativeSystemNative.requireStorage operation "len" len
+
+            let room =
+                let bytes = NativeSystemNative.readBytesThrough ctx operation len 4 state
+                BinaryPrimitives.ReadInt32LittleEndian (bytes.AsSpan ())
+
+            if room < 0 then
+                pushInt32 0 ctx state
+            else
+
+            let mac, context = HmacContext.finalise operation handle context
+
+            // `HMAC_Final`, which .NET 10 calls, ignores the room it is told of and writes the whole
+            // MAC; `EVP_MAC_final`, which .NET 11 calls on OpenSSL 3, fails.
+            if room < mac.Length then
+                failwith
+                    $"%s{operation}: *len is %d{room}, but %O{handle} produces %d{mac.Length} bytes. CoreLib always passes a buffer that holds the whole MAC, so this is a hand-rolled P/Invoke. What a short buffer does depends on the runtime and the OpenSSL version, which PawPrint does not model."
+
+            let md =
+                NativeSystemNative.bufferPointerArgument operation "md" instruction.Arguments.[1]
+                |> NativeSystemNative.requireUnscreenedStorage operation "md"
+
+            let state =
+                if finalises then
+                    withHmacs (OpenSslObjectTable.set operation handle context state.Hmacs) state
+                else
+                    state
+
+            state |> writeDigest ctx operation md len mac |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int*)"
+
+    let private hmacCopy (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `HMAC_CTX* CryptoNative_HmacCopy(const HMAC_CTX* ctx)`: a new context, which continues
+        // independently of `ctx`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            let operation = "CryptoNative_HmacCopy"
+            let source = hmacCtx operation "ctx" instruction.Arguments.[0]
+
+            let handle, registry =
+                OpenSslObjectTable.add HmacCtxHandle (OpenSslObjectTable.get operation source state.Hmacs) state.Hmacs
+
+            withHmacs registry state
+            |> pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.HmacCtx handle)) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
+
+    let private hmacOneShot (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_HmacOneShot(const EVP_MD* type, const uint8_t* key, int32_t keySize,
+        // const uint8_t* source, int32_t sourceSize, uint8_t* md, int32_t* mdSize)`: OpenSSL's
+        // `HMAC`, which writes the whole MAC whatever room `*mdSize` claims. A null `key` answers -1
+        // unless `keySize` is 0.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_HmacOneShot"
+            let keySize = NativeCall.int32Argument operation instruction.Arguments.[2]
+            let sourceSize = NativeCall.int32Argument operation instruction.Arguments.[4]
+
+            match NativeSystemNative.bufferPointerArgument operation "key" instruction.Arguments.[1] with
+            | BufferPointer.RawAddress 0UL when keySize <> 0 -> pushInt32 -1 ctx state
+            | _ ->
+
+            let algorithm = algorithmOfEvpMd operation "type" instruction.Arguments.[0]
+
+            let key =
+                bytesArgument ctx operation "key" instruction.Arguments.[1] "keySize" keySize state
+
+            let source =
+                bytesArgument ctx operation "source" instruction.Arguments.[3] "sourceSize" sourceSize state
+
+            let md =
+                NativeSystemNative.bufferPointerArgument operation "md" instruction.Arguments.[5]
+                |> NativeSystemNative.requireUnscreenedStorage operation "md"
+
+            let mdSize =
+                NativeSystemNative.bufferPointerArgument operation "mdSize" instruction.Arguments.[6]
+                |> NativeSystemNative.requireUnscreenedStorage operation "mdSize"
+
+            let mac = HmacState.create algorithm key |> HmacState.update source |> HmacState.mac
+
+            state |> writeDigest ctx operation md mdSize mac |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, byte*, int, byte*, int*)"
+
     let private getRandomBytes (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -587,6 +853,21 @@ module NativeCryptoNative =
             evpDigestCurrent
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpDigestOneShot"),
             evpDigestOneShot
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HmacCreate"),
+            hmacCreate
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HmacDestroy"),
+            hmacDestroy
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HmacReset"),
+            hmacReset
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HmacUpdate"),
+            hmacUpdate
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HmacFinal"),
+            hmacFinish "CryptoNative_HmacFinal" true
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HmacCurrent"),
+            hmacFinish "CryptoNative_HmacCurrent" false
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HmacCopy"), hmacCopy
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HmacOneShot"),
+            hmacOneShot
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
             getRandomBytes
         ]

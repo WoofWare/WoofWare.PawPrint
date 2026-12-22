@@ -128,6 +128,17 @@ type EvpMdCtxHandle =
         match this with
         | EvpMdCtxHandle.EvpMdCtxHandle i -> $"<EVP_MD_CTX #%i{i}>"
 
+/// Opaque handle for one HMAC context minted by `CryptoNative_HmacCreate` or `CryptoNative_HmacCopy`.
+/// Round-trips through guest code as an `IntPtr` (see `OpenSslPointer.HmacCtx`), wrapped by the BCL
+/// in a `SafeHmacCtxHandle`. Globally scoped within the `IlMachineState`; never reused after
+/// `CryptoNative_HmacDestroy`, so that use-after-free is caught at the use site.
+type HmacCtxHandle =
+    | HmacCtxHandle of int64
+
+    override this.ToString () =
+        match this with
+        | HmacCtxHandle.HmacCtxHandle i -> $"<HMAC_CTX #%i{i}>"
+
 /// A pointer the emulated OpenSSL shim handed out, by the C type it points to and the object it
 /// names. libcrypto's allocations have no numeric address here.
 [<RequireQualifiedAccess>]
@@ -136,11 +147,15 @@ type OpenSslPointer =
     | EvpMd of EvpDigestAlgorithm
     /// `EVP_MD_CTX*`: what `CryptoNative_EvpMdCtxCreate` and `CryptoNative_EvpMdCtxCopyEx` return.
     | EvpMdCtx of EvpMdCtxHandle
+    /// What `CryptoNative_HmacCreate` and `CryptoNative_HmacCopy` return: an `HMAC_CTX*` on .NET 10,
+    /// and on .NET 11 a `DN_MAC_CTX*`, the shim's own wrapper around one or an `EVP_MAC_CTX*`.
+    | HmacCtx of HmacCtxHandle
 
     override this.ToString () =
         match this with
         | OpenSslPointer.EvpMd algorithm -> $"<EVP_MD for %O{algorithm}>"
         | OpenSslPointer.EvpMdCtx handle -> $"%O{handle}"
+        | OpenSslPointer.HmacCtx handle -> $"%O{handle}"
 
 /// An assembly binder: the native half of an `AssemblyLoadContext`, which decides what an assembly
 /// reference binds to. `AssemblyNative_InitializeAssemblyLoadContext` returns one, and it round-trips

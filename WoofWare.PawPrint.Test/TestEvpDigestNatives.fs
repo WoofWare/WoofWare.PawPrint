@@ -263,7 +263,7 @@ public class Program
     /// Runs a guest on the default kernel, on the pinned pack of that kernel's flavour. The guests
     /// that use this declare every import themselves, so they need no particular flavour of
     /// `System.Security.Cryptography`.
-    let private runOnDefaultKernel (name : string) (source : string) : IlMachineState =
+    let runOnDefaultKernel (name : string) (source : string) : IlMachineState =
         let image = Roslyn.compile [ source ]
         let _, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
