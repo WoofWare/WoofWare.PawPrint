@@ -277,7 +277,7 @@ module NativeCustomAttribute =
     /// <param name="decoratedModule">
     /// The <c>QCallModule</c> argument. An unqualified name means a type of this module's assembly.
     /// </param>
-    /// <param name="name">The name to resolve.</param>
+    /// <param name="name">The name to resolve, as the blob has it.</param>
     /// <param name="state">The state to call from.</param>
     let private callTypeNameResolver
         (operation : string)
@@ -293,6 +293,16 @@ module NativeCustomAttribute =
         if name = "" then
             failwith
                 $"TODO: %s{operation}: a type name in the blob is the empty string, which CoreCLR rejects with CustomAttributeFormatException; only hand-crafted metadata can produce it"
+
+        // CoreCLR hands the name on as a NUL-terminated string (customattribute.cpp:452,
+        // `GetTypeReferencedByCustomAttribute (LPCUTF8, ...)`), so an embedded NUL ends it.
+        let name =
+            match name.IndexOf '\000' with
+            | -1 -> name
+            | 0 ->
+                failwith
+                    $"TODO: %s{operation}: a type name in the blob begins with a NUL, so CoreCLR resolves the empty name; only hand-crafted metadata can produce it"
+            | nul -> name.Substring (0, nul)
 
         let resolverType =
             ctx.BaseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Reflection" "TypeNameResolver"

@@ -241,7 +241,7 @@ module AttributeFormatting =
     /// </summary>
     let rec formatFixedArg (arg : CustomAttribFixedArg) : string =
         match arg with
-        | CustomAttribFixedArg.Bool b -> if b then "true" else "false"
+        | CustomAttribFixedArg.Bool b -> if b <> 0uy then "true" else "false"
         | CustomAttribFixedArg.Char c ->
             // escapeStringLiteral handles backslash and the usual whitespace/null escapes,
             // but is targeted at double-quoted strings and so leaves '\'' as-is. Escape it

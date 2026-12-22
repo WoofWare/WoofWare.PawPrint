@@ -51,7 +51,9 @@ type CustomAttribTaggedType =
 /// </summary>
 [<RequireQualifiedAccess>]
 type CustomAttribFixedArg =
-    | Bool of bool
+    /// The byte as the blob has it. Hand-crafted metadata can hold one other than 0 and 1, which
+    /// CoreCLR keeps.
+    | Bool of byte
     | Char of char
     | I1 of sbyte
     | U1 of byte
@@ -822,10 +824,7 @@ module CustomAttribute =
             uint64 (u32 b o) ||| (uint64 (u32 b (o + 4)) <<< 32)
 
         match pt with
-        // Divergence: CoreCLR boxes the raw blob byte, so a hand-crafted blob can produce a
-        // `System.Boolean` holding 2, whereas this normalises to an F# `bool` and hence to 0/1.
-        // Only hand-written IL can produce such a blob.
-        | PrimitiveType.Boolean -> readPrimitive 1 (fun b o -> CustomAttribFixedArg.Bool (b.[o] <> 0uy))
+        | PrimitiveType.Boolean -> readPrimitive 1 (fun b o -> CustomAttribFixedArg.Bool b.[o])
         | PrimitiveType.Char -> readPrimitive 2 (fun b o -> CustomAttribFixedArg.Char (char (u16 b o)))
         | PrimitiveType.SByte -> readPrimitive 1 (fun b o -> CustomAttribFixedArg.I1 (sbyte b.[o]))
         | PrimitiveType.Byte -> readPrimitive 1 (fun b o -> CustomAttribFixedArg.U1 b.[o])
@@ -1514,6 +1513,8 @@ module CustomAttribute =
             match readElem (CustomAttribArgShape.Primitive PrimitiveType.Boolean) blob valueOffset with
             | Error e -> AttributeUsageParse.ValidOnOnly (validOn, e)
             | Ok (CustomAttribFixedArg.Bool value, next) ->
+                let value = value <> 0uy
+
                 if isAllowMultiple then
                     loop (remainingArgs - 1) next (Some value) inherited
                 else
