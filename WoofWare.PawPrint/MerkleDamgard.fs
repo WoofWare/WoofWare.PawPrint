@@ -4,6 +4,13 @@ open System
 open System.Buffers.Binary
 open System.Collections.Immutable
 
+/// The byte order in which a hash's padding writes the length of the message in bits, as a 64-bit
+/// integer.
+[<RequireQualifiedAccess>]
+type internal MerkleDamgardLengthEncoding =
+    | BigEndian
+    | LittleEndian
+
 /// The running state of a Merkle–Damgård hash between two `MerkleDamgard.update` calls. `'chain`
 /// is the chaining value the compression function folds each block into.
 ///
@@ -15,7 +22,7 @@ type internal MerkleDamgardState<'chain> =
             Chain : 'chain
             /// Bytes fed since the last complete block: always fewer than a block.
             Pending : ImmutableArray<byte>
-            /// Bytes fed in total, which the padding encodes as a bit count.
+            /// Bytes fed in total, which the padding encodes as a bit count, modulo 2^64.
             Length : uint64
         }
 
@@ -29,7 +36,7 @@ type internal MerkleDamgardState<'chain> =
 module internal MerkleDamgard =
     /// The block size in bytes: the message is padded to a multiple of this.
     [<Literal>]
-    let BlockSize = 64
+    let private BlockSize = 64
 
     /// The size in bytes of the message length at the end of the padding.
     [<Literal>]
@@ -42,9 +49,6 @@ module internal MerkleDamgard =
             Pending = ImmutableArray<byte>.Empty
             Length = 0UL
         }
-
-    /// How many bytes have been fed so far.
-    let length (state : MerkleDamgardState<'chain>) : uint64 = state.Length
 
     let private compressBlocks
         (compress : 'chain -> byte[] -> int -> 'chain)
@@ -87,7 +91,12 @@ module internal MerkleDamgard =
 
     /// The chaining value after everything fed so far and its padding. Pure: the state is
     /// untouched, so feeding more bytes afterwards continues the same computation.
-    let finish (compress : 'chain -> byte[] -> int -> 'chain) (state : MerkleDamgardState<'chain>) : 'chain =
+    let finish
+        (lengthEncoding : MerkleDamgardLengthEncoding)
+        (compress : 'chain -> byte[] -> int -> 'chain)
+        (state : MerkleDamgardState<'chain>)
+        : 'chain
+        =
         // A 0x80 byte, zeros up to the length's size short of a block boundary, then the length in
         // bits.
         let pendingLength = state.Pending.Length
@@ -98,9 +107,11 @@ module internal MerkleDamgard =
         state.Pending.CopyTo padded
         padded.[pendingLength] <- 0x80uy
 
-        BinaryPrimitives.WriteUInt64BigEndian (
-            Span<byte> (padded, padded.Length - LengthSize, LengthSize),
-            state.Length * 8UL
-        )
+        let lengthField = Span<byte> (padded, padded.Length - LengthSize, LengthSize)
+        let bitLength = state.Length * 8UL
+
+        match lengthEncoding with
+        | MerkleDamgardLengthEncoding.BigEndian -> BinaryPrimitives.WriteUInt64BigEndian (lengthField, bitLength)
+        | MerkleDamgardLengthEncoding.LittleEndian -> BinaryPrimitives.WriteUInt64LittleEndian (lengthField, bitLength)
 
         compressBlocks compress state.Chain padded blocks

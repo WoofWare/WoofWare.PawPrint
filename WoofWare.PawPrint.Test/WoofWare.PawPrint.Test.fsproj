@@ -335,7 +335,7 @@
     <Compile Include="TestGetInterfaceMethodImplementation.fs" />
     <Compile Include="TestGetInterfacesOrder.fs" />
     <Compile Include="TestGcHandleRegistry.fs" />
-    <Compile Include="TestSha256.fs" />
+    <Compile Include="TestEvpDigestState.fs" />
     <Compile Include="TestEvpDigestRegistry.fs" />
     <Compile Include="TestSocketCreation.fs" />
     <Compile Include="TestEmulatedKernelCurrentDirectory.fs" />

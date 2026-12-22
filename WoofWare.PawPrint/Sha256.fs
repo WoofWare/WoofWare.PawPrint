@@ -16,10 +16,6 @@ type Sha256State =
 
 [<RequireQualifiedAccess>]
 module Sha256 =
-    /// The block size in bytes: the message is padded to a multiple of this.
-    [<Literal>]
-    let BlockSize = MerkleDamgard.BlockSize
-
     /// The digest size in bytes.
     [<Literal>]
     let DigestSize = 32
@@ -111,9 +107,6 @@ module Sha256 =
     /// The state before any byte has been fed.
     let empty : Sha256State = Sha256State (MerkleDamgard.init initialHash)
 
-    /// How many bytes have been fed so far.
-    let length (Sha256State state : Sha256State) : uint64 = MerkleDamgard.length state
-
     let inline private rotr (x : uint32) (n : int) : uint32 = (x >>> n) ||| (x <<< (32 - n))
 
     /// FIPS 180-4 section 6.2.2: fold one 64-byte block, starting at `offset` of `block`, into
@@ -173,7 +166,7 @@ module Sha256 =
     /// The digest of everything fed so far. Pure: the state is untouched, so feeding more bytes
     /// afterwards continues the same computation.
     let finish (Sha256State state : Sha256State) : ImmutableArray<byte> =
-        let hash = MerkleDamgard.finish compress state
+        let hash = MerkleDamgard.finish MerkleDamgardLengthEncoding.BigEndian compress state
 
         let digest = Array.zeroCreate<byte> DigestSize
 
@@ -181,6 +174,3 @@ module Sha256 =
             BinaryPrimitives.WriteUInt32BigEndian (Span<byte> (digest, 4 * i, 4), hash.[i])
 
         ImmutableArray.Create<byte> digest
-
-    /// The digest of `bytes` in one step.
-    let hash (bytes : ImmutableArray<byte>) : ImmutableArray<byte> = empty |> update bytes |> finish
