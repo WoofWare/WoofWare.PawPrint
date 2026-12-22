@@ -54,6 +54,7 @@
     <Compile Include="Sha256.fs" />
     <Compile Include="Sha512.fs" />
     <Compile Include="OpenSslObjectTable.fs" />
+    <Compile Include="Crc32.fs" />
     <Compile Include="EvpDigestRegistry.fs" />
     <Compile Include="HmacRegistry.fs" />
     <Compile Include="TypeHandleRegistry.fs" />
@@ -286,6 +287,7 @@
     <Compile Include="Native\NativeLowLevelMonitor.fs" />
     <Compile Include="Native\NativeLowLevelFutex.fs" />
     <Compile Include="Native\NativeCryptoNative.fs" />
+    <Compile Include="Native\NativeCompression.fs" />
     <Compile Include="Native\NativeDispatch.fs" />
     <!-- After the field and object ops, whose `ldflda`/`ldsflda`/`newobj` bodies it shares, and
          after NativeRuntimeTypeHelpers.fs, whose type-name renderer formats CoreCLR's
