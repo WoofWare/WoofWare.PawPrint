@@ -9,17 +9,28 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// AES in every modelled mode, against the host's implementation.
+/// AES and triple DES in every modelled mode, against the host's implementations.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
-module TestAesState =
+module TestBlockCipherState =
 
-    let private cipherFor (key : byte[]) : BlockCipher =
-        match key.Length with
-        | 16 -> BlockCipher.Aes AesKeySize.Aes128
-        | 24 -> BlockCipher.Aes AesKeySize.Aes192
-        | 32 -> BlockCipher.Aes AesKeySize.Aes256
-        | other -> failwith $"no AES key is %d{other} bytes"
+    [<RequireQualifiedAccess>]
+    type Family =
+        | Aes
+        | TripleDes
+
+    let private cipherFor (family : Family) (key : byte[]) : BlockCipher =
+        match family, key.Length with
+        | Family.Aes, 16 -> BlockCipher.Aes AesKeySize.Aes128
+        | Family.Aes, 24 -> BlockCipher.Aes AesKeySize.Aes192
+        | Family.Aes, 32 -> BlockCipher.Aes AesKeySize.Aes256
+        | Family.TripleDes, 24 -> BlockCipher.TripleDes
+        | _, other -> failwith $"no %O{family} key is %d{other} bytes"
+
+    let private blockSize (family : Family) : int =
+        match family with
+        | Family.Aes -> 16
+        | Family.TripleDes -> 8
 
     let private hex (bytes : byte seq) : string =
         Convert.ToHexString(Seq.toArray bytes).ToLowerInvariant ()
@@ -28,7 +39,7 @@ module TestAesState =
     [<TestCase(16, "69c4e0d86a7b0430d8cdb78070b4c55a")>]
     [<TestCase(24, "dda97ca4864cdfe06eaf70a0ec0d7191")>]
     [<TestCase(32, "8ea2b7ca516745bfeafc49904b496089")>]
-    let ``known answers`` (keyLength : int, ciphertext : string) : unit =
+    let ``AES known answers`` (keyLength : int, ciphertext : string) : unit =
         let key =
             AesBlockCipher.expandKey (ImmutableArray.CreateRange (Array.init keyLength byte))
 
@@ -37,23 +48,55 @@ module TestAesState =
         hex encrypted |> shouldEqual ciphertext
         AesBlockCipher.decryptBlock key encrypted |> shouldEqual plaintext
 
+    /// Triple DES of `Now is t`. When the three keys are equal it is DES, and the first case is FIPS 81's
+    /// DES example. The rest are real .NET's on Linux, which OpenSSL 1.1.1w and 3.5 agree on. The last
+    /// two keys differ only in their parity bits.
+    [<TestCase("0123456789abcdef0123456789abcdef0123456789abcdef", "3fa40e8a984d4815")>]
+    [<TestCase("0123456789abcdef0123456789abcdef000306090c0f1215", "2a39c57d68e952e2")>]
+    [<TestCase("000000000000000000000000000000000000000000000000", "7d65484be578dd0d")>]
+    [<TestCase("010101010101010101010101010101010101010101010101", "7d65484be578dd0d")>]
+    let ``triple DES known answers`` (key : string, ciphertext : string) : unit =
+        let key =
+            TripleDesBlockCipher.expandKey (ImmutableArray.CreateRange (Convert.FromHexString key))
+
+        let plaintext = "Now is t"B
+        let encrypted = TripleDesBlockCipher.encryptBlock key plaintext
+        hex encrypted |> shouldEqual ciphertext
+        TripleDesBlockCipher.decryptBlock key encrypted |> shouldEqual plaintext
+
     /// The host's encryption of a whole number of blocks.
-    let private hostEncrypt (mode : BlockCipherMode) (key : byte[]) (iv : byte[]) (plaintext : byte[]) : byte[] =
-        use aes = Aes.Create ()
-        aes.Key <- key
+    let private hostEncrypt
+        (family : Family)
+        (mode : BlockCipherMode)
+        (key : byte[])
+        (iv : byte[])
+        (plaintext : byte[])
+        : byte[]
+        =
+        use algorithm : SymmetricAlgorithm =
+            match family with
+            | Family.Aes -> Aes.Create ()
+            | Family.TripleDes -> TripleDES.Create ()
+
+        algorithm.Key <- key
 
         match mode with
-        | BlockCipherMode.Ecb -> aes.EncryptEcb (plaintext, PaddingMode.None)
-        | BlockCipherMode.Cbc -> aes.EncryptCbc (plaintext, iv, PaddingMode.None)
-        | BlockCipherMode.Cfb8 -> aes.EncryptCfb (plaintext, iv, PaddingMode.None, 8)
-        | BlockCipherMode.CfbBlock -> aes.EncryptCfb (plaintext, iv, PaddingMode.None, 128)
+        | BlockCipherMode.Ecb -> algorithm.EncryptEcb (plaintext, PaddingMode.None)
+        | BlockCipherMode.Cbc -> algorithm.EncryptCbc (plaintext, iv, PaddingMode.None)
+        | BlockCipherMode.Cfb8 -> algorithm.EncryptCfb (plaintext, iv, PaddingMode.None, 8)
+        | BlockCipherMode.CfbBlock -> algorithm.EncryptCfb (plaintext, iv, PaddingMode.None, 8 * blockSize family)
 
-    let private modes : BlockCipherMode list =
+    let private cases : TestCaseData list =
         [
-            BlockCipherMode.Ecb
-            BlockCipherMode.Cbc
-            BlockCipherMode.Cfb8
-            BlockCipherMode.CfbBlock
+            for family in [ Family.Aes ; Family.TripleDes ] do
+                for mode in
+                    [
+                        BlockCipherMode.Ecb
+                        BlockCipherMode.Cbc
+                        BlockCipherMode.Cfb8
+                        BlockCipherMode.CfbBlock
+                    ] do
+                    TestCaseData(family, mode).SetArgDisplayNames (string<Family> family, string<BlockCipherMode> mode)
         ]
 
     let private genBytes (length : int) : Gen<byte[]> =
@@ -86,9 +129,15 @@ module TestAesState =
             DecryptChunks : int list
         }
 
-    let private genCase (mode : BlockCipherMode) : Gen<Case> =
+    let private genCase (family : Family) (mode : BlockCipherMode) : Gen<Case> =
         gen {
-            let! keyLength = Gen.elements [ 16 ; 24 ; 32 ]
+            let! keyLength =
+                Gen.elements (
+                    match family with
+                    | Family.Aes -> [ 16 ; 24 ; 32 ]
+                    | Family.TripleDes -> [ 24 ]
+                )
+
             let! key = genBytes keyLength
 
             let! iv =
@@ -97,11 +146,11 @@ module TestAesState =
                     | BlockCipherMode.Ecb -> 0
                     | BlockCipherMode.Cbc
                     | BlockCipherMode.Cfb8
-                    | BlockCipherMode.CfbBlock -> 16
+                    | BlockCipherMode.CfbBlock -> blockSize family
                 )
 
             let! blocks = Gen.choose (0, 12)
-            let! plaintext = genBytes (16 * blocks)
+            let! plaintext = genBytes (blockSize family * blocks)
             let! encryptChunks = genChunks plaintext.Length
             let! decryptChunks = genChunks plaintext.Length
 
@@ -117,6 +166,7 @@ module TestAesState =
 
     /// Feeds `input` in `chunks`, requiring of each update the output its input so far allows.
     let private feed
+        (family : Family)
         (mode : BlockCipherMode)
         (state : BlockCipherState)
         (input : byte[])
@@ -135,8 +185,8 @@ module TestAesState =
                 match mode with
                 | BlockCipherMode.Ecb
                 | BlockCipherMode.Cbc ->
-                    output.Length |> shouldEqual (offset - offset % 16)
-                    BlockCipherState.isComplete state |> shouldEqual (offset % 16 = 0)
+                    output.Length |> shouldEqual (offset - offset % blockSize family)
+                    BlockCipherState.isComplete state |> shouldEqual (offset % blockSize family = 0)
                 | BlockCipherMode.Cfb8
                 | BlockCipherMode.CfbBlock ->
                     output.Length |> shouldEqual offset
@@ -150,38 +200,41 @@ module TestAesState =
 
     /// The parts of an implementation the comparison with the host must be seen to reach.
     [<RequireQualifiedAccess>]
-    type private AesPath =
+    type private Path =
         /// An update that ends inside a block, so that the next must carry on from there.
         | Straddling
-        | Key128
-        | Key192
-        | Key256
+        | Cipher of BlockCipher
 
-    [<TestCaseSource(nameof modes)>]
-    let ``encryption in any chunking is the host's, and decryption undoes it`` (mode : BlockCipherMode) : unit =
-        let property (cover : AesPath -> unit) (case : Case) : unit =
-            let expected = hostEncrypt mode case.Key case.Iv case.Plaintext
+    [<TestCaseSource(nameof cases)>]
+    let ``encryption in any chunking is the host's, and decryption undoes it``
+        (family : Family)
+        (mode : BlockCipherMode)
+        : unit
+        =
+        let property (cover : Path -> unit) (case : Case) : unit =
+            let expected = hostEncrypt family mode case.Key case.Iv case.Plaintext
 
             let create (direction : EvpCipherDirection) : BlockCipherState =
                 BlockCipherState.create
-                    (cipherFor case.Key)
+                    (cipherFor family case.Key)
                     mode
                     direction
                     (ImmutableArray.CreateRange case.Key)
                     (ImmutableArray.CreateRange case.Iv)
 
             let encrypted, encryptor =
-                feed mode (create EvpCipherDirection.Encrypt) case.Plaintext case.EncryptChunks
+                feed family mode (create EvpCipherDirection.Encrypt) case.Plaintext case.EncryptChunks
 
             hex encrypted |> shouldEqual (hex expected)
 
             let decrypted, _ =
-                feed mode (create EvpCipherDirection.Decrypt) expected case.DecryptChunks
+                feed family mode (create EvpCipherDirection.Decrypt) expected case.DecryptChunks
 
             hex decrypted |> shouldEqual (hex case.Plaintext)
 
             let again, _ =
                 feed
+                    family
                     mode
                     (BlockCipherState.restart (ImmutableArray.CreateRange case.Iv) encryptor)
                     case.Plaintext
@@ -189,20 +242,29 @@ module TestAesState =
 
             hex again |> shouldEqual (hex expected)
 
-            if case.EncryptChunks |> List.scan (+) 0 |> List.exists (fun at -> at % 16 <> 0) then
-                cover AesPath.Straddling
+            if
+                case.EncryptChunks
+                |> List.scan (+) 0
+                |> List.exists (fun at -> at % blockSize family <> 0)
+            then
+                cover Path.Straddling
 
-            cover (
-                match case.Key.Length with
-                | 16 -> AesPath.Key128
-                | 24 -> AesPath.Key192
-                | _ -> AesPath.Key256
-            )
+            cover (Path.Cipher (cipherFor family case.Key))
 
         let coverage =
-            CoverageSample.check (Config.QuickThrowOnFailure.WithMaxTest 400) (Arb.fromGen (genCase mode)) property
+            CoverageSample.check
+                (Config.QuickThrowOnFailure.WithMaxTest 400)
+                (Arb.fromGen (genCase family mode))
+                property
 
-        for path in [ AesPath.Straddling ; AesPath.Key128 ; AesPath.Key192 ; AesPath.Key256 ] do
+        let ciphers =
+            match family with
+            | Family.Aes ->
+                [ AesKeySize.Aes128 ; AesKeySize.Aes192 ; AesKeySize.Aes256 ]
+                |> List.map BlockCipher.Aes
+            | Family.TripleDes -> [ BlockCipher.TripleDes ]
+
+        for path in Path.Straddling :: List.map Path.Cipher ciphers do
             coverage.Count path |> shouldBeGreaterThan 60
 
     /// The CFB modes need no whole block. The host pads the last one with zeros, and its first bytes do
@@ -219,7 +281,7 @@ module TestAesState =
 
             let state =
                 BlockCipherState.create
-                    (cipherFor key)
+                    (cipherFor Family.Aes key)
                     BlockCipherMode.CfbBlock
                     EvpCipherDirection.Encrypt
                     (ImmutableArray.CreateRange key)

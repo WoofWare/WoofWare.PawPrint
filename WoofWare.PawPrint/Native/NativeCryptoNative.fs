@@ -7,7 +7,7 @@ open System.Collections.Immutable
 /// The `libSystem.Security.Cryptography.Native.OpenSsl` shim: the EVP digest entry points
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
 /// `Interop.EVP.DigestAlgs.cs`), the HMAC ones (`Interop.Hmac.cs`), `CryptoNative_Pbkdf2`, and the
-/// EVP cipher ones for AES (`Interop.EVP.Cipher.cs`). Also
+/// EVP cipher ones for AES and triple DES (`Interop.EVP.Cipher.cs`). Also
 /// the `CryptoNative_EnsureOpenSslInitialized` call that `Interop.CryptoInitializer`'s class
 /// constructor makes before any of them (every other `Interop.Crypto` member is preceded by that
 /// class constructor), and `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`.
@@ -1015,8 +1015,13 @@ module NativeCryptoNative =
             let keyLength = NativeCall.int32Argument operation instruction.Arguments.[2]
 
             if keyLength <> 8 * keyBytes then
-                failwith
-                    $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Block (cipher, mode)} takes %d{8 * keyBytes} bits. CoreLib chooses the cipher by the length of the key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+                match cipher, keyLength with
+                | BlockCipher.TripleDes, 128 ->
+                    failwith
+                        $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Block (cipher, mode)} takes %d{8 * keyBytes} bits. OpenSSL refuses the key, and real .NET throws a CryptographicException whose text depends on the version of OpenSSL, which PawPrint does not model. CoreLib asks for this only in the one-shot methods of a TripleDES whose key is 16 bytes: give it all 24, or use CreateEncryptor or CreateDecryptor."
+                | _ ->
+                    failwith
+                        $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Block (cipher, mode)} takes %d{8 * keyBytes} bits. CoreLib chooses the cipher by the length of the key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
 
             let direction =
                 match NativeCall.int32Argument operation instruction.Arguments.[4] with
@@ -1736,6 +1741,14 @@ module NativeCryptoNative =
             evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes256, BlockCipherMode.Cfb8))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes256Cfb128"),
             evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes256, BlockCipherMode.CfbBlock))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpDes3Ecb"),
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.TripleDes, BlockCipherMode.Ecb))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpDes3Cbc"),
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.TripleDes, BlockCipherMode.Cbc))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpDes3Cfb8"),
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.TripleDes, BlockCipherMode.Cfb8))
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpDes3Cfb64"),
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.TripleDes, BlockCipherMode.CfbBlock))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherCreate2"),
             evpCipherCreate2
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherDestroy"),
