@@ -140,6 +140,7 @@
     <Compile Include="TestMarshalOffsetOf.fs" />
     <Compile Include="TestMarshalLayoutClass.fs" />
     <Compile Include="TestMarshalBoolCharFields.fs" />
+    <Compile Include="TestMarshalFixedStringFields.fs" />
     <Compile Include="TestMarshalIllegalFieldNesting.fs" />
     <Compile Include="TestMarshalByValArrayLayout.fs" />
     <Compile Include="TestStructureMarshalerRefusal.fs" />
