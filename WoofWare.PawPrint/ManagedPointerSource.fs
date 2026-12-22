@@ -629,36 +629,6 @@ module RuntimeTypeHandleTarget =
 
         RuntimeTypeHandleTarget.OpenConstructed (definition, arguments)
 
-    /// Whether every function pointer `handle` is spelled with, down to but not into a nominal type, has
-    /// the header that identifies its type.
-    let private hasCanonicalHeaders (handle : ConcreteTypeHandle) : bool =
-        // By object, and with a worklist, as `forallNodes` walks a target.
-        let asked = HashSet<ConcreteTypeHandle> HashIdentity.Reference
-
-        let rec go (pending : ConcreteTypeHandle list) : bool =
-            match pending with
-            | [] -> true
-            | handle :: pending when not (asked.Add handle) -> go pending
-            | handle :: pending ->
-                match handle with
-                // Its arguments are a row of `AllConcreteTypes`, which only concretisation writes.
-                | ConcreteTypeHandle.Concrete _ -> go pending
-                | ConcreteTypeHandle.Byref element
-                | ConcreteTypeHandle.Pointer element
-                | ConcreteTypeHandle.OneDimArrayZero element
-                | ConcreteTypeHandle.Array (element, _) -> go (element :: pending)
-                | ConcreteTypeHandle.Continuation layout -> go (Option.toList layout.Result @ pending)
-                | ConcreteTypeHandle.FunctionPointer signature ->
-                    let returned =
-                        match signature.ReturnType with
-                        | MethodReturnType.Void -> []
-                        | MethodReturnType.Returns ty -> [ ty ]
-
-                    signature.Header.ForFunctionPointerType = signature.Header
-                    && go (returned @ signature.ParameterTypes @ pending)
-
-        go [ handle ]
-
     /// Check the canonicalisation rules `openConstructed`, `composite` and `functionPointer` establish,
     /// of `target` and everything it is built over. Called at `TypeHandleRegistry.getOrAllocate`, the one
     /// choke point through which a target becomes a guest-visible `Type`, so that anything constructing
@@ -685,7 +655,7 @@ module RuntimeTypeHandleTarget =
                 | RuntimeTypeHandleTarget.FunctionPointer canonical when canonical.Header = signature.Header -> true
                 | collapsed -> refuse target collapsed
             | RuntimeTypeHandleTarget.Closed handle ->
-                hasCanonicalHeaders handle
+                AllConcreteTypes.hasCanonicalHeaders handle
                 || failwith
                     $"RuntimeTypeHandleTarget: %O{target} is not canonical; it holds a function pointer type that names the unmanaged calling convention it was spelled with"
             | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _

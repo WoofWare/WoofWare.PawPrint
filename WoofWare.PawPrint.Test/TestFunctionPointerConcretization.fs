@@ -302,3 +302,42 @@ module TestFunctionPointerConcretization =
 
                     leftHandle = rightHandle
                     |> shouldEqual (normaliseAsCoreClr left = normaliseAsCoreClr right)
+
+    /// A nominal handle does not show its arguments, so nothing downstream could find the second
+    /// handle this would give one instantiation.
+    [<Test>]
+    let ``An instantiation over a function pointer that names an unmanaged convention is not interned`` () : unit =
+        let list =
+            corelib.TypeDefs.Values
+            |> Seq.find (fun ty -> ty.Namespace = "System.Collections.Generic" && ty.Name = "List`1")
+
+        let intern (convention : byte) : unit =
+            let pointer : ConcreteTypeHandle =
+                ConcreteTypeHandle.FunctionPointer
+                    {
+                        Header = ComparableSignatureHeader.Make (SignatureHeader convention)
+                        ParameterTypes = []
+                        GenericParameterCount = 0
+                        RequiredParameterCount = 0
+                        ReturnType = MethodReturnType.Void
+                    }
+
+            let instantiation =
+                ConcreteType.makeFromIdentity
+                    list.Identity
+                    list.Namespace
+                    list.Name
+                    (ImmutableArray.Create (ConcreteTypeHandle.OneDimArrayZero pointer))
+
+            match AllConcreteTypes.add baseClassTypes loadedAssemblies instantiation concreteTypes with
+            | Ok _ -> ()
+            | Error refusal -> failwith (TypeLoadRefusal.describe refusal)
+
+        // Managed, and the header every unmanaged one has.
+        intern 0x0uy
+        intern 0x9uy
+
+        for convention in [ 0x1uy ; 0x2uy ; 0x3uy ; 0x4uy ] do
+            let thrown = Assert.Throws<exn> (fun () -> intern convention)
+            thrown.Message |> shouldContainText "List`1"
+            thrown.Message |> shouldContainText "calling convention"

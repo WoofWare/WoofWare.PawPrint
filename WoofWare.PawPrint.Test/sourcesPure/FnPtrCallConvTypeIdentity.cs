@@ -38,6 +38,14 @@ unsafe class OpenMembers<T>
         delegate* unmanaged[Fastcall]<T, void> fastcall,
         delegate* unmanaged<T, void> unmanaged,
         delegate*<T, void> managed) => stdcall;
+
+    public static void Locals()
+    {
+        delegate* unmanaged[Cdecl]<T, void> cdecl = null;
+        delegate* unmanaged[Stdcall]<T, void> stdcall = null;
+        delegate*<T, void> managed = null;
+        Program.Keep(&cdecl, &stdcall, &managed);
+    }
 }
 
 interface I<T>
@@ -98,6 +106,11 @@ unsafe class Program
         && left.TypeHandle.Equals(right.TypeHandle)
         && left.GetHashCode() == right.GetHashCode();
 
+    // Its arguments' addresses are taken, so the caller's locals are in its metadata.
+    public static void Keep(void* first, void* second, void* third)
+    {
+    }
+
     static int Typeof()
     {
         Type cdecl = typeof(delegate* unmanaged[Cdecl]<int, void>);
@@ -150,6 +163,12 @@ unsafe class Program
         if (cdecl == parameters[2].ParameterType) return 31;
         if (!Same(cdecl, method.ReturnType)) return 32;
 
+        var locals = typeof(OpenMembers<int>).GetMethod("Locals").GetMethodBody().LocalVariables;
+
+        if (!Same(cdecl, locals[0].LocalType)) return 33;
+        if (!Same(cdecl, locals[1].LocalType)) return 34;
+        if (cdecl == locals[2].LocalType) return 35;
+
         return 0;
     }
 
@@ -166,6 +185,12 @@ unsafe class Program
         if (!Same(cdecl, parameters[4].ParameterType)) return 45;
         if (cdecl == parameters[5].ParameterType) return 46;
         if (!Same(cdecl, method.ReturnType)) return 47;
+
+        var locals = typeof(OpenMembers<>).GetMethod("Locals").GetMethodBody().LocalVariables;
+
+        if (!Same(cdecl, locals[0].LocalType)) return 48;
+        if (!Same(cdecl, locals[1].LocalType)) return 49;
+        if (cdecl == locals[2].LocalType) return 50;
 
         return 0;
     }

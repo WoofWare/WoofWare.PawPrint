@@ -383,6 +383,39 @@ module AllConcreteTypes =
     let getRequiredNonGenericHandle (allConcreteTypes : AllConcreteTypes) (ty : TypeInfo<'a, 'b>) : ConcreteTypeHandle =
         findExistingNonGenericConcreteType allConcreteTypes ty.Identity |> Option.get
 
+    /// Whether every function pointer type among the types `handle` is built from has the header that
+    /// identifies it (`ComparableSignatureHeader.ForFunctionPointerType`). A handle without that is a
+    /// second handle for one type. Every handle concretisation makes has it, and so do the arguments of
+    /// every interned type, so a nominal handle always does.
+    let hasCanonicalHeaders (handle : ConcreteTypeHandle) : bool =
+        // By object, so that a part standing in many positions is asked once; and with a worklist, so that
+        // a deep handle does not exhaust the stack.
+        let asked = HashSet<ConcreteTypeHandle> HashIdentity.Reference
+
+        let rec go (pending : ConcreteTypeHandle list) : bool =
+            match pending with
+            | [] -> true
+            | handle :: pending when not (asked.Add handle) -> go pending
+            | handle :: pending ->
+                match handle with
+                // `intern` checked its arguments.
+                | ConcreteTypeHandle.Concrete _ -> go pending
+                | ConcreteTypeHandle.Byref element
+                | ConcreteTypeHandle.Pointer element
+                | ConcreteTypeHandle.OneDimArrayZero element
+                | ConcreteTypeHandle.Array (element, _) -> go (element :: pending)
+                | ConcreteTypeHandle.Continuation layout -> go (Option.toList layout.Result @ pending)
+                | ConcreteTypeHandle.FunctionPointer signature ->
+                    let returned =
+                        match signature.ReturnType with
+                        | MethodReturnType.Void -> []
+                        | MethodReturnType.Returns ty -> [ ty ]
+
+                    signature.Header.ForFunctionPointerType = signature.Header
+                    && go (returned @ signature.ParameterTypes @ pending)
+
+        go [ handle ]
+
     let private intern
         (loaded : LoadedAssemblies)
         (ct : ConcreteType<ConcreteTypeHandle>)
@@ -393,6 +426,10 @@ module AllConcreteTypes =
 
         if this.ReverseIndex.ContainsKey key then
             failwith $"BUG: %O{ct} is already interned; a caller must look it up before adding it"
+
+        if not (Seq.forall hasCanonicalHeaders ct.Generics) then
+            failwith
+                $"BUG: an argument of an instantiation of %s{ct.Namespace}.%s{ct.Name} holds a function pointer type that names the unmanaged calling convention it was spelled with, so it is not the handle of that type"
 
         // `ClassLoader::LoadTypeDefThrowing` does not load a type of a dynamic module that is not
         // yet created: it raises the AppDomain's TypeResolve event, whose handler may name another
@@ -2082,8 +2119,15 @@ module TypeConcretization =
         if left <> right then
             Ok false
         elif mentionsUnmanagedFunctionPointer ctx.ConcreteTypes left then
+            // Only the head is named: an instantiation may name one argument many times over at every
+            // level, and writing the type out in full would write each occurrence out again.
+            let head =
+                match AllConcreteTypes.lookup left ctx.ConcreteTypes with
+                | Some concrete -> $"an instantiation of %s{concrete.Namespace}.%s{concrete.Name}"
+                | None -> "an array, byref, pointer or function pointer type"
+
             unmodelled
-                $"TODO: comparing two signatures at a type argument supplied as the runtime type %s{AllConcreteTypes.describe ctx.LoadedAssemblies ctx.ConcreteTypes left}, which contains an unmanaged function pointer. CoreCLR compares the calling convention each signature spells, and the runtime type does not record which one that was"
+                $"TODO: comparing two signatures at a type argument supplied as a runtime type, %s{head}, which contains an unmanaged function pointer. CoreCLR compares the calling convention each signature spells, and the runtime type does not record which one that was"
         else
             Ok true
 

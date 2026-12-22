@@ -1333,6 +1333,52 @@ public class OpenGeneric<T>
         equivalentBetween fixture managed managed (takesFormal 0) (takes SignatureCallingConvention.Default)
         |> shouldEqual true
 
+    /// Thirty instantiations, each naming the last seven times, are thirty rows, and written out in full
+    /// are 7^30 types.
+    [<Test>]
+    let ``refusing a type argument with shared parts does not write each of them out`` () =
+        let fixture = fixture ()
+
+        let tuple =
+            fixture.BaseClassTypes.Corelib.TypeDefs.Values
+            |> Seq.find (fun ty -> ty.Namespace = "System" && ty.Name = "Tuple`7")
+
+        let ofSevenVariables =
+            TypeDefn.GenericInstantiation (
+                nominalOf tuple,
+                ImmutableArray.CreateRange (Seq.replicate 7 (TypeDefn.GenericTypeParameter 0))
+            )
+
+        let concretiseAt (state : IlMachineState) (argument : ConcreteTypeHandle list) (ty : TypeDefn) =
+            IlMachineState.concretizeType
+                fixture.LoggerFactory
+                fixture.BaseClassTypes
+                state
+                fixture.Assembly.DefinitionFullName
+                (ImmutableArray.CreateRange argument)
+                ImmutableArray.Empty
+                ty
+
+        let state, handle =
+            (concretiseAt fixture.State [] (functionPointerArray SignatureCallingConvention.CDecl), [ 1..30 ])
+            ||> List.fold (fun (state, handle) _ -> concretiseAt state [ handle ] ofSevenVariables)
+
+        let context =
+            TypeConcretization.SubstitutionContext.ofClosed (ImmutableArray.Create handle)
+
+        let fixture =
+            { fixture with
+                State = state
+            }
+
+        let thrown =
+            Assert.Throws<exn> (fun () ->
+                equivalentBetween fixture context context (takesFormal 0) (takesFormal 0)
+                |> ignore<bool>
+            )
+
+        thrown.Message |> shouldContainText "an instantiation of System.Tuple`7"
+
     /// An extends clause may apply the base to a type *built from* the derived type's variable rather
     /// than to the variable itself — `WhenAllPromise<T> : Task<T[]>` in corelib. The substitution has
     /// to carry that whole spelling, not just a choice between "closed" and "a variable".
