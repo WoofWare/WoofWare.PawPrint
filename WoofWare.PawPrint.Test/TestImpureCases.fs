@@ -4311,6 +4311,9 @@ module TestImpureCases =
             KernelConfig =
                 { KernelConfig.Default with
                     UnixPlatform = platform
+                    // Far from the epoch, so that a `UTIME_NOW` which stored a
+                    // zero time is not taken for the clock's.
+                    WallClockEpochMs = 1_700_000_000_000L
                     FileSystem =
                         Map.ofList
                             [
