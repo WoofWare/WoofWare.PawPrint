@@ -568,22 +568,59 @@ module TestByteViewChainAccess =
     /// spelling, and storage that no type view can be taken of is still navigated by field.
     [<Test>]
     let ``the address of a field through a pointer that views its declaring type adds only the field`` () : unit =
-        let mutable checked' = 0
+        // The storage itself has name-keyed fields, which declare no type to compare.
+        let applicable =
+            caseGen
+            |> Gen.filter (fun case -> not (List.isEmpty case.Path) && Option.isSome case.Field)
 
         let property (case : Case) : bool =
-            match case.Path, case.Field with
-            // The storage itself has name-keyed fields, which declare no type to compare.
-            | [], _
-            | _, None -> true
-            | _, Some field ->
-                checked' <- checked' + 1
-                let state, _, src = rooted case
-                let src = ManagedPointerSource.requireAddressed src
-                let address = IlMachineState.fieldAddress bct state field.Id src
-                address = AddressedByref.appendProjection (ByrefProjection.Field field.Id) src
+            let field = Option.get case.Field
+            let state, _, src = rooted case
+            let src = ManagedPointerSource.requireAddressed src
 
-        Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
-        checked' |> shouldBeGreaterThan 100
+            IlMachineState.fieldAddress bct state field.Id src = AddressedByref.appendProjection
+                (ByrefProjection.Field field.Id)
+                src
+
+        Check.One (config, Prop.forAll (Arb.fromGen applicable) property)
+
+    /// A whole-element store through a cast pointer, `*(E*) &longs[0] = e`, leaves an `E` in the
+    /// array's cell, whatever the array was declared to hold. A pointer to that cell then addresses
+    /// an `E`, and `ldflda` through it is a `Field` step and no more.
+    [<Test>]
+    let ``the address of a field of an array element goes by what the element holds`` () : unit =
+        for element in elements do
+            let field = List.head (fieldsOf element.Zero)
+
+            // An array of one-slot buffers, each as wide as an `E`, with a cell holding an `E` instead.
+            let buffer = storageOf element [ element.Zero ]
+            CliValueType.SizeOf(buffer).Size |> shouldEqual (CliType.sizeOf element.Zero)
+
+            let arr, state =
+                IlMachineState.allocateArray
+                    (ConcreteTypeHandle.OneDimArrayZero storageDeclared)
+                    (fun () -> CliType.ValueType buffer)
+                    2
+                    preparedState
+
+            let state = IlMachineState.setArrayValue arr element.Zero 1 state
+
+            let addressOf (index : int) : AddressedByref =
+                {
+                    Root = ByrefRoot.ArrayElement (arr, index)
+                    Projections = []
+                }
+
+            IlMachineState.fieldAddress bct state field.Id (addressOf 1)
+            |> shouldEqual (AddressedByref.appendProjection (ByrefProjection.Field field.Id) (addressOf 1))
+
+            // The control: the other cell still holds a buffer, so its field is through a view.
+            IlMachineState.fieldAddress bct state field.Id (addressOf 0)
+            |> shouldEqual (
+                addressOf 0
+                |> AddressedByref.appendProjection (ByrefProjection.ReinterpretAs element.Handle)
+                |> AddressedByref.appendProjection (ByrefProjection.Field field.Id)
+            )
 
     /// `ldflda` computes an address, so it needs no storage at its receiver: `&p->f` for `p` one
     /// past the end of an array is legal, and so is `&p->f` for `p` into a frame that has returned.
