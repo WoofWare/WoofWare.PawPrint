@@ -142,7 +142,7 @@ module CustomAttribValueLowering =
 
     /// The handle of the corelib type a primitive serialization type names, as CoreCLR's
     /// `CoreLibBinder::GetElementType` answers it.
-    let private primitiveHandle
+    let primitiveHandle
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (pt : PrimitiveType)
@@ -160,7 +160,7 @@ module CustomAttribValueLowering =
 
     /// `System.Type`, the element type CoreCLR allocates for a `TYPE` array (`CLASS__TYPE` in
     /// `GetTypeHandleFromBlob`).
-    let private systemTypeHandle
+    let systemTypeHandle
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)

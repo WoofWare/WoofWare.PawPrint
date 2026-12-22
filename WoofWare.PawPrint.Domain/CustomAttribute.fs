@@ -203,6 +203,17 @@ type CustomAttribFixedArgsParse =
     /// that enum's; the caller resolves the ones it has not yet resolved and decodes again.
     | AwaitingResolution of names : string list
 
+/// <summary>The outcome of <c>CustomAttribute.readNamedArgValue</c> on a well-formed prefix.</summary>
+[<RequireQualifiedAccess>]
+type CustomAttribNamedArgValueParse =
+    /// The value was decoded: always a <c>CustomAttribFixedArg.Tagged</c>, whose tag is the type the
+    /// argument was read as, and the offset of the first byte after it.
+    | Parsed of value : CustomAttribFixedArg * next : int
+    /// The decoder reached an enum whose resolution was not among those supplied. <c>names</c> is
+    /// every type name met so far, in blob order, ending with that enum's; the caller resolves the
+    /// ones it has not yet resolved and decodes again.
+    | AwaitingResolution of names : string list
+
 /// <summary>
 /// One serialization type as it appears in a <c>CustomAttrib</c> blob (ECMA-335 II.23.3), with any
 /// <c>SZARRAY</c> prefix already stripped: see
@@ -257,9 +268,8 @@ type CustomAttribArrayElement =
 /// This is deliberately not <see cref="T:WoofWare.PawPrint.CustomAttribArgShape"/>: it is what the
 /// bytes say, before any type resolution. The two differ exactly at <c>Enum</c> — the blob names
 /// the enum by a reflection string, but decoding its value needs the *width* of that enum's
-/// underlying type, which only assembly resolution can supply. Callers therefore resolve this into
-/// a <c>CustomAttribArgShape</c> before reading the value, the same two-step the fixed-arg path
-/// already uses.
+/// underlying type, which only assembly resolution can supply. So <c>CustomAttribute.readNamedArgValue</c>
+/// takes what the names resolved to beside this.
 ///
 /// An array's element is a <see cref="T:WoofWare.PawPrint.CustomAttribArrayElement"/> rather than
 /// another <c>FieldOrPropType</c>, so arrays cannot nest. Both of CoreCLR's parsers read the type
@@ -290,9 +300,8 @@ type CustomAttribNamedArgKind =
 /// </summary>
 /// <remarks>
 /// The value is not part of this record because it cannot always be decoded from the blob alone —
-/// see <see cref="T:WoofWare.PawPrint.CustomAttribFieldOrPropType"/>. Callers resolve
-/// <c>ElemType</c> to a <c>CustomAttribArgShape</c> and then call <c>readElem</c> at the offset
-/// this decode returned.
+/// see <see cref="T:WoofWare.PawPrint.CustomAttribFieldOrPropType"/>. Callers pass <c>ElemType</c>
+/// to <c>CustomAttribute.readNamedArgValue</c>, with the offset this decode returned.
 /// </remarks>
 type CustomAttribNamedArgHeader =
     {
@@ -932,22 +941,6 @@ module CustomAttribute =
             | Error e -> Error (ElemStop.Malformed e)
             | Ok (value, next) -> Ok (value, next, names)
 
-        // Record an enum's name, and answer the width of its underlying type if it was resolved.
-        let enumUnderlying (name : string) : Result<EnumUnderlyingType * string list, ElemStop> =
-            let names' = name :: names
-
-            match List.tryItem names.Length answers with
-            | None -> Error (ElemStop.Awaiting names')
-            | Some (CustomAttribResolvedName.Enum underlying) -> Ok (underlying, names')
-            | Some CustomAttribResolvedName.NotEnum ->
-                Error (
-                    ElemStop.Malformed (
-                        sprintf
-                            "CustomAttrib blob: a TAGGED_OBJECT names \"%s\" as an enum, but it resolved to a type that is not one"
-                            name
-                    )
-                )
-
         match shape with
         | CustomAttribArgShape.Primitive pt -> readPrimitiveValue blob pt offset |> malformed
         | CustomAttribArgShape.Type ->
@@ -1008,31 +1001,59 @@ module CustomAttribute =
             | Error e -> Error (ElemStop.Malformed e)
             | Ok (tag, next) ->
 
-            let tagged (valueShape : CustomAttribArgShape) (names : string list) =
-                match readElemResolving answers valueShape blob next names with
-                | Error e -> Error e
-                | Ok (value, after, names) -> Ok (CustomAttribFixedArg.Tagged (tag, value), after, names)
+            readTaggedValue answers tag blob next names
 
-            match tag with
-            | CustomAttribTaggedType.Primitive pt -> tagged (CustomAttribArgShape.Primitive pt) names
-            | CustomAttribTaggedType.Type -> tagged CustomAttribArgShape.Type names
-            | CustomAttribTaggedType.Enum name ->
+    /// Decode the value at <paramref name="offset"/> of a type already read as <paramref name="tag"/>,
+    /// recording first the enum's name if the tag has one, as <c>readElemResolving</c> records names.
+    and private readTaggedValue
+        (answers : CustomAttribResolvedName list)
+        (tag : CustomAttribTaggedType)
+        (blob : ImmutableArray<byte>)
+        (offset : int)
+        (names : string list)
+        : Result<CustomAttribFixedArg * int * string list, ElemStop>
+        =
+        let tagged (valueShape : CustomAttribArgShape) (names : string list) =
+            match readElemResolving answers valueShape blob offset names with
+            | Error e -> Error e
+            | Ok (value, after, names) -> Ok (CustomAttribFixedArg.Tagged (tag, value), after, names)
+
+        // Record an enum's name, and answer the width of its underlying type if it was resolved.
+        let enumUnderlying (name : string) : Result<EnumUnderlyingType * string list, ElemStop> =
+            let names' = name :: names
+
+            match List.tryItem names.Length answers with
+            | None -> Error (ElemStop.Awaiting names')
+            | Some (CustomAttribResolvedName.Enum underlying) -> Ok (underlying, names')
+            | Some CustomAttribResolvedName.NotEnum ->
+                Error (
+                    ElemStop.Malformed (
+                        sprintf
+                            "CustomAttrib blob: an argument's type names \"%s\" as an enum, but it resolved to a type that is not one"
+                            name
+                    )
+                )
+
+        match tag with
+        | CustomAttribTaggedType.Primitive pt -> tagged (CustomAttribArgShape.Primitive pt) names
+        | CustomAttribTaggedType.Type -> tagged CustomAttribArgShape.Type names
+        | CustomAttribTaggedType.Enum name ->
+            match enumUnderlying name with
+            | Error e -> Error e
+            | Ok (underlying, names) -> tagged (CustomAttribArgShape.Enum underlying) names
+        | CustomAttribTaggedType.SzArray element ->
+            match element with
+            | CustomAttribTaggedElementType.Primitive pt ->
+                tagged (CustomAttribArgShape.SzArray (CustomAttribArgShape.Primitive pt)) names
+            | CustomAttribTaggedElementType.Type ->
+                tagged (CustomAttribArgShape.SzArray CustomAttribArgShape.Type) names
+            | CustomAttribTaggedElementType.Object ->
+                tagged (CustomAttribArgShape.SzArray CustomAttribArgShape.TaggedObject) names
+            | CustomAttribTaggedElementType.Enum name ->
                 match enumUnderlying name with
                 | Error e -> Error e
-                | Ok (underlying, names) -> tagged (CustomAttribArgShape.Enum underlying) names
-            | CustomAttribTaggedType.SzArray element ->
-                match element with
-                | CustomAttribTaggedElementType.Primitive pt ->
-                    tagged (CustomAttribArgShape.SzArray (CustomAttribArgShape.Primitive pt)) names
-                | CustomAttribTaggedElementType.Type ->
-                    tagged (CustomAttribArgShape.SzArray CustomAttribArgShape.Type) names
-                | CustomAttribTaggedElementType.Object ->
-                    tagged (CustomAttribArgShape.SzArray CustomAttribArgShape.TaggedObject) names
-                | CustomAttribTaggedElementType.Enum name ->
-                    match enumUnderlying name with
-                    | Error e -> Error e
-                    | Ok (underlying, names) ->
-                        tagged (CustomAttribArgShape.SzArray (CustomAttribArgShape.Enum underlying)) names
+                | Ok (underlying, names) ->
+                    tagged (CustomAttribArgShape.SzArray (CustomAttribArgShape.Enum underlying)) names
 
     /// <summary>
     /// Decode a single <c>Elem</c> (ECMA-335 II.23.3) at <paramref name="offset"/>, returning the
@@ -1206,8 +1227,7 @@ module CustomAttribute =
     /// <summary>
     /// Read the leading part of a <c>NamedArg</c> (ECMA-335 II.23.3) at <paramref name="offset"/>:
     /// its field/property tag, its <c>FieldOrPropType</c>, and its member name. Returns the header
-    /// and the offset of its value, which the caller decodes with <c>readElem</c> once it has
-    /// resolved the type.
+    /// and the offset of its value, which <c>readNamedArgValue</c> decodes.
     /// </summary>
     /// <remarks>
     /// Field order mirrors CoreCLR's <c>CustomAttribute_CreatePropertyOrFieldData</c>
@@ -1257,6 +1277,62 @@ module CustomAttribute =
             }
 
         Ok (header, afterName)
+
+    /// <summary>
+    /// Decode the value of a named argument (ECMA-335 II.23.3), given what the type names met so far
+    /// resolved to.
+    /// </summary>
+    /// <param name="elemType">The type <c>readNamedArgHeader</c> read for the argument.</param>
+    /// <param name="answers">
+    /// What the argument's first type names resolved to, in blob order: the names
+    /// <c>AwaitingResolution</c> listed, or a prefix of them. An enum <paramref name="elemType"/>
+    /// names comes first, since its name precedes the member's.
+    /// </param>
+    /// <param name="blob">The bytes the argument is in.</param>
+    /// <param name="offset">Where the value begins, as <c>readNamedArgHeader</c> returned it.</param>
+    /// <returns>
+    /// <c>Parsed</c>, whose type names are then those <c>typeNamesToResolve</c> lists for the value;
+    /// <c>AwaitingResolution</c> if an enum is not among the answers; or a diagnostic for a
+    /// malformed blob, or one of the few that CoreCLR accepts and this does not.
+    /// </returns>
+    /// <remarks>
+    /// A named argument is an <c>object</c> argument's tag and value with the member's name between
+    /// them, so the value is what an <c>object</c> argument of that tag would hold. An
+    /// <c>object</c>-typed named argument has its own tag in front of its value, so its value is
+    /// tagged with that.
+    /// </remarks>
+    let readNamedArgValue
+        (elemType : CustomAttribFieldOrPropType)
+        (answers : CustomAttribResolvedName list)
+        (blob : ImmutableArray<byte>)
+        (offset : int)
+        : Result<CustomAttribNamedArgValueParse, string>
+        =
+        let read =
+            match elemType with
+            | CustomAttribFieldOrPropType.Scalar CustomAttribSerializationType.TaggedObject ->
+                readElemResolving answers CustomAttribArgShape.TaggedObject blob offset []
+            | CustomAttribFieldOrPropType.Scalar (CustomAttribSerializationType.Enum None)
+            | CustomAttribFieldOrPropType.SzArray (CustomAttribArrayElement.Element (CustomAttribSerializationType.Enum None)) ->
+                "CustomAttrib blob: a named argument names its enum type by the SerString null sentinel; CoreCLR throws CustomAttributeFormatException"
+                |> ElemStop.Malformed
+                |> Error
+            | CustomAttribFieldOrPropType.SzArray (CustomAttribArrayElement.Unrecognised tag) ->
+                sprintf
+                    "CustomAttrib blob: TODO: a named argument's array element tag 0x%02X names no serialization type; CoreCLR assigns null if the array is null, and otherwise throws CustomAttributeFormatException"
+                    tag
+                |> ElemStop.Malformed
+                |> Error
+            | CustomAttribFieldOrPropType.Scalar _
+            | CustomAttribFieldOrPropType.SzArray (CustomAttribArrayElement.Element _) ->
+                match taggedTypeOf elemType with
+                | Error e -> Error (ElemStop.Malformed e)
+                | Ok tag -> readTaggedValue answers tag blob offset []
+
+        match read with
+        | Error (ElemStop.Malformed e) -> Error e
+        | Error (ElemStop.Awaiting names) -> Ok (CustomAttribNamedArgValueParse.AwaitingResolution (List.rev names))
+        | Ok (value, next, _) -> Ok (CustomAttribNamedArgValueParse.Parsed (value, next))
 
     /// <summary>
     /// Decode a <c>CustomAttrib</c> blob as an application of <c>[AttributeUsage]</c>: one
