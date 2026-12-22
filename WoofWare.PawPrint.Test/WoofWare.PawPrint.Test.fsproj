@@ -629,6 +629,7 @@
     <Compile Include="TestHostPath.fs" />
     <Compile Include="TestCalliSuspensionOutcome.fs" />
     <Compile Include="TestStepEffectStreaming.fs" />
+    <Compile Include="TestUserGuide.fs" />
     <Compile Include="TestMultiProgram.fs" />
     <Compile Include="TestProgramChoice.fs" />
     <Compile Include="TestSeveralPrograms.fs" />
@@ -707,6 +708,8 @@
     <FootprintInput Include="..\WoofWare.PawPrint.Test.ConsumerCases" />
     <!-- TestFSharpConsumerCases builds this project. -->
     <FootprintInput Include="..\WoofWare.PawPrint.Test.FSharpConsumerCases" />
+    <!-- TestUserGuide reads these documents. -->
+    <FootprintInput Include="..\docs\user" />
   </ItemGroup>
 
   <ItemGroup>
@@ -714,6 +717,7 @@
     <ProjectReference Include="../WoofWare.PawPrint.Analysis/WoofWare.PawPrint.Analysis.fsproj"/>
     <ProjectReference Include="../WoofWare.PawPrint.Logging/WoofWare.PawPrint.Logging.fsproj"/>
     <ProjectReference Include="../WoofWare.PawPrint.App/WoofWare.PawPrint.App.fsproj"/>
+    <ProjectReference Include="../WoofWare.PawPrint.Test.UserGuide/WoofWare.PawPrint.Test.UserGuide.fsproj"/>
   </ItemGroup>
 
   <ItemGroup>

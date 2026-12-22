@@ -1,0 +1,123 @@
+<!--
+  The F# that the documents in docs/user show, compiled. The project has no source of its own: its
+  one file is extracted from those documents when it is built. So a change that breaks an example
+  fails this build, at the document's own line, and TestUserGuide runs the examples.
+
+  It stands for a reader's project. It sees only PawPrint's public API, since no assembly names it a
+  friend, and it references only what the documents tell a reader to add.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <!-- A full path: BaseIntermediateOutputPath ends in a backslash, which MSBuild turns into a
+         slash on Unix only if the directory exists already. -->
+    <UserGuideSource>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'UserGuide.fs'))</UserGuideSource>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- In reading order: the code of each document follows on from the code of those before it. -->
+    <UserGuideDocument Include="../docs/user/run-a-program.md" />
+    <!-- ExtractFSharp reads every document in this directory, which evaluating this project does not
+         show, so it is declared here for scripts/footprint.py. -->
+    <FootprintInput Include="../docs/user" />
+    <Compile Include="$(UserGuideSource)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../WoofWare.PawPrint/WoofWare.PawPrint.fsproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WoofWare.DotnetRuntimeLocator" Version="0.11.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Console" Version="9.0.2" />
+  </ItemGroup>
+
+  <!--
+    Writes the F# blocks of Documents, in order, to Destination, as one module named UserGuide. A line
+    directive before each block makes the compiler report the document's own lines.
+
+    A block is what lies between a line which is exactly ```fsharp and the next which is exactly ```.
+    Any other way of opening a block of F# is an error, as is a document in Directory which has F#
+    but is not among Documents, so that no example goes uncompiled without anybody noticing.
+  -->
+  <UsingTask TaskName="ExtractFSharp"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Documents ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <Directory ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+var opensFSharp = new Regex(@"^\s*(`{3,}|~{3,})\s*(fsharp|fsx|fs|f#)(?!\w)", RegexOptions.IgnoreCase);
+Action<string, int, string> error = (path, line, message) => Log.LogError(null, null, null, path, line, 0, 0, 0, message);
+
+var source = new StringBuilder("module UserGuide\n");
+var extracted = new HashSet<string>();
+
+foreach (var document in Documents)
+{
+    string path = document.GetMetadata("FullPath");
+    extracted.Add(path);
+    string[] lines = File.ReadAllLines(path);
+    int blocks = 0;
+    int openedOn = 0;
+
+    for (int number = 1; number <= lines.Length; number++)
+    {
+        string line = lines[number - 1];
+
+        if (openedOn > 0)
+        {
+            if (line == "```") { openedOn = 0; }
+            else { source.Append(line).Append('\n'); }
+        }
+        else if (line == "```fsharp")
+        {
+            blocks++;
+            openedOn = number;
+            source.Append("\n# ").Append(number + 1).Append(" \"").Append(path).Append("\"\n");
+        }
+        else if (opensFSharp.IsMatch(line))
+        {
+            error(path, number, "This opens a block of F# which would not be compiled. Open it with ```fsharp, alone at the start of the line.");
+        }
+    }
+
+    if (openedOn > 0) { error(path, openedOn, "This block of F# never closes. Close it with ```, alone at the start of a line."); }
+    if (blocks == 0) { error(path, 1, "This document shows no F#, but the project expects to compile some from it."); }
+}
+
+foreach (string path in System.IO.Directory.GetFiles(Directory, "*.md", SearchOption.AllDirectories).Select(Path.GetFullPath).OrderBy(p => p, StringComparer.Ordinal))
+{
+    int line = extracted.Contains(path) ? -1 : Array.FindIndex(File.ReadAllLines(path), l => opensFSharp.IsMatch(l));
+    if (line >= 0) { error(path, line + 1, "Nothing compiles this document's F#. Add it to the UserGuideDocument items of WoofWare.PawPrint.Test.UserGuide.fsproj."); }
+}
+
+Success = !Log.HasLoggedErrors;
+
+if (Success)
+{
+    System.IO.Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(Destination)));
+    File.WriteAllText(Destination, source.ToString());
+}
+]]></Code>
+    </Task>
+  </UsingTask>
+
+  <ItemGroup>
+    <UserGuideInput Include="@(UserGuideDocument);../docs/user/**/*.md;$(MSBuildThisFileFullPath)" />
+  </ItemGroup>
+
+  <Target Name="ExtractUserGuide" BeforeTargets="CoreCompile" Inputs="@(UserGuideInput)" Outputs="$(UserGuideSource)">
+    <ExtractFSharp Documents="@(UserGuideDocument)" Directory="../docs/user" Destination="$(UserGuideSource)" />
+  </Target>
+
+</Project>
