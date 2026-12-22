@@ -86,12 +86,16 @@ type EvpDigestAlgorithm =
     | Md5
     | Sha1
     | Sha256
+    | Sha384
+    | Sha512
 
     override this.ToString () =
         match this with
         | EvpDigestAlgorithm.Md5 -> "MD5"
         | EvpDigestAlgorithm.Sha1 -> "SHA-1"
         | EvpDigestAlgorithm.Sha256 -> "SHA-256"
+        | EvpDigestAlgorithm.Sha384 -> "SHA-384"
+        | EvpDigestAlgorithm.Sha512 -> "SHA-512"
 
 /// Opaque handle for one `EVP_MD_CTX` minted by `CryptoNative_EvpMdCtxCreate` or
 /// `CryptoNative_EvpMdCtxCopyEx`. Round-trips through guest code as an `IntPtr` (see
