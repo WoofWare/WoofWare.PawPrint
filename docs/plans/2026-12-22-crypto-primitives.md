@@ -56,6 +56,16 @@ the padding. Carrying a part-filled block between updates, and the shape of the 
 
 A mistake in the shared module is caught by every algorithm's comparison with the host. Reverting to 2 is mechanical.
 
+### How the shim's pointers are represented
+
+A guest holds `EVP_MD*`, `EVP_MD_CTX*`, `HMAC_CTX*` and, later, `EVP_CIPHER_CTX*`, `EVP_PKEY*` and more. All it can do
+with one is store it, compare it and pass it back.
+
+1. **One `NativeIntSource` case over a union of the C types (chosen).** `OpenSslPointer` can be inspected, and only the
+   shim and the debugger do so; a further C type is one more case of it.
+2. **A `NativeIntSource` case per C type.** Each is then a line in every match over native integers, and each of those
+   lines says the same thing as its neighbours.
+
 ### Decision A: where the implementations of the ciphers, and later the public-key algorithms, come from
 
 The hashes, HMAC and PBKDF2 are small, and follow SHA-256: F# in this repository, tested against the host. AES-GCM and

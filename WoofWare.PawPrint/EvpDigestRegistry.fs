@@ -119,47 +119,19 @@ module EvpDigestContext =
         EvpDigestState.digest (running operation handle context)
 
 /// Every live `EVP_MD_CTX`, keyed by the handle the guest holds.
-type EvpDigestRegistry =
-    private
-        {
-            NextHandle : int64
-            Contexts : Map<EvpMdCtxHandle, EvpDigestContext>
-        }
+type EvpDigestRegistry = OpenSslObjectTable<EvpMdCtxHandle, EvpDigestContext>
 
 [<RequireQualifiedAccess>]
 module EvpDigestRegistry =
-    let empty () : EvpDigestRegistry =
-        {
-            // From 1, so that no handle is `IntPtr.Zero`: `SafeEvpMdCtxHandle.IsInvalid` is
-            // exactly that comparison.
-            NextHandle = 1L
-            Contexts = Map.empty
-        }
-
-    let private mint (context : EvpDigestContext) (registry : EvpDigestRegistry) : EvpMdCtxHandle * EvpDigestRegistry =
-        let handle = EvpMdCtxHandle registry.NextHandle
-
-        let registry =
-            {
-                NextHandle = registry.NextHandle + 1L
-                Contexts = registry.Contexts |> Map.add handle context
-            }
-
-        handle, registry
+    let empty () : EvpDigestRegistry = OpenSslObjectTable.empty ()
 
     /// `EVP_MD_CTX_new` followed by `EVP_DigestInit_ex`: a fresh context running `algorithm`.
     let create (algorithm : EvpDigestAlgorithm) (registry : EvpDigestRegistry) : EvpMdCtxHandle * EvpDigestRegistry =
-        mint (EvpDigestContext.reset algorithm) registry
+        OpenSslObjectTable.add EvpMdCtxHandle (EvpDigestContext.reset algorithm) registry
 
-    /// The context behind `handle`. Fails, naming `operation` and the handle, for a handle this
-    /// registry never minted or has since destroyed: on a real run that is a use of freed or
-    /// invented memory.
+    /// The context behind `handle`, which must be live: see `OpenSslObjectTable.get`.
     let get (operation : string) (handle : EvpMdCtxHandle) (registry : EvpDigestRegistry) : EvpDigestContext =
-        match registry.Contexts |> Map.tryFind handle with
-        | Some context -> context
-        | None ->
-            failwith
-                $"%s{operation}: %O{handle} is not a live digest context: it was never created by EvpMdCtxCreate/EvpMdCtxCopyEx, or has been destroyed. A real run would read freed or invented memory here."
+        OpenSslObjectTable.get operation handle registry
 
     /// Replace the context behind `handle`, which must be live.
     let set
@@ -169,13 +141,7 @@ module EvpDigestRegistry =
         (registry : EvpDigestRegistry)
         : EvpDigestRegistry
         =
-        // Existence is checked first so that a store to a dead handle fails the same way a read
-        // does, rather than resurrecting it.
-        get operation handle registry |> ignore<EvpDigestContext>
-
-        { registry with
-            Contexts = registry.Contexts |> Map.add handle context
-        }
+        OpenSslObjectTable.set operation handle context registry
 
     /// `EVP_MD_CTX_copy_ex` into a fresh context: a second handle whose computation continues
     /// independently of the original's.
@@ -185,16 +151,12 @@ module EvpDigestRegistry =
         (registry : EvpDigestRegistry)
         : EvpMdCtxHandle * EvpDigestRegistry
         =
-        mint (get operation handle registry) registry
+        OpenSslObjectTable.add EvpMdCtxHandle (get operation handle registry) registry
 
     /// `EVP_MD_CTX_free`. Fails for a handle that is not live: that is a double free.
     let destroy (operation : string) (handle : EvpMdCtxHandle) (registry : EvpDigestRegistry) : EvpDigestRegistry =
-        get operation handle registry |> ignore<EvpDigestContext>
-
-        { registry with
-            Contexts = registry.Contexts |> Map.remove handle
-        }
+        OpenSslObjectTable.remove operation handle registry
 
     /// Whether `handle` names a context that has been created and not yet destroyed.
     let isLive (handle : EvpMdCtxHandle) (registry : EvpDigestRegistry) : bool =
-        registry.Contexts |> Map.containsKey handle
+        OpenSslObjectTable.isLive handle registry

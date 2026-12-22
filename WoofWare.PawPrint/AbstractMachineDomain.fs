@@ -79,7 +79,7 @@ type WaitHandleId =
         | WaitHandleId.WaitHandleId i -> $"<wait handle #%i{i}>"
 
 /// A digest algorithm the emulated OpenSSL shim can run: what a `const EVP_MD*` names.
-/// Round-trips through guest code as an `IntPtr` (see `NativeIntSource.EvpMdPtr`), which
+/// Round-trips through guest code as an `IntPtr` (see `OpenSslPointer.EvpMd`), which
 /// `Interop.Crypto` caches in a static and hands back to every other EVP entry point.
 [<RequireQualifiedAccess>]
 type EvpDigestAlgorithm =
@@ -118,7 +118,7 @@ type ObjcHandle =
 
 /// Opaque handle for one `EVP_MD_CTX` minted by `CryptoNative_EvpMdCtxCreate` or
 /// `CryptoNative_EvpMdCtxCopyEx`. Round-trips through guest code as an `IntPtr` (see
-/// `NativeIntSource.EvpMdCtxPtr`), wrapped by the BCL in a `SafeEvpMdCtxHandle`. Globally
+/// `OpenSslPointer.EvpMdCtx`), wrapped by the BCL in a `SafeEvpMdCtxHandle`. Globally
 /// scoped within the `IlMachineState`; never reused after `CryptoNative_EvpMdCtxDestroy` so
 /// that use-after-free is caught at the use site.
 type EvpMdCtxHandle =
@@ -127,6 +127,20 @@ type EvpMdCtxHandle =
     override this.ToString () =
         match this with
         | EvpMdCtxHandle.EvpMdCtxHandle i -> $"<EVP_MD_CTX #%i{i}>"
+
+/// A pointer the emulated OpenSSL shim handed out, by the C type it points to and the object it
+/// names. libcrypto's allocations have no numeric address here.
+[<RequireQualifiedAccess>]
+type OpenSslPointer =
+    /// `const EVP_MD*`: what `CryptoNative_EvpSha256` and its siblings return.
+    | EvpMd of EvpDigestAlgorithm
+    /// `EVP_MD_CTX*`: what `CryptoNative_EvpMdCtxCreate` and `CryptoNative_EvpMdCtxCopyEx` return.
+    | EvpMdCtx of EvpMdCtxHandle
+
+    override this.ToString () =
+        match this with
+        | OpenSslPointer.EvpMd algorithm -> $"<EVP_MD for %O{algorithm}>"
+        | OpenSslPointer.EvpMdCtx handle -> $"%O{handle}"
 
 /// An assembly binder: the native half of an `AssemblyLoadContext`, which decides what an assembly
 /// reference binds to. `AssemblyNative_InitializeAssemblyLoadContext` returns one, and it round-trips

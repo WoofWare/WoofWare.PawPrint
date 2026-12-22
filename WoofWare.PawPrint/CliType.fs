@@ -245,8 +245,7 @@ module private ByteAddressabilityClassifier =
         | NativeIntSource.EventPipeEventPtr _
         | NativeIntSource.LowLevelMonitorPtr _
         | NativeIntSource.WaitHandlePtr _
-        | NativeIntSource.EvpMdPtr _
-        | NativeIntSource.EvpMdCtxPtr _
+        | NativeIntSource.OpenSslPtr _
         | NativeIntSource.AssemblyBinderPtr _
         | NativeIntSource.ObjcPtr _ ->
             // Named, not refused: each of these is a *handle*, an identity PawPrint carries in
