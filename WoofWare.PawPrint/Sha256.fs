@@ -11,20 +11,14 @@ open System.Collections.Immutable
 /// the same bytes in different chunkings reaches the same state.
 type Sha256State =
     private
-        {
-            /// The eight working hash words H0..H7 after every complete 64-byte block fed so far.
-            Hash : ImmutableArray<uint32>
-            /// Bytes fed since the last complete block: always fewer than 64.
-            Pending : ImmutableArray<byte>
-            /// Bytes fed in total, which the padding encodes as a bit count.
-            Length : uint64
-        }
+    /// The chaining value is the eight working hash words H0..H7.
+    | Sha256State of MerkleDamgardState<ImmutableArray<uint32>>
 
 [<RequireQualifiedAccess>]
 module Sha256 =
     /// The block size in bytes: the message is padded to a multiple of this.
     [<Literal>]
-    let BlockSize = 64
+    let BlockSize = MerkleDamgard.BlockSize
 
     /// The digest size in bytes.
     [<Literal>]
@@ -115,15 +109,10 @@ module Sha256 =
         )
 
     /// The state before any byte has been fed.
-    let empty : Sha256State =
-        {
-            Hash = initialHash
-            Pending = ImmutableArray<byte>.Empty
-            Length = 0UL
-        }
+    let empty : Sha256State = Sha256State (MerkleDamgard.init initialHash)
 
     /// How many bytes have been fed so far.
-    let length (state : Sha256State) : uint64 = state.Length
+    let length (Sha256State state : Sha256State) : uint64 = MerkleDamgard.length state
 
     let inline private rotr (x : uint32) (n : int) : uint32 = (x >>> n) ||| (x <<< (32 - n))
 
@@ -178,52 +167,13 @@ module Sha256 =
 
     /// Feed `bytes`, in any chunking: a chunk may end in the middle of a block, and the partial
     /// block is carried to the next call.
-    let update (bytes : ImmutableArray<byte>) (state : Sha256State) : Sha256State =
-        if bytes.IsEmpty then
-            state
-        else
-
-        let buffered = Array.zeroCreate<byte> (state.Pending.Length + bytes.Length)
-        state.Pending.CopyTo buffered
-        bytes.CopyTo (buffered, state.Pending.Length)
-
-        let completeBlocks = buffered.Length / BlockSize
-        let mutable hash = state.Hash
-
-        for block = 0 to completeBlocks - 1 do
-            hash <- compress hash buffered (block * BlockSize)
-
-        let remainder = completeBlocks * BlockSize
-
-        {
-            Hash = hash
-            Pending = ImmutableArray.Create<byte> (buffered, remainder, buffered.Length - remainder)
-            Length = state.Length + uint64 bytes.Length
-        }
+    let update (bytes : ImmutableArray<byte>) (Sha256State state : Sha256State) : Sha256State =
+        Sha256State (MerkleDamgard.update compress bytes state)
 
     /// The digest of everything fed so far. Pure: the state is untouched, so feeding more bytes
     /// afterwards continues the same computation.
-    let finish (state : Sha256State) : ImmutableArray<byte> =
-        // FIPS 180-4 section 5.1.1: a 0x80 byte, zeros up to 8 bytes short of a block boundary,
-        // then the bit length as a big-endian 64-bit integer.
-        let pendingLength = state.Pending.Length
-
-        let paddedLength =
-            if pendingLength + 1 + 8 <= BlockSize then
-                BlockSize
-            else
-                2 * BlockSize
-
-        let padded = Array.zeroCreate<byte> paddedLength
-        state.Pending.CopyTo padded
-        padded.[pendingLength] <- 0x80uy
-
-        BinaryPrimitives.WriteUInt64BigEndian (Span<byte> (padded, paddedLength - 8, 8), state.Length * 8UL)
-
-        let mutable hash = state.Hash
-
-        for block = 0 to paddedLength / BlockSize - 1 do
-            hash <- compress hash padded (block * BlockSize)
+    let finish (Sha256State state : Sha256State) : ImmutableArray<byte> =
+        let hash = MerkleDamgard.finish compress state
 
         let digest = Array.zeroCreate<byte> DigestSize
 
