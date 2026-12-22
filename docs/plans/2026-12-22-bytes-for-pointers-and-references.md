@@ -124,6 +124,8 @@ Option 1, in these stages, each its own PR:
 2. Read eight named bytes back as a value, including through overlapping fields, and make `PreservedBytes` hold names.
 3. Let raw memory hold named bytes, and let writes and block copies carry them.
 4. Make a store keep its location's declared type. This replaces the `faithful-typed-stores` branch.
+   It also lets a number be assigned through a `ref byte` over a named byte, which stage 1 refuses because the cell no
+   longer says whether its location is a `byte` or an `sbyte`.
 5. Delete what is then redundant: the parts of the cell-naming fallback that bytes now serve, and the parallel `byte[]`
    versions of the readers.
 

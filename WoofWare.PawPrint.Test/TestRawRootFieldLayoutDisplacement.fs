@@ -848,7 +848,9 @@ public unsafe struct Nest
                 | None, None -> ()
                 | None, Some v -> failwith $"expected a refusal at %d{a} for %O{access}, got %O{v}"
                 | Some expected, None -> failwith $"expected %A{expected} at %d{a} for %O{access}, got a refusal"
-                | Some (Choice1Of2 bytes), Some v -> CliType.TryNamedBytesAt 0 bytes.Length v |> shouldEqual (Ok bytes)
+                | Some (Choice1Of2 bytes), Some v ->
+                    CliType.sizeOf v |> shouldEqual bytes.Length
+                    CliType.TryNamedBytesAt 0 bytes.Length v |> shouldEqual (Ok bytes)
                 | Some (Choice2Of2 pointer), Some v -> v |> shouldEqual (CliType.RuntimePointer pointer)
 
             // A pointer read from bytes that hold no pointer has no model answer.

@@ -2543,19 +2543,6 @@ module IlMachineManagedByref =
             | ValueSome declaringType -> readFieldThroughDeclaringType baseClassTypes state src declaringType field
             | ValueNone -> CliType.getFieldById field addressed
 
-    /// Refuse to replace `existing`, a whole cell of a typed location, with a byte that has only a
-    /// name, unless the location is a `byte`. The cell would become an unsigned one, and a number
-    /// stored over it later would be read back unsigned whatever the location's type.
-    let private refuseNamedByteOverAnotherType (existing : CliType) (newValue : CliType) : unit =
-        match newValue with
-        | CliType.Numeric (CliNumericType.UInt8 named) when (UInt8Source.tryValue named).IsNone ->
-            match CliType.unwrapPrimitiveLikeDeep existing with
-            | CliType.Numeric (CliNumericType.UInt8 _) -> ()
-            | _ ->
-                failwith
-                    $"TODO: storing %O{named} over a location holding %O{existing}, which is not a byte; PawPrint cannot keep the location's type while it holds a byte that has no number"
-        | _ -> ()
-
     let private applyProjectionsForWriteIfChanged
         (state : IlMachineState)
         (rootValue : CliType)
@@ -2565,14 +2552,8 @@ module IlMachineManagedByref =
         =
         let rec go (rootValue : CliType) (projs : ByrefProjection list) (newValue : CliType) : CliType option =
             match projs with
-            | [] ->
-                refuseNamedByteOverAnotherType rootValue newValue
-                Some newValue
-            | [ ByrefProjection.Field field ] ->
-                // The field's shape is all that is asked for, and is there to ask for whatever an
-                // overlapping field has since written.
-                refuseNamedByteOverAnotherType (CliType.getFieldLayoutTemplateById field rootValue) newValue
-                Some (CliType.withFieldSetById field newValue rootValue)
+            | [] -> Some newValue
+            | [ ByrefProjection.Field field ] -> Some (CliType.withFieldSetById field newValue rootValue)
             | ByrefProjection.Field field :: rest ->
                 let fieldValue = CliType.getFieldById field rootValue
 
@@ -4225,10 +4206,7 @@ module IlMachineManagedByref =
                 // the end of the slot, and there is no honest thing to do with the excess bytes.
                 failwith
                     $"storing %d{CliType.sizeOf newValue} bytes through a byref to a %d{CliType.sizeOf existing}-byte slot would overrun it: %O{src}"
-            | Some existing ->
-                refuseNamedByteOverAnotherType existing newValue
-                writeRootValue state root newValue
-            | None -> writeRootValue state root newValue
+            | _ -> writeRootValue state root newValue
         | {
               Root = root
               Projections = projs
@@ -4431,8 +4409,8 @@ module IlMachineManagedByref =
         | CliByteAddressabilityRejection.NativeIntSourceNotByteAddressable _
         | CliByteAddressabilityRejection.Int64SourceNotByteAddressable _
         // The destination cell is one byte wide and holds a named byte, so a byte-wide payload
-        // covers it exactly and replacing the cell is the same range as scattering into it. The
-        // cell stays a `byte`; see `replacementFor`.
+        // covers it exactly and replacing the cell is the same range as scattering into it.
+        // `replacementFor` says what replaces it.
         | CliByteAddressabilityRejection.UInt8SourceNotByteAddressable _ -> true
         | CliByteAddressabilityRejection.RuntimePointer ->
             match CliType.unwrapPrimitiveLike newValue with
@@ -4450,16 +4428,32 @@ module IlMachineManagedByref =
         | CliByteAddressability.SymbolicallyAddressable rejection
         | CliByteAddressability.Rejected rejection -> Some rejection
 
-    /// What to replace `existing` with to store `newValue` over the whole of it. A cell holding a
-    /// named byte is a `byte` (`refuseNamedByteOverAnotherType`), and must stay one: `stind.i1` stores every byte as an `sbyte`, and a
-    /// later load sign- or zero-extends by the type of the cell it finds. Any other cell takes the
-    /// value in its own shape.
-    let private replacementFor (existing : CliType) (newValue : CliType) : CliType =
-        match existing, CliType.ByteAddressability newValue with
-        | CliType.Numeric (CliNumericType.UInt8 _), CliByteAddressability.ByteAddressable when
-            CliType.sizeOf newValue = 1
+    /// What to put in the cell `src` names, which holds `existing`, to store `newValue` over the
+    /// whole of it.
+    ///
+    /// A named byte is always held as a `byte`, so a cell holding one does not say whether its
+    /// location is signed, and `stind.i1` brings every number as an `sbyte`. Whichever of the two
+    /// the cell became, a load of a location of the other type would extend the number wrongly. An
+    /// array still knows its element type, so an element takes the number in that; anywhere else
+    /// the store is refused.
+    let private replacementFor
+        (state : IlMachineState)
+        (src : AddressedByref)
+        (existing : CliType)
+        (newValue : CliType)
+        : CliType
+        =
+        match existing with
+        | CliType.Numeric (CliNumericType.UInt8 named) when
+            (UInt8Source.tryValue named).IsNone && not (haveSameCliShape existing newValue)
             ->
-            CliType.ofBytesLike existing (CliType.ToBytes newValue)
+            match src.Root, src.Projections with
+            | ByrefRoot.ArrayElement (arr, _), [] ->
+                let element = (ManagedHeap.getArrayShape arr state.ManagedHeap).ElementZero
+                CliType.ofBytesLike element (CliType.ToBytes newValue)
+            | _ ->
+                failwith
+                    $"TODO: storing %O{newValue} through %O{src} over %O{named}: PawPrint does not know whether this location is signed while it holds a byte that has no number"
         | _ -> newValue
 
     let private writeExactWidthPrimitiveTypedStore
@@ -4743,7 +4737,7 @@ module IlMachineManagedByref =
                             baseClassTypes
                             state
                             src
-                            (replacementFor existing newValue)
+                            newValue
                             $"destination cell's existing %s{rejection.Description}"
                             (Some existing)
                     | ValueNone -> writeManagedByrefBytesOrTypedCell baseClassTypes state src newValue
@@ -4763,7 +4757,7 @@ module IlMachineManagedByref =
                             baseClassTypes
                             state
                             src
-                            (replacementFor existing newValue)
+                            (replacementFor state src existing newValue)
                             $"destination's existing %s{rejection.Description}"
                             (Some existing)
                     | _ -> writeManagedByrefBytesOrTypedCell baseClassTypes state src newValue
