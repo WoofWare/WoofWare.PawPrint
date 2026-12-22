@@ -1052,12 +1052,13 @@ module internal UnaryMetadataObjectOps =
 
         if isNullable then
             // ECMA-335 III.4.33 / CoreCLR `Nullable::UnBox` (src/coreclr/vm/object.cpp). `box` of a
-            // `Nullable<T>` never produces a boxed Nullable — it yields null, or a boxed `T` — so
-            // unboxing has to reconstruct the Nullable from those two forms:
+            // `Nullable<T>` yields null or a boxed `T`, so unboxing has to reconstruct the Nullable
+            // from those two forms:
             //   - a null operand yields a zeroed Nullable (`hasValue = false`). This is the one
             //     value-typed `unbox.any` target that accepts null instead of raising
             //     NullReferenceException;
             //   - a boxed `T` yields `hasValue = true` with that value;
+            //   - an object that is itself a `Nullable<T>`, which `box` never makes, is copied;
             //   - anything else is an InvalidCastException.
             // The match against `T` is exact equivalence, not assignability
             // (`Nullable::IsNullableForTypeHelper` compares against `GetInstantiation()[0]`).
@@ -1120,21 +1121,15 @@ module internal UnaryMetadataObjectOps =
                     |> IlMachineState.advanceProgramCounter thread
                     |> Tuple.withRight WhatWeDid.Executed
                 | Some boxed when boxed.ConcreteType = targetConcreteTypeHandle ->
-                    // CoreCLR has a "for safety's sake" arm here that copies a genuinely boxed
-                    // `Nullable<T>` straight through. Only `RuntimeTypeHandle_InternalAlloc` makes
-                    // one, for reflection, whose managed code neither unboxes it nor hands it to
-                    // the guest. No boxing path does:
-                    // every path that boxes — `box`, the `constrained.` callvirt fallback in
-                    // UnaryMetadataCallOps (reachable with a `Nullable<T>` receiver, since
-                    // `Object::GetType` is not virtual and so is inherited by every value type),
-                    // and the reflection-invocation QCall — goes through `Boxing.boxValue`, which
-                    // boxes a `Nullable<T>` as null or as its `T`, and `Boxing.boxValueType`
-                    // refuses a `Nullable<T>` handle outright.
-                    // So this is unreachable rather than merely untested; fail loudly if that
-                    // assumption ever stops holding, instead of silently answering
-                    // InvalidCastException like the arm below.
-                    failwith
-                        $"Unbox_Any: operand at %O{addr} is a boxed Nullable`1 (%O{targetConcreteTypeHandle}), which only RuntimeTypeHandle.InternalAlloc makes, for reflection's own use; CoreCLR's Nullable::UnBox copies it through, but that arm is deliberately unmodelled here"
+                    // An object whose type is `Nullable<T>` itself, which CoreCLR copies straight
+                    // through (`CastHelpers.Unbox_Nullable_NotIsNullableForType`). `box` never
+                    // makes one, but `RuntimeTypeHandle_InternalAlloc` does for reflection, and a
+                    // guest that invokes CoreLib's internal `RuntimeMethodHandle.ReboxToNullable`
+                    // is handed it.
+                    state
+                    |> IlMachineState.pushToEvalStack (CliType.ValueType boxed.Contents) thread
+                    |> IlMachineState.advanceProgramCounter thread
+                    |> Tuple.withRight WhatWeDid.Executed
                 | Some _
                 | None ->
                     IlMachineStateExecution.raiseRuntimeException
