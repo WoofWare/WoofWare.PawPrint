@@ -516,6 +516,16 @@ module TestPureCases =
                     name "ld", SeedEntry.Symlink (target "d", None)
                     name "dang", SeedEntry.Symlink (target "nx", None)
                 ]
+            "FileTimesSeeded.cs",
+            Map.ofList
+                [
+                    name "f", file "hello"
+                    name "h", file "hello"
+                    name "t", file "hello"
+                    name "d", SeedEntry.directory (Map.ofList [ name "g", file "nested" ])
+                    name "lt", SeedEntry.Symlink (target "t", None)
+                    name "dang", SeedEntry.Symlink (target "nx", None)
+                ]
             // The folder the guest's HOME names, `s/h`, inside a directory
             // whose mode it changes; see `seededCaseEnvironments`.
             "AccessSeeded.cs",

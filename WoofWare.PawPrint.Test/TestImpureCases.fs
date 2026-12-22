@@ -4313,6 +4313,35 @@ module TestImpureCases =
             AssertTerminalState = None
         }
 
+    /// `fileName`, which sets the times of files `f` and `g` and a link `l` to `f` by calling the shim itself with the
+    /// arguments of `platform`'s own numbering, and exits 0. Compared against the real runtime on a
+    /// host of the same flavour: the guest checks each errno and time itself, and names only
+    /// relative paths.
+    let private fileTimesRawCase (fileName : string) (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        let file =
+            SeedEntry.file (Text.Encoding.UTF8.GetBytes "hello" |> ImmutableArray.CreateRange)
+
+        {
+            FileName = fileName
+            ExpectedReturnCode = 0
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    FileSystem =
+                        Map.ofList
+                            [
+                                DirectoryEntryName.parseOrFail "test seed" "f", file
+                                DirectoryEntryName.parseOrFail "test seed" "g", file
+                                DirectoryEntryName.parseOrFail "test seed" "l",
+                                SeedEntry.Symlink (SymlinkTarget.parseOrFail "test seed" "f", None)
+                            ]
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
     /// `FileSystemWatcherLinux.cs` over an empty directory `w`, which exits 0 having seen the
     /// watcher raise one event of each kind, and the watcher's thread close its inotify descriptor
     /// once it was disposed. Linux only: the guest names Linux's watcher, so it must run on the
@@ -4492,6 +4521,8 @@ module TestImpureCases =
             pipeRawCase SimulatedUnixPlatform.macOsArm64
             inotifyRawCase SimulatedUnixPlatform.linuxX64
             inotifyRawCase SimulatedUnixPlatform.macOsArm64
+            fileTimesRawCase "FileTimesLinuxRaw.cs" SimulatedUnixPlatform.linuxX64
+            fileTimesRawCase "UTimensatDarwinRaw.cs" SimulatedUnixPlatform.macOsArm64
             pipeBrokenRawCase SimulatedUnixPlatform.linuxX64
             pipeBrokenRawCase SimulatedUnixPlatform.macOsArm64
             socketUnconnectedTransferCase SimulatedUnixPlatform.linuxX64
