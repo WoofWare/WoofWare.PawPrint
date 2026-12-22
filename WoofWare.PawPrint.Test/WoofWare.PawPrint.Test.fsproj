@@ -372,6 +372,7 @@
     <Compile Include="TestUserBufferCheck.fs" />
     <Compile Include="TestUserBufferFault.fs" />
     <Compile Include="TestPlatformSocketSupport.fs" />
+    <Compile Include="TestSystemNativePlatformConstants.fs" />
     <Compile Include="TestPipeCreationSupport.fs" />
     <Compile Include="TestBufferRangeFit.fs" />
     <Compile Include="TestNonCryptoRandom.fs" />
