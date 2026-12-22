@@ -955,7 +955,7 @@ module NativeSystemNative =
     /// faults dereferencing it — a SIGSEGV that kills the process, not an error
     /// code the guest can catch. Answering EFAULT would turn that crash into a
     /// plausible wrong answer.
-    let private requireStorage
+    let internal requireStorage
         (operation : string)
         (argName : string)
         (pointer : BufferPointer)
