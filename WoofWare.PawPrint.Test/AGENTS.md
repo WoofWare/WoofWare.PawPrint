@@ -36,6 +36,8 @@ The real-runtime oracle runs on a framework installed on the host, so it cannot 
 
 A macOS host may have a socket content filter attached to its kernel (the built-in firewall is one), which changes the errnos of some failing connects. The guests that observe one, which `HostSocketFilter.fs` names, are then reported as skipped, after PawPrint's own run of them has passed; so they are where a sandbox forbids asking. `sysctl net.cfil.active_count` says whether one is attached; measure it beside any socket errno recorded from a Darwin host.
 
+A Unix wait status keeps only the low 8 bits of an exit code, so a guest that fails with 256 would look there like one that succeeded. The oracle therefore reads the whole code from the host's own trace, and a guest may fail by returning any non-zero integer from `Main`. The trace does not carry a code given to `Environment.Exit` or `Environment.ExitCode`, so keep those within 1 to 255.
+
 ## Reading the repository
 
 A test that reads a file from the repository at run time must name it in a `FootprintInput` item in `WoofWare.PawPrint.Test.fsproj`, so that it is in the test footprint (`scripts/footprint.py`). CI runs the suite in a checkout holding only that footprint, so an undeclared read fails there. Fail on a missing file rather than skipping it: a read that tolerates absence, such as listing a directory and checking each file in it, passes vacuously in that checkout instead.

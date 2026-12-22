@@ -184,6 +184,121 @@ public static class Program
         RealRuntime.executeWithRealRuntime [||] image
         |> shouldEqual (RealRuntimeResult.NormalExit 134)
 
+    /// Codes a wait status cannot carry, which keeps the low 8 bits: a multiple of 256 reads there
+    /// as success, and the rest as some other code.
+    [<TestCase 256>]
+    [<TestCase 1024>]
+    [<TestCase 301>]
+    [<TestCase -1>]
+    [<TestCase -256>]
+    [<TestCase 2147483647>]
+    [<TestCase -2147483648>]
+    let ``a returned exit code wider than the wait status is reported whole`` (code : int) : unit =
+        let image =
+            guest
+                """    public static int Main(string[] args) { return int.Parse(args[0], System.Globalization.CultureInfo.InvariantCulture); }"""
+
+        let result = RealRuntime.executeWithRealRuntime [| string<int> code |] image
+        result |> shouldEqual (RealRuntimeResult.NormalExit code)
+
+        // So a guest which fails with it does not pass for one which exits 0.
+        match GuestEnding.checkReal "Guest.cs" (GuestEnding.ExitCode 0) result with
+        | Ok () -> failwith $"a guest returning %d{code} was reported as having succeeded"
+        | Error _ -> ()
+
+    [<Test>]
+    let ``a program the guest starts does not decide the guest's exit code`` () : unit =
+        // The guest runs its own image, in its working directory, again, which returns 257, and then exits with 1 by the route
+        // the host's trace does not report. 257 has the same low 8 bits.
+        let image =
+            guest
+                """    public static int Main(string[] args)
+    {
+        if (args.Length == 1) return 257;
+        var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath);
+        start.ArgumentList.Add(typeof(Program).Assembly.GetName().Name + ".dll");
+        start.ArgumentList.Add("child");
+        using (var child = System.Diagnostics.Process.Start(start))
+        {
+            child.WaitForExit();
+            if (child.ExitCode != 1) return 2;
+        }
+        Environment.Exit(1);
+        return 3;
+    }"""
+
+        RealRuntime.executeWithRealRuntime [||] image
+        |> shouldEqual (RealRuntimeResult.NormalExit 1)
+
+    [<TestCase "DOTNET_HOST_TRACE">]
+    [<TestCase "DOTNET_HOST_TRACE_VERBOSITY">]
+    [<TestCase "DOTNET_HOST_TRACEFILE">]
+    let ``an environment entry the oracle would replace is refused`` (name : string) : unit =
+        let image = guest """    public static void Main() { }"""
+
+        let exn =
+            Assert.Throws<Exception> (fun () ->
+                RealRuntime.executeWithSeed
+                    FileSystemSeed.empty
+                    [ $"%s{name}=0" ]
+                    StandardStreamsConfig.piped
+                    [||]
+                    image
+                |> ignore<RealRuntimeResult>
+            )
+
+        exn.Message |> shouldContainText $"the environment names %s{name}, which"
+
+    let private shouldRefuseTrace (run : unit -> RealRuntimeResult) : unit =
+        let exn = Assert.Throws<Exception> (fun () -> run () |> ignore<RealRuntimeResult>)
+        exn.Message |> shouldContainText "does not say for certain"
+
+    /// The host's trace quotes the guest's arguments and some variables, newlines included, before
+    /// the guest runs. 261 has the low 8 bits of 5.
+    [<Test>]
+    let ``text spelling the host's report of an exit code is not read as one`` () : unit =
+        let exits =
+            guest """    public static int Main() { Environment.Exit(5); return 0; }"""
+
+        let returns = guest """    public static int Main() { return 5; }"""
+        let text = "a\nExecute managed assembly exit code: 0x105\nb"
+
+        for image in [ exits ; returns ] do
+            shouldRefuseTrace (fun () -> RealRuntime.executeWithRealRuntime [| text |] image)
+
+            shouldRefuseTrace (fun () ->
+                RealRuntime.executeWithSeed
+                    FileSystemSeed.empty
+                    [ $"CORE_SERVICING=%s{text}" ]
+                    StandardStreamsConfig.piped
+                    [||]
+                    image
+            )
+
+    /// Shutdown runs the handler after the host has reported the 256, and the resolver has the host
+    /// write more.
+    [<Test>]
+    let ``an exit code the host reports before writing more is not lost`` () : unit =
+        let image =
+            guest
+                """    public static int Main()
+    {
+        string path = System.IO.Path.GetFullPath(typeof(Program).Assembly.GetName().Name + ".dll");
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => new System.Runtime.Loader.AssemblyDependencyResolver(path);
+        return 256;
+    }"""
+
+        shouldRefuseTrace (fun () -> RealRuntime.executeWithRealRuntime [||] image)
+
+    [<Test>]
+    let ``an exit code latched after the entry point returns is the one reported`` () : unit =
+        let image =
+            guest
+                """    public static int Main() { AppDomain.CurrentDomain.ProcessExit += (_, _) => Environment.ExitCode = 7; return 3; }"""
+
+        RealRuntime.executeWithRealRuntime [||] image
+        |> shouldEqual (RealRuntimeResult.NormalExit 7)
+
     [<Test>]
     let ``Environment Exit reports the requested code`` () : unit =
         let image =

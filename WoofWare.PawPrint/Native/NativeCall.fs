@@ -262,6 +262,8 @@ module NativeCall =
         | CliType.Char (high, low) -> char (int high * 256 + int low)
         | other -> failwith $"%s{operation}: UTF-16 char read returned non-char value %O{other}"
 
+    /// The UTF-16 code units at `ptr` up to the first NUL, however many there are. Raises when the
+    /// storage `ptr` points into ends before a NUL does.
     let readNullTerminatedUtf16
         (operation : string)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -278,21 +280,21 @@ module NativeCall =
         | ManagedPointerSource.Byref _ ->
             let charConcreteType = requiredCharConcreteType operation baseClassTypes state
 
-            let rec loop (charIndex : int) (chars : char list) : string =
-                if charIndex > 32767 then
-                    // Defensive PawPrint bound against scanning guest memory
-                    // forever for unterminated strings. This is not a CLR
-                    // resource-name limit.
-                    failwith $"%s{operation}: unterminated UTF-16 string exceeded PawPrint's 32767-char scan limit"
+            // Terminates without a bound of its own: a read past the end of the storage `ptr` points
+            // into raises.
+            // The length is found before anything is kept, because untouched memory costs a block
+            // nothing: collecting while scanning could exhaust the host before reaching the end of a
+            // large block that holds no terminator.
+            let charAt : int -> char =
+                readUtf16Char operation baseClassTypes state charConcreteType ptr
 
-                let c = readUtf16Char operation baseClassTypes state charConcreteType ptr charIndex
-
-                if c = char 0 then
-                    chars |> List.rev |> Array.ofList |> System.String
+            let rec lengthFrom (charIndex : int) : int =
+                if charAt charIndex = char 0 then
+                    charIndex
                 else
-                    loop (charIndex + 1) (c :: chars)
+                    lengthFrom (charIndex + 1)
 
-            loop 0 []
+            Array.init (lengthFrom 0) charAt |> System.String
 
     /// The bytes of `value` as a NUL-terminated `char*`: each of its UTF-16 code units as two
     /// little-endian bytes, in order, then two zero bytes.
@@ -405,8 +407,9 @@ module NativeCall =
         readNamedByte operation baseClassTypes state byteConcreteType ptr byteIndex
         |> UInt8Source.value $"%s{operation}: byte read"
 
-    /// The bytes of a NUL-terminated C string, without the terminator and
-    /// without interpreting them.
+    /// The bytes of a NUL-terminated C string, however many there are, without
+    /// the terminator and without interpreting them. Raises when the storage
+    /// `ptr` points into ends before a NUL does.
     ///
     /// Separate from `readNullTerminatedUtf8` because not every caller wants
     /// the lenient decode: `Encoding.UTF8.GetString` silently replaces an
@@ -429,21 +432,21 @@ module NativeCall =
         | ManagedPointerSource.Byref _ ->
             let byteConcreteType = requiredByteConcreteType operation baseClassTypes state
 
-            let rec loop (byteIndex : int) (bytes : byte list) : byte array =
-                if byteIndex > 65535 then
-                    // Defensive PawPrint bound against scanning guest memory
-                    // forever for unterminated strings.
-                    failwith $"%s{operation}: unterminated UTF-8 string exceeded PawPrint's 65535-byte scan limit"
+            // Terminates without a bound of its own: a read past the end of the storage `ptr` points
+            // into raises.
+            // The length is found before anything is kept, because untouched memory costs a block
+            // nothing: collecting while scanning could exhaust the host before reaching the end of a
+            // large block that holds no terminator.
+            let byteAt : int -> byte =
+                readNumericByte operation baseClassTypes state byteConcreteType ptr
 
-                let b =
-                    readNumericByte operation baseClassTypes state byteConcreteType ptr byteIndex
-
-                if b = 0uy then
-                    bytes |> List.rev |> Array.ofList
+            let rec lengthFrom (byteIndex : int) : int =
+                if byteAt byteIndex = 0uy then
+                    byteIndex
                 else
-                    loop (byteIndex + 1) (b :: bytes)
+                    lengthFrom (byteIndex + 1)
 
-            loop 0 []
+            Array.init (lengthFrom 0) byteAt
 
     /// `readNullTerminatedBytes`, but scanning at most `maxBytes` bytes of guest
     /// memory — for callers whose own boundary imposes a limit.
@@ -977,6 +980,30 @@ module NativeCall =
                     | MethodReturnType.Returns ret -> assemblyFullNameOfHandle ret
 
             assemblyFullNameOfHandle concreteTypeHandle
+
+    /// The type by which a native's declaration passes an `int32_t` of the C: an `int`, or an enum over `int`, in
+    /// any assembly, which has no namespace and is named `enumName`. A type of that name which is not such an enum
+    /// does not match, because CoreCLR passes it as something other than an `int32_t`.
+    let (|Int32Or|_|) (ctx : NativeCallContext) (enumName : string) (handle : ConcreteTypeHandle) : unit option =
+        let state = ctx.State
+
+        match handle with
+        | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 -> Some ()
+        | NamedType state.TypeSystem.ConcreteTypes ("", name, generics) when name = enumName && generics.IsEmpty ->
+            let state, isEnum =
+                IlMachineState.isEnumValueType ctx.LoggerFactory ctx.BaseClassTypes state handle
+
+            if not isEnum then
+                None
+            else
+
+            match IlMachineState.enumUnderlyingHandle ctx.LoggerFactory ctx.BaseClassTypes state handle with
+            | None -> None
+            | Some (state, underlying) ->
+                match underlying with
+                | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 -> Some ()
+                | _ -> None
+        | _ -> None
 
     /// The method `ctx` is executing, as `Assembly Namespace.Type::Name(parameters) -> return`.
     let private describeMethod (ctx : NativeCallContext) : string =

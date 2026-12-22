@@ -729,22 +729,6 @@ module TestImpureCases =
             },
             """An `EnumBuilder` whose second literal `DefineLiteral("B", 2L)` is refused, which leaves the field `B` without a constant, and an `EnumBuilder` over `char` (#2281). Measured on .NET 10 and 11 to exit 0: real .NET lists `B` with the value 0 (`B,A,C`) and reads the `char` enum; a control expecting `EMis`'s values to be `A:1,C:3` exits 3 on both. PawPrint stores each constant as real .NET does, and stops at `EMis`'s first read, in `Enum_GetValuesAndNames` (measured): "Enum.GetValuesAndNames: static literal enum field B had no metadata constant"; the `char` enum after it is not reached, and `NativeEnum` refuses its underlying type (read). Un-parked by #2281: `Enum_GetValuesAndNames` reading a literal without a constant as 0, as CoreCLR's `ReflectionInvocation::GetEnumValuesAndNames` does, and a `char` underlying type."""
             {
-                FileName = "TypeBuilderSetConstantLongString.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """A string constant of 32768 characters, read back (#2282). Measured on .NET 10 and 11 to exit 0, and a control inverting the equality exits 2 on both. PawPrint stops at the constant, in the QCall's read of the string (measured): "TypeBuilder_SetConstantValue: unterminated UTF-16 string exceeded PawPrint's 32767-char scan limit". Un-parked by #2282, which removes the scan limit of `NativeCall.readNullTerminatedUtf16`; `TypeBuilderSetConstant.cs` holds a constant of 32767 characters, which passes."""
-            {
                 FileName = "TypeBuilderPseudoAttributeGenericParamRetry.cs"
                 ExpectedReturnCode = 0
                 KernelConfig = KernelConfig.Default
@@ -4313,6 +4297,38 @@ module TestImpureCases =
             AssertTerminalState = None
         }
 
+    /// `fileName`, which sets the times of files `f` and `g` and a link `l` to `f` by calling the shim itself with the
+    /// arguments of `platform`'s own numbering, and exits 0. Compared against the real runtime on a
+    /// host of the same flavour: the guest checks each errno and time itself, and names only
+    /// relative paths.
+    let private fileTimesRawCase (fileName : string) (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        let file =
+            SeedEntry.file (Text.Encoding.UTF8.GetBytes "hello" |> ImmutableArray.CreateRange)
+
+        {
+            FileName = fileName
+            ExpectedReturnCode = 0
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    // Far from the epoch, so that a `UTIME_NOW` which stored a
+                    // zero time is not taken for the clock's.
+                    WallClockEpochMs = 1_700_000_000_000L
+                    FileSystem =
+                        Map.ofList
+                            [
+                                DirectoryEntryName.parseOrFail "test seed" "f", file
+                                DirectoryEntryName.parseOrFail "test seed" "g", file
+                                DirectoryEntryName.parseOrFail "test seed" "l",
+                                SeedEntry.Symlink (SymlinkTarget.parseOrFail "test seed" "f", None)
+                            ]
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
     /// `FileSystemWatcherLinux.cs` over an empty directory `w`, which exits 0 having seen the
     /// watcher raise one event of each kind, and the watcher's thread close its inotify descriptor
     /// once it was disposed. Linux only: the guest names Linux's watcher, so it must run on the
@@ -4492,6 +4508,8 @@ module TestImpureCases =
             pipeRawCase SimulatedUnixPlatform.macOsArm64
             inotifyRawCase SimulatedUnixPlatform.linuxX64
             inotifyRawCase SimulatedUnixPlatform.macOsArm64
+            fileTimesRawCase "FileTimesLinuxRaw.cs" SimulatedUnixPlatform.linuxX64
+            fileTimesRawCase "UTimensatDarwinRaw.cs" SimulatedUnixPlatform.macOsArm64
             pipeBrokenRawCase SimulatedUnixPlatform.linuxX64
             pipeBrokenRawCase SimulatedUnixPlatform.macOsArm64
             socketUnconnectedTransferCase SimulatedUnixPlatform.linuxX64
@@ -6961,6 +6979,24 @@ module TestImpureCases =
                 AssertTerminalState = None
             }
             {
+                // `XmlSerializer` over a plain class, down the path that asks the binder for a
+                // pregenerated `*.XmlSerializers` assembly. It takes that path only with the
+                // dynamic-code switch on; with it off, it interprets the type by reflection.
+                FileName = "XmlSerializerRoundTrip.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
                 // `ldelem <type>` and `stelem <type>` with an operand resolved against a
                 // `DynamicScope`: element types of every kind, arrays whose element type is not
                 // the operand's, the operands the JIT refuses, scope entries rewritten after
@@ -7825,6 +7861,23 @@ module TestImpureCases =
                 Oracle = OraclePolicy.Never
                 ExpectsUnhandledException = false
                 AssertTerminalState = Some assertSetConstantRows
+            }
+            {
+                // A string constant of 32768 characters, read back. Measured on real .NET 10 and 11 to exit 0, and a
+                // control inverting the equality exits 2 on both.
+                FileName = "TypeBuilderSetConstantLongString.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
             }
             {
                 // An emitted attribute whose constructor takes `object`, instantiated through `GetCustomAttributes`.

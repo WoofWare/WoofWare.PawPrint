@@ -2547,11 +2547,12 @@ public struct S2<T> : IC<T[]> { }
             failwith $"the host answered [%s{render hostInterfaces}] and PawPrint [%s{render interfaces}]"
         | other -> failwith $"the host and PawPrint answered %A{other}"
 
-    /// The refusal of an interface hierarchy that reaches a definition whose load is already in
-    /// progress.
+    /// The refusal of an interface hierarchy, or a base chain, that reaches a definition whose load is
+    /// already in progress.
     let private isCycleRefusal (failure : TypeBindingFailure) : bool =
         match failure with
         | TypeBindingFailure.Unmodelled unmodelled -> unmodelled.Diagnostic.Contains "IDS_CLASSLOAD_GENERAL"
+        | TypeBindingFailure.Refused (TypeLoadRefusal.CircularBaseType _) -> true
         | _ -> false
 
     /// `N0<A, B> : I<A>, I<B>`, and `Nk<A, B> : N(k-1)<Pair<A, A>, Pair<A, B>>` up to `depth`, under
@@ -2686,7 +2687,8 @@ public struct S2<T> : IC<T[]> { }
 
     /// `n` instantiations of one interface make `n(n-1)/2` duplicate comparisons, as CoreCLR's
     /// `ExpandApproxInterface` makes them, so the work is quadratic: 128 cost at most 8 times what 64
-    /// do, where quadratic work gives 4. What one comparison costs is #2335.
+    /// do, where quadratic work gives 4. Each comparison tells two definitions of one image apart,
+    /// which CoreCLR does in a few instructions, so it must cost little here too.
     [<Test>]
     let ``Many instantiations of one interface cost work quadratic in their number`` () : unit =
         let warm, _, _, _ = sketchOutcome (manyInstantiations 8) "C"
@@ -2704,6 +2706,13 @@ public struct S2<T> : IC<T[]> { }
         TestContext.Progress.WriteLine $"many instantiations: %d{allocated64} bytes at 64, %d{allocated128} at 128"
 
         Assert.That (allocated128, Is.LessThanOrEqualTo (8L * allocated64))
+
+        // What each row costs apart from its comparisons is the same in both, so taking the smaller
+        // twice from the larger leaves 128 * 127 / 2 - 2 * (64 * 63 / 2) = 64 * 64 comparisons.
+        let perComparison = (allocated128 - 2L * allocated64) / (64L * 64L)
+        TestContext.Progress.WriteLine $"many instantiations: %d{perComparison} bytes a comparison"
+        // 668 in Release, and about 1030 in Debug.
+        Assert.That (perComparison, Is.LessThanOrEqualTo 1100L)
 
     /// `J0<T>`, and `Jk<T>` with two rows each giving its predecessor `J(k-1)` two arguments, under
     /// `C : J<depth><int>`. The image holds two rows a level; each row's arguments cannot be read, and
@@ -2797,9 +2806,7 @@ public struct S2<T> : IC<T[]> { }
         | other -> failwith $"PawPrint answered %A{other}"
 
     /// Shapes whose interface hierarchy reaches a definition already being loaded, which CoreCLR
-    /// refuses as a recursive load (`IDS_CLASSLOAD_GENERAL`). A row naming a class whose base chain
-    /// is a cycle (`K : K2`, `K2 : K`) is not here: the Loader's base-chain loading, which reading the
-    /// row's token runs before the walk sees the row, follows that chain without end (#2330).
+    /// refuses as a recursive load (`IDS_CLASSLOAD_GENERAL`).
     let private cycles : (string * Sketch list) list =
         [
             "I<T> : I<T*>",
@@ -2827,6 +2834,17 @@ public struct S2<T> : IC<T[]> { }
                 sketch "I`1" SketchKind.Interface 1 [ Spelling.Named ("J`1", [ Spelling.Var 0 ]) ]
                 sketch "J`1" SketchKind.Interface 1 [ Spelling.Named ("I`1", [ Spelling.Var 0 ]) ]
                 sketch "C" SketchKind.Class 0 [ Spelling.Named ("I`1", [ Spelling.Int32 ]) ]
+            ]
+            // Reading the row's token loads `K`'s base chain before the walk sees the row.
+            "a row naming a class K : K2, K2 : K",
+            [
+                { sketch "K" SketchKind.Class 0 [] with
+                    Base = Some (Spelling.Named ("K2", []))
+                }
+                { sketch "K2" SketchKind.Class 0 [] with
+                    Base = Some (Spelling.Named ("K", []))
+                }
+                sketch "C" SketchKind.Class 0 [ Spelling.Named ("K", []) ]
             ]
         ]
 
@@ -3298,8 +3316,9 @@ public struct S2<T> : IC<T[]> { }
         | other -> failwith $"PawPrint answered %A{other}"
 
     /// `ofInstantiation` of `receiver` in `pairChain depth`, at its own variables if it is generic:
-    /// the host's count of its interfaces, how many PawPrint answered, and the bytes the call allocated
-    /// on this thread, measured after a first call has registered every type it closes.
+    /// the host's count of its interfaces, how many PawPrint answered, and the bytes allocated on this
+    /// thread by the call and by registering each answer as a guest `Type`, twice, as two calls of the
+    /// QCall do. Measured after a first call has registered every type the conversion closes.
     let private conversionCost (sketches : Sketch list) (receiver : string) : int * int * int64 =
         let image = sketchImage sketches
 
@@ -3334,23 +3353,31 @@ public struct S2<T> : IC<T[]> { }
 
             let state, _ = convert (coreState.WithLoadedAssembly dumped)
             let before = GC.GetAllocatedBytesForCurrentThread ()
-            let _, targets = convert state
+
+            let register (state : IlMachineState) : ManagedHeapAddress list * IlMachineState =
+                let state, targets = convert state
+
+                (state, targets)
+                ||> List.mapFold (fun state target -> IlMachineState.getOrAllocateType loggerFactory bct target state)
+
+            let first, state = register state
+            let second, _ = register state
             let allocated = GC.GetAllocatedBytesForCurrentThread () - before
-            hostCount, targets.Length, allocated
+            second |> shouldEqual first
+            hostCount, first.Length, allocated
         finally
             context.Unload ()
 
-    /// Converting a definition's map to targets converts each context the map shares once. The chain's
+    /// Converting a definition's map to targets converts each context the map shares once, and
+    /// registering those targets visits each argument they share once per target. The chain's
     /// image holds one row per interface, each of constant size, so what it holds is linear in its
-    /// depth, and so is the work: sixteen levels cost at most 32 times what eight do, where converting
-    /// each occurrence of a shared context afresh gives about 256. The closed `C` takes the path where
-    /// every argument is closed; the definition `N<depth>` the path over its own variables.
-    ///
-    /// This measures the conversion alone. Registering the targets as guest `Type`s, as the QCall then
-    /// does, is not linear in a shared chain (#2339).
+    /// depth, and so is the conversion; registration, one walk per target, is at most quadratic. Sixteen
+    /// levels cost at most 32 times what eight do, where visiting each occurrence of a shared context
+    /// afresh gives about 256. The closed `C` takes the path where every argument is closed; the
+    /// definition `N<depth>` the path over its own variables.
     [<TestCase "C">]
     [<TestCase "N">]
-    let ``Converting a chain passing Pair<A, A> and Pair<A, B> on costs work linear in its depth``
+    let ``Converting and registering a chain passing Pair<A, A> and Pair<A, B> on costs work polynomial in its depth``
         (receiver : string)
         : unit
         =

@@ -1483,6 +1483,30 @@ byte[] a = GC.AllocateUninitializedArray<byte>(2048);
 documents the flag handling; `sourcesPure/GcAllocateArray.cs` covers the API while
 deliberately never reading an uninitialized element before writing it.
 
+## `realloc` always moves the block
+
+**CoreCLR**: `NativeMemory.Realloc` and `Marshal.ReAllocHGlobal` call the C library's `realloc`, which
+often resizes the block where it is and returns the pointer it was given.
+
+**PawPrint**: `realloc` always answers a new address, and frees the old block, even when the size does
+not change.
+
+**Spec status**: Compliant. C says that `realloc` returns a pointer to a new object, which may have the
+old one's address, and that the old pointer is not to be used again.
+
+**Why we chose this**: a guest that goes on using the old pointer has a bug which real .NET hides
+whenever the block happens not to move. Here every access through it stops with a use-after-free.
+
+**Observable example**:
+
+```csharp
+void* p = NativeMemory.Alloc(100);
+void* q = NativeMemory.Realloc(p, 100);
+Console.WriteLine(p == q);
+// CoreCLR:  True on both macOS and glibc, as measured.
+// PawPrint: False.
+```
+
 ## An unwritten byte of `localloc` or `malloc` memory reads as `0xCD`
 
 **CoreCLR**: `localloc` in a method without the `localsinit` flag (all of CoreLib, which is

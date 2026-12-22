@@ -31,6 +31,7 @@
     <Compile Include="SleepAndJoinStatus.fs" />
     <Compile Include="FramelessThread.fs" />
     <Compile Include="TestFrameworkLocatorRatchet.fs" />
+    <Compile Include="TestGuestPublish.fs" />
     <Compile Include="TestDispatchFailureRatchet.fs" />
     <Compile Include="PatchedCoreLib.fs" />
     <Compile Include="Roslyn.fs" />
@@ -122,6 +123,7 @@
     <Compile Include="TestNativeIntSource.fs" />
     <Compile Include="TestPointerHashSynthesis.fs" />
     <Compile Include="TestRuntimeTypeHandleTarget.fs" />
+    <Compile Include="TestOpenTargetSharing.fs" />
     <Compile Include="TestCliTypeBytes.fs" />
     <Compile Include="TestCliTypeReinterpret.fs" />
     <Compile Include="TestCliTypeCellPaths.fs" />
@@ -140,6 +142,7 @@
     <Compile Include="TestMarshalOffsetOf.fs" />
     <Compile Include="TestMarshalLayoutClass.fs" />
     <Compile Include="TestMarshalBoolCharFields.fs" />
+    <Compile Include="TestMarshalFixedStringFields.fs" />
     <Compile Include="TestMarshalIllegalFieldNesting.fs" />
     <Compile Include="TestMarshalByValArrayLayout.fs" />
     <Compile Include="TestStructureMarshalerRefusal.fs" />
@@ -335,7 +338,7 @@
     <Compile Include="TestGetInterfaceMethodImplementation.fs" />
     <Compile Include="TestGetInterfacesOrder.fs" />
     <Compile Include="TestGcHandleRegistry.fs" />
-    <Compile Include="TestSha256.fs" />
+    <Compile Include="TestEvpDigestState.fs" />
     <Compile Include="TestEvpDigestRegistry.fs" />
     <Compile Include="TestSocketCreation.fs" />
     <Compile Include="TestEmulatedKernelCurrentDirectory.fs" />
@@ -371,6 +374,7 @@
     <Compile Include="TestUserBufferCheck.fs" />
     <Compile Include="TestUserBufferFault.fs" />
     <Compile Include="TestPlatformSocketSupport.fs" />
+    <Compile Include="TestSystemNativePlatformConstants.fs" />
     <Compile Include="TestPipeCreationSupport.fs" />
     <Compile Include="TestBufferRangeFit.fs" />
     <Compile Include="TestNonCryptoRandom.fs" />
@@ -425,6 +429,7 @@
     <Compile Include="TestAtomicAccessWidth.fs" />
     <Compile Include="TestInterlockedAtACellOfAnotherType.fs" />
     <Compile Include="TestAtomicAccessAtRawMemory.fs" />
+    <Compile Include="TestReadNullTerminated.fs" />
     <Compile Include="TestFabricatedInterlockedOnWrappedEnumAtRawMemory.fs" />
     <Compile Include="TestObjectHeaderWord.fs" />
     <Compile Include="TestObjectHeaderInflation.fs" />
@@ -479,8 +484,10 @@
     <Compile Include="TestFabricatedArrayByrefAdd.fs" />
     <Compile Include="TestFabricatedCpblk.fs" />
     <Compile Include="TestNullBlockOperationRefusals.fs" />
+    <Compile Include="TestNativeHeapRefusals.fs" />
     <Compile Include="TestSinCosOverlapRefusals.fs" />
     <Compile Include="TestMathFTruncateSignallingNaN.fs" />
+    <Compile Include="TestFileTimesRefusals.fs" />
     <Compile Include="TestFusedMultiplyAddNaN.fs" />
     <Compile Include="TestUnsafeAsPointerOperandRefusal.fs" />
     <Compile Include="TestFabricatedRankOneArrayCast.fs" />
@@ -541,6 +548,7 @@
     <Compile Include="TestFabricatedTypedReferenceInstantiation.fs" />
     <Compile Include="TestTypedReferenceArgumentPerRuntime.fs" />
     <Compile Include="TestFabricatedEntryPoint.fs" />
+    <Compile Include="TestCircularBaseType.fs" />
     <Compile Include="TestFabricatedNativeKind.fs" />
     <Compile Include="TestFabricatedIntrinsicWithoutIl.fs" />
     <Compile Include="TestFabricatedMethodWithoutIl.fs" />
@@ -567,6 +575,7 @@
     <Compile Include="TestNativeContractTable.fs" />
     <Compile Include="TestNativeIdentity.fs" />
     <Compile Include="TestNativeDispatch.fs" />
+    <Compile Include="TestNativeEnumDeclarations.fs" />
     <Compile Include="TestSharedNativeField.fs" />
     <Compile Include="TestVmBoundField.fs" />
     <Compile Include="TestVmLaidOutClass.fs" />

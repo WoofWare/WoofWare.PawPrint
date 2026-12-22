@@ -318,10 +318,25 @@ module internal ProgramStartup =
                     findCoreLibraryAssemblyFromResolved
 
         let state, baseClassTypes =
-            let mainMethodType =
-                dumped.TypeDefs.[mainMethodFromMetadata.RequiredDeclaringType.Definition.Get]
+            let mainMethodTypeHandle =
+                mainMethodFromMetadata.RequiredDeclaringType.Definition.Get
 
-            findCoreLibraryAssemblyFromGeneric state mainMethodType dumped
+            // The walk to System.Object ends only if the chain does.
+            let assemblies, failure =
+                BaseChainLoading.tryEnsureTypeDefinitionBaseAssembliesLoaded
+                    (IlMachineState.loader loggerFactory state)
+                    state.TypeSystem._LoadedAssemblies
+                    dumped
+                    mainMethodTypeHandle
+
+            match failure with
+            | Some failure ->
+                failwith
+                    $"the class declaring the entry point of %s{dumped.DefinitionFullName} cannot be loaded: %O{failure}"
+            | None ->
+
+            let state = state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
+            findCoreLibraryAssemblyFromGeneric state dumped.TypeDefs.[mainMethodTypeHandle] dumped
 
         // Concretize the main method for use in the rest of the function
         let state, concretizedMainMethodResult =
