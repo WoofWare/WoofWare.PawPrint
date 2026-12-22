@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 // Type tests of an object whose type is `Nullable<T>` itself against `Nullable<T>`. See
 // `TrueBoxedNullable.cs` for how a guest comes to hold one.
@@ -23,6 +24,8 @@ public class Program
         return o is KeyValuePair<string, int>?;
     }
 
+    // Inlined into `Main`, this would be specialised to the exact type, and answer false.
+    [MethodImpl (MethodImplOptions.NoInlining)]
     private static bool IsNullablePairShared<T> (object o)
     {
         return o is KeyValuePair<T, int>?;
