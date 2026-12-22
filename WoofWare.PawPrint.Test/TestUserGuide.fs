@@ -6,7 +6,6 @@ open System.IO
 open System.Text
 open System.Xml.Linq
 open FsUnitTyped
-open Microsoft.CodeAnalysis
 open Microsoft.Extensions.Logging.Abstractions
 open NUnit.Framework
 open WoofWare.PawPrint
@@ -24,57 +23,38 @@ module TestUserGuide =
     [<Literal>]
     let private Project = "WoofWare.PawPrint.Test.UserGuide"
 
-    /// The version of the framework under test.
-    let private frameworkVersion () : string =
-        Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
-
-    let private withTempDirectory (body : string -> 'a) : 'a =
+    /// Compiles the console program `source`, and runs `body` on the path of its DLL.
+    let private withGuest (source : string) (body : string -> 'a) : 'a =
         let directory = (Directory.CreateTempSubdirectory "pawprint-user-guide-").FullName
 
         try
-            body directory
+            let dll = Path.Combine (directory, "Guest.dll")
+            File.WriteAllBytes (dll, Roslyn.compile [ source ])
+            body dll
         finally
             Directory.Delete (directory, true)
 
-    /// Runs `body` on the path of the console program `source`, laid out as
-    /// `dotnet publish --self-contained` does for a machine of `flavour`: the DLL, its
-    /// `runtimeconfig.json` and the framework, in one directory.
-    ///
-    /// The framework is the runtime under test's pinned pack of `flavour`, so the example runs the
-    /// guest on the same CoreLib on every host. Outside the Nix devshell, which names the packs, the
-    /// calling test is ignored.
-    let private withGuest (flavour : SimulatedUnixFlavour) (source : string) (body : string -> 'a) : 'a =
-        let pack = FrameworkUnderTest.requireFrameworkPackDirectory flavour
+    /// Where a guest on a machine of `platform` loads its assemblies from. Outside the Nix devshell,
+    /// which alone names a pack of each platform's CoreLib, the calling test is ignored.
+    let private runtimeDirs (platform : SimulatedUnixPlatform) : ImmutableArray<string> =
+        FrameworkUnderTest.requireFrameworkPackDirectory (SimulatedUnixPlatform.flavour platform)
+        |> ignore<string>
 
-        withTempDirectory (fun directory ->
-            for assembly in Directory.GetFiles (pack, "*.dll") do
-                File.CreateSymbolicLink (Path.Combine (directory, Path.GetFileName assembly), assembly)
-                |> ignore<FileSystemInfo>
-
-            let dll = Path.Combine (directory, "Guest.dll")
-            File.WriteAllBytes (dll, Roslyn.compileAssembly "Guest" OutputKind.ConsoleApplication [] [ source ])
-
-            File.WriteAllText (
-                Path.Combine (directory, "Guest.runtimeconfig.json"),
-                $$"""{ "runtimeOptions": {
-                    "includedFrameworks": [ { "name": "Microsoft.NETCore.App", "version": "{{frameworkVersion ()}}" } ]
-                } }"""
-            )
-
-            body dll
-        )
+        FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
 
     /// What the guest wrote to the stream `role`.
     let private written (role : FileDescriptorRole) (log : ImmutableArray<OutputLogEntry>) : string =
         Encoding.UTF8.GetString (OutputLogEntry.bytesFor role log |> Seq.toArray)
 
-    let flavours : TestCaseData list =
-        [ SimulatedUnixFlavour.Linux ; SimulatedUnixFlavour.Darwin ]
-        |> List.map (fun flavour -> TestCaseData(flavour).SetArgDisplayNames $"%O{flavour}")
+    let platforms : TestCaseData list =
+        [ SimulatedUnixPlatform.linuxX64 ; SimulatedUnixPlatform.macOsArm64 ]
+        |> List.map (fun platform ->
+            TestCaseData(platform).SetArgDisplayNames $"%O{SimulatedUnixPlatform.flavour platform}"
+        )
 
-    [<TestCaseSource(nameof flavours)>]
+    [<TestCaseSource(nameof platforms)>]
     let ``runGuest gives the guest its arguments, and returns its exit code and output``
-        (flavour : SimulatedUnixFlavour)
+        (platform : SimulatedUnixPlatform)
         : unit
         =
         let source =
@@ -93,7 +73,7 @@ class Guest
 """
 
         let ending, log =
-            withGuest flavour source (fun dll -> UserGuide.runGuest dll [ "one" ; "two" ])
+            withGuest source (fun dll -> UserGuide.runGuest (runtimeDirs platform) dll [ "one" ; "two" ])
 
         written FileDescriptorRole.StandardOutput log |> shouldEqual "one,two\n"
 
@@ -103,7 +83,7 @@ class Guest
             | EmulatedRuntime.Net11 -> "11"
 
         let isMacOs =
-            match flavour with
+            match SimulatedUnixPlatform.flavour platform with
             | SimulatedUnixFlavour.Linux -> "False"
             | SimulatedUnixFlavour.Darwin -> "True"
 
@@ -129,7 +109,7 @@ class Guest
 """
 
         let ending, log =
-            withGuest SimulatedUnixFlavour.Linux source (fun dll -> UserGuide.runGuest dll [])
+            withGuest source (fun dll -> UserGuide.runGuest (runtimeDirs SimulatedUnixPlatform.linuxX64) dll [])
 
         match ending with
         | Ok exitCode -> failwith $"the guest threw, but runGuest returned the exit code %d{exitCode}"
@@ -139,50 +119,39 @@ class Guest
 
         written FileDescriptorRole.StandardOutput log |> shouldEqual "before\n"
 
-    [<TestCaseSource(nameof flavours)>]
-    let ``guestConfig simulates a machine of the kind the guest's framework was compiled for``
-        (flavour : SimulatedUnixFlavour)
+    [<TestCaseSource(nameof platforms)>]
+    let ``guestConfig simulates a machine of the kind the core library was compiled for``
+        (platform : SimulatedUnixPlatform)
         : unit
         =
         let guestConfig =
-            withGuest
-                flavour
-                "class Guest { static void Main() { } }"
-                (fun dll -> UserGuide.guestConfig NullLoggerFactory.Instance dll [])
+            UserGuide.guestConfig NullLoggerFactory.Instance (runtimeDirs platform) []
 
-        let expected =
-            match flavour with
-            | SimulatedUnixFlavour.Linux -> SimulatedUnixPlatform.linuxX64
-            | SimulatedUnixFlavour.Darwin -> SimulatedUnixPlatform.macOsArm64
+        guestConfig.Kernel.UnixPlatform |> shouldEqual platform
 
-        guestConfig.Kernel.UnixPlatform |> shouldEqual expected
-
-    /// What `dotnet build` leaves, unless it is told to publish: the framework is one installed on
-    /// this machine, which the `runtimeconfig.json` names.
     [<Test>]
-    let ``guestConfig finds the installed framework a guest names`` () : unit =
-        withTempDirectory (fun directory ->
-            let dll = Path.Combine (directory, "Guest.dll")
-            File.WriteAllBytes (dll, Roslyn.compile [ "class Guest { static void Main() { } }" ])
+    let ``findRuntimeDirs finds the installed framework a program names`` () : unit =
+        withGuest
+            "class Guest { static void Main() { } }"
+            (fun dll ->
+                let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())
 
-            File.WriteAllText (
-                Path.Combine (directory, "Guest.runtimeconfig.json"),
-                $$"""{ "runtimeOptions": {
-                    "rollForward": "Disable",
-                    "framework": { "name": "Microsoft.NETCore.App", "version": "{{frameworkVersion ()}}" }
-                } }"""
+                File.WriteAllText (
+                    Path.ChangeExtension (dll, ".runtimeconfig.json"),
+                    $$"""{ "runtimeOptions": {
+                        "rollForward": "Disable",
+                        "framework": { "name": "Microsoft.NETCore.App", "version": "{{version}}" }
+                    } }"""
+                )
+
+                let coreLib =
+                    UserGuide.findRuntimeDirs dll
+                    |> Seq.map (fun directory -> Path.Combine (directory, "System.Private.CoreLib.dll"))
+                    |> Seq.find File.Exists
+
+                FrameworkUnderTest.resolveLinks coreLib
+                |> shouldEqual (FrameworkUnderTest.resolveLinks (FrameworkUnderTest.coreLibPath ()))
             )
-
-            let guestConfig = UserGuide.guestConfig NullLoggerFactory.Instance dll []
-
-            let coreLib =
-                guestConfig.DotnetRuntimeDirs
-                |> Seq.map (fun directory -> Path.Combine (directory, "System.Private.CoreLib.dll"))
-                |> Seq.find File.Exists
-
-            FrameworkUnderTest.resolveLinks coreLib
-            |> shouldEqual (FrameworkUnderTest.resolveLinks (FrameworkUnderTest.coreLibPath ()))
-        )
 
     [<Test>]
     let ``the documents tell a reader to add exactly the packages the examples are compiled against`` () : unit =

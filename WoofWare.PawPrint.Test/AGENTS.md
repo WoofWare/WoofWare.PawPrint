@@ -45,3 +45,5 @@ A test that reads a file from the repository at run time must name it in a `Foot
 ## Memory
 
 The test host runs with its GC heap capped at 8 GiB (`System.GC.HeapHardLimit` in both test `.fsproj`s, asserted by each project's `TestGcHeapHardLimit.fs`). Unbounded, the suite's peak RSS exceeds what a 16 GB CI runner has, and the OOM killer reaps the test host mid-run, which reports only "Test host process crashed" with no stderr. The cap is absolute rather than a fraction of the machine so that several concurrent test runs on one machine stay bounded too.
+
+`Assembly.readFile` keeps each image it parses until the process ends, by the path it was read from, and CoreLib's parse takes hundreds of megabytes. So a test which gives a guest its own copy of the framework, or a directory of links to it, adds a whole parse to the suite's peak. Run guests along the directories which `FrameworkUnderTest` gives instead, whose parses the fixtures share.

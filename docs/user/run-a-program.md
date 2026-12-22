@@ -5,6 +5,7 @@ PawPrint is intended to be used in tests, so is primarily a library.
 Use whatever `dotnet build` command you'd usually use to compile an executable DLL, say `/tmp/MyCoolDll.dll`.
 Keep the files it puts beside the DLL: `MyCoolDll.runtimeconfig.json` says which .NET to run it on.
 For the most predictable results, I'd probably `dotnet publish --self-contained` this; otherwise you may find [WoofWare.DotnetRuntimeLocator](https://github.com/WoofWare/WoofWare.DotnetRuntimeLocator) fails to locate the correct .NET runtime (although it *should* work).
+If it does fail, give `runGuest` below the right directories yourself, instead of what `findRuntimeDirs` returns: your DLL's own directory, then the runtime's.
 
 Besides `WoofWare.PawPrint` itself, the example below needs `WoofWare.DotnetRuntimeLocator` (to find the runtime directories to load the BCL from) and `Microsoft.Extensions.Logging.Console`:
 
@@ -31,21 +32,28 @@ open Microsoft.Extensions.Logging
 open WoofWare.DotnetRuntimeLocator
 open WoofWare.PawPrint
 
-/// The simulated process that runs the guest program at `dllPath` with the arguments `args`.
-let guestConfig (loggerFactory : ILoggerFactory) (dllPath : string) (args : string list) : GuestConfig =
-    // Where to load assemblies from: the directories that `dotnet` would use for this DLL.
-    let dotnetRuntimes =
-        DotnetRuntime.SelectForDll dllPath |> ImmutableArray.CreateRange
+/// The directories that `dotnet` would load assemblies from to run the program at `dllPath`: the
+/// program's own, then the .NET runtime's.
+let findRuntimeDirs (dllPath : string) : ImmutableArray<string> =
+    DotnetRuntime.SelectForDll dllPath |> ImmutableArray.CreateRange
 
+/// The simulated process that runs a guest program with the arguments `args`, loading assemblies
+/// from `runtimeDirs`.
+let guestConfig
+    (loggerFactory : ILoggerFactory)
+    (runtimeDirs : ImmutableArray<string>)
+    (args : string list)
+    : GuestConfig
+    =
     // .NET's core library is compiled for one operating system and processor architecture, so
-    // simulate a machine of the kind that the one in those directories was compiled for.
+    // simulate a machine of the kind that the one in `runtimeDirs` was compiled for.
     let platform =
-        NativeRuntimePlatform.ofRuntimeDirs loggerFactory dotnetRuntimes
+        NativeRuntimePlatform.ofRuntimeDirs loggerFactory runtimeDirs
         |> NativeRuntimePlatform.platform
         |> Result.defaultWith failwith
 
     // The defaults are for a host with no preferences; override only what you care about.
-    { GuestConfig.Default dotnetRuntimes with
+    { GuestConfig.Default runtimeDirs with
         Argv = args
         Kernel =
             { KernelConfig.Default with
@@ -73,9 +81,15 @@ let ending (outcome : RunOutcome) : Result<int, string> =
         Error $"aborted with %O{fatal.Code}: %s{message}"
     | RunOutcome.SignalTerminated (_, signal, _) -> Error $"terminated by POSIX signal %O{signal}"
 
-/// Runs the guest program at `dllPath` with the arguments `args`. Returns how it ended, and
-/// everything it wrote to stdout and stderr.
-let runGuest (dllPath : string) (args : string list) : Result<int, string> * ImmutableArray<OutputLogEntry> =
+/// Runs the guest program at `dllPath` with the arguments `args`, loading assemblies from
+/// `runtimeDirs`, which is usually `findRuntimeDirs dllPath`. Returns how it ended, and everything
+/// it wrote to stdout and stderr.
+let runGuest
+    (runtimeDirs : ImmutableArray<string>)
+    (dllPath : string)
+    (args : string list)
+    : Result<int, string> * ImmutableArray<OutputLogEntry>
+    =
     use loggerFactory =
         LoggerFactory.Create (fun builder -> builder.AddConsole () |> ignore<ILoggingBuilder>)
 
@@ -83,7 +97,7 @@ let runGuest (dllPath : string) (args : string list) : Result<int, string> * Imm
 
     let hostConfig =
         {
-            Guest = guestConfig loggerFactory dllPath args
+            Guest = guestConfig loggerFactory runtimeDirs args
             // `None` uses the default round-robin thread scheduler; `Some yourChoiceOfSeed`
             // explores thread scheduling intelligently. See ./fuzz-over-thread-scheduler.md.
             PctSeed = None
