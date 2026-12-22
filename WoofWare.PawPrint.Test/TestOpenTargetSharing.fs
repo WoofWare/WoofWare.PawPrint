@@ -234,16 +234,22 @@ module TestOpenTargetSharing =
             return build steps, build other
         }
 
-    let private check (property : 'a -> unit) (gen : Gen<'a>) : unit =
-        Check.One (Config.QuickThrowOnFailure.WithMaxTest 300, Prop.forAll (Arb.fromGen gen) property)
+    let private config : Config = Config.QuickThrowOnFailure.WithMaxTest 300
+
+    /// The answers a comparison can give that a broken generator would lose.
+    [<RequireQualifiedAccess>]
+    type private Comparison =
+        /// Two distinct objects, each an open construction, that denote one tree.
+        | EqualConstructions
+        | Less
 
     [<Test>]
     let ``Equality, ordering and hashing are those of the tree a target denotes`` () : unit =
-        let mutable equalCompound = 0
-        let mutable less = 0
-
-        genPools
-        |> check (fun (pool, other) ->
+        let property
+            (cover : Comparison -> unit)
+            (pool : RuntimeTypeHandleTarget list, other : RuntimeTypeHandleTarget list)
+            : unit
+            =
             let targets =
                 pool @ List.map unshare pool @ other
                 |> List.map (fun target -> target, spell target)
@@ -260,15 +266,14 @@ module TestOpenTargetSharing =
 
                         match left with
                         | RuntimeTypeHandleTarget.OpenConstructed _ when not (obj.ReferenceEquals (left, right)) ->
-                            equalCompound <- equalCompound + 1
+                            cover Comparison.EqualConstructions
                         | _ -> ()
                     elif expected < 0 then
-                        less <- less + 1
-        )
+                        cover Comparison.Less
 
-        // Both answers came up often, the equal ones between distinct objects.
-        equalCompound |> shouldBeGreaterThan 1000
-        less |> shouldBeGreaterThan 1000
+        let coverage = CoverageSample.check config (Arb.fromGen genPools) property
+        coverage.Count Comparison.EqualConstructions |> shouldBeGreaterThan 1000
+        coverage.Count Comparison.Less |> shouldBeGreaterThan 1000
 
     [<Test>]
     let ``Every target sorts after null, and equals it nowhere`` () : unit =
@@ -294,8 +299,7 @@ module TestOpenTargetSharing =
 
     [<Test>]
     let ``Two targets are registered at one address exactly when they denote one tree`` () : unit =
-        genPools
-        |> check (fun (pool, other) ->
+        let property (pool : RuntimeTypeHandleTarget list, other : RuntimeTypeHandleTarget list) : unit =
             let targets = pool @ pool @ List.map unshare pool @ other
 
             let _, registered =
@@ -305,20 +309,11 @@ module TestOpenTargetSharing =
                     state, (spell target, address) :: acc
                 )
 
-            let distinct = List.distinct registered
+            let pairs = List.distinct registered
+            pairs |> List.distinctBy fst |> List.length |> shouldEqual pairs.Length
+            pairs |> List.distinctBy snd |> List.length |> shouldEqual pairs.Length
 
-            distinct
-            |> List.map fst
-            |> List.distinct
-            |> List.length
-            |> shouldEqual distinct.Length
-
-            distinct
-            |> List.map snd
-            |> List.distinct
-            |> List.length
-            |> shouldEqual distinct.Length
-        )
+        Check.One (config, Prop.forAll (Arb.fromGen genPools) property)
 
     /// How a chain's every level is built over the one below, which it holds more than once.
     [<RequireQualifiedAccess>]
