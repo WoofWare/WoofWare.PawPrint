@@ -4242,10 +4242,6 @@ module TestImpureCases =
     /// to an IPv4 listener through the managed `Socket` API, which exits 0 for
     /// Linux's answers where the flavours disagree and 100 for Darwin's
     /// (`https://github.com/Smaug123/WoofWare.PosixKernel/tree/a31630834a56ee717dede659a307c979fe83728e/docs/probes/dual-mode`).
-    ///
-    /// `new Socket(SocketType.Stream, ProtocolType.Tcp)` makes an IPv4 socket
-    /// where `DOTNET_SYSTEM_NET_DISABLEIPV6` is set, so the case names it, and
-    /// the oracle does not take the test host's.
     let private socketDualModeCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
         {
             FileName = "SocketDualMode.cs"
@@ -4256,7 +4252,6 @@ module TestImpureCases =
             KernelConfig =
                 { KernelConfig.Default with
                     UnixPlatform = platform
-                    Environment = [ "DOTNET_SYSTEM_NET_DISABLEIPV6=0" ]
                 }
             AppContext = AppContextProperties.empty
             Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
