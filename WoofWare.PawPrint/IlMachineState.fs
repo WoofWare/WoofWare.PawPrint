@@ -185,6 +185,8 @@ module IlMachineState =
 
     let readManagedByrefField = IlMachineManagedByref.readManagedByrefField
 
+    let fieldAddress = IlMachineManagedByref.fieldAddress
+
     let readPeByteRangeBytesAs = IlMachineManagedByref.readPeByteRangeBytesAs
 
     let writeManagedByrefBytesOrTypedCell =

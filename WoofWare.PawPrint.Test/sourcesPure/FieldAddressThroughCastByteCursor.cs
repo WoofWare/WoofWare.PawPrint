@@ -25,6 +25,15 @@ public struct Pair
     public int Second;
 }
 
+// As wide as a `Pair`, and divided differently.
+public struct Quarters
+{
+    public ushort Q0;
+    public ushort Q1;
+    public ushort Q2;
+    public ushort Q3;
+}
+
 public struct Nest
 {
     public long Before;
@@ -57,7 +66,12 @@ public class Holder
     public long Before;
     public Outer Value;
     public Front FrontValue;
-    public Numbers Numbers;
+}
+
+public class NumbersHolder
+{
+    public long Before;
+    public Numbers Value;
 }
 
 public class Program
@@ -116,12 +130,13 @@ public class Program
         byte* start = (byte*) s;
 
         return (byte*) &s->NextIn == start
-            && (byte*) &s->AvailIn - start == 8
-            && (byte*) &s->Status - (byte*) &s->AvailIn == 4
-            && &s->Flag - (byte*) &s->Status == 2
-            && (byte*) &s->State - start == 16
-            && (byte*) &s->Total - start == 24
-            && (byte*) &s->Ratio > (byte*) &s->Total;
+            && (byte*) &s->AvailIn == start + 8
+            && (byte*) &s->Status == start + 12
+            && &s->Flag == start + 14
+            && (byte*) &s->State == start + 16
+            && (byte*) &s->Total == start + 24
+            && (byte*) &s->Ratio == start + 32
+            && (byte*) &s->Ratio != start + 24;
     }
 
     // `ldflda` through the cast pointer, then an indirect store to each number.
@@ -161,7 +176,7 @@ public class Program
     }
 
     // Fields of a field, whose `ldflda` or `stfld` is through a pointer that `ldflda` made.
-    // Returns 0 or a number up to 4.
+    // Returns 0 or a number up to 6.
     static unsafe int ExerciseNest (Nest* n)
     {
         n->Before = 0x0102030405060708L;
@@ -177,9 +192,18 @@ public class Program
         if (second - &n->Inner.First != 1)
             return 3;
 
+        // A cast of a field's address to a pointer to another struct.
+        Quarters* quarters = (Quarters*) &n->Inner;
+        quarters->Q1 = 0x1234;
+        *(&quarters->Q2) = 0x5678;
+        if (n->Inner.First != 0x12340047 || n->Inner.Second != 0x5678)
+            return 4;
+        if (quarters->Q0 != 71 || *(&quarters->Q3) != 0)
+            return 5;
+
         n->Inner = new Pair { First = 81, Second = 82 };
         if (ReadByRef (ref n->Inner.First) != 81 || ReadByRef (ref n->Inner.Second) != 82)
-            return 4;
+            return 6;
 
         return 0;
     }
@@ -196,7 +220,7 @@ public class Program
 
         if (outer->Leading != 0x1112131415161718L || outer->Trailing != 0x2122232425262728L)
             return 6;
-        if (outer->Inner.NextIn != bytes + 1 || outer->Inner.State != ints + 1)
+        if (*(&outer->Inner.NextIn) != bytes + 1 || *(&outer->Inner.State) != ints + 1)
             return 7;
         if (outer->Inner.Total != 100000000000L * (seed + 1))
             return 8;
@@ -214,14 +238,14 @@ public class Program
 
         if (front->Trailing != 0x3132333435363738L)
             return 6;
-        if (front->Inner.NextIn != bytes + 1 || front->Inner.State != ints + 1)
+        if (*(&front->Inner.NextIn) != bytes + 1 || *(&front->Inner.State) != ints + 1)
             return 7;
         if (front->Inner.Total != 100000000000L * (seed + 1))
             return 8;
         return 0;
     }
 
-    // A `Nest` over storage that holds no struct of its shape. Returns 0 or a number up to 12.
+    // A `Nest` over storage that holds no struct of its shape. Returns 0 or a number up to 16.
     static unsafe int ExerciseNumbers (Numbers* numbers)
     {
         // Over `A` and `B`.
@@ -230,25 +254,25 @@ public class Program
         if (result != 0)
             return result;
         if (numbers->A != 0x0102030405060708L || numbers->B != (81L | (82L << 32)))
-            return 5;
+            return 7;
         if (numbers->C != 0x4142434445464748L)
-            return 6;
+            return 8;
 
         // Over `B` and `C`.
         numbers->A = 0x5152535455565758L;
         result = ExerciseNest ((Nest*) ((byte*) numbers + 8));
         if (result != 0)
-            return 6 + result;
+            return 8 + result;
         if (numbers->B != 0x0102030405060708L || numbers->C != (81L | (82L << 32)))
-            return 11;
+            return 15;
         if (numbers->A != 0x5152535455565758L)
-            return 12;
+            return 16;
         return 0;
     }
 
-    // `result` is 0 or a number up to 12, so each section's failures have numbers of their own, and
+    // `result` is 0 or a number up to 16, so each section's failures have numbers of their own, and
     // the last section's still fit the byte that an exit code is.
-    static int Code (int section, int result) => section * 12 + result;
+    static int Code (int section, int result) => section * 16 + result;
 
     public static unsafe int Main (string[] args)
     {
@@ -330,15 +354,17 @@ public class Program
                 return Code (11, result);
         }
 
-        fixed (Numbers* p = &holder.Numbers)
+        NumbersHolder numbersHolder = new NumbersHolder ();
+        numbersHolder.Before = 0x7172737475767778L;
+        fixed (Numbers* p = &numbersHolder.Value)
         {
             result = ExerciseNumbers (p);
             if (result != 0)
                 return Code (12, result);
         }
 
-        if (holder.Before != 0x6162636465666768L)
-            return Code (13, 1);
+        if (holder.Before != 0x6162636465666768L || numbersHolder.Before != 0x7172737475767778L)
+            return Code (12, 16);
 
         // A static.
         fixed (Outer* p = &staticOuter)
@@ -347,6 +373,12 @@ public class Program
             if (result != 0)
                 return Code (14, result);
         }
+
+        // Raw memory, which holds no struct at all until something is stored.
+        byte* raw = stackalloc byte[24];
+        result = ExerciseNumbers ((Numbers*) raw);
+        if (result != 0)
+            return Code (13, result);
 
         return 0;
     }
