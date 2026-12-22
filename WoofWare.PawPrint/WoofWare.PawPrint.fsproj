@@ -197,6 +197,8 @@
     <Compile Include="Native\SocketOptionPal.fs" />
     <Compile Include="Native\OsThreadIdPal.fs" />
     <Compile Include="Native\SysLogPriorityPal.fs" />
+    <Compile Include="Native\DeviceNumberPal.fs" />
+    <Compile Include="Native\TcpStatePal.fs" />
     <Compile Include="Native\LinuxGetRandom.fs" />
     <Compile Include="Native\MinipalRandom.fs" />
     <Compile Include="Native\NativeCall.fs" />

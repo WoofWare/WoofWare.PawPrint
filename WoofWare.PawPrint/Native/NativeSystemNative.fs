@@ -203,6 +203,27 @@ module NativeSystemNative =
         | NamedType concreteTypes ("", "SysLogPriority", generics) when generics.IsEmpty -> Some ()
         | _ -> None
 
+    /// The `name` parameter of `SystemNative_SysConf`: `int32_t` in the C, `Interop.Sys.SysConfName`
+    /// in CoreLib's import. Matched by shape for the reason `PalErrorReturn` gives.
+    let private (|SysConfNameParameter|_|)
+        (concreteTypes : AllConcreteTypes)
+        (handle : ConcreteTypeHandle)
+        : unit option
+        =
+        match handle with
+        | ConcretePrimitive concreteTypes PrimitiveType.Int32 -> Some ()
+        | NamedType concreteTypes ("", "SysConfName", generics) when generics.IsEmpty -> Some ()
+        | _ -> None
+
+    /// What `SystemNative_MapTcpState` returns: `int32_t` in the C, and the public `TcpState` enum in
+    /// `System.Net.NetworkInformation`'s import.
+    let private (|TcpStateReturn|_|) (concreteTypes : AllConcreteTypes) (handle : ConcreteTypeHandle) : unit option =
+        match handle with
+        | ConcretePrimitive concreteTypes PrimitiveType.Int32 -> Some ()
+        | NamedType concreteTypes ("System.Net.NetworkInformation", "TcpState", generics) when generics.IsEmpty ->
+            Some ()
+        | _ -> None
+
     /// What a read did: the bytes it moved into the caller's buffer, not yet
     /// built, or the errno it failed with.
     let private (|Moved|ReadFailed|) (answer : ReadAnswer) : Choice<CopyOutBytes, UnixError> =
@@ -2824,6 +2845,182 @@ module NativeSystemNative =
 
             pushInt32 (if supported then 1 else 0) ctx
         | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    /// Stores each C `int` or `uint32_t` through the out-parameter beside it, in order, for a shim
+    /// function that never screens its out-parameters.
+    let private storeUnscreenedInt32s
+        (ctx : NativeCallContext)
+        (operation : string)
+        (outputs : (string * CliType * int) list)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        (state, outputs)
+        ||> List.fold (fun state (argName, argument, value) ->
+            let cell =
+                bufferPointerArgument operation argName argument
+                |> requireUnscreenedStorage operation argName
+
+            let bytes = Array.zeroCreate<byte> 4
+            BinaryPrimitives.WriteInt32LittleEndian (Span<byte> bytes, value)
+            writeBytesThrough ctx operation cell (ImmutableArray.CreateRange bytes) state
+        )
+
+    let private getDomainSocketSizes (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ; ConcretePointer _ ; ConcretePointer _ ], MethodReturnType.Void ->
+            // `void SystemNative_GetDomainSocketSizes(int32_t* pathOffset, int32_t* pathSize,
+            // int32_t* addressSize)` (pal_networking.c:3535): an `offsetof` and two `sizeof`s, with
+            // the three parameters asserted non-null, so not checked in the shipped release build.
+            let sizes = SocketShimPal.domainSocketSizes state.Kernel.UnixPlatform
+
+            storeUnscreenedInt32s
+                ctx
+                "SystemNative_GetDomainSocketSizes"
+                [
+                    "pathOffset", instruction.Arguments.[0], sizes.PathOffset
+                    "pathSize", instruction.Arguments.[1], sizes.PathSize
+                    "addressSize", instruction.Arguments.[2], sizes.AddressSize
+                ]
+                state
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (int*, int*, int*)"
+
+    let private getControlMessageBufferSize (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `int32_t SystemNative_GetControlMessageBufferSize(int32_t isIPv4, int32_t isIPv6)`
+            // (pal_networking.c:969). The two flags are C truth values: any non-zero number is true.
+            let operation = "SystemNative_GetControlMessageBufferSize"
+            let isIPv4 = NativeCall.int32Argument operation instruction.Arguments.[0] <> 0
+            let isIPv6 = NativeCall.int32Argument operation instruction.Arguments.[1] <> 0
+
+            pushInt32 (SocketShimPal.controlMessageBufferSize state.Kernel.UnixPlatform isIPv4 isIPv6) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (int, int)"
+
+    let private getDeviceIdentifiers (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt64
+            ConcretePointer _
+            ConcretePointer _ ],
+          MethodReturnType.Void ->
+            // `void SystemNative_GetDeviceIdentifiers(uint64_t dev, uint32_t* majorNumber,
+            // uint32_t* minorNumber)` (pal_io.c:805).
+            let operation = "SystemNative_GetDeviceIdentifiers"
+
+            let dev =
+                uint64<int64> (NativeCall.int64Argument operation instruction.Arguments.[0])
+
+            let major, minor = DeviceNumberPal.majorAndMinor state.Kernel.UnixPlatform dev
+
+            storeUnscreenedInt32s
+                ctx
+                operation
+                [
+                    "majorNumber", instruction.Arguments.[1], int<uint32> major
+                    "minorNumber", instruction.Arguments.[2], int<uint32> minor
+                ]
+                state
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void (ulong, uint*, uint*)"
+
+    let private mapTcpState (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (TcpStateReturn state.TypeSystem.ConcreteTypes) ->
+            // `int32_t SystemNative_MapTcpState(int32_t tcpState)` (pal_tcpstate.c:16).
+            let tcpState =
+                NativeCall.int32Argument "SystemNative_MapTcpState" instruction.Arguments.[0]
+
+            pushInt32 (TcpStatePal.ofPlatform state.Kernel.UnixPlatform tcpState) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "TcpState (int)"
+
+    let private fcntlCanGetSetPipeSz (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `int32_t SystemNative_FcntlCanGetSetPipeSz(void)` (pal_io.c:621): whether <fcntl.h>
+            // defines `F_GETPIPE_SZ` and `F_SETPIPE_SZ`, which only Linux's does.
+            match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+            | SimulatedUnixFlavour.Linux -> pushInt32 1 ctx
+            | SimulatedUnixFlavour.Darwin -> pushInt32 0 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private getOSArchitecture (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `int32_t SystemNative_GetOSArchitecture(void)` (pal_runtimeinformation.c:75): the
+            // kernel's `utsname.machine` as a `System.Runtime.InteropServices.Architecture`.
+            match SimulatedUnixPlatform.architecture state.Kernel.UnixPlatform with
+            | SimulatedUnixArchitecture.X64 -> pushInt32 1 ctx
+            | SimulatedUnixArchitecture.Arm64 -> pushInt32 3 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private getPlatformSigStop (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            // `int32_t SystemNative_GetPlatformSIGSTOP(void)` (.NET 11's pal_signal.c:201) is
+            // `return SIGSTOP;`.
+            let numbering = SimulatedUnixPlatform.signalNumbering state.Kernel.UnixPlatform
+            pushInt32 (Signal.toRawSignoUnder numbering Signal.SIGSTOP) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private sysConf (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ SysConfNameParameter state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
+            // `int64_t SystemNative_SysConf(int32_t name)` (pal_io.c:1082), over the shim's own
+            // numbering of the two names it knows. Any other fails an `assert_msg`, which the shipped
+            // release build compiles out, and is EINVAL.
+            let push (value : int64) (state : IlMachineState) : NativeHandlerResult =
+                state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int64 (Int64Source.Verbatim value)) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            match NativeCall.int32Argument "SystemNative_SysConf" instruction.Arguments.[0] with
+            // PAL_SC_CLK_TCK: 100 on both flavours, whatever rate the kernel's own timer runs at.
+            | 1 -> push 100L state
+            // PAL_SC_PAGESIZE.
+            | 2 ->
+                let pageSize =
+                    SimulatedPageSize.bytes (SimulatedUnixPlatform.pageSize state.Kernel.UnixPlatform)
+
+                push (int64<int> pageSize) state
+            | _ -> withErrnoOnly ctx UnixError.EINVAL state |> push -1L
+        | _ -> NativeCall.refuseDeclaration ctx "long (SysConfName)"
 
     let private sysLog (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -10474,6 +10671,15 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetMaximumAddressSize"), getMaximumAddressSize
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_PlatformSupportsDualModeIPv4PacketInfo"),
             platformSupportsDualModeIPv4PacketInfo
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetDomainSocketSizes"), getDomainSocketSizes
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetControlMessageBufferSize"),
+            getControlMessageBufferSize
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetDeviceIdentifiers"), getDeviceIdentifiers
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MapTcpState"), mapTcpState
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FcntlCanGetSetPipeSz"), fcntlCanGetSetPipeSz
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetOSArchitecture"), getOSArchitecture
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetPlatformSIGSTOP"), getPlatformSigStop
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SysConf"), sysConf
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SysLog"), sysLog
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetErrNo"), getErrNo
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ConvertErrorPlatformToPal"),
