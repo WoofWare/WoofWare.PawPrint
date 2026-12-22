@@ -302,6 +302,11 @@
     <!-- The correctly rounded System.Math and System.MathF functions, developed at
          https://github.com/WoofWare/WoofWare.CorrectlyRoundedMath. -->
     <PackageReference Include="WoofWare.CorrectlyRoundedMath" Version="0.1.1" />
+    <!-- How a real .NET host reads runtimeconfig files, developed at
+         https://github.com/WoofWare/WoofWare.DotnetRuntimeLocator. The rest of that package reads
+         the machine it runs on, which the library must not: TestNoHostReads denies it. Projects that
+         reference this one, such as WoofWare.PawPrint.App, take it from here. -->
+    <PackageReference Include="WoofWare.DotnetRuntimeLocator" Version="0.11.1" />
   </ItemGroup>
 
   <ItemGroup>

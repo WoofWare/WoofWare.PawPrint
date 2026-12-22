@@ -8,6 +8,7 @@
         {"id": "FSharp.Core", "version": "10.1.203", "exclude": "Build,Analyzers"},
         {"id": "Microsoft.Extensions.Logging.Abstractions", "version": "9.0.2", "exclude": "Build,Analyzers"},
         {"id": "WoofWare.CorrectlyRoundedMath", "version": "0.1.1", "exclude": "Build,Analyzers"},
+        {"id": "WoofWare.DotnetRuntimeLocator", "version": "0.11.1", "exclude": "Build,Analyzers"},
         {"id": "WoofWare.PawPrint.Domain", "exclude": "Build,Analyzers"},
         {"id": "WoofWare.PawPrint.Loader", "exclude": "Build,Analyzers"},
         {"id": "WoofWare.PawPrint.Semantics", "exclude": "Build,Analyzers"},

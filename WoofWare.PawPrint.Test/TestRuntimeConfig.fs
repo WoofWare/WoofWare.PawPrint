@@ -9,14 +9,14 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// Tests for the `runtimeconfig.json` reader.
+/// Tests for reading AppContext properties from runtimeconfig files.
 ///
-/// The oracle throughout is `hostpolicy`, which is what populates `AppContext` on a real
-/// runtime: `runtime_config.cpp`'s `configProperties` loop takes `GetString()` for a JSON
-/// string and otherwise re-serialises the value with a `rapidjson::Writer`. The expected
-/// strings in `theMeasuredHostpolicyMapping` below were not derived from that source by
-/// reading — they were *measured*, by handing a real .NET 10 host a `runtimeconfig.json`
-/// containing each shape and printing what `AppContext.GetData` returned.
+/// `WoofWare.DotnetRuntimeLocator` does the reading, and holds itself to the real hosts in its own
+/// tests. These pin what PawPrint relies on it for, and that PawPrint gives it the right question.
+///
+/// The expected strings in `theMeasuredHostpolicyMapping` below were *measured*, by handing a real
+/// .NET 10 host a `runtimeconfig.json` containing each shape and printing what
+/// `AppContext.GetData` returned.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestRuntimeConfig =
@@ -35,18 +35,32 @@ module TestRuntimeConfig =
         }
         """
 
+    /// `parse`, given files which exist and an environment without `DOTNET_ROLL_FORWARD`.
+    let private parseFiles
+        (dev : byte[] option)
+        (main : byte[] option)
+        : Result<Map<string, string>, RuntimeConfigError>
+        =
+        RuntimeConfig.parse
+            {
+                Main = main
+                Dev = dev
+                RollForwardVariable = None
+            }
+        |> Result.map AppContextProperties.toMap
+
     /// `parse` takes the file's bytes, because the encoding rules are part of what it is
     /// reproducing; the overwhelming majority of these tests care only about the JSON, so
     /// they go through UTF-8 here and the encoding-specific ones build their own bytes.
     let private parseBytesOk (json : byte[]) : Map<string, string> =
-        match RuntimeConfig.parse json with
-        | Ok props -> AppContextProperties.toMap props
+        match parseFiles None (Some json) with
+        | Ok props -> props
         | Error e -> failwith $"expected a successful parse, but got: %s{e.Message}"
 
     let private parseBytesErrorCase (json : byte[]) : RuntimeConfigError =
-        match RuntimeConfig.parse json with
+        match parseFiles None (Some json) with
         | Error e -> e
-        | Ok props -> failwith $"expected a failed parse, but got: %O{AppContextProperties.toMap props |> Map.toList}"
+        | Ok props -> failwith $"expected a failed parse, but got: %O{Map.toList props}"
 
     let private parseBytesError (json : byte[]) : string = (parseBytesErrorCase json).Message
 
@@ -55,6 +69,13 @@ module TestRuntimeConfig =
 
     let private parseError (json : string) : string =
         parseBytesError (Text.Encoding.UTF8.GetBytes json)
+
+    /// Why PawPrint cannot say what a real host makes of `json`, which must be so.
+    let private parseNotReproducible (json : string) : string =
+        match parseBytesErrorCase (Text.Encoding.UTF8.GetBytes json) with
+        | RuntimeConfigError.NotReproducible message -> message
+        | RuntimeConfigError.HostWouldReject message ->
+            failwith $"expected NotReproducible, but got HostWouldReject: %s{message}"
 
     // ------------------------------------------------------------------
     // The measured oracle.
@@ -87,6 +108,9 @@ module TestRuntimeConfig =
             "-9223372036854775808", "-9223372036854775808" // int64 min
             "18446744073709551615", "18446744073709551615" // uint64 max
             "null", "null"
+            // Arrays and objects are written back out without whitespace.
+            """[1, "two", false]""", """[1,"two",false]"""
+            """{"a": 1, "b": [2]}""", """{"a":1,"b":[2]}"""
         ]
 
     [<Test>]
@@ -99,42 +123,34 @@ module TestRuntimeConfig =
     // Values we deliberately refuse.
     // ------------------------------------------------------------------
 
-    /// Reals, arrays and objects are re-serialised by rapidjson's `Writer`, which for
-    /// numbers means Grisu2 plus `dtoa.h`'s five-branch `Prettify` — `1e2` becomes
-    /// `100.0`, `0.1000000000000000055511151231257827` becomes `0.1`, `1e-7` stays
-    /// `1e-7`. PawPrint does not reproduce that formatting, so rather than seed a string
-    /// that differs from what the guest would see on CoreCLR, we refuse the file and say
-    /// so. Each of these was measured too; `wouldHaveBeen` is what a real host produces.
-    ///
-    /// The third component is the classification the diagnostic must report. It is pinned
-    /// because `JsonElement.TryGetInt64` happens to reject anything with a fraction or an
-    /// exponent all by itself, so the integral/real classification does not change *whether*
-    /// we refuse — only what we tell the user. Left untested, it could silently start
-    /// describing `1.5` as a number that "exceeds int64", which is false.
-    let private theRefusedShapes : (string * string * string) list =
+    /// Reals are re-serialised by rapidjson's `Writer`, which means Grisu2 plus `dtoa.h`'s
+    /// five-branch `Prettify` — `1e2` becomes `100.0`, `0.1000000000000000055511151231257827`
+    /// becomes `0.1`, `1e-7` stays `1e-7`. Nothing here reproduces that formatting, so rather than
+    /// seed a string that differs from what the guest would see on CoreCLR, we refuse the file.
+    /// Each of these was measured too; `wouldHaveBeen` is what a real host produces.
+    let private theRefusedNumbers : (string * string) list =
         [
-            "1.5", "1.5", "non-integer numeric"
-            "1.0", "1.0", "non-integer numeric"
-            "1e2", "100.0", "non-integer numeric"
-            "1E+2", "100.0", "non-integer numeric"
-            "-0.0", "-0.0", "non-integer numeric"
-            "5.0", "5.0", "non-integer numeric"
-            "1e-7", "1e-7", "non-integer numeric"
-            "0.1000000000000000055511151231257827", "0.1", "non-integer numeric"
+            "1.5", "1.5"
+            "1.0", "1.0"
+            "1e2", "100.0"
+            "1E+2", "100.0"
+            "-0.0", "-0.0"
+            "5.0", "5.0"
+            "1e-7", "1e-7"
+            "0.1000000000000000055511151231257827", "0.1"
             // Integer-shaped, but wider than uint64, so a real host holds it as a double.
-            "99999999999999999999", "100000000000000000000.0", "out-of-range"
-            """[1, "two", false]""", """[1,"two",false]""", "array"
-            """{"a": 1, "b": [2]}""", """{"a":1,"b":[2]}""", "object"
+            "99999999999999999999", "100000000000000000000.0"
         ]
 
     [<Test>]
-    let ``refuses the value shapes whose formatting we do not reproduce`` () =
-        for jsonValue, _wouldHaveBeen, expectedKind in theRefusedShapes do
-            let err = parseError (document $"""{{ "Some.Property": {jsonValue} }}""")
-            // The diagnostic has to name the offending key, or a user with a 40-property
-            // config has no way to find it, and has to classify it truthfully.
-            err |> shouldContainText "Some.Property"
-            err |> shouldContainText expectedKind
+    let ``refuses the numbers whose formatting we do not reproduce`` () =
+        for number, _wouldHaveBeen in theRefusedNumbers do
+            for value in [ number ; $"[%s{number}]" ; $"{{\"k\": %s{number}}}" ] do
+                let err = parseNotReproducible (document $"""{{ "Some.Property": %s{value} }}""")
+                // The diagnostic has to name the offending property, or a user with a 40-property
+                // config has no way to find it.
+                err |> shouldContainText "Some.Property"
+                err |> shouldContainText number
 
     [<Test>]
     let ``a refused value does not discard the properties around it`` () =
@@ -167,18 +183,33 @@ module TestRuntimeConfig =
     [<Literal>]
     let private SetAppPathsSwitch = "Microsoft.NETCore.DotNetHostPolicy.SetAppPaths"
 
-    /// The host-owned check belongs to `combine`, not to the per-file parser, because a real
-    /// host merges the dev sidecar and the main config into one property set and only then
-    /// detects the duplicate. These go through it; a single file's worth is `main` alone.
+    /// A runtimeconfig file setting `properties` and nothing else, as strings.
+    let private fileSetting (properties : Map<string, string>) : byte[] =
+        JsonSerializer.Serialize properties |> document |> Text.Encoding.UTF8.GetBytes
+
+    /// What `parse` makes of a `runtimeconfig.dev.json` and a `runtimeconfig.json` setting these.
+    let private combineResult
+        (dev : Map<string, string>)
+        (main : Map<string, string>)
+        : Result<Map<string, string>, RuntimeConfigError>
+        =
+        // Two files which both name a framework are read differently by different hosts, which is
+        // not what these tests are about.
+        let dev =
+            $$"""{ "runtimeOptions": { "configProperties": {{JsonSerializer.Serialize dev}} } }"""
+            |> Text.Encoding.UTF8.GetBytes
+
+        parseFiles (Some dev) (Some (fileSetting main))
+
     let private combineOk (dev : Map<string, string>) (main : Map<string, string>) : Map<string, string> =
-        match RuntimeConfig.combine (AppContextProperties.ofMap dev) (AppContextProperties.ofMap main) with
-        | Ok props -> AppContextProperties.toMap props
-        | Error e -> failwith $"expected a successful combine, but got: %s{e.Message}"
+        match combineResult dev main with
+        | Ok props -> props
+        | Error e -> failwith $"expected properties, but got: %s{e.Message}"
 
     let private combineError (dev : Map<string, string>) (main : Map<string, string>) : string =
-        match RuntimeConfig.combine (AppContextProperties.ofMap dev) (AppContextProperties.ofMap main) with
+        match combineResult dev main with
         | Error e -> e.Message
-        | Ok props -> failwith $"expected a failed combine, but got: %O{AppContextProperties.toMap props |> Map.toList}"
+        | Ok props -> failwith $"expected a refusal, but got: %O{Map.toList props}"
 
     [<Test>]
     let ``a property the hosting layer owns is refused`` () =
@@ -207,20 +238,17 @@ module TestRuntimeConfig =
         |> shouldEqual (Map.ofList [ "trusted_platform_assemblies", "not the real one" ])
 
     [<Test>]
-    let ``STARTUP_HOOKS is not host-owned`` () =
-        // Deliberately not in the list: hostpolicy adds it *after* the config loop, ignores
-        // `add`'s result, and explicitly reads a config-supplied value back via `try_get` so
-        // it can append the environment's hooks to it. Config is a supported source here.
-        combineOk Map.empty (Map.ofList [ "STARTUP_HOOKS", "/hooks/one.dll" ])
-        |> shouldEqual (Map.ofList [ "STARTUP_HOOKS", "/hooks/one.dll" ])
-
-    let private combineResult
-        (dev : Map<string, string>)
-        (main : Map<string, string>)
-        : Result<Map<string, string>, RuntimeConfigError>
-        =
-        RuntimeConfig.combine (AppContextProperties.ofMap dev) (AppContextProperties.ofMap main)
-        |> Result.map AppContextProperties.toMap
+    let ``STARTUP_HOOKS is refused, because the environment has a say in it`` () =
+        // A config is a supported source of it, but the host puts `DOTNET_STARTUP_HOOKS` from the
+        // environment before the config's value.
+        for dev, main in
+            [
+                Map.empty, Map.ofList [ "STARTUP_HOOKS", "/hooks/one.dll" ]
+                Map.ofList [ "STARTUP_HOOKS", "/hooks/one.dll" ], Map.empty
+            ] do
+            match combineResult dev main with
+            | Error (RuntimeConfigError.NotReproducible message) -> message |> shouldContainText "STARTUP_HOOKS"
+            | other -> failwith $"expected STARTUP_HOOKS to be refused as not reproducible, but got %A{other}"
 
     /// The host's own refusal: the pair of `APP_PATHS` and the switch is a duplicate property.
     let private shouldBeHostDuplicateOfAppPaths (result : Result<Map<string, string>, RuntimeConfigError>) : unit =
@@ -228,12 +256,10 @@ module TestRuntimeConfig =
         | Error (RuntimeConfigError.HostWouldReject message) -> message |> shouldContainText "APP_PATHS"
         | other -> failwith $"expected the host to reject APP_PATHS as a duplicate, but got %A{other}"
 
-    /// PawPrint's own refusal: the binder does not model application paths.
+    /// A real host may launch it, but what the guest reads back differs between versions.
     let private shouldRefuseAppPaths (result : Result<Map<string, string>, RuntimeConfigError>) : unit =
         match result with
-        | Error (RuntimeConfigError.NotReproducible message) ->
-            message |> shouldContainText "APP_PATHS"
-            message |> shouldContainText "does not model application paths"
+        | Error (RuntimeConfigError.NotReproducible message) -> message |> shouldContainText "APP_PATHS"
         | other -> failwith $"expected APP_PATHS to be refused as not reproducible, but got %A{other}"
 
     [<Test>]
@@ -264,8 +290,8 @@ module TestRuntimeConfig =
 
     [<Test>]
     let ``the APP_PATHS pair is fatal even when split across the two sidecars`` () =
-        // Neither file is a duplicate alone, which is exactly why this check cannot live in
-        // the per-file parser: a real host merges first and only then discovers the pair.
+        // Neither file is a duplicate alone: a real host reads both into one set of properties,
+        // and only then discovers the pair.
         combineResult (Map.ofList [ "APP_PATHS", "/somewhere" ]) (Map.ofList [ SetAppPathsSwitch, "true" ])
         |> shouldBeHostDuplicateOfAppPaths
 
@@ -273,11 +299,9 @@ module TestRuntimeConfig =
         |> shouldBeHostDuplicateOfAppPaths
 
     [<Test>]
-    let ``the main config can switch APP_PATHS back off`` () =
-        // The merged value is what a real host sees, and the main config overrides the dev
-        // one, so a dev sidecar asking for APP_PATHS that main turns off is not the fatal
-        // pair. Checking the dev file on its own would have got this backwards. What remains
-        // is a config-supplied APP_PATHS, which PawPrint refuses for its own reason.
+    let ``APP_PATHS with configs which disagree about the switch is not reproducible`` () =
+        // Whether the pair is fatal depends on which file's value of the switch the host keeps,
+        // so this must not be reported as an app no real host launches.
         combineResult
             (Map.ofList [ "APP_PATHS", "/somewhere" ; SetAppPathsSwitch, "true" ])
             (Map.ofList [ SetAppPathsSwitch, "false" ])
@@ -362,7 +386,7 @@ module TestRuntimeConfig =
     [<Test>]
     let ``a hand-built GuestConfig cannot carry APP_PATHS past the refusal`` () =
         // The refusal is where every AppContext seed passes, not only where a runtimeconfig is
-        // read: a host can build `GuestConfig.AppContext` with `ofMap` and never call `combine`.
+        // read: a host can build `GuestConfig.AppContext` with `ofMap` and never call `parse`.
         let image =
             Roslyn.compile [ "class AppPathsHandBuilt { static int Main() { return 0; } }" ]
 
@@ -444,33 +468,41 @@ module TestRuntimeConfig =
         parseOk (document """{ "P": "v" }""") |> shouldEqual (Map.ofList [ "P", "v" ])
 
     [<Test>]
-    let ``duplicate keys take the last occurrence`` () =
-        // rapidjson keeps both members; hostpolicy's `m_properties[name] = …` assignment
-        // means the later one wins.
-        parseOk (document """{ "P": "first", "P": "second" }""")
-        |> shouldEqual (Map.ofList [ "P", "second" ])
+    let ``a property set twice to different values is refused`` () =
+        // .NET 11 keeps the first and .NET 7 to 10 keep the last, so which the guest would see
+        // depends on the host.
+        let err = parseNotReproducible (document """{ "P": "first", "P": "second" }""")
+        err |> shouldContainText "'P'"
+        err |> shouldContainText "first"
+        err |> shouldContainText "second"
+
+        parseNotReproducible (document """{ "P": 1.5, "P": "final" }""")
+        |> shouldContainText "'P'"
+
+        parseNotReproducible (document """{ "P": "fine", "P": 1.5 }""")
+        |> shouldContainText "'P'"
 
     [<Test>]
-    let ``a shadowed unrenderable value does not condemn the file`` () =
-        // hostpolicy renders every occurrence but keeps only the last, so the *effective*
-        // value here is a plain string and the config is fine. Rejecting on the shadowed
-        // `1.5` would refuse a file a real host runs happily.
-        parseOk (document """{ "P": 1.5, "P": "final" }""")
-        |> shouldEqual (Map.ofList [ "P", "final" ])
+    let ``a property set twice to one value has that value`` () =
+        parseOk (document """{ "P": "same", "P": "same" }""")
+        |> shouldEqual (Map.ofList [ "P", "same" ])
 
-        // ... and the converse still fails: it is the *last* value that has to be renderable.
-        parseError (document """{ "P": "fine", "P": 1.5 }""")
-        |> shouldContainText "non-integer numeric"
+        // By what the host makes of the value, not by its spelling.
+        parseOk (document """{ "P": "true", "P": true, "P": "tr\u0075e" }""")
+        |> shouldEqual (Map.ofList [ "P", "true" ])
 
     [<Test>]
     let ``names and values are truncated at an interior NUL`` () =
         // Both go into a `pal::string_t` assigned from a `char_t*`, which stops at the NUL.
         // For values this is invisible either way (the guest's `new string(char*)` would stop
         // there too), but for *names* it decides identity: these two are one property to a
-        // real host, and the later value wins. Were they kept distinct, both would reach
-        // `AppContext.Setup` and its `Dictionary.Add` would throw on the duplicate key.
-        parseOk (document "{ \"A\\u0000X\": \"one\", \"A\\u0000Y\": \"two\" }")
-        |> shouldEqual (Map.ofList [ "A", "two" ])
+        // real host. Were they kept distinct, both would reach `AppContext.Setup` and its
+        // `Dictionary.Add` would throw on the duplicate key.
+        parseOk (document "{ \"A\\u0000X\": \"one\", \"A\\u0000Y\": \"one\" }")
+        |> shouldEqual (Map.ofList [ "A", "one" ])
+
+        parseNotReproducible (document "{ \"A\\u0000X\": \"one\", \"A\\u0000Y\": \"two\" }")
+        |> shouldContainText "'A'"
 
         parseOk (document "{ \"P\": \"keep\\u0000drop\" }")
         |> shouldEqual (Map.ofList [ "P", "keep" ])
@@ -512,10 +544,7 @@ module TestRuntimeConfig =
 
     [<Test>]
     let ``nesting we never look at does not make a document invalid`` () =
-        // The same argument as trailing content, in a different guise: `Utf8JsonReader`
-        // defaults to a maximum depth of 64, and rapidjson has no configured depth limit at
-        // all, so at the default we would refuse a file that a real host parses without
-        // comment. Depth here is well past 64 and sits under a section we ignore entirely.
+        // rapidjson has no configured depth limit, so a real host parses this without comment.
         let deep = String.replicate 200 "[" + String.replicate 200 "]"
 
         let json =
@@ -525,15 +554,13 @@ module TestRuntimeConfig =
 
     [<Test>]
     let ``but nesting is still bounded, and exceeding it is a clean error`` () =
-        // The bound is ours rather than hostpolicy's, and it exists because `JsonDocument`'s
-        // cost is quadratic in the depth: without it a pathological file is an apparent hang
-        // instead of a refusal. Deliberately not asserting the exact ceiling — what matters is
-        // that one exists, and that reaching it yields an `Error` rather than an escaping
-        // exception or a wait.
+        // A real host has no bound but its stack, so past some depth whether it reads the file
+        // depends on the machine. What matters is that reaching ours yields an `Error`, rather than
+        // an escaping exception or a wait.
         let deep = String.replicate 100_000 "[" + String.replicate 100_000 "]"
 
-        parseError $$"""{ "runtimeOptions": { "ignoredSection": {{deep}} } }"""
-        |> shouldContainText "depth"
+        parseNotReproducible $$"""{ "runtimeOptions": { "ignoredSection": {{deep}} } }"""
+        |> shouldContainText "nests"
 
     /// A one-property document whose name and value bytes are spliced in raw, so that a test
     /// can put bytes there which no `string` could have held.
@@ -556,19 +583,14 @@ module TestRuntimeConfig =
 
     [<Test>]
     let ``invalid UTF-8 in a value is refused, not thrown`` () =
-        // `Utf8JsonReader` accepts the token without validating its encoding and `JsonDocument`
-        // transcodes lazily, so this surfaces as an `InvalidOperationException` out of
-        // `GetString()` — long after parsing "succeeded". `parse` promises a `Result`, and a
-        // caller that treats a bad file as non-fatal (the dev config) depends on that promise.
+        // A host on a Unix hands the bytes on, and CoreCLR substitutes U+FFFD for them in a way
+        // nothing here reproduces.
         let err = parseBytesError (documentWithRawBytes (asciiBytes "P") invalidUtf8)
         err |> shouldContainText "P"
         err |> shouldContainText "UTF-8"
 
     [<Test>]
     let ``invalid UTF-8 in a name is refused, not thrown`` () =
-        // Same failure, reached through `JsonProperty.Name` instead. The diagnostic cannot
-        // quote the name — materialising it is precisely what fails — so it must locate the
-        // property some other way.
         let err =
             parseBytesError (documentWithRawBytes (asciiBytes "Good" @ invalidUtf8) (asciiBytes "v"))
 
@@ -591,9 +613,7 @@ module TestRuntimeConfig =
 
     [<Test>]
     let ``invalid UTF-8 in an ignored member's name is nobody's business either`` () =
-        // Not just ignored *values*: locating `runtimeOptions` must not transcode the names it
-        // walks past, or a sibling member nobody reads takes the launch down. Comparing a name
-        // without materialising it is what `JsonProperty.NameEquals` is for.
+        // Not just ignored *values*: a sibling member nobody reads must not take the launch down.
         let bytes =
             [
                 yield! Text.Encoding.UTF8.GetBytes "{ \"ignored"
@@ -608,8 +628,7 @@ module TestRuntimeConfig =
 
     [<Test>]
     let ``an escaped section name still matches`` () =
-        // Comparing raw bytes must not cost us escape handling: rapidjson decodes escapes in
-        // names, so `runtimeOptions` is `runtimeOptions` to a real host, and a section
+        // rapidjson decodes escapes in names, so `runtimeOptions` is `runtimeOptions` to a real host, and a section
         // spelled that way has to keep working here.
         // Both section names carry their leading letter as a JSON `\u` escape: a spelling no
         // SDK emits, but one every JSON parser must treat as the plain name.
@@ -623,20 +642,18 @@ module TestRuntimeConfig =
     // Which kind of failure it was.
     // ------------------------------------------------------------------
 
-    /// `parse` fails for two quite different reasons, and `HostRuntimeConfig` acts on the
-    /// difference: a dev sidecar may be ignored exactly when hostpolicy would ignore it. Left
-    /// untested the classification would be free to drift, and the drift would be silent —
-    /// misclassifying a `NotReproducible` as `HostWouldReject` turns "we cannot run this
-    /// faithfully" into "launch without those properties".
+    /// `parse` fails for two quite different reasons, and a caller has to be able to tell "this
+    /// app does not launch on .NET" from "PawPrint cannot say".
     let private classificationCases : (string * byte[] * bool) list =
         // (description, bytes, isHostWouldReject)
         [
             "malformed JSON", Text.Encoding.UTF8.GetBytes "}{ not json", true
             "no runtimeOptions", Text.Encoding.UTF8.GetBytes """{ "other": 1 }""", true
             "runtimeOptions of the wrong shape", Text.Encoding.UTF8.GetBytes """{ "runtimeOptions": [] }""", true
+            // The host takes this for an object without checking, which is undefined behaviour.
             "configProperties of the wrong shape",
             Text.Encoding.UTF8.GetBytes """{ "runtimeOptions": { "configProperties": [] } }""",
-            true
+            false
             "a root that is not an object", Text.Encoding.UTF8.GetBytes "[]", true
             // hostpolicy parses UTF-8 and skips only a UTF-8 BOM, so it refuses this outright.
             "a UTF-16 document",
@@ -644,27 +661,23 @@ module TestRuntimeConfig =
                 (Text.Encoding.Unicode.GetPreamble ())
                 (Text.Encoding.Unicode.GetBytes (document """{ "P": "v" }""")),
             true
-            // These four a real host reads without complaint; only we cannot reproduce them.
             // rapidjson stores every number as an int64/uint64 or a double, and errors with
             // kParseErrorNumberTooBig when it fits in none of them — so a magnitude past
-            // double's range makes a real host refuse the whole file, where
-            // `Utf8JsonReader` accepts the token and hands back an infinity.
+            // double's range makes a real host refuse the whole file, wherever in it the number is.
             "a numeric value that overflows a double", Text.Encoding.UTF8.GetBytes (document """{ "P": 1e400 }"""), true
             "a negative overflow", Text.Encoding.UTF8.GetBytes (document """{ "P": -1e400 }"""), true
             "an integer-shaped overflow",
             Text.Encoding.UTF8.GetBytes (document ("""{ "P": 1""" + String.replicate 400 "0" + " }")),
             true
-            // Underflow is not an error to rapidjson, which simply stores zero, so this one is
-            // a value we could render — and do.
+            "an overflow in a section nothing reads",
+            Text.Encoding.UTF8.GetBytes """{ "unread": 1e400, "runtimeOptions": {} }""",
+            true
+            "an unpaired surrogate escape", Text.Encoding.UTF8.GetBytes (document """{ "P": "\ud800" }"""), true
+            // These a real host reads without complaint; only we cannot reproduce them.
             "a real-valued property", Text.Encoding.UTF8.GetBytes (document """{ "P": 1.5 }"""), false
-            "an array-valued property", Text.Encoding.UTF8.GetBytes (document """{ "P": [] }"""), false
-            "an object-valued property", Text.Encoding.UTF8.GetBytes (document """{ "P": {} }"""), false
             "invalid UTF-8 in a value", documentWithRawBytes (asciiBytes "P") invalidUtf8, false
-            // The overflow is a *parse* fault, not a rendering one: rapidjson never reaches the
-            // point of deciding which duplicate wins, so shadowing the offending occurrence does
-            // not save the document. Measured on .NET 10: this file exits 147, where
-            // `{ "P": 1.5, "P": "final" }` — a fault only in the *rendering* of a shadowed
-            // occurrence — launches with P="final".
+            // The overflow is a *parse* fault, not a rendering one, so a second occurrence of the
+            // property does not save the document. Measured on .NET 10: this file exits 147.
             "an overflowing number in an occurrence a later duplicate shadows",
             Text.Encoding.UTF8.GetBytes (document """{ "P": 1e400, "P": "final" }"""),
             true
@@ -758,23 +771,25 @@ module TestRuntimeConfig =
     let ``string values survive verbatim up to NUL truncation`` () =
         // The whole rule for string values in one property: what a guest sees is the JSON
         // string *decoded* (so every escape the serialiser chose has to be undone) and then
-        // cut at its first NUL, with names cut the same way and later entries winning the
-        // resulting collisions.
+        // cut at its first NUL, with names cut the same way, and refused if that leaves one name
+        // with two values.
         //
         // NULs stay in the generator's alphabet rather than being filtered out. Truncation is
         // the specified behaviour, not an inconvenience, and a generator that dodged it would
         // stop the property from saying anything about the case where it bites.
-        let expected (entries : (string * string) list) : Map<string, string> =
+        let expected (entries : (string * string) list) : Map<string, string> option =
             // Deliberately restated with `Split` rather than the implementation's
             // `IndexOf`/`Substring`, so this is a second opinion and not a transcription.
             let cut (s : string) = s.Split('\000').[0]
 
-            (Map.empty, entries)
-            ||> List.fold (fun acc (k, v) -> Map.add (cut k) (cut v) acc)
+            let distinct = entries |> List.map (fun (k, v) -> cut k, cut v) |> List.distinct
+
+            if distinct |> List.distinctBy fst |> List.length = distinct.Length then
+                Some (Map.ofList distinct)
+            else
+                None
 
         let property (kvs : (string * string) list) : bool =
-            // `Map.toList` is ordered by the *untruncated* key, and that order is the
-            // document order we then emit, so last-wins is well defined on both sides.
             let entries = Map.ofList kvs |> Map.toList
 
             let body =
@@ -782,7 +797,12 @@ module TestRuntimeConfig =
                 |> List.map (fun (k, v) -> $"{JsonSerializer.Serialize k}: {JsonSerializer.Serialize v}")
                 |> String.concat ", "
 
-            parseOk (document $"{{ {body} }}") = expected entries
+            let bytes = Text.Encoding.UTF8.GetBytes (document $"{{ {body} }}")
+
+            match parseFiles None (Some bytes), expected entries with
+            | Ok actual, Some expected -> actual = expected
+            | Error (RuntimeConfigError.NotReproducible _), None -> true
+            | _, _ -> false
 
         let gen = Gen.zip jsonStringGen jsonStringGen |> Gen.listOf
 
@@ -816,17 +836,15 @@ module TestRuntimeConfig =
 
     [<Test>]
     let ``overlay lets the later config win key by key`` () =
-        // How hostpolicy combines runtimeconfig.dev.json with the main config: the dev one
-        // populates `m_properties`, the main one assigns over the top.
-        let dev =
-            AppContextProperties.ofMap (Map.ofList [ "Shared", "from dev" ; "DevOnly", "dev" ])
+        let baseline =
+            AppContextProperties.ofMap (Map.ofList [ "Shared", "baseline" ; "BaselineOnly", "b" ])
 
-        let main =
-            AppContextProperties.ofMap (Map.ofList [ "Shared", "from main" ; "MainOnly", "main" ])
+        let overrides =
+            AppContextProperties.ofMap (Map.ofList [ "Shared", "override" ; "OverrideOnly", "o" ])
 
-        AppContextProperties.overlay dev main
+        AppContextProperties.overlay baseline overrides
         |> AppContextProperties.toMap
-        |> shouldEqual (Map.ofList [ "Shared", "from main" ; "DevOnly", "dev" ; "MainOnly", "main" ])
+        |> shouldEqual (Map.ofList [ "Shared", "override" ; "BaselineOnly", "b" ; "OverrideOnly", "o" ])
 
     [<Test>]
     let ``ofMap rejects names that collide only after truncation`` () =
@@ -894,14 +912,59 @@ module TestRuntimeConfig =
             Directory.Delete (dir, true)
 
     [<Test>]
-    let ``the main config overrides the dev config`` () =
+    let ``the guest gets the properties of both configs`` () =
         withSidecars
-            (Some (document """{ "Shared": "from main", "MainOnly": "main" }"""))
-            (Some (document """{ "Shared": "from dev", "DevOnly": "dev" }"""))
+            (Some (document """{ "Shared": "both", "MainOnly": "main" }"""))
+            (Some """{ "runtimeOptions": { "configProperties": { "Shared": "both", "DevOnly": "dev" } } }""")
             (fun dll ->
-                HostRuntimeConfig.forAssembly dll
+                HostRuntimeConfig.forAssembly [] dll
                 |> AppContextProperties.toMap
-                |> shouldEqual (Map.ofList [ "Shared", "from main" ; "DevOnly", "dev" ; "MainOnly", "main" ])
+                |> shouldEqual (Map.ofList [ "Shared", "both" ; "DevOnly", "dev" ; "MainOnly", "main" ])
+            )
+
+    [<Test>]
+    let ``configs which disagree about a property stop the launch`` () =
+        // .NET 11 lets the dev config win, and .NET 7 to 10 the main one.
+        withSidecars
+            (Some (document """{ "Shared": "from main" }"""))
+            (Some """{ "runtimeOptions": { "configProperties": { "Shared": "from dev" } } }""")
+            (fun dll ->
+                let exn =
+                    Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly [] dll |> ignore)
+
+                exn.Message |> shouldContainText "Shared"
+                exn.Message |> shouldContainText "from main"
+                exn.Message |> shouldContainText "from dev"
+            )
+
+    [<Test>]
+    let ``DOTNET_ROLL_FORWARD in the guest's environment is held to the host's rule`` () =
+        withSidecars
+            (Some (document """{ "P": "v" }"""))
+            None
+            (fun dll ->
+                for environment in
+                    [
+                        []
+                        [ "DOTNET_ROLL_FORWARD=" ]
+                        [ "DOTNET_ROLL_FORWARD=latestmajor" ]
+                        // Not that variable.
+                        [ "XDOTNET_ROLL_FORWARD=junk" ; "DOTNET_ROLL_FORWARD_TO_PRERELEASE=1" ]
+                        // `getenv` gives the first.
+                        [ "DOTNET_ROLL_FORWARD=Major" ; "DOTNET_ROLL_FORWARD=junk" ]
+                    ] do
+                    HostRuntimeConfig.forAssembly environment dll
+                    |> AppContextProperties.toMap
+                    |> shouldEqual (Map.ofList [ "P", "v" ])
+
+                let exn =
+                    Assert.Throws<exn> (fun () ->
+                        HostRuntimeConfig.forAssembly [ "A=b" ; "DOTNET_ROLL_FORWARD=junk" ] dll
+                        |> ignore
+                    )
+
+                exn.Message |> shouldContainText "DOTNET_ROLL_FORWARD"
+                exn.Message |> shouldContainText "would refuse to launch"
             )
 
     [<Test>]
@@ -912,7 +975,7 @@ module TestRuntimeConfig =
             None
             (Some (document """{ "DevOnly": "dev" }"""))
             (fun dll ->
-                HostRuntimeConfig.forAssembly dll
+                HostRuntimeConfig.forAssembly [] dll
                 |> AppContextProperties.toMap
                 |> shouldEqual (Map.ofList [ "DevOnly", "dev" ])
             )
@@ -927,7 +990,7 @@ module TestRuntimeConfig =
                 (Some (document """{ "P": "v" }"""))
                 (Some broken)
                 (fun dll ->
-                    HostRuntimeConfig.forAssembly dll
+                    HostRuntimeConfig.forAssembly [] dll
                     |> AppContextProperties.toMap
                     |> shouldEqual (Map.ofList [ "P", "v" ])
                 )
@@ -960,7 +1023,7 @@ module TestRuntimeConfig =
                 if not (makeUnreadable (RuntimeConfig.devPathForAssembly dll)) then
                     Assert.Ignore "could not make the file unreadable; running as root?"
 
-                HostRuntimeConfig.forAssembly dll
+                HostRuntimeConfig.forAssembly [] dll
                 |> AppContextProperties.toMap
                 |> shouldEqual (Map.ofList [ "P", "v" ])
             )
@@ -984,21 +1047,16 @@ module TestRuntimeConfig =
                 // The exact exception is the filesystem's business (macOS and Linux differ on
                 // whether this is an `UnauthorizedAccessException` or an `IOException`); what
                 // this test pins is that it escapes rather than being swallowed.
-                let exn = Assert.Catch (fun () -> HostRuntimeConfig.forAssembly dll |> ignore)
+                let exn = Assert.Catch (fun () -> HostRuntimeConfig.forAssembly [] dll |> ignore)
 
                 exn.Message |> shouldContainText "App.runtimeconfig.json"
             )
 
     [<Test>]
     let ``a dev config with invalid UTF-8 fails cleanly rather than throwing`` () =
-        // Two claims at once. `parse` must contain the transcoding failure as an `Error`
-        // rather than letting `InvalidOperationException` escape — asserted by the exception
-        // type below, since an escaping one would not be our `failwith`.
-        //
-        // And that error must be fatal, not swallowed: a real host reads these bytes happily,
-        // substituting U+FFFD, so the property exists on a real launch. Dropping the file
-        // would start the guest a property short. This is the `NotReproducible` half of the
-        // classification, and the reason a dev sidecar is not simply "ignore all failures".
+        // A real host on a Unix reads these bytes, and the runtime substitutes U+FFFD, so the
+        // property exists on a real launch. Dropping the file would start the guest a property
+        // short.
         let dir =
             Path.Combine (Path.GetTempPath (), $"pawprint-runtimeconfig-%s{Path.GetRandomFileName ()}")
 
@@ -1014,9 +1072,11 @@ module TestRuntimeConfig =
                 documentWithRawBytes (asciiBytes "DevOnly") invalidUtf8
             )
 
-            let exn = Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly dll |> ignore)
+            let exn =
+                Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly [] dll |> ignore)
+
             exn.Message |> shouldContainText "UTF-8"
-            exn.Message |> shouldContainText "App.runtimeconfig.dev.json"
+            exn.Message |> shouldContainText "App.dll"
         finally
             Directory.Delete (dir, true)
 
@@ -1028,8 +1088,10 @@ module TestRuntimeConfig =
             (Some "}{ not json")
             None
             (fun dll ->
-                let exn = Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly dll |> ignore)
-                exn.Message |> shouldContainText "App.runtimeconfig.json"
+                let exn =
+                    Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly [] dll |> ignore)
+
+                exn.Message |> shouldContainText "App.dll"
             )
 
     [<Test>]
@@ -1043,7 +1105,9 @@ module TestRuntimeConfig =
             (Some (document """{ "P": "v" }"""))
             (Some (document """{ "DevOnly": 1.5 }"""))
             (fun dll ->
-                let exn = Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly dll |> ignore)
+                let exn =
+                    Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly [] dll |> ignore)
+
                 exn.Message |> shouldContainText "DevOnly"
             )
 
@@ -1057,7 +1121,9 @@ module TestRuntimeConfig =
             (Some (document """{ "P": "v" }"""))
             (Some (document """{ "APP_CONTEXT_BASE_DIRECTORY": [] }"""))
             (fun dll ->
-                let exn = Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly dll |> ignore)
+                let exn =
+                    Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly [] dll |> ignore)
+
                 exn.Message |> shouldContainText "APP_CONTEXT_BASE_DIRECTORY"
             )
 
@@ -1071,7 +1137,9 @@ module TestRuntimeConfig =
             (Some (document """{ "P": "v" }"""))
             (Some (document """{ "APP_CONTEXT_BASE_DIRECTORY": "/forged" }"""))
             (fun dll ->
-                let exn = Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly dll |> ignore)
+                let exn =
+                    Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly [] dll |> ignore)
+
                 exn.Message |> shouldContainText "APP_CONTEXT_BASE_DIRECTORY"
             )
 
@@ -1081,7 +1149,9 @@ module TestRuntimeConfig =
             (Some (document $$"""{ "{{SetAppPathsSwitch}}": "true" }"""))
             (Some (document """{ "APP_PATHS": "/somewhere" }"""))
             (fun dll ->
-                let exn = Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly dll |> ignore)
+                let exn =
+                    Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly [] dll |> ignore)
+
                 exn.Message |> shouldContainText "APP_PATHS"
             )
 
@@ -1091,8 +1161,10 @@ module TestRuntimeConfig =
             (Some (document """{ "APP_PATHS": "/somewhere" }"""))
             None
             (fun dll ->
-                let exn = Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly dll |> ignore)
-                exn.Message |> shouldContainText "does not model application paths"
+                let exn =
+                    Assert.Throws<exn> (fun () -> HostRuntimeConfig.forAssembly [] dll |> ignore)
+
+                exn.Message |> shouldContainText "APP_PATHS"
             )
 
     [<Test>]
@@ -1112,7 +1184,8 @@ module TestRuntimeConfig =
             File.WriteAllText (dll, "not a real assembly; nothing here opens it")
             Directory.CreateDirectory (RuntimeConfig.pathForAssembly dll) |> ignore
 
-            Assert.Catch (fun () -> HostRuntimeConfig.forAssembly dll |> ignore) |> ignore
+            Assert.Catch (fun () -> HostRuntimeConfig.forAssembly [] dll |> ignore)
+            |> ignore
         finally
             Directory.Delete (dir, true)
 
@@ -1124,7 +1197,7 @@ module TestRuntimeConfig =
             None
             None
             (fun dll ->
-                HostRuntimeConfig.forAssembly dll
+                HostRuntimeConfig.forAssembly [] dll
                 |> AppContextProperties.toMap
                 |> shouldEqual Map.empty
             )

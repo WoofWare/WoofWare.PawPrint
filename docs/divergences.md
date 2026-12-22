@@ -477,31 +477,29 @@ static int Main(string[] args) =>
 Note this is deliberately *unlike* the same character in `AppContextProperties`, which truncates. The difference is not a preference: a real `hostpolicy` genuinely truncates a config property when it assigns a `char_t*` into a `pal::string_t`, so truncation there is what faithfulness means, whereas nothing truncates argv because the value never comes into existence to be truncated.
 
 
-## A `runtimeconfig.json` is validated only where PawPrint reads it
+## A `runtimeconfig.json` which .NET versions read differently is refused
 
-**CoreCLR**: `hostpolicy` parses the whole file with rapidjson, which rejects the *entire document* for faults anywhere in it — a numeric token too large to store in a double (`kParseErrorNumberTooBig`, so `1e400`), an unpaired `\uD800` surrogate escape (`kParseErrorStringUnicodeSurrogateInvalid`), and the rest of its error surface. A fault in a section nobody reads is still fatal: for the main config the app does not launch, and for `runtimeconfig.dev.json` the whole sidecar is ignored.
+**CoreCLR**: Which properties a guest starts with can depend on more than its runtimeconfig files. Where a property is set twice to different values, in one file or once in each of `runtimeconfig.json` and `runtimeconfig.dev.json`, the host of .NET 11 keeps the first and those of .NET 7 to 10 keep the last. Before a `STARTUP_HOOKS` in the files, the host puts `DOTNET_STARTUP_HOOKS` from its environment. An `APP_PATHS` is read back from the binder from .NET 11 on, and returned as given before that.
 
-**PawPrint**: parses with `System.Text.Json`, whose accepted grammar is not rapidjson's. It takes `1e400` (yielding an infinity) and an unpaired surrogate escape (throwing only if you ask for the text), so a document faulty *only* in a part PawPrint never inspects is accepted here and refused there. Where the fault is in a `configProperties` value, it is caught: an overflowing number is classified `HostWouldReject`, so it behaves as a real host's rejection does. That check asks every *occurrence* of a property, including one a later duplicate shadows, because this fault stops rapidjson before it reaches the question of which duplicate wins — `{ "P": 1e400, "P": "final" }` does not launch on CoreCLR, where `{ "P": 1.5, "P": "final" }`, whose shadowed occurrence is merely unrenderable, launches with `P="final"`.
+**PawPrint**: Refuses such files, as `RuntimeConfigError.NotReproducible`. It refuses in the same way a file whose properties it cannot give exactly as the host would: a number the host holds as a double (one with a fraction or an exponent, or outside the range of a 64-bit integer), which the host writes with formatting PawPrint does not reproduce; a property which is not UTF-8, in which CoreCLR substitutes U+FFFD in a way .NET's decoder does not; and a document nested more than 1000 deep, where what the host does depends on its stack.
 
-**Spec status**: Both parsers implement RFC 8259, which constrains neither the range an implementation must accept for a number nor what it does with a lone surrogate escape. Two conforming parsers may differ here, and these two do.
+**Spec status**: Outside ECMA-335, which says nothing about host properties.
 
-**Why we chose this**: closing it means validating rapidjson's exact accept/reject surface across every token in the document, including the ones we have no other reason to look at — reimplementing another parser's error behaviour, and taking on the job of tracking it. The configurations involved are ones no build tool emits, and the failure is confined to accepting a file a real host would refuse. The narrower version, where the fault is in a property we actually read, is implemented, because that one feeds the `HostWouldReject`/`NotReproducible` classification that decides whether a dev sidecar may be ignored.
-
-One consequence is visible in that classification. An unpaired surrogate escape in a value reaches us as the same `InvalidOperationException` that invalid UTF-8 *bytes* do, and we report both as `NotReproducible`. For the bytes that is right — a real host reads them and substitutes U+FFFD. For the escape it is too strict: a real host rejects the document, so a dev sidecar containing one would be ignored and the app would launch, where PawPrint fails. Telling them apart means inspecting the raw token, and cannot be done at all for a property *name*, where materialising the text is the operation that failed.
+**Why we chose this**: PawPrint could pick a version and follow it, but the host which reads the files is the newest one installed, not the one that came with the framework the guest runs on, so nothing PawPrint is given says which version that would be. A file from `dotnet build` meets none of these cases.
 
 **Observable example**:
 
 ```jsonc
 // App.runtimeconfig.json
 {
-  "unread": 1e400,
-  "runtimeOptions": { "configProperties": { "Switch": "on" } }
+  "runtimeOptions": { "configProperties": { "Switch": "on", "Switch": "off" } }
 }
-// CoreCLR:  the app does not launch (the document fails to parse).
-// PawPrint: launches, with Switch seeded to "on".
+// .NET 10's host: launches, with Switch "off".
+// .NET 11's host: launches, with Switch "on".
+// PawPrint:       refuses to launch.
 ```
 
-**Where this lives in code**: `parseRootValue` and `renderValue` in `RuntimeConfig.fs`; the overflow check is `rejectUnparseableNumbers`, run over every occurrence before duplicate resolution, and `classificationCases` in `TestRuntimeConfig.fs` pins which faults land in which case.
+**Where this lives in code**: `RuntimeConfig.parse` in `RuntimeConfig.fs`, which asks `WoofWare.DotnetRuntimeLocator`; `classificationCases` in `TestRuntimeConfig.fs` pins which faults land in which case.
 
 ## The host-populated `AppContext` properties are absent, except the base directory
 
@@ -534,9 +532,9 @@ Console.WriteLine(AppContext.BaseDirectory);
 //           AppContext's GetBaseDirectoryCore() fallback, which is "".
 ```
 
-What PawPrint does *not* do is let a config file fill the hole itself: `RuntimeConfig.parse` refuses a `configProperties` entry that claims one of these names, exactly as a real host refuses to launch such a file. The absence above is a gap in what PawPrint can tell a guest; a forged `TRUSTED_PLATFORM_ASSEMBLIES` that the guest could not tell from the real thing would be worse than the gap.
+What PawPrint does *not* do is let a config file fill the hole itself: `RuntimeConfig.parse` refuses a `configProperties` entry that claims one of these names, as a real host refuses to launch such a file. The absence above is a gap in what PawPrint can tell a guest; a forged `TRUSTED_PLATFORM_ASSEMBLIES` that the guest could not tell from the real thing would be worse than the gap.
 
-**Where this lives in code**: `AppContextProperties.empty` in `RuntimeConfig.fs` documents the gap; `hostOwnedNames` in the same file is the refusal; `AppContextProperties.baseDirectoryOf` derives the base directory, and `ProgramStartup.start` populates it. Closing the rest would mean deciding what a simulated app's filesystem layout *is*, which is a larger question than the seeding change that surfaced it.
+**Where this lives in code**: `AppContextProperties.empty` in `RuntimeConfig.fs` documents the gap; `RuntimeConfig.parse` in the same file is the refusal; `AppContextProperties.baseDirectoryOf` derives the base directory, and `ProgramStartup.start` populates it. Closing the rest would mean deciding what a simulated app's filesystem layout *is*, which is a larger question than the seeding change that surfaced it.
 
 **Testing note**: `TestAppContextBaseDirectory.fs` holds the derivation to a transcription of hostpolicy's `get_directory` and `get_app_dir` over generated strings, and runs a guest under both runtimes that checks the property is the directory of `GetCommandLineArgs()[0]`, the one relationship a real launch fixes whatever directory it runs from.
 
@@ -556,7 +554,7 @@ That last sentence is measured, not inferred. The same program built three ways 
 | `"...IsDynamicCodeSupported": false` | False | False | False | `PlatformNotSupportedException: Dynamic code generation is not supported on this platform.` |
 | `"...IsDynamicCodeSupported": true` | True | True | True | succeeds |
 
-So setting the switch is a supported configuration that CoreCLR honours from the app's own config, and `false` yields exactly the semantics PawPrint adopts — down to the exception type and message that `sourcesImpure/DynamicCodeUnsupportedByDefault.cs` asserts. The name is not one of the eleven the hosting layer populates for itself, so a guest's `runtimeconfig.json` may legally carry it (`hostOwnedNames` in `RuntimeConfig.fs` does not list it), and the shipped `Microsoft.NETCore.App.runtimeconfig.json` declares no `configProperties` at all, so no framework config competes for it.
+So setting the switch is a supported configuration that CoreCLR honours from the app's own config, and `false` yields exactly the semantics PawPrint adopts — down to the exception type and message that `sourcesImpure/DynamicCodeUnsupportedByDefault.cs` asserts. The name is not one of the eleven the hosting layer populates for itself, so a guest's `runtimeconfig.json` may legally carry it (`RuntimeConfig.parse` accepts it), and the shipped `Microsoft.NETCore.App.runtimeconfig.json` declares no `configProperties` at all, so no framework config competes for it.
 
 **Why we chose this**: it is the truthful claim. PawPrint has no JIT, and its `System.Reflection.Emit` support is partial. It mints and runs a `DynamicMethod` a guest builds itself. It runs some of the invoke stubs CoreLib emits on its own behalf: from a method's second `MethodInfo.Invoke` onwards, the stub for a static or instance method whose parameters are all passed by value, and the stub behind `PropertyInfo.GetValue`. It does not yet run the stub for a constructor, nor the by-ref stub, which CoreLib uses for a method with a by-ref parameter and for a property setter's second call. `AssemblyBuilder`/`TypeBuilder` can define and create a type with fields, methods with IL bodies, interface implementations and method overrides, which is well short of everything a dynamic assembly can hold. `Expression.Compile()` emits and runs the small lambdas the suite's guests compile. That switch is exactly the question "can this runtime produce code at runtime?", and the honest answer to it is still no. Leaving it at the stock default means the BCL confidently taking Emit paths that PawPrint cannot finish. A guest that constructs an object twice through the same `ConstructorInfo`, or sets the same property twice by reflection, stops inside the emit machinery on a refusal naming an IL operand or a QCall, rather than on anything a guest author could act on. So does a guest that creates two `EventSource`s, as the managed socket, DNS and HTTP code does: CoreLib's custom-attribute reader sets `[EventSource(Name = ...)]` through the same property setter for each. With the switch off, those paths are simply not taken, and the ones that have no fallback raise the `PlatformNotSupportedException` a real host raises in the same configuration. Correctness over availability: PawPrint answering "no" is a guarantee it can meet, and answering "yes" was one it could not.
 

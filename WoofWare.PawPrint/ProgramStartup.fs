@@ -161,7 +161,7 @@ module internal ProgramStartup =
         CommandLineArgsInit.validate exePath argv
 
         // Every seed of AppContext passes here, whether its properties came through
-        // `RuntimeConfig.combine` or were built by hand, so this is where the refusal holds.
+        // `RuntimeConfig.parse` or were built by hand, so this is where the refusal holds.
         match AppContextProperties.appPathsRefusal launch.AppContext with
         | None -> ()
         | Some reason ->

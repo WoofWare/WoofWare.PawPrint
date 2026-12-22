@@ -335,8 +335,12 @@ public static class Program
     /// The marker `file` carries, or `None` if there is no such file.
     let private markerIn (file : string) : string option =
         if File.Exists file then
-            File.ReadAllBytes file
-            |> RuntimeConfig.parse
+            RuntimeConfig.parse
+                {
+                    Main = Some (File.ReadAllBytes file)
+                    Dev = None
+                    RollForwardVariable = None
+                }
             |> Result.toOption
             |> Option.bind (fun properties -> AppContextProperties.toMap properties |> Map.tryFind markerName)
         else
@@ -407,7 +411,7 @@ public static class Program
                     | Error reason -> failwith $"The App accepted %s{spelling}, which dotnet does not run: %s{reason}"
                     | Ok (argv0, baseDirectory, marker) ->
                         let appMarker =
-                            HostRuntimeConfig.forAssembly launch.Image
+                            HostRuntimeConfig.forAssembly [] launch.Image
                             |> AppContextProperties.toMap
                             |> Map.tryFind markerName
 
