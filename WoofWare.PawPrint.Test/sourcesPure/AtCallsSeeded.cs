@@ -82,6 +82,8 @@ unsafe class Program
     // Closes `fd`, and says whether it was open.
     static bool Opened(int fd) => fd >= 0 && SystemNative_Close((IntPtr)fd) == 0;
 
+    static void Nothing() { }
+
     static int Main(string[] args)
     {
         int check = 1;
@@ -137,6 +139,12 @@ unsafe class Program
         // A flag word the shim does not know is refused ahead of `dirfd`.
         check = 15;
         if (OpenAt(4242, "g\0"u8, 0x2000) != -EINVAL) return check;
+        fixed (byte* p = "g\0"u8)
+        {
+            // So a `dirfd` that is no number at all is never looked at.
+            IntPtr code = (IntPtr)(delegate*<void>)&Nothing;
+            if (Answer((long)SystemNative_OpenAt(code, p, 0x2000, 0)) != -EINVAL) return check;
+        }
         check = 16;
         if (UnlinkAt(4242, "g\0"u8, 2) != -EINVAL) return check;
         check = 17;

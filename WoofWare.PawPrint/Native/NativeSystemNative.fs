@@ -3930,12 +3930,13 @@ module NativeSystemNative =
         | _ -> NativeCall.refuseDeclaration ctx "int (byte*, FileStatus*)"
 
     /// `openat(2)` as the shim's `SystemNative_Open` and `SystemNative_OpenAt`
-    /// make it: the path, the PAL flags and the mode are the arguments from
-    /// `pathIndex` on.
+    /// make it. `dirfdIndex` is the argument holding the directory descriptor,
+    /// or `None` for `AT_FDCWD`; the path, the PAL flags and the mode are the
+    /// arguments from `pathIndex` on.
     let private openFrom
         (ctx : NativeCallContext)
         (operation : string)
-        (dirfd : int)
+        (dirfdIndex : int option)
         (pathIndex : int)
         : NativeHandlerResult
         =
@@ -3964,12 +3965,20 @@ module NativeSystemNative =
         | None -> fail UnixError.EINVAL
         | Some openFlags ->
 
+        // Decoded only now because the shim screens the flags first, and
+        // `fdArgument` stops the run for a native int that is not a number.
+        let dirfd =
+            match dirfdIndex with
+            | None -> AtDirectory.atFdCwd (SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform)
+            | Some index -> fdArgument operation instruction.Arguments.[index]
+
         // Read before the kernel sees the flags. That changes no answer:
         // the kernel is told of an unreadable path rather than answering
         // for it, so it can still refuse the flags first. But a pointer
-        // `pathArgumentBytes` itself refuses, such as a function pointer,
-        // stops the run even where real .NET's kernel answers EINVAL for
-        // the flags (`O_CREAT|O_DIRECTORY`) without reading the path.
+        // `pathArgumentBytes` itself refuses, such as a function pointer or
+        // one to storage that ends before any NUL, stops the run even where
+        // real .NET's kernel answers EINVAL for the flags
+        // (`O_CREAT|O_DIRECTORY`) without reading the path.
         let path =
             pathArgumentBytes ctx operation "path" instruction.Arguments.[pathIndex] state
 
@@ -4011,10 +4020,7 @@ module NativeSystemNative =
         // boxing, so both reach the same decode.
         | [ ConcretePointer _ ; _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
-            let atFdCwd =
-                AtDirectory.atFdCwd (SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform)
-
-            openFrom ctx "SystemNative_Open" atFdCwd 0
+            openFrom ctx "SystemNative_Open" None 0
         | _ -> NativeCall.refuseDeclaration ctx "nint (byte*, OpenFlags, int)"
 
     let private mkDir (ctx : NativeCallContext) : NativeHandlerResult =
@@ -4663,7 +4669,7 @@ module NativeSystemNative =
           MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_OpenAt"
             requireNet11Export ctx operation
-            openFrom ctx operation (fdArgument operation instruction.Arguments.[0]) 1
+            openFrom ctx operation (Some 0) 1
         | _ -> NativeCall.refuseDeclaration ctx "nint (nint, byte*, OpenFlags, int)"
 
     let private mkDirAt (ctx : NativeCallContext) : NativeHandlerResult =
@@ -4707,13 +4713,7 @@ module NativeSystemNative =
             requireNet11Export ctx operation
             let platform = state.Kernel.UnixPlatform
 
-            let flags =
-                match NativeCall.int32Argument operation instruction.Arguments.[2] with
-                | 0 -> Some 0
-                | 1 -> Some (UnlinkAtRules.atRemoveDir (SimulatedUnixPlatform.flavour platform))
-                | _ -> None
-
-            match flags with
+            match UnlinkAtFlagsPal.decode platform (NativeCall.int32Argument operation instruction.Arguments.[2]) with
             | None ->
                 withErrno ctx UnixError.EINVAL state.Kernel.System state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
