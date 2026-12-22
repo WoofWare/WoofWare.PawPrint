@@ -2543,6 +2543,19 @@ module IlMachineManagedByref =
             | ValueSome declaringType -> readFieldThroughDeclaringType baseClassTypes state src declaringType field
             | ValueNone -> CliType.getFieldById field addressed
 
+    /// Refuse to replace `existing`, a whole cell of a typed location, with a byte that has only a
+    /// name, unless the location is a `byte`. The cell would become an unsigned one, and a number
+    /// stored over it later would be read back unsigned whatever the location's type.
+    let private refuseNamedByteOverAnotherType (existing : CliType) (newValue : CliType) : unit =
+        match newValue with
+        | CliType.Numeric (CliNumericType.UInt8 named) when (UInt8Source.tryValue named).IsNone ->
+            match CliType.unwrapPrimitiveLikeDeep existing with
+            | CliType.Numeric (CliNumericType.UInt8 _) -> ()
+            | _ ->
+                failwith
+                    $"TODO: storing %O{named} over a location holding %O{existing}, which is not a byte; PawPrint cannot keep the location's type while it holds a byte that has no number"
+        | _ -> ()
+
     let private applyProjectionsForWriteIfChanged
         (state : IlMachineState)
         (rootValue : CliType)
@@ -2552,8 +2565,12 @@ module IlMachineManagedByref =
         =
         let rec go (rootValue : CliType) (projs : ByrefProjection list) (newValue : CliType) : CliType option =
             match projs with
-            | [] -> Some newValue
-            | [ ByrefProjection.Field field ] -> Some (CliType.withFieldSetById field newValue rootValue)
+            | [] ->
+                refuseNamedByteOverAnotherType rootValue newValue
+                Some newValue
+            | [ ByrefProjection.Field field ] ->
+                refuseNamedByteOverAnotherType (CliType.getFieldById field rootValue) newValue
+                Some (CliType.withFieldSetById field newValue rootValue)
             | ByrefProjection.Field field :: rest ->
                 let fieldValue = CliType.getFieldById field rootValue
 
@@ -4206,7 +4223,10 @@ module IlMachineManagedByref =
                 // the end of the slot, and there is no honest thing to do with the excess bytes.
                 failwith
                     $"storing %d{CliType.sizeOf newValue} bytes through a byref to a %d{CliType.sizeOf existing}-byte slot would overrun it: %O{src}"
-            | _ -> writeRootValue state root newValue
+            | Some existing ->
+                refuseNamedByteOverAnotherType existing newValue
+                writeRootValue state root newValue
+            | None -> writeRootValue state root newValue
         | {
               Root = root
               Projections = projs
@@ -4429,7 +4449,7 @@ module IlMachineManagedByref =
         | CliByteAddressability.Rejected rejection -> Some rejection
 
     /// What to replace `existing` with to store `newValue` over the whole of it. A cell holding a
-    /// named byte is a `byte`, and must stay one: `stind.i1` stores every byte as an `sbyte`, and a
+    /// named byte is a `byte` (`refuseNamedByteOverAnotherType`), and must stay one: `stind.i1` stores every byte as an `sbyte`, and a
     /// later load sign- or zero-extends by the type of the cell it finds. Any other cell takes the
     /// value in its own shape.
     let private replacementFor (existing : CliType) (newValue : CliType) : CliType =

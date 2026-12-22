@@ -237,6 +237,65 @@ module TestNamedByteView =
             (fun () -> convert narrowedByref PointerHashState.empty |> ignore)
             |> shouldFail<exn>
 
+    /// A location of another one-byte type cannot take a named byte: the cell would become a `byte`,
+    /// and a negative number stored over it later would read back positive.
+    [<Test>]
+    let ``a named byte is stored whole only over a byte`` () : unit =
+        let sbyteHandle =
+            AllConcreteTypes.getRequiredNonGenericHandle concreteTypes baseClassTypes.SByte
+
+        let fieldId = FieldId.named "B"
+
+        let holding (fieldType : ConcreteTypeHandle) (contents : CliType) : CliValueType =
+            [
+                {
+                    Id = fieldId
+                    Name = "B"
+                    Contents = contents
+                    Offset = None
+                    Type = fieldType
+                    MarshallingDescriptor = None
+                }
+            ]
+            |> SynthesisedLayoutKind.ofFields baseClassTypes concreteTypes intPtrHandle Layout.Default CharSet.Ansi
+
+        let store (fieldType : ConcreteTypeHandle) (contents : CliType) (projected : bool) (named : UInt8Source) =
+            let addr, st =
+                IlMachineState.allocateManagedObject intPtrHandle (holding fieldType contents) (state ())
+
+            // The two ways of naming the field: as the byref's root, and as a step from the box.
+            let field =
+                if projected then
+                    {
+                        Root = ByrefRoot.HeapValue addr
+                        Projections = [ ByrefProjection.Field fieldId ]
+                    }
+                else
+                    {
+                        Root = ByrefRoot.HeapObjectField (addr, fieldId)
+                        Projections = []
+                    }
+
+            IlMachineState.writeManagedByrefWithBase
+                baseClassTypes
+                st
+                field
+                (CliType.Numeric (CliNumericType.UInt8 named))
+            |> fun st -> IlMachineState.readManagedByref baseClassTypes st field
+
+        for named, _ in namedBytes do
+            for projected in [ false ; true ] do
+                store byteHandle byteTemplate projected named
+                |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 named))
+
+                let ex =
+                    Assert.Throws<System.Exception> (fun () ->
+                        store sbyteHandle (CliType.Numeric (CliNumericType.Int8 0y)) projected named
+                        |> ignore
+                    )
+
+                ex.Message |> shouldContainText "which is not a byte"
+
     [<Test>]
     let ``a named byte stored in a byte array reads back through the array byte view`` () : unit =
         // `m_signature[m_currSig++] = phandle[i]` puts the byte here, and PawPrint's QCall
