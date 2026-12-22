@@ -253,7 +253,14 @@ module MemoryBlock =
         let fewKeys = min (16L * int64 rangeLength) (int64 System.Int32.MaxValue) |> int
 
         if rangeLength >= 64 && Seq.length (Seq.truncate fewKeys bytes) < fewKeys then
-            bytes |> Map.filter (fun i _ -> i < rangeStart || i >= rangeEnd)
+            let inRange (i : int) : bool = i >= rangeStart && i < rangeEnd
+
+            // `Map.filter` builds a new map even when it drops nothing, and a caller holding many
+            // states of the pool wants those with the same overlay to share it.
+            if bytes |> Map.exists (fun i _ -> inRange i) then
+                bytes |> Map.filter (fun i _ -> not (inRange i))
+            else
+                bytes
         else
             (bytes, seq { rangeStart .. rangeEnd - 1 })
             ||> Seq.fold (fun bytes i -> if bytes.ContainsKey i then Map.remove i bytes else bytes)
