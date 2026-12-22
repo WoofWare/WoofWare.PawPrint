@@ -327,7 +327,7 @@ module TestRuntimeTypeHandleTarget =
 
             thrown.Message |> shouldContainText "not canonical"
             // The convention is all that is wrong, so the message has to name it.
-            thrown.Message |> shouldContainText $"open %O{convention} function pointer"
+            thrown.Message |> shouldContainText $"%O{convention} calling convention"
 
     [<Test>]
     let ``a closed type holding a function pointer that names an unmanaged convention is refused`` () =
@@ -365,6 +365,34 @@ module TestRuntimeTypeHandleTarget =
 
             thrown.Message |> shouldContainText "not canonical"
         )
+
+    /// Forty function pointers, each naming the last twice, are 2^40 types written out in full.
+    [<Test>]
+    let ``refusing a function pointer's convention does not write out its shared parts`` () =
+        let nest (leaf : 'a) (pointer : TypeMethodSignature<'a> -> 'a) : 'a =
+            (leaf, [ 1..40 ])
+            ||> List.fold (fun inner _ -> pointer (signature [ inner ] (MethodReturnType.Returns inner)))
+
+        let spelled (inner : 'a) : TypeMethodSignature<'a> =
+            signature [ inner ] MethodReturnType.Void
+            |> withConvention SignatureCallingConvention.CDecl
+
+        let closed =
+            nest (ConcreteTypeHandle.Concrete 0) ConcreteTypeHandle.FunctionPointer
+            |> spelled
+            |> ConcreteTypeHandle.FunctionPointer
+            |> RuntimeTypeHandleTarget.Closed
+
+        let openTarget =
+            nest (RuntimeTypeHandleTarget.GenericParameter (identity 1, 0)) RuntimeTypeHandleTarget.FunctionPointer
+            |> spelled
+            |> RuntimeTypeHandleTarget.FunctionPointer
+
+        for target in [ closed ; openTarget ] do
+            let thrown =
+                Assert.Throws<exn> (fun () -> RuntimeTypeHandleTarget.assertWellFormed target)
+
+            thrown.Message |> shouldContainText "not canonical"
 
     [<Test>]
     let ``ToString renders every target`` () =

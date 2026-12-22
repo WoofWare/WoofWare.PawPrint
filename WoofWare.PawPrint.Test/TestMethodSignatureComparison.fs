@@ -1379,6 +1379,64 @@ public class OpenGeneric<T>
 
         thrown.Message |> shouldContainText "an instantiation of System.Tuple`7"
 
+    /// As above, but the sharing is in the structure of one handle: forty function pointers, each naming
+    /// the last twice. None is unmanaged, so the comparison looks at them all before it answers.
+    [<Test>]
+    let ``comparing a type argument with shared function pointers visits each once`` () =
+        let fixture = fixture ()
+
+        let pointer (inner : ConcreteTypeHandle) : ConcreteTypeHandle =
+            ConcreteTypeHandle.FunctionPointer
+                {
+                    Header = (staticSignature []).Header
+                    ParameterTypes = [ inner ]
+                    GenericParameterCount = 0
+                    RequiredParameterCount = 1
+                    ReturnType = MethodReturnType.Returns inner
+                }
+
+        let shared =
+            (int32Handle fixture, [ 1..40 ]) ||> List.fold (fun inner _ -> pointer inner)
+
+        let openGeneric = openGenericIdentity fixture
+
+        let instantiation =
+            ConcreteType.makeFromIdentity
+                openGeneric
+                ""
+                "OpenGeneric`1"
+                (ImmutableArray.Create (ConcreteTypeHandle.OneDimArrayZero shared))
+
+        let typeSystem = fixture.State.TypeSystem
+
+        let handle, concreteTypes =
+            match
+                AllConcreteTypes.add
+                    fixture.BaseClassTypes
+                    typeSystem._LoadedAssemblies
+                    instantiation
+                    typeSystem.ConcreteTypes
+            with
+            | Ok added -> added
+            | Error refusal -> failwith (TypeLoadRefusal.describe refusal)
+
+        let fixture =
+            { fixture with
+                State =
+                    { fixture.State with
+                        TypeSystem =
+                            { typeSystem with
+                                ConcreteTypes = concreteTypes
+                            }
+                    }
+            }
+
+        let context =
+            TypeConcretization.SubstitutionContext.ofClosed (ImmutableArray.Create handle)
+
+        equivalentBetween fixture context context (takesFormal 0) (takesFormal 0)
+        |> shouldEqual true
+
     /// An extends clause may apply the base to a type *built from* the derived type's variable rather
     /// than to the variable itself — `WhenAllPromise<T> : Task<T[]>` in corelib. The substitution has
     /// to carry that whole spelling, not just a choice between "closed" and "a variable".

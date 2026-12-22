@@ -2079,8 +2079,9 @@ module TypeConcretization =
         (handle : ConcreteTypeHandle)
         : bool
         =
-        // An instantiation may name one argument many times over, at every level.
-        let visited = HashSet<ConcreteTypeHandle> ()
+        // A type may name one part many times over, at every level. By object, because hashing a handle's
+        // structure would walk every occurrence.
+        let visited = HashSet<ConcreteTypeHandle> HashIdentity.Reference
 
         let rec go (handle : ConcreteTypeHandle) : bool =
             visited.Add handle

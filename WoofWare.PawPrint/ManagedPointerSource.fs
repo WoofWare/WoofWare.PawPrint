@@ -224,7 +224,7 @@ type RuntimeTypeHandleTarget =
                 | MethodReturnType.Void -> "void"
                 | MethodReturnType.Returns ty -> string ty
 
-            $"open %O{signature.Header.Get.CallingConvention} function pointer (%s{args}) -> %s{ret}"
+            $"open function pointer (%s{args}) -> %s{ret}"
 
     /// The targets this one is directly built over, in order: an open construction's arguments, a
     /// shape's element, a function pointer's parameter types and then its return type if it has one.
@@ -650,14 +650,21 @@ module RuntimeTypeHandleTarget =
                 match composite shape element with
                 | RuntimeTypeHandleTarget.Composite _ -> true
                 | collapsed -> refuse target collapsed
+            // Neither refusal of a header writes the type out, which may name one part many times over at
+            // every level.
+            | RuntimeTypeHandleTarget.FunctionPointer signature when
+                signature.Header.ForFunctionPointerType <> signature.Header
+                ->
+                failwith
+                    $"RuntimeTypeHandleTarget: an open function pointer type is not canonical; its header names the %O{signature.Header.Get.CallingConvention} calling convention it was spelled with, which is not part of the type"
             | RuntimeTypeHandleTarget.FunctionPointer signature ->
                 match functionPointer signature with
-                | RuntimeTypeHandleTarget.FunctionPointer canonical when canonical.Header = signature.Header -> true
+                | RuntimeTypeHandleTarget.FunctionPointer _ -> true
                 | collapsed -> refuse target collapsed
             | RuntimeTypeHandleTarget.Closed handle ->
                 AllConcreteTypes.hasCanonicalHeaders handle
                 || failwith
-                    $"RuntimeTypeHandleTarget: %O{target} is not canonical; it holds a function pointer type that names the unmanaged calling convention it was spelled with"
+                    "RuntimeTypeHandleTarget: a closed type is not canonical; it holds a function pointer type whose header names the unmanaged calling convention it was spelled with, which is not part of the type"
             | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
             | RuntimeTypeHandleTarget.GenericParameter _
             | RuntimeTypeHandleTarget.MethodGenericParameter _
