@@ -28,11 +28,11 @@ module TestPropertySignatureDecoding =
 
     let private metadataReader : MetadataReader = corelibReader.GetMetadataReader ()
 
-    let private assemblyName : AssemblyName =
-        metadataReader.GetAssemblyDefinition().GetAssemblyName ()
+    let private assembly : WoofWare.PawPrint.AssemblyDefinition =
+        AssemblyDefinition.make (metadataReader.GetAssemblyDefinition ())
 
     let private decode (signature : BlobHandle) : MethodSignature<TypeDefn> =
-        PropertySignatureDecoding.decode assemblyName metadataReader signature
+        PropertySignatureDecoding.decode assembly metadataReader signature
 
     let private propertyHandleOf (property : PropertyInfo) : PropertyDefinitionHandle =
         MetadataTokens.PropertyDefinitionHandle (property.MetadataToken &&& 0x00FFFFFF)

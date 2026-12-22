@@ -140,7 +140,7 @@ public class Generic2<T, U>
         match candidates with
         | [ one ] ->
             PropertySignatureDecoding.decode
-                fixture.Assembly.Name
+                fixture.Assembly.ThisAssemblyDefinition
                 metadataReader
                 (metadataReader.GetPropertyDefinition one).Signature
         | [] -> failwith $"no property named %s{propertyName} on %s{typeName}"
@@ -160,7 +160,7 @@ public class Generic2<T, U>
         )
         |> Seq.map (fun handle ->
             PropertySignatureDecoding.decode
-                fixture.Assembly.Name
+                fixture.Assembly.ThisAssemblyDefinition
                 metadataReader
                 (metadataReader.GetPropertyDefinition handle).Signature
         )
@@ -376,7 +376,9 @@ public class Holder
 
         let blob = (metadataReader.GetPropertyDefinition propertyHandle).Signature
 
-        assembly, metadataReader.GetBlobBytes blob, PropertySignatureDecoding.decode assembly.Name metadataReader blob
+        assembly,
+        metadataReader.GetBlobBytes blob,
+        PropertySignatureDecoding.decode assembly.ThisAssemblyDefinition metadataReader blob
 
     [<Test>]
     let ``byte-identical blobs in different assemblies name different types`` () : unit =
@@ -525,7 +527,7 @@ public class Holder
                 )
 
             PropertySignatureDecoding.decode
-                user.Name
+                user.ThisAssemblyDefinition
                 metadataReader
                 (metadataReader.GetPropertyDefinition handle).Signature
 
@@ -596,7 +598,7 @@ public class Holder
                 |> Seq.exactlyOne
 
             PropertySignatureDecoding.decode
-                assembly.Name
+                assembly.ThisAssemblyDefinition
                 metadataReader
                 (metadataReader.GetPropertyDefinition handle).Signature
 
@@ -671,7 +673,7 @@ public class Holder
                 )
 
             PropertySignatureDecoding.decode
-                user.Name
+                user.ThisAssemblyDefinition
                 metadataReader
                 (metadataReader.GetPropertyDefinition handle).Signature
 
@@ -730,7 +732,7 @@ public class Holder
                 |> Seq.exactlyOne
 
             PropertySignatureDecoding.decode
-                user.Name
+                user.ThisAssemblyDefinition
                 metadataReader
                 (metadataReader.GetPropertyDefinition handle).Signature
 
@@ -825,7 +827,7 @@ public class Holder
                 )
 
             PropertySignatureDecoding.decode
-                user.Name
+                user.ThisAssemblyDefinition
                 metadataReader
                 (metadataReader.GetPropertyDefinition handle).Signature
 
@@ -867,7 +869,7 @@ public class Holder
             )
 
         PropertySignatureDecoding.decode
-            assembly.Name
+            assembly.ThisAssemblyDefinition
             metadataReader
             (metadataReader.GetPropertyDefinition handle).Signature
 

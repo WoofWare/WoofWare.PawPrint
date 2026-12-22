@@ -170,6 +170,7 @@ module TestFieldInfoLayoutOffset =
     let private offsetsOf (image : byte[]) : uint32 option list =
         use peReader = new PEReader (ImmutableArray.CreateRange image)
         let mr = peReader.GetMetadataReader ()
+        let assembly = AssemblyDefinition.ofName (AssemblyName "LayoutRows")
 
         let genericParamOwners =
             match GenericParamOwnerIndex.ofReader mr with
@@ -178,8 +179,7 @@ module TestFieldInfoLayoutOffset =
 
         mr.FieldDefinitions
         |> Seq.map (fun handle ->
-            (FieldInfo.make mr genericParamOwners (AssemblyName "LayoutRows") handle (mr.GetFieldDefinition handle))
-                .Offset
+            (FieldInfo.make mr genericParamOwners assembly handle (mr.GetFieldDefinition handle)).Offset
         )
         |> List.ofSeq
 
@@ -334,6 +334,7 @@ module TestFieldInfoLayoutOffset =
     let ``FieldInfo agrees with System.Reflection.Metadata over every CoreLib field`` () : unit =
         use peReader = new PEReader (File.OpenRead HostImage.coreLibPath)
         let mr = peReader.GetMetadataReader ()
+        let assembly = AssemblyDefinition.make (mr.GetAssemblyDefinition ())
 
         let genericParamOwners =
             match GenericParamOwnerIndex.ofReader mr with
@@ -345,8 +346,7 @@ module TestFieldInfoLayoutOffset =
         for handle in mr.FieldDefinitions do
             let def = mr.GetFieldDefinition handle
 
-            let ours =
-                (FieldInfo.make mr genericParamOwners (AssemblyName "System.Private.CoreLib") handle def).Offset
+            let ours = (FieldInfo.make mr genericParamOwners assembly handle def).Offset
 
             let srm =
                 match def.GetOffset () with

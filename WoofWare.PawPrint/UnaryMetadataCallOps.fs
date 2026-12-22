@@ -2567,7 +2567,7 @@ module internal UnaryMetadataCallOps =
                 let metadataReader = activeAssy.PeReader.GetMetadataReader ()
 
                 (metadataReader.GetStandaloneSignature handle)
-                    .DecodeMethodSignature (TypeDefn.typeProvider activeAssy.Name, ())
+                    .DecodeMethodSignature (TypeDefn.typeProvider activeAssy.ThisAssemblyDefinition, ())
                 |> TypeMethodSignature.make
             | k -> failwith $"calli: expected a StandaloneSignature metadata token describing the call site, got %O{k}"
 

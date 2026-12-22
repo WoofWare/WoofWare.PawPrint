@@ -311,7 +311,7 @@ module FieldInfo =
     let make
         (mr : MetadataReader)
         (genericParamOwners : GenericParamOwnerIndex)
-        (assembly : AssemblyName)
+        (assembly : WoofWare.PawPrint.AssemblyDefinition)
         (handle : FieldDefinitionHandle)
         (def : FieldDefinition)
         : FieldInfo<GenericParamFromMetadata, TypeDefn>
@@ -333,7 +333,7 @@ module FieldInfo =
             ConcreteType.make assembly declaringType declaringTypeNamespace declaringTypeName typeGenerics
 
         let describeField () =
-            $"%s{assembly.Name}!%s{declaringTypeNamespace}.%s{declaringTypeName}::%s{name}"
+            $"%s{assembly.Name.Name}!%s{declaringTypeNamespace}.%s{declaringTypeName}::%s{name}"
 
         let offset = fieldLayoutOffset mr describeField handle
 

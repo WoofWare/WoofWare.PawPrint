@@ -43,7 +43,12 @@ module MethodSpec =
     /// <exception cref="System.BadImageFormatException">
     /// The blob's first byte is not GENERICINST, or an argument cannot be decoded.
     /// </exception>
-    let make (assemblyName : AssemblyName) (metadataReader : MetadataReader) (p : MethodSpecification) : MethodSpec =
+    let make
+        (assembly : WoofWare.PawPrint.AssemblyDefinition)
+        (metadataReader : MetadataReader)
+        (p : MethodSpecification)
+        : MethodSpec
+        =
         // Not `MethodSpecification.DecodeSignature`, which refuses a count of zero. CoreCLR reads
         // the count and loads that many arguments (memberload.cpp, GetMethodDescFromMethodSpec),
         // and only the arity check in FindOrCreateAssociatedMethodDesc, when the MethodSpec is
@@ -62,7 +67,7 @@ module MethodSpec =
         let count = reader.ReadCompressedInteger ()
 
         let decoder =
-            SignatureDecoder<TypeDefn, unit> (TypeDefn.typeProvider assemblyName, metadataReader, ())
+            SignatureDecoder<TypeDefn, unit> (TypeDefn.typeProvider assembly, metadataReader, ())
 
         let signature = ImmutableArray.CreateBuilder<TypeDefn> ()
 

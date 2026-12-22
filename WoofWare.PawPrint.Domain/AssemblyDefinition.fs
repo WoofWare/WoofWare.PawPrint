@@ -27,10 +27,11 @@ type AssemblyDefinition =
 
 [<RequireQualifiedAccess>]
 module AssemblyDefinition =
-    let make (assy : System.Reflection.Metadata.AssemblyDefinition) : AssemblyDefinition =
-        let name = assy.GetAssemblyName ()
-
+    let ofName (name : AssemblyName) : AssemblyDefinition =
         {
             Name = name
             FullName = name.FullName
         }
+
+    let make (assy : System.Reflection.Metadata.AssemblyDefinition) : AssemblyDefinition =
+        ofName (assy.GetAssemblyName ())

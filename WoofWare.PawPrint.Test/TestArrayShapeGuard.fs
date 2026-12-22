@@ -34,7 +34,7 @@ open WoofWare.PawPrint
 module TestArrayShapeGuard =
 
     let private provider : ISignatureTypeProvider<TypeDefn, unit> =
-        TypeDefn.typeProvider (AssemblyName "TestAssembly")
+        TypeDefn.typeProvider (AssemblyDefinition.ofName (AssemblyName "TestAssembly"))
 
     let private elementType : TypeDefn = TypeDefn.PrimitiveType PrimitiveType.Int32
 

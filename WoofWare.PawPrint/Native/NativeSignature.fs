@@ -921,7 +921,7 @@ module NativeSignature =
 
         let decoded =
             PropertySignatureDecoding.decode
-                assembly.Name
+                assembly.ThisAssemblyDefinition
                 mdReader
                 (mdReader.GetPropertyDefinition propertyHandle).Signature
 
@@ -1045,7 +1045,8 @@ module NativeSignature =
         | PeByteRangePointerSource.PropertySignatureBlob property ->
             let propertyDef = metadataReader.GetPropertyDefinition property.Get
 
-            assembly, PropertySignatureDecoding.decode assembly.Name metadataReader propertyDef.Signature
+            assembly,
+            PropertySignatureDecoding.decode assembly.ThisAssemblyDefinition metadataReader propertyDef.Signature
         | other ->
             failwith
                 $"TODO: %s{operation} on a %s{side} signature whose blob is %O{other}; `RuntimePropertyInfo.EqualsSig` is the only BCL caller and it compares two PropertySig blobs"
