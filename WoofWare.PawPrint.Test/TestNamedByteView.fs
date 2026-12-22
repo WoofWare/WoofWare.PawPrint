@@ -260,12 +260,19 @@ module TestNamedByteView =
                     Projections = []
                 }
 
-            let st =
+            // The element as itself, and as a pinned `byte*` to the array's start reaches it.
+            for destination in
+                [
+                    element
+                    {
+                        Root = ByrefRoot.ArrayElement (arr, 0)
+                        Projections = [ ByrefProjection.ReinterpretAs byteHandle ; ByrefProjection.ByteOffset 1 ]
+                    }
+                ] do
                 IlMachineState.setArrayValue arr named 1 st
-                |> fun st -> IlMachineState.writeIndirectPrimitiveStore baseClassTypes st element minusFour
-
-            IlMachineState.readManagedByref baseClassTypes st element
-            |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 252uy)))
+                |> fun st -> IlMachineState.writeIndirectPrimitiveStore baseClassTypes st destination minusFour
+                |> fun st -> IlMachineState.readManagedByref baseClassTypes st element
+                |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 252uy)))
 
             let fieldId = FieldId.named "B"
 

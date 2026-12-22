@@ -96,6 +96,14 @@ public static unsafe class Program
         int widened = taken[1];
         if (widened != 252) return 11;
 
+        taken[1] = ByteAt(ref target, 2);
+        fixed (byte* pinned = taken)
+        {
+            pinned[1] = 251;
+        }
+        widened = taken[1];
+        if (widened != 251) return 13;
+
         sbyte[] signed = new sbyte[1];
         Unsafe.WriteUnaligned(ref Unsafe.As<sbyte, byte>(ref signed[0]), (byte)252);
         widened = signed[0];

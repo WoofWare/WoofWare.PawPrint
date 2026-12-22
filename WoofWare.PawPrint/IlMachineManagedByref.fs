@@ -4429,7 +4429,7 @@ module IlMachineManagedByref =
         | CliByteAddressability.Rejected rejection -> Some rejection
 
     /// What to put in the cell `src` names, which holds `existing`, to store `newValue` over the
-    /// whole of it.
+    /// whole of it. `element` is the zero of the element type if the cell is an array's.
     ///
     /// A named byte is always held as a `byte`, so a cell holding one does not say whether its
     /// location is signed, and `stind.i1` brings every number as an `sbyte`. Whichever of the two
@@ -4437,7 +4437,7 @@ module IlMachineManagedByref =
     /// array still knows its element type, so an element takes the number in that; anywhere else
     /// the store is refused.
     let private replacementFor
-        (state : IlMachineState)
+        (element : CliType voption)
         (src : AddressedByref)
         (existing : CliType)
         (newValue : CliType)
@@ -4447,11 +4447,9 @@ module IlMachineManagedByref =
         | CliType.Numeric (CliNumericType.UInt8 named) when
             (UInt8Source.tryValue named).IsNone && not (haveSameCliShape existing newValue)
             ->
-            match src.Root, src.Projections with
-            | ByrefRoot.ArrayElement (arr, _), [] ->
-                let element = (ManagedHeap.getArrayShape arr state.ManagedHeap).ElementZero
-                CliType.ofBytesLike element (CliType.ToBytes newValue)
-            | _ ->
+            match element with
+            | ValueSome element -> CliType.ofBytesLike element (CliType.ToBytes newValue)
+            | ValueNone ->
                 failwith
                     $"TODO: storing %O{newValue} through %O{src} over %O{named}: PawPrint does not know whether this location is signed while it holds a byte that has no number"
         | _ -> newValue
@@ -4737,7 +4735,7 @@ module IlMachineManagedByref =
                             baseClassTypes
                             state
                             src
-                            newValue
+                            (replacementFor (ValueSome shape.ElementZero) src existing newValue)
                             $"destination cell's existing %s{rejection.Description}"
                             (Some existing)
                     | ValueNone -> writeManagedByrefBytesOrTypedCell baseClassTypes state src newValue
@@ -4753,11 +4751,19 @@ module IlMachineManagedByref =
 
                     match byteAddressabilityRejection existing with
                     | Some rejection when destinationNeedsWholeCellStore newValue rejection ->
+                        let element =
+                            match src with
+                            | {
+                                  Root = ByrefRoot.ArrayElement (arr, _)
+                                  Projections = []
+                              } -> ValueSome (ManagedHeap.getArrayShape arr state.ManagedHeap).ElementZero
+                            | _ -> ValueNone
+
                         writeExactWidthPrimitiveTypedStore
                             baseClassTypes
                             state
                             src
-                            (replacementFor state src existing newValue)
+                            (replacementFor element src existing newValue)
                             $"destination's existing %s{rejection.Description}"
                             (Some existing)
                     | _ -> writeManagedByrefBytesOrTypedCell baseClassTypes state src newValue
