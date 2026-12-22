@@ -86,6 +86,71 @@ module internal Keccak =
             // iota
             state.[0] <- state.[0] ^^^ roundConstants.[round]
 
+/// A Keccak sponge absorbing a message (FIPS 202 section 4).
+type internal KeccakSponge =
+    private
+        {
+            /// Bytes in a block.
+            Rate : int
+            /// The `Keccak.LaneCount` lanes after every complete block fed so far.
+            Lanes : ImmutableArray<uint64>
+            /// Bytes fed since the last complete block: always fewer than a block.
+            Pending : ImmutableArray<byte>
+        }
+
+[<RequireQualifiedAccess>]
+module internal KeccakSponge =
+    /// The sponge before any byte has been fed. `rate` is a multiple of 8.
+    let empty (rate : int) : KeccakSponge =
+        {
+            Rate = rate
+            Lanes = ImmutableArray.CreateRange (Array.zeroCreate<uint64> Keccak.LaneCount)
+            Pending = ImmutableArray<byte>.Empty
+        }
+
+    /// Folds the block at `offset` of `buffer` into `lanes`.
+    let private absorbBlock (lanes : uint64[]) (buffer : ReadOnlySpan<byte>) (offset : int) (rate : int) : unit =
+        for i = 0 to rate / 8 - 1 do
+            lanes.[i] <-
+                lanes.[i]
+                ^^^ BinaryPrimitives.ReadUInt64LittleEndian (buffer.Slice (offset + 8 * i, 8))
+
+        Keccak.permute lanes
+
+    /// Feed `bytes`, in any chunking.
+    let absorb (bytes : ImmutableArray<byte>) (sponge : KeccakSponge) : KeccakSponge =
+        let input = sponge.Pending.AddRange bytes
+        let whole = input.Length - input.Length % sponge.Rate
+
+        if whole = 0 then
+            { sponge with
+                Pending = input
+            }
+        else
+            let lanes = Seq.toArray sponge.Lanes
+
+            for offset in 0 .. sponge.Rate .. whole - 1 do
+                absorbBlock lanes (input.AsSpan ()) offset sponge.Rate
+
+            { sponge with
+                Lanes = ImmutableArray.CreateRange lanes
+                Pending = input.Slice (whole, input.Length - whole)
+            }
+
+    /// The lanes once the message is over: the first block of output, followed by the lanes that are
+    /// not output. `suffix` is the bits that separate one use of the sponge from another, then the first
+    /// 1 of the padding, the earliest bit lowest.
+    let finish (suffix : byte) (sponge : KeccakSponge) : uint64[] =
+        let block = Array.zeroCreate<byte> sponge.Rate
+        sponge.Pending.CopyTo block
+        // The padding is 10*1, both of whose ones can fall in the block's last byte.
+        block.[sponge.Pending.Length] <- suffix
+        block.[sponge.Rate - 1] <- block.[sponge.Rate - 1] ||| 0x80uy
+
+        let lanes = Seq.toArray sponge.Lanes
+        absorbBlock lanes (ReadOnlySpan<byte> block) 0 sponge.Rate
+        lanes
+
 /// How long a SHA-3 digest is.
 [<RequireQualifiedAccess>]
 type Sha3Size =
@@ -101,10 +166,7 @@ type Sha3State =
     private
         {
             Size : Sha3Size
-            /// The `Keccak.LaneCount` lanes after every complete block fed so far.
-            Lanes : ImmutableArray<uint64>
-            /// Bytes fed since the last complete block: always fewer than a block.
-            Pending : ImmutableArray<byte>
+            Sponge : KeccakSponge
         }
 
 /// SHA3-256, SHA3-384 and SHA3-512 (FIPS 202).
@@ -124,57 +186,105 @@ module Sha3 =
     let empty (size : Sha3Size) : Sha3State =
         {
             Size = size
-            Lanes = ImmutableArray.CreateRange (Array.zeroCreate<uint64> Keccak.LaneCount)
-            Pending = ImmutableArray<byte>.Empty
+            Sponge = KeccakSponge.empty (blockSize size)
         }
 
     let size (state : Sha3State) : Sha3Size = state.Size
 
-    /// Folds the block at `offset` of `buffer` into `lanes`.
-    let private absorb (lanes : uint64[]) (buffer : ReadOnlySpan<byte>) (offset : int) (blockSize : int) : unit =
-        for i = 0 to blockSize / 8 - 1 do
-            lanes.[i] <-
-                lanes.[i]
-                ^^^ BinaryPrimitives.ReadUInt64LittleEndian (buffer.Slice (offset + 8 * i, 8))
-
-        Keccak.permute lanes
-
     /// Feed `bytes`, in any chunking.
     let update (bytes : ImmutableArray<byte>) (state : Sha3State) : Sha3State =
-        let blockSize = blockSize state.Size
-        let input = state.Pending.AddRange bytes
-        let whole = input.Length - input.Length % blockSize
-
-        if whole = 0 then
-            { state with
-                Pending = input
-            }
-        else
-            let lanes = Seq.toArray state.Lanes
-
-            for offset in 0..blockSize .. whole - 1 do
-                absorb lanes (input.AsSpan ()) offset blockSize
-
-            { state with
-                Lanes = ImmutableArray.CreateRange lanes
-                Pending = input.Slice (whole, input.Length - whole)
-            }
+        { state with
+            Sponge = KeccakSponge.absorb bytes state.Sponge
+        }
 
     /// The digest of everything fed so far.
     let finish (state : Sha3State) : ImmutableArray<byte> =
-        let blockSize = blockSize state.Size
-        let block = Array.zeroCreate<byte> blockSize
-        state.Pending.CopyTo block
-        // The suffix 01, then the padding 10*1. Both can fall in the block's last byte.
-        block.[state.Pending.Length] <- 0x06uy
-        block.[blockSize - 1] <- block.[blockSize - 1] ||| 0x80uy
-
-        let lanes = Seq.toArray state.Lanes
-        absorb lanes (ReadOnlySpan<byte> block) 0 blockSize
-
+        let lanes = KeccakSponge.finish 0x06uy state.Sponge
         let digest = Array.zeroCreate<byte> (digestSize state.Size)
 
         for i = 0 to digest.Length / 8 - 1 do
             BinaryPrimitives.WriteUInt64LittleEndian (Span<byte> (digest, 8 * i, 8), lanes.[i])
 
         ImmutableArray.CreateRange digest
+
+/// Which SHAKE, by its security strength.
+[<RequireQualifiedAccess>]
+type ShakeStrength =
+    | Bits128
+    | Bits256
+
+/// A SHAKE computation that is still being fed. An immutable value, as `Sha3State` is.
+type ShakeState =
+    private
+        {
+            Strength : ShakeStrength
+            Sponge : KeccakSponge
+        }
+
+/// A SHAKE computation whose message is over, part of the way through its endless output. An immutable
+/// value: reading from it gives a new one, and the old one still stands where it did.
+type ShakeOutput =
+    private
+        {
+            Strength : ShakeStrength
+            /// The current block of output, and the lanes after it.
+            Lanes : ImmutableArray<uint64>
+            /// Bytes of the current block already read.
+            Used : int
+        }
+
+/// SHAKE128 and SHAKE256 (FIPS 202), whose output is as long as the caller asks for.
+[<RequireQualifiedAccess>]
+module Shake =
+    /// Bytes in a block, which is the sponge's rate.
+    let blockSize (strength : ShakeStrength) : int =
+        match strength with
+        | ShakeStrength.Bits128 -> 168
+        | ShakeStrength.Bits256 -> 136
+
+    /// The state before any byte has been fed.
+    let empty (strength : ShakeStrength) : ShakeState =
+        {
+            Strength = strength
+            Sponge = KeccakSponge.empty (blockSize strength)
+        }
+
+    /// Feed `bytes`, in any chunking.
+    let update (bytes : ImmutableArray<byte>) (state : ShakeState) : ShakeState =
+        { state with
+            Sponge = KeccakSponge.absorb bytes state.Sponge
+        }
+
+    let strength (state : ShakeState) : ShakeStrength = state.Strength
+
+    /// The output for everything fed so far, from its beginning.
+    let output (state : ShakeState) : ShakeOutput =
+        {
+            Strength = state.Strength
+            Lanes = ImmutableArray.CreateRange (KeccakSponge.finish 0x1Fuy state.Sponge)
+            Used = 0
+        }
+
+    /// The strength of the computation `output` came from.
+    let outputStrength (output : ShakeOutput) : ShakeStrength = output.Strength
+
+    /// The next `length` bytes, and the output after them.
+    let read (length : int) (output : ShakeOutput) : ImmutableArray<byte> * ShakeOutput =
+        let bytes = Array.zeroCreate<byte> length
+        let lanes = Seq.toArray output.Lanes
+        let rate = blockSize output.Strength
+        let mutable used = output.Used
+
+        for i = 0 to length - 1 do
+            if used = rate then
+                Keccak.permute lanes
+                used <- 0
+
+            bytes.[i] <- byte (lanes.[used / 8] >>> (8 * (used % 8)))
+            used <- used + 1
+
+        ImmutableArray.CreateRange bytes,
+        { output with
+            Lanes = ImmutableArray.CreateRange lanes
+            Used = used
+        }

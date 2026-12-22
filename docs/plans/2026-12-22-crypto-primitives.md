@@ -102,6 +102,7 @@ own OpenSSL package:
 | HKDF runs in | managed code | OpenSSL | OpenSSL | OpenSSL | OpenSSL |
 | KMAC | no | yes | yes | yes | yes |
 | `Shake256.Read` | throws | throws | throws | yes | yes |
+| `EVP_MD_get_size` for SHAKE128 and SHAKE256 | 16, 32 | 16, 32 | 16, 32 | 0, 0 | 0, 0 |
 | ML-KEM, ML-DSA, SLH-DSA | no | no | no | yes | yes |
 
 Each algorithm gave the same output on every version that has it, for the one input tried. DES and RC2 worked on all
@@ -139,7 +140,7 @@ One PR each, unless a stage says otherwise.
 8. **AES** in CBC, ECB and CFB, then **AES-GCM**, then **AES-CCM**, then 3DES. CoreLib always pads for itself, so OpenSSL's own
    padding, which is on until turned off, is refused. So is an output buffer that partly overlaps the input, on which
    OpenSSL's versions differ.
-9. **The OpenSSL version** (`KernelConfig.OpenSslVersion`, done), then SHA-3 and SHAKE, HKDF and ChaCha20-Poly1305.
+9. **The OpenSSL version** (`KernelConfig.OpenSslVersion`, done), then SHA-3 and SHAKE (done), HKDF and ChaCha20-Poly1305.
 10. **RSA, then elliptic curves.** Needs a plan of its own.
 11. **The Apple shim** for the same algorithms. A guest reaches it only on an emulated Darwin kernel, and the
     implementations are shared, so each part can follow its OpenSSL counterpart whenever a guest needs it.
