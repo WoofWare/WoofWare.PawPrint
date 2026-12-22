@@ -34,10 +34,56 @@ type SocketAddressSizes =
         Storage : int
     }
 
+/// The layout of `struct sockaddr_un`, as `SystemNative_GetDomainSocketSizes` reports it.
+type DomainSocketSizes =
+    {
+        /// `offsetof(struct sockaddr_un, sun_path)`.
+        PathOffset : int
+        /// `sizeof` of `sun_path`.
+        PathSize : int
+        /// `sizeof(struct sockaddr_un)`.
+        AddressSize : int
+    }
+
 /// Compile-time constants of the CoreCLR socket shim, which it reports through
 /// entry points of their own.
 [<RequireQualifiedAccess>]
 module SocketShimPal =
+
+    /// The layout of `struct sockaddr_un` that `SystemNative_GetDomainSocketSizes` reports.
+    let domainSocketSizes (platform : SimulatedUnixPlatform) : DomainSocketSizes =
+        // Two bytes precede the path on both: Linux's 16-bit `sun_family`, and Darwin's 8-bit
+        // `sun_len` and `sun_family`.
+        let pathOffset = 2
+
+        let pathSize =
+            match SimulatedUnixPlatform.flavour platform with
+            | SimulatedUnixFlavour.Linux -> 108
+            | SimulatedUnixFlavour.Darwin -> 104
+
+        {
+            PathOffset = pathOffset
+            PathSize = pathSize
+            AddressSize = pathOffset + pathSize
+        }
+
+    /// How many bytes of control messages `SystemNative_GetControlMessageBufferSize` says to leave
+    /// room for, so that a receive can report the packet information of IPv4, of IPv6, or of both.
+    let controlMessageBufferSize (platform : SimulatedUnixPlatform) (isIPv4 : bool) (isIPv6 : bool) : int =
+        // `CMSG_SPACE(n)`: the header and the data, each rounded up to the platform's alignment.
+        let space (dataSize : int) : int =
+            let headerSize, alignment =
+                match SimulatedUnixPlatform.flavour platform with
+                | SimulatedUnixFlavour.Linux -> 16, 8
+                | SimulatedUnixFlavour.Darwin -> 12, 4
+
+            let align (size : int) : int =
+                (size + alignment - 1) / alignment * alignment
+
+            align headerSize + align dataSize
+
+        // `sizeof(struct in_pktinfo)` and `sizeof(struct in6_pktinfo)`.
+        (if isIPv4 then space 12 else 0) + (if isIPv6 then space 20 else 0)
 
     /// The sizes `SystemNative_GetSocketAddressSizes` reports. See
     /// `SocketAddressSizes` for where each number was measured.
@@ -45,10 +91,7 @@ module SocketShimPal =
         {
             InterNetwork = SimulatedUnixPlatform.internetSocketAddressSize
             InterNetworkV6 = 28
-            UnixDomain =
-                match SimulatedUnixPlatform.flavour platform with
-                | SimulatedUnixFlavour.Linux -> 110
-                | SimulatedUnixFlavour.Darwin -> 106
+            UnixDomain = (domainSocketSizes platform).AddressSize
             Storage = SimulatedUnixPlatform.maximumSocketAddressSize
         }
 
