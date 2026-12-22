@@ -168,17 +168,23 @@ module RealRuntime =
                 failwith
                     $"The host wrote %d{paths.Length} traces of guest %s{description}, so its exit code cannot be read whole."
 
-        let codes =
-            File.ReadAllLines tracePath
-            |> Array.filter (fun line -> line.StartsWith (HostTraceExitCode, StringComparison.Ordinal))
-            |> Array.map (fun line -> int (Convert.ToUInt32 (line.Substring HostTraceExitCode.Length, 16)))
-
-        match codes with
-        | [||] -> None
-        | [| code |] -> Some code
-        | _ ->
-            failwith
-                $"The host's trace of guest %s{description} reports %d{codes.Length} exit codes, so the guest's own is not known."
+        // The record is the last thing the host writes. Matching only there keeps out what the host
+        // wrote earlier, which quotes the guest's arguments and variables and so may hold a line
+        // spelled like the record. The last thing it writes before running the guest is the argument
+        // list, and that ends in a comma.
+        match File.ReadAllLines tracePath |> Array.tryLast with
+        | Some line when line.StartsWith (HostTraceExitCode, StringComparison.Ordinal) ->
+            match
+                UInt32.TryParse (
+                    line.AsSpan HostTraceExitCode.Length,
+                    Globalization.NumberStyles.AllowHexSpecifier,
+                    Globalization.CultureInfo.InvariantCulture
+                )
+            with
+            | true, code -> Some (int code)
+            | false, _ -> None
+        | Some _
+        | None -> None
 
     /// The numbering of this host's signals, in which `waitpid` reports the one that killed a
     /// child.
@@ -429,14 +435,6 @@ module RealRuntime =
         (description : string)
         : CapturedRun
         =
-        // The host traces its command line too, so such an argument could be read as the exit code.
-        if
-            arguments
-            |> List.exists (fun argument -> argument.Contains (HostTraceExitCode, StringComparison.Ordinal))
-        then
-            failwith
-                $"RealRuntime: an argument of guest %s{description} contains \"%s{HostTraceExitCode}\", which the oracle looks for in the host's trace to learn the guest's exit code."
-
         // Outside the guest's working directory, which the guest may look at.
         let traceDirectory =
             Directory.CreateTempSubdirectory("pawprint-host-trace-").FullName
