@@ -295,35 +295,33 @@ type RuntimeTypeHandleTarget =
         )
         : int
         =
-        if obj.ReferenceEquals (left, right) then
+        // Asked before either side is read, since reading a function pointer costs its width and one can
+        // stand in every position of another.
+        if obj.ReferenceEquals (left, right) || equal.Contains (struct (left, right)) then
             0
         else
 
+        let rec compareParts
+            (leftParts : RuntimeTypeHandleTarget list)
+            (rightParts : RuntimeTypeHandleTarget list)
+            : int
+            =
+            match leftParts, rightParts with
+            | [], [] -> 0
+            | [], _ :: _ -> -1
+            | _ :: _, [] -> 1
+            | left :: leftRest, right :: rightRest ->
+                match RuntimeTypeHandleTarget.CompareSharing (equal, left, right) with
+                | 0 -> compareParts leftRest rightRest
+                | order -> order
+
         match RuntimeTypeHandleTarget.CompareHeads (left, right) with
         | 0 ->
-            match left.Parts, right.Parts with
-            | [], [] -> 0
-            | leftParts, rightParts ->
-                if equal.Contains (struct (left, right)) then
-                    0
-                else
-
-                let rec compareParts (leftParts : RuntimeTypeHandleTarget list) rightParts : int =
-                    match leftParts, rightParts with
-                    | [], [] -> 0
-                    | [], _ :: _ -> -1
-                    | _ :: _, [] -> 1
-                    | left :: leftRest, right :: rightRest ->
-                        match RuntimeTypeHandleTarget.CompareSharing (equal, left, right) with
-                        | 0 -> compareParts leftRest rightRest
-                        | order -> order
-
-                let order = compareParts leftParts rightParts
-
-                if order = 0 then
-                    equal.Add (struct (left, right)) |> ignore<bool>
-
-                order
+            match compareParts left.Parts right.Parts with
+            | 0 ->
+                equal.Add (struct (left, right)) |> ignore<bool>
+                0
+            | order -> order
         | order -> order
 
     static member private Compare (left : RuntimeTypeHandleTarget, right : RuntimeTypeHandleTarget) : int =
@@ -345,7 +343,7 @@ type RuntimeTypeHandleTarget =
         | :? RuntimeTypeHandleTarget as other -> RuntimeTypeHandleTarget.Compare (this, other) = 0
         | _ -> false
 
-    /// Reads this target and the heads of its `Parts`, and nothing deeper.
+    /// Reads this target and the cases and scalar fields of its `Parts`, and nothing deeper.
     override this.GetHashCode () : int =
         let head (target : RuntimeTypeHandleTarget) : int =
             match target with
@@ -358,18 +356,27 @@ type RuntimeTypeHandleTarget =
             | RuntimeTypeHandleTarget.DynamicMethodsClass scope -> hash (5, scope)
             | RuntimeTypeHandleTarget.Composite (shape, _) -> hash (6, shape)
             | RuntimeTypeHandleTarget.FunctionPointer signature ->
-                hash (7, RuntimeTypeHandleTarget.SignatureShape signature)
+                // Nothing that costs the signature's width, since one signature can be every part.
+                hash (7, signature.Header, signature.GenericParameterCount, signature.RequiredParameterCount)
 
         (head this, this.Parts)
         ||> List.fold (fun acc part -> HashCode.Combine (acc, head part))
 
+    interface IEquatable<RuntimeTypeHandleTarget> with
+        member this.Equals (other : RuntimeTypeHandleTarget) : bool = this.Equals (box other)
+
     interface IComparable<RuntimeTypeHandleTarget> with
         member this.CompareTo (other : RuntimeTypeHandleTarget) : int =
-            RuntimeTypeHandleTarget.Compare (this, other)
+            // A caller in another language can pass null, which sorts first.
+            if isNull (box other) then
+                1
+            else
+                RuntimeTypeHandleTarget.Compare (this, other)
 
     interface IComparable with
         member this.CompareTo (other : obj) : int =
             match other with
+            | null -> 1
             | :? RuntimeTypeHandleTarget as other -> RuntimeTypeHandleTarget.Compare (this, other)
             | _ -> invalidArg (nameof other) "expected a RuntimeTypeHandleTarget"
 
@@ -395,9 +402,7 @@ module RuntimeTypeHandleTarget =
         let asked = HashSet<RuntimeTypeHandleTarget> HashIdentity.Reference
 
         let rec go (target : RuntimeTypeHandleTarget) : bool =
-            match target.Parts with
-            | [] -> predicate target
-            | parts -> not (asked.Add target) || (predicate target && List.forall go parts)
+            not (asked.Add target) || (predicate target && List.forall go target.Parts)
 
         go target
 

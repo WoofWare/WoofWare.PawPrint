@@ -270,6 +270,21 @@ module TestOpenTargetSharing =
         equalCompound |> shouldBeGreaterThan 1000
         less |> shouldBeGreaterThan 1000
 
+    [<Test>]
+    let ``Every target sorts after null, and equals it nowhere`` () : unit =
+        let target = RuntimeTypeHandleTarget.composite CompositeShape.Pointer listVariable
+        let absent = Unchecked.defaultof<RuntimeTypeHandleTarget>
+
+        (target :> IComparable).CompareTo (null : obj) |> shouldEqual 1
+
+        (target :> IComparable<RuntimeTypeHandleTarget>).CompareTo absent
+        |> shouldEqual 1
+
+        target.Equals (null : obj) |> shouldEqual false
+
+        Collections.Generic.EqualityComparer<RuntimeTypeHandleTarget>.Default.Equals (target, absent)
+        |> shouldEqual false
+
     let private register
         (state : IlMachineState)
         (target : RuntimeTypeHandleTarget)
@@ -455,6 +470,57 @@ module TestOpenTargetSharing =
 
         second |> shouldEqual first
         first |> List.distinct |> List.length |> shouldEqual (unwalkableDepth + 1)
+
+    /// A function pointer with `width` parameters, every one of them the same function pointer with `width`
+    /// parameters: two signatures, each as large as it is wide.
+    let private wide (width : int) : RuntimeTypeHandleTarget =
+        let over (parameter : RuntimeTypeHandleTarget) =
+            RuntimeTypeHandleTarget.functionPointer (
+                signature
+                    SignatureCallingConvention.Default
+                    (List.replicate width parameter)
+                    (MethodReturnType.Returns parameter)
+            )
+
+        over (over listVariable)
+
+    /// Twice the width allocates about twice as much where a shared signature is read once, and about four
+    /// times as much where it is read at each of its occurrences.
+    let private linearInWidth (name : string) (work : int -> (unit -> unit)) : unit =
+        let allocated (width : int) : int64 =
+            let work = work width
+            let before = GC.GetAllocatedBytesForCurrentThread ()
+            work ()
+            GC.GetAllocatedBytesForCurrentThread () - before
+
+        allocated 8 |> ignore<int64>
+        let narrow = allocated 400
+        let wide = allocated 800
+        TestContext.Progress.WriteLine $"%s{name}: %d{narrow} bytes at width 400, %d{wide} at width 800"
+        Assert.That (wide, Is.LessThanOrEqualTo (3L * narrow + 1024L))
+
+    [<Test>]
+    let ``A wide signature standing in every position of another is read once`` () : unit =
+        linearInWidth
+            "check"
+            (fun width ->
+                let target = wide width
+                fun () -> RuntimeTypeHandleTarget.assertWellFormed target
+            )
+
+        linearInWidth
+            "compare"
+            (fun width ->
+                let left, right = wide width, wide width
+                fun () -> compare left right |> shouldEqual 0
+            )
+
+        linearInWidth
+            "hash"
+            (fun width ->
+                let target = wide width
+                fun () -> hash target |> ignore<int>
+            )
 
     /// `t = typeof(KeyValuePair<,>).MakeGenericType(t, t)`, repeated: the QCall reads both arguments back
     /// from the registry, which gives it one object, and registers the construction over them.
