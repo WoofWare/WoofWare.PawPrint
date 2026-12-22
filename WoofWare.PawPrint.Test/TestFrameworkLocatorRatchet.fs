@@ -264,7 +264,7 @@ module TestFrameworkLocatorRatchet =
                 File = "TestTypeDefnRendering.fs"
                 Locator = "Location"
                 Count = 1
-                Reason = "locates the test assembly, whose types it renders"
+                Reason = "locates WoofWare.PawPrint.Domain, whose types it renders"
             }
             {
                 File = "TestFrameworkUnderTest.fs"
