@@ -69,7 +69,7 @@ type internal DebuggerValueContext =
 /// `perInstInfo` / `perInstDict` (`type`), `methodHandle` / `fieldHandle` / `eventPipeProvider`
 /// / `eventPipeEvent` / `evpMdCtx` / `hmacCtx` / `evpCipherCtx` (`id`, decimal string), `assembly` / `module` /
 /// `metadataImport` (`name`), `gcHandle` (`handle`, `tag`), `lowLevelMonitor` / `waitHandle`
-/// (`id`), `evpMd` / `evpCipher` (`algorithm`), `objc` (one of `class`, `selector` and `object`, naming it),
+/// (`id`), `evpMd` / `evpCipher` / `evpKdf` (`algorithm`), `objc` (one of `class`, `selector` and `object`, naming it),
 /// `crossStorageOffset` (as above), or `opaqueHashBits` (`value`). A type `target` has `type`, the description of a closed type or null for an open
 /// one, and `text`.
 [<RequireQualifiedAccess>]
@@ -506,6 +506,9 @@ module internal DebuggerValueJson =
             writer.WriteString ("algorithm", string<EvpCipherAlgorithm> algorithm)
         | NativeIntSource.OpenSslPtr (OpenSslPointer.EvpCipherCtx (EvpCipherCtxHandle.EvpCipherCtxHandle id)) ->
             writeIdSource writer "evpCipherCtx" id
+        | NativeIntSource.OpenSslPtr (OpenSslPointer.EvpKdf algorithm) ->
+            writer.WriteString ("kind", "evpKdf")
+            writer.WriteString ("algorithm", string<EvpKdfAlgorithm> algorithm)
         | NativeIntSource.AssemblyBinderPtr binder ->
             writer.WriteString ("kind", "assemblyBinder")
 
