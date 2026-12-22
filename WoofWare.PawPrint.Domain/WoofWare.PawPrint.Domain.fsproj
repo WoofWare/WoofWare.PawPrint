@@ -50,6 +50,7 @@
         <Compile Include="FieldInfo.fs" />
         <Compile Include="DynamicMethodHandle.fs" />
         <Compile Include="MethodInfo.fs" />
+        <Compile Include="EncodedMethodBody.fs" />
         <Compile Include="TypeInfo.fs" />
         <Compile Include="MethodSpec.fs" />
         <Compile Include="MemberReference.fs" />
