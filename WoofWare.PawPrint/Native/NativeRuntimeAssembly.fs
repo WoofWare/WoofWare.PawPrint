@@ -152,45 +152,12 @@ module NativeRuntimeAssembly =
     /// The <c>processorArchitecture=</c> value CoreCLR reports for a manifest <c>Flags</c>
     /// column, or <c>None</c> when it reports no such segment.
     /// </summary>
-    /// <remarks>
-    /// <c>afPA_Mask</c> is <c>0x70</c>, a three-bit *field* whose values run
-    /// MSIL/x86/IA64/AMD64/ARM/ARM64/NoPlatform — but
-    /// <c>GetProcessorArchitectureFromAssemblyFlags</c> bit-*tests* it in priority order
-    /// (<c>flags &amp; afPA_MSIL</c>, then <c>flags &amp; afPA_x86</c>, …), so overlapping
-    /// values fall through to whichever name is tested first. The mapping that results is
-    /// therefore not the one the field names suggest, and is reproduced rather than corrected
-    /// because it is what a guest observes:
-    ///
-    /// <code>
-    /// field   0x10  0x20  0x30  0x40  0x50  0x60  0x70
-    /// name    MSIL  x86   IA64  AMD64 ARM   ARM64 NoPlatform
-    /// answer  MSIL  x86   MSIL  AMD64 MSIL  x86   MSIL
-    /// </code>
-    ///
-    /// So <c>IA64</c> and <c>ARM</c>, though present in CoreCLR's own name table, name no
-    /// reachable value. Confirmed on the real runtime for all seven, not read off alone.
-    /// </remarks>
     let processorArchitectureSegment (flags : int) : string option =
-        // Emitted at all only when some bit of the field is set — `(m_dwFlags & afPA_Mask)`
-        // in `GetDisplayName`, tested before the mapping below is consulted.
-        if flags &&& 0x70 = 0 then
-            None
-        elif flags &&& 0x10 <> 0 then
-            Some "MSIL"
-        elif flags &&& 0x20 <> 0 then
-            Some "x86"
-        // Transcribed in CoreCLR's order even though this arm cannot fire: reaching it means
-        // both 0x10 and 0x20 are clear, so `flags &&& 0x30` is zero too.
-        elif flags &&& 0x30 <> 0 then
-            Some "IA64"
-        elif flags &&& 0x40 <> 0 then
-            Some "AMD64"
-        else
-            // `afPA_ARM64` (0x60) is tested last in CoreCLR and is unreachable, because 0x60
-            // carries 0x20 and so has already answered x86. Every value of the field is
-            // covered above; nothing is left for this arm.
-            failwith
-                $"processorArchitectureSegment: assembly flags 0x%08X{flags} set a processor-architecture bit that no CoreCLR arm claims, which should be impossible for a three-bit field"
+        match RequestedArchitecture.ofFlags flags with
+        | RequestedArchitecture.Unspecified -> None
+        | RequestedArchitecture.Msil -> Some "MSIL"
+        | RequestedArchitecture.X86 -> Some "x86"
+        | RequestedArchitecture.Amd64 -> Some "AMD64"
 
     /// <summary>
     /// The display name CoreCLR reports for an assembly identity, i.e.
@@ -2797,7 +2764,7 @@ module NativeRuntimeAssembly =
             match AssemblyBinding.unsupportedFlags flags with
             | Some reason ->
                 failwith
-                    $"TODO: %s{operation} of '%s{simpleName}': %s{reason}. A processor architecture (MSIL included), and on .NET 10 a WindowsRuntime content type, can miss where the plain name binds, and that miss poisons CoreCLR's failure cache for the plain name, which PawPrint does not model; .NET 11's binder ignores a requested content type, which is not modelled either; what the binder makes of any other flag is unmeasured"
+                    $"TODO: %s{operation} of '%s{simpleName}': %s{reason}. On .NET 10 a WindowsRuntime content type misses where the plain name binds, and that miss poisons CoreCLR's failure cache for the plain name, which PawPrint does not model; .NET 11's binder ignores a requested content type, which is not modelled either; what the binder makes of any other flag is unmeasured"
             | None -> ()
 
             // A named culture asks for a satellite assembly, which CoreCLR looks for in the culture
@@ -2852,6 +2819,7 @@ module NativeRuntimeAssembly =
                 {
                     SimpleName = simpleName
                     Version = version
+                    Architecture = RequestedArchitecture.ofFlags flags
                 }
 
             // CoreCLR calls back into managed code from the binder: `AppDomain.AssemblyLoad` for
@@ -2901,14 +2869,12 @@ module NativeRuntimeAssembly =
                     if simpleName = "" then
                         "<Unknown>"
                     else
-                        // `unsupportedFlags` has refused every flag with a segment of its own, so
-                        // none is printed.
                         displayNameWithToken
                             simpleName
                             (RequestedAssemblyVersion.toVersion version)
                             (culture |> Option.defaultValue "")
                             publicKeyToken
-                            0
+                            flags
 
                 // CoreCLR constructs the exception from the file name and `COR_E_FILENOTFOUND`
                 // alone, and `FileNotFoundException.SetMessageField` then renders the message
