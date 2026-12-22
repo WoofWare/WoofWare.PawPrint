@@ -2622,6 +2622,41 @@ module NativeRuntimeMethodHandle =
             NativeHandlerResult.completed state
         | _ -> NativeCall.refuseDeclaration ctx "bool (RuntimeMethodHandleInternal)"
 
+    let private getGenericParameterCount (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ CorelibType state.TypeSystem.ConcreteTypes ("System", "RuntimeMethodHandleInternal", generics) ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) when
+            generics.IsEmpty
+            ->
+            // CoreCLR (runtimehandles.cpp:1738): return pMethod->GetNumGenericMethodArgs(), which
+            // (method.cpp:700) is an `InstantiatedMethodDesc`'s `m_wNumGenericArgs`, and 0 for a
+            // method of any other classification. A generic method's definition and every
+            // instantiation of it are `mcInstantiated` and carry the arity the method declares, so
+            // the handle's own instantiation is not consulted; a declaring type's parameters are
+            // not counted either.
+            let operation = "RuntimeMethodHandle.GetGenericParameterCount"
+
+            let result =
+                match MethodHandleResolution.resolveMethodHandleFromArg operation state instruction.Arguments.[0] with
+                // `mcDynamic` and `mcArray` respectively, never `mcInstantiated`.
+                | MethodHandle.FromDynamic _
+                | MethodHandle.FromArray _ -> 0
+                | MethodHandle.FromMetadata identity ->
+                    let methodInfo =
+                        MethodHandleResolution.methodInfoOfMetadataIdentity operation state identity
+
+                    methodInfo.Generics.Length
+
+            let state =
+                IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 result)) ctx.Thread state
+
+            NativeHandlerResult.completed state
+        | _ -> NativeCall.refuseDeclaration ctx "int (RuntimeMethodHandleInternal)"
+
     let private isConstructor (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -2820,6 +2855,8 @@ module NativeRuntimeMethodHandle =
             getMethodTable
             NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeMethodHandle", "HasMethodInstantiation")),
             hasMethodInstantiationNative
+            NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeMethodHandle", "GetGenericParameterCount")),
+            getGenericParameterCount
             NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeMethodHandle", "IsConstructor")),
             isConstructor
             NativeIdentity.CoreLib (TabulatedNative.FCall ("System.RuntimeMethodHandle", "GetStubIfNeededInternal")),
