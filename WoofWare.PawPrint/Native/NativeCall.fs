@@ -986,20 +986,6 @@ module NativeCall =
             | ConcretePrimitive state.TypeSystem.ConcreteTypes actual when actual = primitive -> Some ()
             | _ -> None
 
-    /// The type by which a native's declaration passes an `int32_t` of the C: an `int`, or an enum over `int`, in
-    /// any assembly, which has no namespace and is named `enumName`. A type of that name which is not such an enum
-    /// does not match, because CoreCLR passes it as something other than an `int32_t`.
-    let (|Int32Or|_|) (ctx : NativeCallContext) (enumName : string) (handle : ConcreteTypeHandle) : unit option =
-        let state = ctx.State
-
-        match handle with
-        | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 -> Some ()
-        | NamedType state.TypeSystem.ConcreteTypes ("", name, generics) when name = enumName && generics.IsEmpty ->
-            match handle with
-            | PrimitiveOrEnumOver ctx PrimitiveType.Int32 -> Some ()
-            | _ -> None
-        | _ -> None
-
     /// The method `ctx` is executing, as `Assembly Namespace.Type::Name(parameters) -> return`.
     let private describeMethod (ctx : NativeCallContext) : string =
         let state = ctx.State
