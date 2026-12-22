@@ -142,9 +142,12 @@ public class Program
 
         // More than four arguments take a differently shaped byref buffer. The argument array is the
         // caller's, and holds a fresh box of the same value (or null) afterwards.
-        object[] six = new object[] { 1, "ab", 3L, 4, null, true };
+        object boxedFirst = 1;
+        object boxedThird = 3L;
+        object[] six = new object[] { boxedFirst, "ab", boxedThird, 4, null, true };
         if ((int) Get ("SumSix").Invoke (null, six) != 1011) return 13;
         if (!(six[0] is int first) || first != 1 || !(six[2] is long third) || third != 3 || six[4] != null) return 14;
+        if (ReferenceEquals (six[0], boxedFirst) || ReferenceEquals (six[2], boxedThird)) return 25;
 
         ConstructorInfo ofInt = typeof (Holder).GetConstructor (new[] { typeof (int?) });
         if (((Holder) ofInt.Invoke (new object[] { 42 })).Value != 42) return 15;
