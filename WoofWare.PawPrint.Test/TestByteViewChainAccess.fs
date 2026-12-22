@@ -547,7 +547,7 @@ module TestByteViewChainAccess =
     let ``the address of a field through a pointer that does not view its declaring type is that field's`` () : unit =
         let property (case : CastCase) : bool =
             let state, src, storageAfter = rootedCast case
-            let address, state = IlMachineState.fieldAddress bct state case.Field.Id src
+            let address = IlMachineState.fieldAddress bct state case.Field.Id src
 
             let read = IlMachineState.readManagedByref bct state address
             let expectedRead = CliType.getCellAtPath case.Path (CliType.ValueType case.Storage)
@@ -579,7 +579,7 @@ module TestByteViewChainAccess =
                 checked' <- checked' + 1
                 let state, _, src = rooted case
                 let src = ManagedPointerSource.requireAddressed src
-                let address, _ = IlMachineState.fieldAddress bct state field.Id src
+                let address = IlMachineState.fieldAddress bct state field.Id src
                 address = AddressedByref.appendProjection (ByrefProjection.Field field.Id) src
 
         Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
@@ -613,7 +613,6 @@ module TestByteViewChainAccess =
 
             for src in [ pastTheEnd ; noSuchFrame ] do
                 IlMachineState.fieldAddress bct state field.Id src
-                |> fst
                 |> shouldEqual (AddressedByref.appendProjection (ByrefProjection.Field field.Id) src)
 
     /// `stfld` through the chain changes that field of the cell the chain names, and nothing else.
