@@ -574,6 +574,7 @@
     <Compile Include="TestNativeContractTable.fs" />
     <Compile Include="TestNativeIdentity.fs" />
     <Compile Include="TestNativeDispatch.fs" />
+    <Compile Include="TestNativeEnumDeclarations.fs" />
     <Compile Include="TestSharedNativeField.fs" />
     <Compile Include="TestVmBoundField.fs" />
     <Compile Include="TestVmLaidOutClass.fs" />
