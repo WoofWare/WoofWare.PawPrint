@@ -56,6 +56,51 @@ module RequestedAssemblyVersion =
         Version (int v.Major, int v.Minor, int v.Build, int v.Revision)
 
 /// <summary>
+/// The processor architecture an assembly name asks for, as CoreCLR reads the
+/// <c>afPA_Mask</c> field (0x70) of its flags: the values <c>GetProcessorArchitectureFromAssemblyFlags</c>
+/// can answer.
+/// </summary>
+[<RequireQualifiedAccess>]
+type RequestedArchitecture =
+    /// The field is zero: the name asks for no architecture.
+    | Unspecified
+    /// <c>peMSIL</c>, which a platform-neutral image matches.
+    | Msil
+    /// <c>peI386</c>.
+    | X86
+    /// <c>peAMD64</c>.
+    | Amd64
+
+[<RequireQualifiedAccess>]
+module RequestedArchitecture =
+    /// <summary>
+    /// <c>GetProcessorArchitectureFromAssemblyFlags</c> of <paramref name="flags"/>.
+    /// </summary>
+    /// <remarks>
+    /// The field's values run MSIL/x86/IA64/AMD64/ARM/ARM64/NoPlatform, but CoreCLR bit-*tests* it
+    /// in priority order (<c>flags &amp; afPA_MSIL</c>, then <c>flags &amp; afPA_x86</c>, …), so
+    /// overlapping values fall through to whichever name is tested first. The mapping that results
+    /// is therefore not the one the field names suggest, and is reproduced rather than corrected
+    /// because it is what a guest observes:
+    ///
+    /// <code>
+    /// field   0x10  0x20  0x30  0x40  0x50  0x60  0x70
+    /// name    MSIL  x86   IA64  AMD64 ARM   ARM64 NoPlatform
+    /// answer  MSIL  x86   MSIL  AMD64 MSIL  x86   MSIL
+    /// </code>
+    ///
+    /// So IA64 and ARM64, though CoreCLR tests for them, are never answered. Confirmed on the real
+    /// runtime for all seven, not read off alone.
+    /// </remarks>
+    let ofFlags (flags : int) : RequestedArchitecture =
+        if flags &&& 0x10 <> 0 then RequestedArchitecture.Msil
+        elif flags &&& 0x20 <> 0 then RequestedArchitecture.X86
+        // CoreCLR's tests for `afPA_IA64` (0x30) and `afPA_ARM64` (0x60) each share a bit with one
+        // above, so neither can be the first to match.
+        elif flags &&& 0x40 <> 0 then RequestedArchitecture.Amd64
+        else RequestedArchitecture.Unspecified
+
+/// <summary>
 /// What of a guest's `Assembly.Load` (or assembly-qualified `Type.GetType`) request decides the
 /// binding, once the request has been admitted.
 /// </summary>
@@ -71,6 +116,7 @@ type AssemblyLoadRequest =
         /// binds the framework's `System.Security.Claims`.
         SimpleName : string
         Version : RequestedAssemblyVersion
+        Architecture : RequestedArchitecture
     }
 
 [<RequireQualifiedAccess>]
@@ -206,25 +252,24 @@ module AssemblyBinding =
     /// <paramref name="flags"/>, or <c>None</c> if it will.
     /// </summary>
     /// <remarks>
-    /// Only <c>afPublicKey</c> (0x1) is admitted, which says whether the blob is a key or a token
-    /// and has been dealt with by the time a token is in hand. A processor architecture, MSIL
-    /// included, is refused: CoreCLR misses on one that is not the process's own, and on MSIL
-    /// against an image built for a particular machine (<c>TestCandidateRefMatchesDef</c>), and
-    /// either miss poisons the binder's failure cache for every later request of the same name,
-    /// version, culture and token, whatever it names -- a cache PawPrint does not model. A
-    /// content type is refused because on .NET 10 a WindowsRuntime request misses and poisons
-    /// the cache in the same way; .NET 11 ignores it, which is not modelled either.
-    /// <c>Retargetable</c> or anything else is refused because what the binder makes of it has
-    /// not been measured.
+    /// <c>afPublicKey</c> (0x1) is admitted, which says whether the blob is a key or a token and has
+    /// been dealt with by the time a token is in hand, and so is <c>afPA_Mask</c> (0x70), which is
+    /// the request's <see cref="RequestedArchitecture"/>. A content type is refused because on
+    /// .NET 10 a WindowsRuntime request misses whatever it names, and poisons the binder's failure
+    /// cache for later requests of the same name, version, culture and token -- a cache PawPrint
+    /// does not model; .NET 11 ignores it, which is not modelled either. <c>Retargetable</c> or
+    /// anything else is refused because what the binder makes of it has not been measured.
     /// </remarks>
     let unsupportedFlags (flags : int) : string option =
         let afPublicKey = 0x1
-        let others = flags &&& ~~~afPublicKey
+        let afPAMask = 0x70
+        let others = flags &&& ~~~(afPublicKey ||| afPAMask)
 
         if others = 0 then
             None
         else
-            Some $"AssemblyNameFlags 0x%08X{flags} set bits 0x%08X{others} beyond the public-key bit"
+            Some
+                $"AssemblyNameFlags 0x%08X{flags} set bits 0x%08X{others} beyond the public-key bit and the processor architecture"
 
     /// <summary>
     /// Bind <paramref name="request"/> the way <c>AssemblyNative_InternalLoad</c> does in the
@@ -239,10 +284,14 @@ module AssemblyBinding =
     ///
     /// CoreCLR remembers both the requests that bound and those that failed, and consults both
     /// before binding again. Neither is modelled, because neither is observable for the requests
-    /// this accepts: the runtime directories do not change during a run and a loaded assembly is
+    /// this answers: the runtime directories do not change during a run and a loaded assembly is
     /// never unloaded, so binding afresh gives the answer the cache would, except after a miss
-    /// whose cause the failure cache's key leaves out -- a processor architecture or, on .NET 10, a
-    /// content type, which <see cref="unsupportedFlags"/> refuses.
+    /// whose cause the failure cache's key leaves out. That key is the name, version, culture and
+    /// token, so there are two such causes. On .NET 10 one is a content type, which
+    /// <see cref="unsupportedFlags"/> refuses. The other is a processor architecture, which this
+    /// function refuses when an assembly answers to the rest of the request and the architecture
+    /// might exclude it. When nothing answers to the rest of the request, the architecture is not
+    /// the cause: the request without it misses too.
     /// </remarks>
     let tryBind
         (loggerFactory : ILoggerFactory)
@@ -299,6 +348,21 @@ module AssemblyBinding =
             |> Seq.map assemblies.ByDefinitionName
             |> List.ofSeq
 
+        // `candidate` answers to the rest of the request. CoreCLR's binder misses on an architecture
+        // that is not the process's (`IsValidArchitecture`) before it looks for anything, and on one
+        // that is not a probed image's (`TestCandidateRefMatchesDef`), but does not compare it with
+        // that of an assembly already loaded. MSIL is every process's, so MSIL against a
+        // platform-neutral image binds whichever of the two the candidate is.
+        let requireMatchingArchitecture (candidate : DumpedAssembly) : unit =
+            match request.Architecture with
+            | RequestedArchitecture.Unspecified -> ()
+            | RequestedArchitecture.Msil when ImageAdmission.isPlatformNeutral assemblies.NativeRuntime candidate -> ()
+            | RequestedArchitecture.Msil
+            | RequestedArchitecture.X86
+            | RequestedArchitecture.Amd64 ->
+                failwith
+                    $"TODO: %s{describe} for the processor architecture %O{request.Architecture} found %s{candidate.DefinitionFullName}, which CoreCLR may not bind for that architecture; such a miss poisons CoreCLR's failure cache for the same request without the architecture, which is not modelled"
+
         match
             loaded
             |> List.tryFind (fun candidate -> mayFoldToSameName candidate.Name.Name request.SimpleName)
@@ -322,6 +386,7 @@ module AssemblyBinding =
             requireUnfoldedName candidate
 
             if isCompatibleVersion (RequestedAssemblyVersion.forBinding request.Version) (foundVersion candidate) then
+                requireMatchingArchitecture candidate
                 AssemblyBindResult.Bound (assemblies, candidate)
             else
                 AssemblyBindResult.NotFound
@@ -375,6 +440,8 @@ module AssemblyBinding =
             then
                 AssemblyBindResult.NotFound
             else
+
+            requireMatchingArchitecture read
 
             // Definition identity is the load context's key, so it cannot hold both images.
             // Refuse the collision before canonicalisation could return the dynamic one.

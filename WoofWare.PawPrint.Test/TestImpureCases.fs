@@ -6961,6 +6961,24 @@ module TestImpureCases =
                 AssertTerminalState = None
             }
             {
+                // `XmlSerializer` over a plain class, down the path that asks the binder for a
+                // pregenerated `*.XmlSerializers` assembly. It takes that path only with the
+                // dynamic-code switch on; with it off, it interprets the type by reflection.
+                FileName = "XmlSerializerRoundTrip.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
                 // `ldelem <type>` and `stelem <type>` with an operand resolved against a
                 // `DynamicScope`: element types of every kind, arrays whose element type is not
                 // the operand's, the operands the JIT refuses, scope entries rewritten after

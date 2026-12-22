@@ -209,6 +209,7 @@ module TestAssemblyBinding =
                     {
                         SimpleName = "Alias"
                         Version = requested unspecified unspecified unspecified unspecified
+                        Architecture = RequestedArchitecture.Unspecified
                     }
 
                 match
@@ -233,6 +234,7 @@ module TestAssemblyBinding =
                     {
                         SimpleName = imageSimpleName.ToUpperInvariant ()
                         Version = requested major unspecified unspecified unspecified
+                        Architecture = RequestedArchitecture.Unspecified
                     }
 
                 // Too high a version: not found, and nothing registered.
@@ -284,6 +286,7 @@ module TestAssemblyBinding =
         {
             SimpleName = name
             Version = requested unspecified unspecified unspecified unspecified
+            Architecture = RequestedArchitecture.Unspecified
         }
 
     [<TestCase("", true, false)>]
@@ -389,26 +392,155 @@ module TestAssemblyBinding =
             AssemblyBinding.isCoreLibSatellite name (Some coreLibKey) coreLibKey
             |> shouldEqual false
 
-    /// Only the public-key bit is admitted; every other bit is refused by name rather than
-    /// bound, because it either makes the binder's unmodelled caches observable or has an effect
-    /// nobody has measured.
+    /// Only the public-key bit and the processor architecture are admitted; every other bit is
+    /// refused by name rather than bound, because it either makes the binder's unmodelled caches
+    /// observable or has an effect nobody has measured.
     [<TestCase(0x0, true)>]
     [<TestCase(0x1, true)>]
-    [<TestCase(0x10, false)>] // MSIL
-    [<TestCase(0x11, false)>] // MSIL, with a full key
-    [<TestCase(0x20, false)>] // x86
-    [<TestCase(0x30, false)>] // IA64
-    [<TestCase(0x40, false)>] // AMD64
-    [<TestCase(0x50, false)>] // ARM
-    [<TestCase(0x60, false)>] // ARM64
-    [<TestCase(0x70, false)>] // NoPlatform
+    [<TestCase(0x10, true)>] // MSIL
+    [<TestCase(0x11, true)>] // MSIL, with a full key
+    [<TestCase(0x20, true)>] // x86
+    [<TestCase(0x30, true)>] // IA64
+    [<TestCase(0x40, true)>] // AMD64
+    [<TestCase(0x50, true)>] // ARM
+    [<TestCase(0x60, true)>] // ARM64
+    [<TestCase(0x70, true)>] // NoPlatform
+    [<TestCase(0x80, false)>] // the architecture is specified
     [<TestCase(0x100, false)>] // Retargetable
     [<TestCase(0x200, false)>] // ContentType=WindowsRuntime
     [<TestCase(0x400, false)>] // a reserved content type
     [<TestCase(0x4000, false)>] // EnableJITcompileOptimizer
     [<TestCase(0x8000, false)>] // EnableJITcompileTracking
-    let ``unsupportedFlags admits only the public-key bit`` (flags : int) (admitted : bool) : unit =
+    let ``unsupportedFlags admits only the public-key bit and the processor architecture``
+        (flags : int)
+        (admitted : bool)
+        : unit
+        =
         AssemblyBinding.unsupportedFlags flags |> Option.isNone |> shouldEqual admitted
+
+    /// The architecture CoreCLR reports for each value of the field, measured on .NET 10 for the
+    /// values a guest's `AssemblyName` can hold, and empty where it reports none. Bits outside the
+    /// field do not disturb it.
+    [<TestCase(0x00, "")>]
+    [<TestCase(0x10, "MSIL")>]
+    [<TestCase(0x20, "x86")>]
+    [<TestCase(0x30, "MSIL")>]
+    [<TestCase(0x40, "AMD64")>]
+    [<TestCase(0x50, "MSIL")>]
+    [<TestCase(0x60, "x86")>]
+    [<TestCase(0x70, "MSIL")>]
+    let ``the architecture field is read bit by bit`` (field : int) (expected : string) : unit =
+        for others in [ 0 ; 0x1 ; 0x80 ; 0x100 ; 0xC000 ] do
+            NativeRuntimeAssembly.processorArchitectureSegment (field ||| others)
+            |> shouldEqual (if expected = "" then None else Some expected)
+
+    let private expectRefusal (containing : string) (bind : unit -> AssemblyBindResult) : unit =
+        let exn = Assert.Throws<Exception> (fun () -> bind () |> ignore<AssemblyBindResult>)
+
+        exn.Message |> shouldContainText containing
+
+    /// A class library compiled for `platform` as the assembly `name`, version 1.0.0.0.
+    let private compileFor (platform : Microsoft.CodeAnalysis.Platform) (name : string) : byte[] =
+        let compilation =
+            Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create (
+                name,
+                [
+                    Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText
+                        "[assembly: System.Reflection.AssemblyVersion(\"1.0.0.0\")] public class C { }"
+                ],
+                Roslyn.metadataReferences [],
+                Microsoft.CodeAnalysis.CSharp
+                    .CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary)
+                    .WithPlatform
+                    platform
+            )
+
+        use stream = new MemoryStream ()
+        (compilation.Emit stream).Success |> shouldEqual true
+        stream.ToArray ()
+
+    /// What a request naming an architecture gets, against what the same request without one gets.
+    /// Where the plain request misses, so does it, and CoreCLR's failure cache then holds nothing
+    /// the plain request would not have put there. Where the plain request binds, MSIL binds the
+    /// same platform-neutral image, and anything else is refused: a miss would poison the plain
+    /// request, and whether CoreCLR misses depends on the process or on what it has loaded.
+    [<Test>]
+    let ``an architecture is refused exactly where it might change the plain request's answer`` () : unit =
+        let name = "ArchitectureProbe"
+
+        let processPlatform =
+            match HostImage.nativeRuntime.Architecture with
+            | NativeArchitecture.X64 -> Microsoft.CodeAnalysis.Platform.X64
+            | NativeArchitecture.Arm64 -> Microsoft.CodeAnalysis.Platform.Arm64
+
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+
+        for neutral in [ true ; false ] do
+            let root =
+                Path.Combine (Path.GetTempPath (), "PawPrint-" + Guid.NewGuid().ToString "N")
+
+            Directory.CreateDirectory root |> ignore<DirectoryInfo>
+
+            try
+                let platform =
+                    if neutral then
+                        Microsoft.CodeAnalysis.Platform.AnyCpu
+                    else
+                        processPlatform
+
+                let image = compileFor platform name
+                File.WriteAllBytes (Path.Combine (root, name + ".dll"), image)
+                use stream = new MemoryStream (image)
+                let candidate = AssemblyApi.read loggerFactory None stream
+
+                let empty = LoadedAssemblies.empty HostImage.nativeRuntime
+
+                for assemblies in [ empty ; empty.WithLoadedAssembly candidate ] do
+                    let bind (request : AssemblyLoadRequest) : AssemblyBindResult =
+                        AssemblyBinding.tryBind loggerFactory [ root ] request assemblies
+
+                    let tooHigh =
+                        { plainRequest name with
+                            Version = requested 2us 0us 0us 0us
+                        }
+
+                    for plain, binds in
+                        [
+                            plainRequest name, true
+                            tooHigh, false
+                            plainRequest "No.Such", false
+                            plainRequest "a/b", false
+                        ] do
+                        match bind plain with
+                        | AssemblyBindResult.Bound _ -> binds |> shouldEqual true
+                        | AssemblyBindResult.NotFound -> binds |> shouldEqual false
+
+                        for architecture in
+                            [
+                                RequestedArchitecture.Msil
+                                RequestedArchitecture.X86
+                                RequestedArchitecture.Amd64
+                            ] do
+                            let request =
+                                { plain with
+                                    Architecture = architecture
+                                }
+
+                            if not binds then
+                                match bind request with
+                                | AssemblyBindResult.NotFound -> ()
+                                | AssemblyBindResult.Bound _ -> failwith $"%O{request} bound where the plain one missed"
+                            elif neutral && architecture = RequestedArchitecture.Msil then
+                                match bind request with
+                                | AssemblyBindResult.Bound (_, bound) ->
+                                    bound.DefinitionFullName |> shouldEqual candidate.DefinitionFullName
+                                | AssemblyBindResult.NotFound -> failwith "MSIL missed a platform-neutral image"
+                            else
+                                expectRefusal
+                                    $"for the processor architecture %O{architecture}"
+                                    (fun () -> bind request)
+            finally
+                Directory.Delete (root, true)
 
     /// Measured on .NET 10: `/tmp/target`, `../target` and `a/b` are each reported not found.
     /// Enumerating the runtime directories fails: a miss alone would not establish that
@@ -504,11 +636,6 @@ module TestAssemblyBinding =
                 failwith $"expected NotFound for the unspecifiable major too, bound %s{bound.Name.FullName}"
         finally
             Directory.Delete (root, true)
-
-    let private expectRefusal (containing : string) (bind : unit -> AssemblyBindResult) : unit =
-        let exn = Assert.Throws<Exception> (fun () -> bind () |> ignore<AssemblyBindResult>)
-
-        exn.Message |> shouldContainText containing
 
     /// A probed file whose manifest names it with a dotless i where the request has `gi`: the
     /// names have the same length, CoreCLR's per-character folding may equate them where an
