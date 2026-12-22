@@ -347,23 +347,32 @@ public interface IOpenInterface<T>
         | Some arr -> arr
         | None -> failwith $"expected a live array at %O{addr}"
 
-    let private assertReadWriteByteViewRejected
+    /// The bytes at `ptr`, which are those of `source`, can be read one at a time, as names. They
+    /// cannot be read any wider, and a byte cannot be written over them.
+    let private assertByteViewOnlyNames
         (state : IlMachineState)
         (ptr : ManagedPointerSource)
-        (expectedFragments : string list)
+        (firstByte : UInt8Source)
+        (readFragments : string list)
+        (writeFragments : string list)
         : unit
         =
+        let ptr = ManagedPointerSource.requireAddressed ptr
+
+        IlMachineState.readManagedByrefBytesAs
+            bct
+            state
+            ptr
+            (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy)))
+        |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 firstByte))
+
         let readEx =
             Assert.Throws<System.Exception> (fun () ->
-                IlMachineState.readManagedByrefBytesAs
-                    bct
-                    state
-                    (ManagedPointerSource.requireAddressed ptr)
-                    (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy)))
+                IlMachineState.readManagedByrefBytesAs bct state ptr (CliType.Numeric (CliNumericType.Int32 0))
                 |> ignore
             )
 
-        for fragment in expectedFragments do
+        for fragment in readFragments do
             readEx.Message |> shouldContainText fragment
 
         let writeEx =
@@ -371,13 +380,21 @@ public interface IOpenInterface<T>
                 IlMachineState.writeManagedByrefBytesOrTypedCell
                     bct
                     state
-                    (ManagedPointerSource.requireAddressed ptr)
+                    ptr
                     (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0xAAuy)))
                 |> ignore
             )
 
-        for fragment in expectedFragments do
+        for fragment in writeFragments do
             writeEx.Message |> shouldContainText fragment
+
+    /// Byte 0 of what `field` of `value` holds.
+    let private firstByteOf (field : string) (value : CliValueType) : UInt8Source =
+        match CliValueType.DereferenceField field value with
+        | CliType.ObjectRef (Some target) -> UInt8Source.ReferenceByte (target, 0)
+        | CliType.RuntimePointer (CliRuntimePointer.MethodTablePtr target) ->
+            UInt8Source.NativeIntByte (NativeIntSource.MethodTablePtr target, 0)
+        | other -> failwith $"expected one reference or method table pointer, got %O{other}"
 
     type private RawDataWriteCase =
         {
@@ -2027,7 +2044,7 @@ public unsafe struct PointerWrapper
         ex.Message |> shouldContainText "refusing byte view over object reference"
 
         ex.Message
-        |> shouldContainText "byte-addressability: rejected: object reference"
+        |> shouldContainText "byte-addressability: addressable only as named bytes: object reference"
 
         ex.Message |> shouldContainText "Value layout:"
 
@@ -2071,7 +2088,8 @@ public unsafe struct PointerWrapper
         ex.Message |> shouldContainText "Value layout:"
 
         ex.Message
-        |> shouldContainText "byte-addressability: rejected: value type containing runtime pointers"
+        |> shouldContainText
+            "byte-addressability: addressable only as named bytes: value type containing runtime pointers"
 
     [<Test>]
     let ``Bare boxed value byref byte view round-trips through boxed storage`` () : unit =
@@ -4322,7 +4340,7 @@ public unsafe struct PointerWrapper
         System.Object.ReferenceEquals (fieldAfter, fieldState) |> shouldEqual true
 
     [<Test>]
-    let ``Bare boxed value byref byte view rejects object reference storage`` () : unit =
+    let ``Bare boxed value byref byte view only names the bytes of object reference storage`` () : unit =
         let state = state ()
         let boxedAddr, state = allocateObjectReferenceValue state
 
@@ -4333,19 +4351,21 @@ public unsafe struct PointerWrapper
                     Projections = []
                 }
 
-        assertReadWriteByteViewRejected
+        assertByteViewOnlyNames
             state
             ptr
+            ((ManagedHeap.get boxedAddr state.ManagedHeap).Contents |> firstByteOf "Obj")
+            [ "refusing byte view" ; "boxed value type containing object references" ]
             [
                 "refusing byte view"
                 "boxed value type containing object references"
                 "Boxed value layout:"
                 "Obj: range=[0, 8), size=8"
-                "byte-addressability: rejected: value type containing object references"
+                "byte-addressability: addressable only as named bytes: value type containing object references"
             ]
 
     [<Test>]
-    let ``Bare boxed value byref byte view rejects runtime pointer storage`` () : unit =
+    let ``Bare boxed value byref byte view only names the bytes of runtime pointer storage`` () : unit =
         let state = state ()
         let boxedAddr, state = allocateRuntimePointerValue state
 
@@ -4356,19 +4376,21 @@ public unsafe struct PointerWrapper
                     Projections = []
                 }
 
-        assertReadWriteByteViewRejected
+        assertByteViewOnlyNames
             state
             ptr
+            ((ManagedHeap.get boxedAddr state.ManagedHeap).Contents |> firstByteOf "Ptr")
+            [ "refusing byte view" ; "boxed value type containing runtime pointers" ]
             [
                 "refusing byte view"
                 "boxed value type containing runtime pointers"
                 "Boxed value layout:"
                 "Ptr: range=[0, 8), size=8"
-                "byte-addressability: rejected: value type containing runtime pointers"
+                "byte-addressability: addressable only as named bytes: value type containing runtime pointers"
             ]
 
     [<Test>]
-    let ``Array element byte view rejects object reference value-type storage`` () : unit =
+    let ``Array element byte view only names the bytes of object reference value-type storage`` () : unit =
         let state = state ()
         let valueType, state = objectReferenceValueType state
         let arrayAddr, state = allocateSingleValueTypeArray valueType state
@@ -4380,18 +4402,23 @@ public unsafe struct PointerWrapper
                     Projections = []
                 }
 
-        assertReadWriteByteViewRejected
+        assertByteViewOnlyNames
             state
             ptr
+            (firstByteOf "Obj" valueType)
+            [
+                "refusing byte view"
+                "refusing byte view over value type containing object references in array "
+            ]
             [
                 "refusing byte view over value type containing object references in array "
                 "Value layout:"
                 "Obj: range=[0, 8), size=8"
-                "byte-addressability: rejected: value type containing object references"
+                "byte-addressability: addressable only as named bytes: value type containing object references"
             ]
 
     [<Test>]
-    let ``Array element byte view rejects runtime pointer value-type storage`` () : unit =
+    let ``Array element byte view only names the bytes of runtime pointer value-type storage`` () : unit =
         let state = state ()
         let valueType = runtimePointerValueType state
         let arrayAddr, state = allocateSingleValueTypeArray valueType state
@@ -4403,14 +4430,19 @@ public unsafe struct PointerWrapper
                     Projections = []
                 }
 
-        assertReadWriteByteViewRejected
+        assertByteViewOnlyNames
             state
             ptr
+            (firstByteOf "Ptr" valueType)
+            [
+                "refusing byte view"
+                "refusing byte view over value type containing runtime pointers in array "
+            ]
             [
                 "refusing byte view over value type containing runtime pointers in array "
                 "Value layout:"
                 "Ptr: range=[0, 8), size=8"
-                "byte-addressability: rejected: value type containing runtime pointers"
+                "byte-addressability: addressable only as named bytes: value type containing runtime pointers"
             ]
 
     [<Test>]
@@ -4601,29 +4633,24 @@ public unsafe struct PointerWrapper
         |> shouldEqual (CliType.ObjectRef None)
 
     [<Test>]
-    let ``Heap object byte view still rejects byte read at ObjectRef field offset`` () : unit =
+    let ``Heap object byte view names the byte read at ObjectRef field offset`` () : unit =
         // Field-precise dispatch is shape-matched: it kicks in only when the byte-view
         // template aligns to a field of the same shape and size. A `UInt8` read at offset 0
-        // of an 8-byte ObjectRef field cannot be answered by inspecting the field — the
-        // single-byte value would have no defined byte image — and must continue to reject.
+        // of an 8-byte ObjectRef field is a byte of the reference, and must come back as that
+        // rather than as the field.
         let state = state ()
-        let _, containerAddr, state = allocateReferenceObjectWithRefField state
+        let storedAddr, containerAddr, state = allocateReferenceObjectWithRefField state
 
         let ptr =
             projectRawDataDataPointer containerAddr state
             |> ManagedPointerSource.appendProjection (ByrefProjection.ByteOffset 0)
 
-        let ex =
-            Assert.Throws<System.Exception> (fun () ->
-                IlMachineState.readManagedByrefBytesAs
-                    bct
-                    state
-                    (ManagedPointerSource.requireAddressed ptr)
-                    (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy)))
-                |> ignore
-            )
-
-        ex.Message |> shouldContainText "refusing byte view"
+        IlMachineState.readManagedByrefBytesAs
+            bct
+            state
+            (ManagedPointerSource.requireAddressed ptr)
+            (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy)))
+        |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.ReferenceByte (storedAddr, 0))))
 
     [<Test>]
     let ``Heap object byte view rejects ObjectRef read at field-misaligned offset`` () : unit =
@@ -4647,7 +4674,7 @@ public unsafe struct PointerWrapper
                 |> ignore
             )
 
-        ex.Message |> shouldContainText "refusing byte view"
+        ex.Message |> shouldContainText "is outside 8-byte boxed payload"
 
     [<Test>]
     let ``Heap object byte view reads ObjectRef via Unsafe.As<byte, object> chain`` () : unit =
@@ -4704,7 +4731,7 @@ public unsafe struct PointerWrapper
         // test above. A mid-cell view of an object reference (offset 4 into an 8-byte
         // ObjectRef) has no defined meaning in our value model: the cell is not byte-
         // addressable, so the closest sensible answer is to refuse rather than to silently
-        // alias. The bytewise dispatcher's existing rejection covers this case; this test
+        // alias. The view also runs off the end of the object, which is what is reported; this test
         // pins it so a future change to the elision predicate cannot widen the window.
         let state = state ()
         let _, containerAddr, state = allocateReferenceObjectWithRefField state
@@ -4723,7 +4750,7 @@ public unsafe struct PointerWrapper
                 |> ignore
             )
 
-        ex.Message |> shouldContainText "refusing byte view"
+        ex.Message |> shouldContainText "is outside 8-byte boxed payload"
 
     [<Test>]
     let ``Heap object byte view preserves overlap semantics for byte-addressable fields`` () : unit =

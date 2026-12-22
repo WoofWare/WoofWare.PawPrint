@@ -43,6 +43,8 @@ type internal DebuggerValueContext =
 /// * `truncatedPointer` — an int32 holding a byref that `conv.i4` truncated: `pointer`.
 /// * `nativeIntByte` — one byte (`index`, little-endian) of an identity-modelled native int,
 ///   `source`, held in a cell of `bits` 8 or 32.
+/// * `referenceByte` — one byte (`index`, little-endian) of a reference to the heap object at
+///   `address`, whose `type` is as for `objectRef`, held in a cell of `bits` 8 or 32.
 /// * `widenedNativeInt` — an int64 holding a native int `source` widened by `conv.i8`
 ///   (`signedConversion` true) or `conv.u8`.
 /// * `opaqueHashBits` — synthesised pointer-hash bits, `value` in hex; never a real address.
@@ -578,6 +580,21 @@ module internal DebuggerValueJson =
 
         writer.WriteEndObject ()
 
+    let private writeReferenceByte
+        (writer : Utf8JsonWriter)
+        (context : DebuggerValueContext)
+        (cellBits : int)
+        (target : ManagedHeapAddress)
+        (index : int)
+        : unit
+        =
+        writer.WriteStartObject ()
+        writer.WriteString ("kind", "referenceByte")
+        writer.WriteNumber ("bits", cellBits)
+        writer.WriteNumber ("index", index)
+        writeHeapAddress writer context target
+        writer.WriteEndObject ()
+
     let private writeInt64Source
         (writer : Utf8JsonWriter)
         (context : DebuggerValueContext)
@@ -615,6 +632,8 @@ module internal DebuggerValueJson =
         | CliNumericType.UInt8 (UInt8Source.Verbatim b) -> writeInt writer IntWidth.Bits8 Signedness.Unsigned (int64 b)
         | CliNumericType.UInt8 (UInt8Source.NativeIntByte (source, index)) ->
             writeNativeIntByte writer context 8 source index
+        | CliNumericType.UInt8 (UInt8Source.ReferenceByte (target, index)) ->
+            writeReferenceByte writer context 8 target index
         | CliNumericType.Int16 i -> writeInt writer IntWidth.Bits16 Signedness.Signed (int64 i)
         | CliNumericType.UInt16 i -> writeInt writer IntWidth.Bits16 Signedness.Unsigned (int64 i)
         | CliNumericType.Int32 i -> writeInt writer IntWidth.Bits32 Signedness.Unspecified (int64 i)
@@ -782,6 +801,8 @@ module internal DebuggerValueJson =
             writer.WriteEndObject ()
         | EvalStackValue.Int32 (Int32Source.NativeIntByte (source, index)) ->
             writeNativeIntByte writer context 32 source index
+        | EvalStackValue.Int32 (Int32Source.ReferenceByte (target, index)) ->
+            writeReferenceByte writer context 32 target index
         | EvalStackValue.Int64 source -> writeInt64Source writer context source
         | EvalStackValue.NativeInt source -> writeNativeInt writer context source
         | EvalStackValue.Float (EvalStackFloat.Single f) -> writeSingle writer f

@@ -57,12 +57,11 @@ module internal CellAwareMemOps =
                 (ManagedPointerSource.requireAddressed ptr)
                 byteTemplate
         with
-        // A byte naming a native int rather than holding a number is refused here rather than
-        // moved. A bulk copy could carry one across intact, and reconstructing the native int
-        // from the eight bytes at the far end would make `memcpy` of a pointer-containing struct
-        // exact rather than a crash -- but that is a widening of what these primitives can do,
-        // wanted on its own terms and with its own coverage, not a side effect of a byte
-        // acquiring provenance.
+        // A named byte is refused here rather than moved. A bulk copy could carry one across
+        // intact, and reconstructing the pointer or reference from the eight bytes at the far end
+        // would make `memcpy` of a pointer-containing struct exact rather than a crash -- but that
+        // is a widening of what these primitives can do, wanted on its own terms and with its own
+        // coverage, not a side effect of a byte acquiring provenance.
         | CliType.Numeric (CliNumericType.UInt8 b) -> UInt8Source.value $"%s{operation}: byte-view read" b
         | other -> failwith $"%s{operation}: byte-view read returned non-byte value %O{other}"
 

@@ -56,7 +56,8 @@ module DynamicSignatureDecoding =
 
         match blob.Bytes.[pos] with
         | UInt8Source.Verbatim b -> b
-        | UInt8Source.NativeIntByte _ as named ->
+        | UInt8Source.NativeIntByte _
+        | UInt8Source.ReferenceByte _ as named ->
             failwith
                 $"%s{blob.What} has %O{named} at byte %d{pos}, where a number is expected; a byte naming a handle belongs only inside an ELEMENT_TYPE_INTERNAL run"
 

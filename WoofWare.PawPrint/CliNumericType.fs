@@ -5,13 +5,15 @@ open Checked
 
 /// The provenance of one byte of a value's materialised byte image.
 ///
-/// Almost every byte is an ordinary number. The exception is a byte of a handle: a native int,
-/// such as a type handle, a method table pointer or a function pointer, that PawPrint carries as
-/// an identity in place of an address, and which has no numeric value to give. A native int that
-/// is neither a number nor a handle, such as a byref, has no byte of this kind: its bytes have
-/// neither a value nor a name, and `CliType.TryNamedBytesAt` refuses them.
+/// Almost every byte is an ordinary number. The exception is a byte of something PawPrint carries
+/// as an identity in place of an address, which has no numeric value to give: an object reference,
+/// a pointer into storage, or a handle such as a type handle, a method table pointer or a function
+/// pointer. A native int that is neither a number nor an identity, such as a synthesised hash, has
+/// no byte of this kind: its bytes have neither a value nor a name, and `CliType.TryNamedBytesAt`
+/// refuses them.
 ///
-/// `SignatureHelper.InternalAddRuntimeType` is what makes a named byte reachable:
+/// `RuntimeHelpers.Box` reads the first byte of whatever it copies, so boxing a struct that begins
+/// with a reference reaches a named byte. So does `SignatureHelper.InternalAddRuntimeType`:
 /// with no module to spell a type against, it copies the eight bytes of `type.TypeHandle.Value`
 /// into a `Reflection.Emit` signature blob one at a time and hands the blob straight back to the
 /// runtime, so the bytes are only ever moved, never inspected.
@@ -26,24 +28,31 @@ open Checked
 [<RequireQualifiedAccess>]
 type UInt8Source =
     | Verbatim of uint8
-    /// Byte `index` (0-based, little-endian) of the eight-byte image of a handle: a native int
-    /// PawPrint carries as an identity in place of an address.
+    /// Byte `index` (0-based, little-endian) of the eight-byte image of a pointer or a handle: a
+    /// native int PawPrint carries as an identity in place of an address. A byte of a
+    /// `CliRuntimePointer`, or of an integer converted from a pointer or handle, is a byte of the
+    /// same native int.
     | NativeIntByte of source : NativeIntSource * index : int
+    /// Byte `index` (0-based, little-endian) of the eight-byte image of a reference to the object
+    /// at `target`.
+    | ReferenceByte of target : ManagedHeapAddress * index : int
 
     override this.ToString () : string =
         match this with
         | UInt8Source.Verbatim b -> $"%i{b}"
         | UInt8Source.NativeIntByte (source, index) -> $"<byte %i{index} of %O{source}>"
+        | UInt8Source.ReferenceByte (target, index) -> $"<byte %i{index} of a reference to %O{target}>"
 
 [<RequireQualifiedAccess>]
 module UInt8Source =
 
     /// `ValueSome` for a byte that has a numeric value, `ValueNone` for one that names a position
-    /// in a handle instead.
+    /// in an identity instead.
     let tryValue (src : UInt8Source) : uint8 voption =
         match src with
         | UInt8Source.Verbatim b -> ValueSome b
-        | UInt8Source.NativeIntByte _ -> ValueNone
+        | UInt8Source.NativeIntByte _
+        | UInt8Source.ReferenceByte _ -> ValueNone
 
     /// `ValueSome` iff every byte in the image has a numeric value, so the image is an ordinary
     /// `byte[]`.
@@ -63,8 +72,8 @@ module UInt8Source =
 
     /// The numeric value of a byte.
     ///
-    /// A byte of a handle has none: it names a position in an identity PawPrint carries instead
-    /// of an address, and this fails on it. `operation` names the consumer, so a guest that
+    /// A named byte has none: it is a position in an identity PawPrint carries instead of an
+    /// address, and this fails on it. `operation` names the consumer, so a guest that
     /// reaches one fails precisely rather than somewhere downstream.
     let value (operation : string) (src : UInt8Source) : uint8 =
         match src with
@@ -72,6 +81,9 @@ module UInt8Source =
         | UInt8Source.NativeIntByte (source, index) ->
             failwith
                 $"%s{operation}: refusing to use byte %i{index} of %O{source} as a number; PawPrint models that native int as an identity rather than as an address, so it has no byte value"
+        | UInt8Source.ReferenceByte (target, index) ->
+            failwith
+                $"%s{operation}: refusing to use byte %i{index} of a reference to %O{target} as a number; PawPrint models a reference as an identity rather than as an address, so it has no byte value"
 
 [<RequireQualifiedAccess>]
 type Int64Source =

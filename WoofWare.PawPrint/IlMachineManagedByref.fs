@@ -925,17 +925,31 @@ module IlMachineManagedByref =
                 $"refusing byte view over %s{rejection.Description} in %s{context}. Value layout:\n%s{CliType.DescribeByteLayout None value}"
 
     /// The bytes of `[offset, offset + count)` of `value`, for a byte view that can serve *named*
-    /// bytes: a byte that only names a native int comes back as that name.
+    /// bytes: a byte with no numeric value comes back as its name.
     ///
-    /// Refused only when the range reaches a byte with neither a value nor a name, such as one of
-    /// a pointer or of a non-null reference. A value holding one is read wherever the range
-    /// misses it.
+    /// Refused only when the range reaches a byte with neither a value nor a name, such as one of a
+    /// synthesised hash. A value holding one is read wherever the range misses it.
     let private namedCellBytesAt (context : string) (offset : int) (count : int) (value : CliType) : UInt8Source[] =
         match CliType.TryNamedBytesAt offset count value with
         | Ok bytes -> bytes
         | Error obstruction ->
             failwith
                 $"refusing byte view over %s{CliType.DescribeWithoutByteImage obstruction value} in %s{context}: bytes [%d{offset}, %d{offset + count}) of it have no byte image (%s{obstruction.Description}). Value layout:\n%s{CliType.DescribeByteLayout None value}"
+
+    /// The value of `template`'s shape that `bytes`, read out of some storage, spell. Where they
+    /// spell none, because PawPrint can only name some of them, the refusal says what the storage
+    /// is, as `describeStorage` puts it.
+    let private ofNamedBytes (describeStorage : unit -> string) (template : CliType) (bytes : UInt8Source[]) : CliType =
+        match CliType.TryOfSymbolicBytesLike template bytes with
+        | Ok value -> value
+        | Error refusal -> failwith $"refusing byte view over %s{describeStorage ()}: %s{refusal}"
+
+    /// Why `value` is not a `byte[]`, for a message about bytes of it that are only named.
+    let private describeNamedStorage (value : CliType) : string =
+        match CliType.ByteAddressability value with
+        | CliByteAddressability.SymbolicallyAddressable obstruction
+        | CliByteAddressability.Rejected obstruction -> obstruction.Description
+        | CliByteAddressability.ByteAddressable -> "byte-addressable storage"
 
     let private byteAddressableCellSize (context : string) (value : CliType) : int =
         validateByteAddressableCell context value
@@ -1116,7 +1130,12 @@ module IlMachineManagedByref =
                 cell <- cell + 1
                 inCellOffset <- 0
 
-            CliType.ofSymbolicBytesLike targetTemplate buf
+            let describeStorage () : string =
+                let first = index + cellAdvance
+
+                $"%s{describeNamedStorage (ManagedHeap.getArrayValue arr first state.ManagedHeap)} in array %O{arr} from byte %d{inCellStart} of element %d{first}"
+
+            ofNamedBytes describeStorage targetTemplate buf
 
     /// Read `byteOffset ..` out of a PE byte range and rebuild a value of `targetTemplate`'s
     /// shape from those bytes. The read is bounds-checked against the range's own declared
@@ -1228,10 +1247,9 @@ module IlMachineManagedByref =
         let obj = ManagedHeap.get addr state.ManagedHeap
 
         match CliValueType.ByteAddressability obj.Contents with
-        // Only a payload with no byte image at all is refused here. One whose bytes only *name* a
-        // native int is left to the caller's byte writer.
-        | CliByteAddressability.ByteAddressable
-        | CliByteAddressability.SymbolicallyAddressable _ -> obj
+        | CliByteAddressability.ByteAddressable -> obj
+        // The caller writes a `byte[]`, which cannot spell the bytes a payload holds only by name.
+        | CliByteAddressability.SymbolicallyAddressable rejection
         | CliByteAddressability.Rejected rejection ->
             let typeDescription = describeConcreteType state obj.ConcreteType
 
@@ -1304,8 +1322,8 @@ module IlMachineManagedByref =
 
         // `tryReadHeapValueFieldPrecise` preserves provenance for a top-level field when a byte
         // route also exists; this serves the case where none does. A reference or a pointer in a
-        // boxed value type has no bytes, so naming the cell the range picks out is the only way
-        // to read one, and unlike the precise reader it descends to any depth. Byte-addressable
+        // boxed value type cannot be put together from its bytes, so naming the cell the range
+        // picks out is the only way to read one whole, and unlike the precise reader it descends to any depth. Byte-addressable
         // payloads get `None` here, so the byte rendering below stays the route for everything
         // that already works, and it reads any range that reaches no such cell.
         let namedCell =
@@ -1350,7 +1368,10 @@ module IlMachineManagedByref =
             failwith
                 $"boxed value byte-view read at offset %d{byteOffset} for %d{targetSize} bytes is outside %d{payloadSize}-byte boxed payload at %O{addr}"
 
-        CliType.ofSymbolicBytesLike targetTemplate bytes
+        let describeStorage () : string =
+            $"boxed %s{describeNamedStorage payload} of %s{describeConcreteType state existing.ConcreteType} at %O{addr} from byte %d{byteOffset}"
+
+        ofNamedBytes describeStorage targetTemplate bytes
 
     /// A read of `targetTemplate` at `byteOffset` of a raw memory block, answered by naming a cell
     /// of the typed value `covering` — the block's `tryFindCellCovering` at `byteOffset` — when
@@ -1434,8 +1455,8 @@ module IlMachineManagedByref =
         | Some cell -> cell
         | None ->
 
-        let buf = StackMemoryPool.readNamedBytes block byteOffset targetSize pool
-        CliType.ofSymbolicBytesLike targetTemplate buf
+        StackMemoryPool.readNamedBytes block byteOffset targetSize pool
+        |> ofNamedBytes (fun () -> $"%O{block} from byte %d{byteOffset}") targetTemplate
 
     /// `true` iff `cell` holds a function pointer and `target` is a pointer: the read `ldfld void*`
     /// makes of a slot into which a function pointer was stored. `EvalStackValue.toCliTypeCoerced`
@@ -1492,8 +1513,8 @@ module IlMachineManagedByref =
         | Some cell -> cell
         | None ->
 
-        let buf = NativeMemoryPool.readNamedBytes block byteOffset targetSize pool
-        CliType.ofSymbolicBytesLike targetTemplate buf
+        NativeMemoryPool.readNamedBytes block byteOffset targetSize pool
+        |> ofNamedBytes (fun () -> $"%O{block} from byte %d{byteOffset}") targetTemplate
 
     /// The zero of `handle`, read without loading any assembly: every assembly its layout needs
     /// must already be loaded.
@@ -2078,7 +2099,8 @@ module IlMachineManagedByref =
                 // A range that is no cell's extent may still miss every reference and pointer in
                 // such storage: `*(short*)&s.A`, where `s` holds two bytes and then an `object`,
                 // reaches the two bytes and nothing else. Those bytes have values, and the read
-                // is of them; only a range that reaches a byte with no value is refused.
+                // is of them; a range that reaches a byte with no value is refused, unless it is
+                // of that byte alone and so can be answered with its name.
                 //
                 // `Error (offset, cellSize)` when the lift runs out at the root — the read
                 // does not fit in the root's own storage, `offset` is where it starts
@@ -2097,7 +2119,11 @@ module IlMachineManagedByref =
                         | Some path -> Ok (readCellNamedForByteRead path cell targetTemplate)
                         | None ->
                             namedCellBytesAt $"single-cell byref %O{src}" offset targetSize cell
-                            |> CliType.ofSymbolicBytesLike targetTemplate
+                            |> ofNamedBytes
+                                (fun () ->
+                                    $"%s{describeNamedStorage cell} in single-cell byref %O{src} from byte %d{offset}"
+                                )
+                                targetTemplate
                             |> Ok
                     else
                         match List.tryLast projs with

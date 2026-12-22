@@ -18,10 +18,8 @@ using System.Reflection;
 // `ReflectionInvokeMethod.cs`).
 //
 // Returns 0 on success, or the number of the first check that failed.
-// Reference-free on purpose: the managed layer copies a boxed value-type argument with
-// `RuntimeHelpers.Box` over the box's raw data, and a struct holding a reference stops there on a
-// pre-existing gap (see the parked `RuntimeHelpersBoxReferenceContainingStruct.cs`, and
-// `ReflectionInvokeByRefReferenceStruct.cs` for this file's counterpart).
+// Reference-free: `ReflectionInvokeByRefReferenceStruct.cs` is the counterpart for a struct holding
+// a reference, whose box CoreCLR fills another way.
 public struct Pair
 {
     public int A;

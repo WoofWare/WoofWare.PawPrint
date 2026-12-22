@@ -352,9 +352,7 @@ public static class Driver
             FabricatedGuest.runOnBoth "DiscardedRead" (fabricate ()) "UsedDriver" (driver body)
             |> snd
         with
-        | FabricatedOutcome.Failed e ->
-            e.ToString ()
-            |> shouldContainText "refusing byte view over value type containing object references"
+        | FabricatedOutcome.Failed e -> e.ToString () |> shouldContainText "refusing to use byte 0 of a reference to"
         | FabricatedOutcome.Exited code ->
             failwith $"PawPrint gave a byte of an object reference a value, exiting %d{code}"
 

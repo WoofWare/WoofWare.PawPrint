@@ -158,19 +158,19 @@ module TestNarrowByrefAccess =
         | CliType.RuntimePointer p -> p
         | other -> failwith $"slot %d{index} held %O{other}, not a runtime pointer"
 
-    /// Guard the premise of every test below: if this storage ever acquires a byte image, the tests
-    /// would still pass while covering the ordinary byte path instead of the cell-naming one.
+    /// Guard the premise of every test below: if this storage were ever a `byte[]`, the tests would
+    /// still pass while covering the ordinary byte path instead of the cell-naming one.
     [<Test>]
-    let ``the storage these tests use really has no byte image`` () : unit =
+    let ``the storage these tests use really is not a byte array`` () : unit =
         let storage = pointerSlots [ for i in 1..4 -> somewhere i ]
 
         match CliValueType.ByteAddressability storage with
-        | CliByteAddressability.Rejected _ -> ()
-        | other -> failwith $"a value type holding managed pointers must have no byte image at all, got %O{other}"
+        | CliByteAddressability.SymbolicallyAddressable _ -> ()
+        | other -> failwith $"a value type holding managed pointers must not be byte-addressable, got %O{other}"
 
         match CliType.ByteAddressability (byReferenceTo (somewhere 1)) with
-        | CliByteAddressability.Rejected _ -> ()
-        | other -> failwith $"System.ByReference must have no byte image at all, got %O{other}"
+        | CliByteAddressability.SymbolicallyAddressable _ -> ()
+        | other -> failwith $"System.ByReference must not be byte-addressable, got %O{other}"
 
     /// The shape `*(ByReference*)(p + 0) = ...` produces: `p + 0` is `p` (BinaryArithmetic.fs:347),
     /// so the destination byref carries no projections at all and the write must take its width
@@ -630,10 +630,12 @@ module TestNarrowByrefAccess =
         | ServedBeyondItsField
         | RefusedForThePointer
 
-    /// The same rule where one of the fields is a managed pointer. A pointer has no bytes, so the
-    /// struct holding it has no byte image as a whole; but a load that reaches none of the
-    /// pointer's bytes asks for none of them, and is answered from the bytes it does reach. Only a
-    /// load that reaches the pointer, or runs past the end of the storage, is refused.
+    /// The same rule where one of the fields is a managed pointer. A pointer's bytes have names but
+    /// no numbers, so the struct holding it is no `byte[]` as a whole; but a load that reaches none
+    /// of the pointer's bytes asks for none of them, and is answered from the bytes it does reach. A
+    /// load that reaches the pointer is refused, as is one that runs past the end of the storage.
+    /// Every load here starts at a number, so one that reaches the pointer is of several bytes and
+    /// cannot be answered with the name of one.
     ///
     /// The oracle is a twin of the storage holding an integer where the pointer is: it has a byte
     /// image, and every byte outside the pointer is the same in both.
