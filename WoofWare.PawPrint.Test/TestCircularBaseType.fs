@@ -856,7 +856,8 @@ public static class Program
             )
 
     /// A base class that its assembly does not declare is what the guest is told about, by the name in
-    /// the reference to it: for a nested one, without the class it is nested in.
+    /// the reference to it: for a nested one, without the class it is nested in. The assembly named is the
+    /// one the reference gives, even if that forwards the enclosing class to another.
     [<Test>]
     let ``Assembly.GetType of a class with an absent base names the base`` () : unit =
         let name = "AbsentBases"
@@ -880,6 +881,11 @@ public static class Program
                     Enclosing = Some 1
                 }
                 topLevel name "N" "F" (Some 8)
+                topLevel "System.Runtime" "System" "String" None
+                { topLevel "System.Runtime" "M" "Gone" None with
+                    Enclosing = Some 10
+                }
+                topLevel name "N" "H" (Some 11)
             ]
 
         let driver =
@@ -889,7 +895,7 @@ using System.Reflection;
 
 public static class Program
 {
-    static int Check(Assembly assembly, string name, string expected, bool throwOnError)
+    static int Check(Assembly assembly, string name, string expected, string expectedIn, bool throwOnError)
     {
         try
         {
@@ -899,7 +905,7 @@ public static class Program
         catch (TypeLoadException e)
         {
             if (e.TypeName != expected) return 2;
-            if (e.Message != "Could not load type '" + expected + "' from assembly '" + typeof(object).Assembly.FullName + "'.") return 3;
+            if (e.Message != "Could not load type '" + expected + "' from assembly '" + expectedIn + "'.") return 3;
             return 0;
         }
     }
@@ -907,15 +913,19 @@ public static class Program
     public static int Main()
     {
         Assembly assembly = typeof(N.Fine).Assembly;
-        string[] names = { "N.D", "N.Outer", "N.Outer+Inner", "N.Outer+Missing", "N.E", "N.F" };
-        string[] refused = { "N.Missing", "N.Missing", "N.Missing", "N.Missing", "M.Gone", "M.Lost" };
+        string[] names = { "N.D", "N.Outer", "N.Outer+Inner", "N.Outer+Missing", "N.E", "N.F", "N.H" };
+        string[] refused = { "N.Missing", "N.Missing", "N.Missing", "N.Missing", "M.Gone", "M.Lost", "M.Gone" };
+        string coreLib = typeof(object).Assembly.FullName;
+        string facade = Assembly.Load("System.Runtime").FullName;
 
         for (int i = 0; i < names.Length; i++)
         {
-            int silent = Check(assembly, names[i], refused[i], false);
+            string refusedIn = names[i] == "N.H" ? facade : coreLib;
+
+            int silent = Check(assembly, names[i], refused[i], refusedIn, false);
             if (silent != 0) return 10 * (i + 1) + silent;
 
-            int throwing = Check(assembly, names[i], refused[i], true);
+            int throwing = Check(assembly, names[i], refused[i], refusedIn, true);
             if (throwing != 0) return 10 * (i + 1) + 5 + throwing;
         }
 

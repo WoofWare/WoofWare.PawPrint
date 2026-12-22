@@ -7,40 +7,35 @@ open System.Reflection.Metadata
 [<RequireQualifiedAccess>]
 module BaseChainLoading =
 
-    /// What is absent when resolving `typeRef`, a reference in `assembly`, reported `miss`: always the
-    /// type it names, even where the miss is of a type enclosing that one. CoreCLR's exception names
-    /// the reference it was loading.
+    /// The base type that `typeRef`, a reference in `assembly`, names, where resolving it reported `miss`.
     let private absent
+        (assemblies : LoadedAssemblies)
         (assembly : DumpedAssembly)
         (typeRef : TypeRef)
         (miss : TypeResolutionMiss)
-        : TypeResolutionMiss
+        : AbsentBaseType
         =
         // Ends, because a reference nested in itself resolves to no miss.
-        let rec enclosing (names : string list) (typeRef : TypeRef) : string list =
-            match typeRef.ResolutionScope with
-            | TypeRefResolutionScope.TypeRef parent ->
-                let parent = assembly.TypeRefs.[parent]
+        let rec scope (enclosing : TypeRef) : string =
+            match enclosing.ResolutionScope with
+            | TypeRefResolutionScope.TypeRef parent -> scope assembly.TypeRefs.[parent]
+            | TypeRefResolutionScope.ModuleDef _ -> assembly.DefinitionFullName
+            | TypeRefResolutionScope.Assembly reference ->
+                match assemblies.TryResolveReference assembly.AssemblyReferences.[reference] with
+                | Some scope -> scope.DefinitionFullName
+                | None ->
+                    failwith
+                        $"BUG: %s{typeRef.Name}, referenced in %s{assembly.DefinitionFullName}, was searched for in an assembly that is not loaded"
+            | TypeRefResolutionScope.ModuleRef _ ->
+                failwith
+                    $"BUG: %s{typeRef.Name}, referenced in %s{assembly.DefinitionFullName}, was searched for in another module"
 
-                let name =
-                    if parent.Namespace = "" then
-                        parent.Name
-                    else
-                        $"%s{parent.Namespace}.%s{parent.Name}"
-
-                enclosing (name :: names) parent
-            | TypeRefResolutionScope.Assembly _
-            | TypeRefResolutionScope.ModuleDef _
-            | TypeRefResolutionScope.ModuleRef _ -> names
-
-        match enclosing [] typeRef, miss with
-        | [], _ -> miss
-        | names,
-          (TypeResolutionMiss.TopLevelTypeAbsent (searchedIn, _, _) | TypeResolutionMiss.NestedTypeAbsent (searchedIn,
-                                                                                                           _,
-                                                                                                           _,
-                                                                                                           _)) ->
-            TypeResolutionMiss.NestedTypeAbsent (searchedIn, String.concat "+" names, typeRef.Namespace, typeRef.Name)
+        {
+            Scope = scope typeRef
+            Namespace = typeRef.Namespace
+            Name = typeRef.Name
+            Miss = miss
+        }
 
     let rec private ensureTypeRefResolved
         (loadAssembly : IAssemblyLoad)
@@ -53,7 +48,7 @@ module BaseChainLoading =
         | TypeResolutionResult.Resolved (resolvedAssembly, _, resolvedType) ->
             assemblies, Ok (resolvedAssembly, resolvedType.TypeDefHandle)
         | TypeResolutionResult.NotFound miss ->
-            assemblies, Error (BaseChainFailure.BaseTypeAbsent (absent sourceAssembly typeRef miss))
+            assemblies, Error (BaseChainFailure.BaseTypeAbsent (absent assemblies sourceAssembly typeRef miss))
         | TypeResolutionResult.Unmodelled unmodelled -> assemblies, Error (BaseChainFailure.Unmodelled unmodelled)
         | TypeResolutionResult.FirstLoadAssy assemblyRef ->
             let handle, referencedIn = assemblyRef.Handle

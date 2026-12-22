@@ -25,7 +25,7 @@ module NativeRuntimeAssembly =
 
         /// Raise <c>TypeLoadException</c>. Nothing on the way out catches it, so the guest sees it
         /// whichever way it asked.
-        | BaseTypeAbsent of TypeResolutionMiss
+        | BaseTypeAbsent of AbsentBaseType
 
         /// Raise <c>TypeLoadException</c>, as for <c>BaseTypeAbsent</c>, naming this definition, at
         /// which the base chain of the type found is circular.
@@ -709,12 +709,12 @@ module NativeRuntimeAssembly =
                 // catches it `when (!throwOnFileNotFound)` — so raising it is what lets
                 // `throwOnError: false` answer null while `throwOnError: true` throws.
                 ForwarderMiss.AssemblyUnavailable reference, state, None
-            | ExportedTypeResolution.BaseTypeAbsent typeMiss ->
+            | ExportedTypeResolution.BaseTypeAbsent absent ->
                 // The type was found; something in its base chain is not declared where the
                 // metadata says. That is a load failure of a *type*, not of an assembly, so the
                 // catch in `RuntimeAssembly.GetTypeCore` does not apply and the guest sees it
                 // either way.
-                ForwarderMiss.BaseTypeAbsent typeMiss, state, None
+                ForwarderMiss.BaseTypeAbsent absent, state, None
             | ExportedTypeResolution.BaseTypeCircular definition ->
                 ForwarderMiss.BaseTypeCircular definition, state, None
 
@@ -867,7 +867,7 @@ module NativeRuntimeAssembly =
                 | None -> None
                 | Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.NoSuchAssembly reference)) ->
                     Some (ForwarderMiss.AssemblyUnavailable reference)
-                | Some (BaseChainFailure.BaseTypeAbsent typeMiss) -> Some (ForwarderMiss.BaseTypeAbsent typeMiss)
+                | Some (BaseChainFailure.BaseTypeAbsent absent) -> Some (ForwarderMiss.BaseTypeAbsent absent)
                 | Some (BaseChainFailure.Circular definition) -> Some (ForwarderMiss.BaseTypeCircular definition)
                 | Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.LoadingNotPermitted _) as failure) ->
                     // Unreachable: the loader used here reads files.
@@ -927,21 +927,18 @@ module NativeRuntimeAssembly =
                     ctx.BaseClassTypes.FileNotFoundException
                     (Some $"Could not load file or assembly '%s{reference.FullName}'.")
                     state
-            | ForwarderMiss.BaseTypeAbsent typeMiss ->
-                // Measured: .NET 10 reports the *base* type, by the Namespace and Name of the
-                // reference to it, so a nested one without the type it is nested in; and the
-                // assembly that was supposed to declare it.
-                let searchedIn, ns, name =
-                    match typeMiss with
-                    | TypeResolutionMiss.TopLevelTypeAbsent (searchedIn, ns, name) ->
-                        searchedIn, Option.defaultValue "" ns, name
-                    | TypeResolutionMiss.NestedTypeAbsent (searchedIn, _, ns, name) -> searchedIn, ns, name
-
-                let typeName = if ns = "" then name else $"%s{ns}.%s{name}"
+            | ForwarderMiss.BaseTypeAbsent absent ->
+                // Measured on .NET 10 and 11: they report the *base* type, as the reference to it
+                // spells it.
+                let typeName =
+                    if absent.Namespace = "" then
+                        absent.Name
+                    else
+                        $"%s{absent.Namespace}.%s{absent.Name}"
 
                 NativeHandlerResult.raiseExceptionWithFields
                     ctx.BaseClassTypes.TypeLoadException
-                    (IlMachineMemberResolution.classLoadGeneralFields typeName searchedIn)
+                    (IlMachineMemberResolution.classLoadGeneralFields typeName absent.Scope)
                     state
             | ForwarderMiss.BaseTypeCircular definition ->
                 let definedIn =

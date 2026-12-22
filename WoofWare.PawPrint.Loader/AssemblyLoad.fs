@@ -28,6 +28,24 @@ type AssemblyLoadFailure =
         | AssemblyLoadFailure.NoSuchAssembly reference
         | AssemblyLoadFailure.LoadingNotPermitted reference -> reference
 
+/// A base type that is not declared where the reference to it leads, though every assembly on the way
+/// bound.
+type AbsentBaseType =
+    {
+        /// The definition full name of the assembly the reference is scoped to, which may forward to the
+        /// one that was searched.
+        Scope : string
+        /// The reference's own namespace and name: those of a nested type, without the types enclosing
+        /// it. With `Scope`, this is how CoreCLR's `TypeLoadException` names the base type.
+        Namespace : string
+        Name : string
+        /// What the search did not find: the base type, or a type enclosing it.
+        Miss : TypeResolutionMiss
+    }
+
+    override this.ToString () : string =
+        $"base type is not declared where the metadata says: %O{this.Miss}"
+
 /// <summary>
 /// Why a type's base-type chain could not be walked to its end.
 /// </summary>
@@ -47,7 +65,7 @@ type BaseChainFailure =
 
     /// Every assembly in the chain bound, and one of them does not declare a base type the
     /// metadata says it does.
-    | BaseTypeAbsent of TypeResolutionMiss
+    | BaseTypeAbsent of AbsentBaseType
 
     /// The chain never ends, because a type in it derives from itself. The definition is the first
     /// one the walk reaches twice, which is the one CoreCLR's `TypeLoadException` names: for a type
@@ -61,7 +79,7 @@ type BaseChainFailure =
     override this.ToString () : string =
         match this with
         | BaseChainFailure.LoadFailed failure -> string<AssemblyLoadFailure> failure
-        | BaseChainFailure.BaseTypeAbsent miss -> $"base type is not declared where the metadata says: %O{miss}"
+        | BaseChainFailure.BaseTypeAbsent absent -> string<AbsentBaseType> absent
         | BaseChainFailure.Circular definition -> TypeLoadRefusal.describe (TypeLoadRefusal.CircularBaseType definition)
         | BaseChainFailure.Unmodelled unmodelled -> unmodelled.Diagnostic
 

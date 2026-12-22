@@ -30,7 +30,7 @@ type ExportedTypeResolution =
     /// metadata says it is. Distinct from <c>TypeAbsent</c> because the real runtime answers the
     /// two differently: this one reaches a guest as a <c>TypeLoadException</c> whether or not the
     /// caller asked to be thrown at, whereas an absent type is simply not found.
-    | BaseTypeAbsent of TypeResolutionMiss
+    | BaseTypeAbsent of AbsentBaseType
 
     /// The chain arrived at the type, and its base chain is circular, at the definition
     /// <c>BaseChainFailure.Circular</c> names. Like <c>BaseTypeAbsent</c>, this reaches a guest as a
@@ -135,7 +135,7 @@ module TypeBindingFailure =
             TypeBindingFailure.AssemblyUnavailable reference
         | BaseChainFailure.LoadFailed (AssemblyLoadFailure.LoadingNotPermitted _) ->
             failwith (string<BaseChainFailure> failure)
-        | BaseChainFailure.BaseTypeAbsent miss -> TypeBindingFailure.BaseTypeAbsent miss
+        | BaseChainFailure.BaseTypeAbsent absent -> TypeBindingFailure.BaseTypeAbsent absent.Miss
         | BaseChainFailure.Circular definition ->
             TypeBindingFailure.Refused (TypeLoadRefusal.CircularBaseType definition)
         | BaseChainFailure.Unmodelled unmodelled -> TypeBindingFailure.Unmodelled unmodelled
@@ -404,8 +404,8 @@ module TypeResolution =
         | assemblies, None -> assemblies, ExportedTypeResolution.Forwarded (definedIn, typeDef)
         | assemblies, Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.NoSuchAssembly reference)) ->
             assemblies, ExportedTypeResolution.AssemblyUnavailable reference
-        | assemblies, Some (BaseChainFailure.BaseTypeAbsent miss) ->
-            assemblies, ExportedTypeResolution.BaseTypeAbsent miss
+        | assemblies, Some (BaseChainFailure.BaseTypeAbsent absent) ->
+            assemblies, ExportedTypeResolution.BaseTypeAbsent absent
         | assemblies, Some (BaseChainFailure.Circular definition) ->
             assemblies, ExportedTypeResolution.BaseTypeCircular definition
         | assemblies, Some (BaseChainFailure.Unmodelled unmodelled) ->
@@ -452,7 +452,7 @@ module TypeResolution =
         | ExportedTypeResolution.AssemblyUnavailable reference ->
             Error (TypeBindingFailure.AssemblyUnavailable reference)
         | ExportedTypeResolution.TypeAbsent miss -> Error (TypeBindingFailure.TypeAbsent miss)
-        | ExportedTypeResolution.BaseTypeAbsent miss -> Error (TypeBindingFailure.BaseTypeAbsent miss)
+        | ExportedTypeResolution.BaseTypeAbsent absent -> Error (TypeBindingFailure.BaseTypeAbsent absent.Miss)
         | ExportedTypeResolution.BaseTypeCircular definition ->
             Error (TypeBindingFailure.Refused (TypeLoadRefusal.CircularBaseType definition))
         | ExportedTypeResolution.Unmodelled unmodelled -> Error (TypeBindingFailure.Unmodelled unmodelled)
