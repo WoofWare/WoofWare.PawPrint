@@ -439,6 +439,7 @@ module IlMachineThreadState =
                         TypeHandles = TypeHandleRegistry.empty ()
                         GcHandles = GcHandleRegistry.empty ()
                         EvpDigests = EvpDigestRegistry.empty ()
+                        ZLibStreams = ZLibStreamRegistry.empty
                         FieldHandles = FieldHandleRegistry.empty ()
                         MethodHandles = MethodHandleRegistry.empty ()
                         RuntimeAssemblyObjects = ImmutableDictionary.Empty

@@ -51,6 +51,8 @@
     <Compile Include="MerkleDamgard.fs" />
     <Compile Include="Sha256.fs" />
     <Compile Include="Crc32.fs" />
+    <Compile Include="Adler32.fs" />
+    <Compile Include="Inflate.fs" />
     <Compile Include="EvpDigestRegistry.fs" />
     <Compile Include="TypeHandleRegistry.fs" />
     <Compile Include="FieldHandleRegistry.fs" />
@@ -72,6 +74,7 @@
     <Compile Include="EvalStackValueComparisons.fs" />
     <Compile Include="MemoryPools.fsi" />
     <Compile Include="MemoryPools.fs" />
+    <Compile Include="ZLibStreamRegistry.fs" />
     <Compile Include="NativeReferenceCell.fs" />
     <Compile Include="NativeFlagCell.fs" />
     <Compile Include="NativeInt32Cell.fs" />
