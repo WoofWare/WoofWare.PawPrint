@@ -185,7 +185,14 @@ module ConsumerGuest =
             Path.Combine (published.Directory, $"%s{guest.ProjectName}.runtimeconfig.json")
 
         let declared =
-            match RuntimeConfig.parse (File.ReadAllBytes runtimeConfigPath) with
+            let sources : RuntimeConfigSources =
+                {
+                    Main = Some (File.ReadAllBytes runtimeConfigPath)
+                    Dev = None
+                    RollForwardVariable = None
+                }
+
+            match RuntimeConfig.parse sources with
             | Ok properties -> AppContextProperties.toMap properties
             | Error error -> failwith $"%s{runtimeConfigPath} does not parse: %A{error}"
 
