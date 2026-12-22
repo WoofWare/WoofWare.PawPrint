@@ -691,7 +691,7 @@ module DebuggerServer =
                             Kernel = kernelConfig
                             Argv = argv
                             AssemblyPath = launch.AssemblyPath
-                            AppContext = HostRuntimeConfig.forAssembly launch.Image
+                            AppContext = HostRuntimeConfig.forAssembly environment launch.Image
                         }
                     PctSeed = pctSeed
                 }

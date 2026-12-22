@@ -340,7 +340,7 @@ module AppProgram =
                                 Kernel = kernelConfig
                                 Argv = args
                                 AssemblyPath = launch.AssemblyPath
-                                AppContext = HostRuntimeConfig.forAssembly launch.Image
+                                AppContext = HostRuntimeConfig.forAssembly hostEnvironment launch.Image
                             }
                         PctSeed = pctSeed
                     }

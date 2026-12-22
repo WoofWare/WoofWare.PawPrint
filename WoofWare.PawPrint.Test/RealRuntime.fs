@@ -204,15 +204,10 @@ module RealRuntime =
     /// Fails on properties that no runtimeconfig can deliver to the guest as given: a name the
     /// hosting layer populates for itself, which the host refuses before the guest starts (with
     /// an exit code that would read as the guest's), and a name or value that is not well-formed
-    /// UTF-16, which has no UTF-8 encoding. Fails too on `APP_PATHS`, which PawPrint refuses to
-    /// seed (`AppContextProperties.appPathsRefusal`), because there would be no PawPrint run to
-    /// compare the oracle's with.
+    /// UTF-16, which has no UTF-8 encoding. Fails too on a property which a real host may deliver
+    /// as something else, such as `STARTUP_HOOKS`, or which PawPrint refuses to seed
+    /// (`AppContextProperties.appPathsRefusal`).
     let private runtimeConfigFor (frameworks : OracleFrameworks) (configProperties : AppContextProperties) : string =
-        match RuntimeConfig.combine AppContextProperties.empty configProperties with
-        | Ok _ -> ()
-        | Error error ->
-            failwith $"RealRuntime: the oracle cannot run a guest with these AppContext properties: %s{error.Message}"
-
         let strictUtf8 = UTF8Encoding (false, true)
 
         for KeyValue (key, value) in AppContextProperties.toMap configProperties do
@@ -272,7 +267,22 @@ module RealRuntime =
             writer.WriteEndObject ()
             writer.WriteEndObject ()
 
-        Encoding.UTF8.GetString (buffer.ToArray ())
+        let contents = buffer.ToArray ()
+
+        let sources : RuntimeConfigSources =
+            {
+                Main = Some contents
+                Dev = None
+                RollForwardVariable = None
+            }
+
+        match RuntimeConfig.parse sources with
+        | Error error ->
+            failwith $"RealRuntime: the oracle cannot run a guest with these AppContext properties: %s{error.Message}"
+        | Ok delivered when delivered <> configProperties ->
+            failwith
+                $"RealRuntime: logic error: asked for the AppContext properties %O{configProperties}, but wrote a runtimeconfig which delivers %O{delivered}"
+        | Ok _ -> Encoding.UTF8.GetString contents
 
     /// `runtimeConfigFor` a guest of the base class library alone, with no properties.
     let private runtimeConfig : string =
