@@ -169,6 +169,22 @@ module NativeMemoryPool =
     /// since a leaked block is invisible to the guest itself.
     val liveBlockCount : pool : NativeMemoryPool -> int
 
+    /// C's `realloc`: free `blockId`, and answer a new block of `byteCount` bytes, at an address with
+    /// the given alignment, holding as many of its contents as fit. A kept byte that was never
+    /// written goes on reading as it did; any bytes past the old block's length are `Uninitialized`.
+    ///
+    /// The new block has a new id and a new address even when the size does not change, so a pointer
+    /// into the old one is always stale afterwards.
+    ///
+    /// Fails if `blockId` is not live, or if `byteCount` cuts through a cell whose bytes before the
+    /// cut have no value: those of a pointer, or of a non-null reference.
+    val reallocate :
+        blockId : NativeMemoryBlockId ->
+        alignment : NativeBlockAlignment ->
+        byteCount : int ->
+        pool : NativeMemoryPool ->
+            NativeMemoryBlockId * NativeMemoryPool
+
     /// The byte length of `blockId`, fixed when it was allocated. As for the stack pool, a
     /// property of the allocation rather than of its contents. Reports the same
     /// use-after-free failure as any other access to a freed block.
@@ -204,7 +220,7 @@ module NativeMemoryPool =
 
     /// The `count` bytes at `offset`, or `ValueNone` if the range is out of bounds or any of
     /// them lies in a cell that has no byte image as a whole. A byte never written reads as the
-    /// block's `MemoryBlockInitialization.unwrittenByte`.
+    /// `MemoryBlockInitialization.unwrittenByte` of how it was initialised.
     ///
     /// Stricter than `readBytes`, which answers for a cell holding a pointer or a reference
     /// wherever the range misses it: this is what a store asks to learn that it would change
@@ -215,8 +231,8 @@ module NativeMemoryPool =
     /// The `count` bytes at `offset`, failing if the range is out of bounds or any of them has
     /// no value: a byte of a pointer, of a non-null reference, or of a native int PawPrint models
     /// as an identity rather than as an address. A cell holding one of those is read wherever the
-    /// range misses its bytes. A byte never written reads as the block's
-    /// `MemoryBlockInitialization.unwrittenByte`.
+    /// range misses its bytes. A byte never written reads as the
+    /// `MemoryBlockInitialization.unwrittenByte` of how it was initialised.
     val readBytes : blockId : NativeMemoryBlockId -> offset : int -> count : int -> pool : NativeMemoryPool -> byte[]
 
     /// `readBytes`, for a caller that can carry a byte naming a native int PawPrint models as an

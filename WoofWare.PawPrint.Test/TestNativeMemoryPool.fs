@@ -233,3 +233,175 @@ module TestNativeMemoryPool =
 
         NativeMemoryPool.tryReadCell block 4 pool |> shouldEqual None
         NativeMemoryPool.checkInvariants block pool
+
+    /// One step in the life of a block which is written to and reallocated.
+    [<RequireQualifiedAccess>]
+    type private ReallocStep =
+        /// Write these bytes at this offset, both reduced to fit the block.
+        | WriteBytes of offset : int * bytes : byte[]
+        /// Store this value as one eight-byte cell, at an offset reduced to fit the block.
+        | WriteCell of offset : int * value : int64
+        | Reallocate of size : int
+
+    let private genReallocStep : Gen<ReallocStep> =
+        Gen.frequency
+            [
+                2,
+                gen {
+                    let! offset = Gen.choose (0, 63)
+                    let! length = Gen.choose (1, 6)
+                    let! bytes = Gen.listOfLength length (Gen.choose (0, 255))
+                    return ReallocStep.WriteBytes (offset, bytes |> List.map byte |> Array.ofList)
+                }
+                2,
+                gen {
+                    let! offset = Gen.choose (0, 63)
+                    let! high = Gen.choose (1, System.Int32.MaxValue)
+                    let! low = Gen.choose (1, System.Int32.MaxValue)
+                    return ReallocStep.WriteCell (offset, (int64 high <<< 32) ||| int64 low)
+                }
+                3, Gen.choose (0, 64) |> Gen.map ReallocStep.Reallocate
+            ]
+
+    [<RequireQualifiedAccess>]
+    type private ReallocShape =
+        | GrewZeroedBlock
+        | ShrankThenGrew
+        | CutACell
+
+    /// The model is the block's bytes in an array.
+    [<Test>]
+    let ``Reallocating keeps the bytes that fit and leaves the rest uninitialised`` () : unit =
+        let seen = System.Collections.Concurrent.ConcurrentDictionary<ReallocShape, unit> ()
+
+        let property (zeroed : bool) (size : int) (steps : ReallocStep list) : unit =
+            let unwritten = if zeroed then 0uy else 0xCDuy
+
+            let allocate =
+                if zeroed then
+                    allocateZeroInitialized
+                else
+                    allocateUninitialized
+
+            let block, pool = allocate size NativeMemoryPool.empty
+            let mutable block = block
+            let mutable pool = pool
+            let mutable model = Array.create size unwritten
+            let mutable hasShrunk = false
+
+            for step in steps do
+                match step with
+                | ReallocStep.WriteBytes (offset, bytes) ->
+                    if bytes.Length <= model.Length then
+                        let offset = offset % (model.Length - bytes.Length + 1)
+                        pool <- NativeMemoryPool.writeBytes block offset bytes pool
+                        Array.blit bytes 0 model offset bytes.Length
+                | ReallocStep.WriteCell (offset, value) ->
+                    if model.Length >= 8 then
+                        let offset = offset % (model.Length - 8 + 1)
+                        let cell = CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim value))
+                        pool <- NativeMemoryPool.writeCell block offset cell pool
+                        Array.blit (CliType.ToBytes cell) 0 model offset 8
+                | ReallocStep.Reallocate newSize ->
+                    if newSize < model.Length then
+                        hasShrunk <- true
+
+                        match NativeMemoryPool.tryFindCellCovering block newSize pool with
+                        | Some (cellOffset, _) when cellOffset < newSize -> seen.[ReallocShape.CutACell] <- ()
+                        | _ -> ()
+                    elif newSize > model.Length then
+                        if zeroed then
+                            seen.[ReallocShape.GrewZeroedBlock] <- ()
+
+                        if hasShrunk then
+                            seen.[ReallocShape.ShrankThenGrew] <- ()
+
+                    let old = block
+                    let oldAddress = NativeMemoryPool.tryAddressOf old 0L pool
+
+                    let moved, newPool =
+                        NativeMemoryPool.reallocate old NativeBlockAlignment.malloc newSize pool
+
+                    NativeMemoryPool.isLive old newPool |> shouldEqual false
+                    NativeMemoryPool.liveBlockCount newPool |> shouldEqual 1
+
+                    (NativeMemoryPool.tryAddressOf moved 0L newPool = oldAddress)
+                    |> shouldEqual false
+
+                    block <- moved
+                    pool <- newPool
+
+                    model <- Array.init newSize (fun i -> if i < model.Length then model.[i] else 0xCDuy)
+
+                NativeMemoryPool.checkInvariants block pool
+                NativeMemoryPool.checkAddressInvariants pool
+                NativeMemoryPool.blockSize block pool |> shouldEqual model.Length
+                NativeMemoryPool.readBytes block 0 model.Length pool |> shouldEqual model
+
+                NativeMemoryPool.tryReadBytes block 0 model.Length pool
+                |> shouldEqual (ValueSome model)
+
+        let cases =
+            gen {
+                let! zeroed = Gen.elements [ true ; false ]
+                let! size = Gen.choose (0, 64)
+                let! count = Gen.choose (1, 12)
+                let! steps = Gen.listOfLength count genReallocStep
+                return zeroed, size, steps
+            }
+
+        Check.One (config, Prop.forAll (Arb.fromGen cases) (fun (zeroed, size, steps) -> property zeroed size steps))
+
+        seen.Keys
+        |> Set.ofSeq
+        |> shouldEqual (
+            Set.ofList
+                [
+                    ReallocShape.GrewZeroedBlock
+                    ReallocShape.ShrankThenGrew
+                    ReallocShape.CutACell
+                ]
+        )
+
+    [<Test>]
+    let ``Reallocating carries a pointer across, and refuses to cut one`` () : unit =
+        let cell =
+            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.FieldHandlePtr 5L))
+
+        let block, pool = allocateUninitialized 16 NativeMemoryPool.empty
+        let pool = NativeMemoryPool.writeCell block 8 cell pool
+
+        for size in [ 16 ; 17 ; 40 ] do
+            let moved, pool =
+                NativeMemoryPool.reallocate block NativeBlockAlignment.malloc size pool
+
+            NativeMemoryPool.tryReadCell moved 8 pool |> shouldEqual (Some cell)
+
+        // Wholly discarded, so nothing of it need have a value.
+        let moved, shrunk =
+            NativeMemoryPool.reallocate block NativeBlockAlignment.malloc 8 pool
+
+        NativeMemoryPool.readBytes moved 0 8 shrunk
+        |> shouldEqual (Array.create 8 0xCDuy)
+
+        for size in 9..15 do
+            let exn =
+                Assert.Throws<System.Exception> (fun () ->
+                    NativeMemoryPool.reallocate block NativeBlockAlignment.malloc size pool
+                    |> ignore<NativeMemoryBlockId * NativeMemoryPool>
+                )
+
+            exn.Message |> shouldContainText "no byte image to keep"
+
+    [<Test>]
+    let ``Reallocating a freed block is rejected`` () : unit =
+        let block, pool = allocateUninitialized 4 NativeMemoryPool.empty
+        let pool = NativeMemoryPool.free block pool
+
+        let exn =
+            Assert.Throws<System.Exception> (fun () ->
+                NativeMemoryPool.reallocate block NativeBlockAlignment.malloc 8 pool
+                |> ignore<NativeMemoryBlockId * NativeMemoryPool>
+            )
+
+        exn.Message |> shouldContainText "Use-after-free"

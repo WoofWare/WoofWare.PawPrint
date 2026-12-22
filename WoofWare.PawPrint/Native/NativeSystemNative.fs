@@ -684,41 +684,37 @@ module NativeSystemNative =
                 $"%s{operation}: expected verbatim IntPtr file descriptor, got tagged native-int source %O{source} (fd integers should arrive as plain numeric values across the SystemNative boundary)"
         | other -> failwith $"%s{operation}: expected IntPtr file descriptor, got %O{other}"
 
-    /// Decode an `nuint`-shaped allocation size argument to an `int` byte count.
-    /// Returns `ValueNone` for values that a real `malloc`/`calloc` would treat
-    /// as unsatisfiable (negative-as-nuint, or larger than the interpreter's
-    /// Int32 byte-offset model can represent) so the caller can return a null
-    /// pointer and let CoreLib raise a catchable `OutOfMemoryException`.
-    /// Synthetic cross-storage subtraction values still abort, because they
-    /// represent a guest-visible value the interpreter cannot translate to a
-    /// concrete `size_t` rather than a documented allocation-failure mode.
-    let private allocationSizeArgument (operation : string) (arg : CliType) : int voption =
-        let checkedCount (count : int64) : int voption =
-            if count < 0L then
-                // Negative `int64` decoded from a `nuint` is a very large
-                // unsigned value (e.g. `nuint.MaxValue` round-trips as -1).
-                // Real `malloc` returns null for such sizes.
-                ValueNone
-            elif count > int64 System.Int32.MaxValue then
-                // The interpreter's byte-offset model is Int32-bounded; values
-                // beyond that cannot be allocated even in principle. Treat as
-                // allocation failure rather than aborting so CoreLib's OOM
-                // path is reachable.
-                ValueNone
-            else
-                ValueSome (int count)
-
+    /// The bits of an `nuint`-shaped allocation size argument.
+    ///
+    /// Fails on a synthetic cross-storage subtraction value, which the interpreter cannot translate
+    /// to a concrete `size_t`.
+    let private allocationSizeBits (operation : string) (arg : CliType) : uint64 =
         match CliType.unwrapPrimitiveLikeDeep arg with
-        | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim count)) -> checkedCount count
+        | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim count)) -> uint64<int64> count
         | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.SyntheticCrossArrayOffset count)) ->
             failwith
                 $"%s{operation}: allocation size came from synthetic cross-storage pointer subtraction %O{count}, which is not a valid UIntPtr length"
-        | CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim count)) -> checkedCount count
+        | CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim count)) -> uint64<int64> count
         | CliType.Numeric (CliNumericType.Int64 (Int64Source.SyntheticCrossArrayOffset count)) ->
             failwith
                 $"%s{operation}: allocation size came from synthetic cross-storage pointer subtraction %O{count}, which is not a valid UIntPtr length"
-        | CliType.Numeric (CliNumericType.Int32 count) -> checkedCount (int64 count)
+        | CliType.Numeric (CliNumericType.Int32 count) -> uint64<int64> (int64<int> count)
         | other -> failwith $"%s{operation}: expected UIntPtr allocation size, got %O{other}"
+
+    /// Decode an `nuint`-shaped allocation size argument to an `int` byte count.
+    /// Returns `ValueNone` for a size larger than the interpreter's Int32 byte-offset
+    /// model can represent, which it cannot allocate even in principle, so that the
+    /// caller can return a null pointer, as a C library does for a size it cannot
+    /// satisfy, and let CoreLib raise a catchable `OutOfMemoryException`.
+    ///
+    /// Fails as `allocationSizeBits` does.
+    let private allocationSizeArgument (operation : string) (arg : CliType) : int voption =
+        let bits = allocationSizeBits operation arg
+
+        if bits > uint64<int> System.Int32.MaxValue then
+            ValueNone
+        else
+            ValueSome (int<uint64> bits)
 
     /// Classify a buffer-pointer argument, keeping the numeric address of the
     /// ones that have one.
@@ -5794,6 +5790,39 @@ module NativeSystemNative =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "void* (nuint, nuint)"
 
+    /// What `SystemNative_AlignedAlloc` and `SystemNative_AlignedRealloc` were asked for: the
+    /// alignment to place the block at, which is `malloc`'s where that is larger than `alignment`, as
+    /// in both C libraries, and the size as `allocationSizeArgument` gives it.
+    ///
+    /// CoreLib only ever passes an alignment that is a power of two no smaller than `sizeof(void*)`,
+    /// and a size that is a multiple of it. Anything else is refused: the C libraries need not
+    /// agree about it, and no caller has needed an answer.
+    let private alignedRequestArguments
+        (operation : string)
+        (alignment : CliType)
+        (size : CliType)
+        : NativeBlockAlignment * int voption
+        =
+        let alignment =
+            match allocationSizeArgument $"%s{operation} (alignment)" alignment with
+            | ValueSome alignment when alignment >= 8 && System.Numerics.BitOperations.IsPow2 alignment -> alignment
+            | ValueSome alignment ->
+                failwith
+                    $"%s{operation}: alignment %d{alignment} is not a power of two of at least sizeof(void*); CoreLib never passes one, and the C library's EINVAL answer is not modelled"
+            | ValueNone ->
+                failwith
+                    $"%s{operation}: alignment %O{alignment} does not fit the interpreter's Int32 byte-count model; CoreLib passes one only with a size no smaller, which no caller has needed"
+
+        let sizeBits = allocationSizeBits $"%s{operation} (size)" size
+
+        // Measured with `aligned_alloc(64, 65)`: glibc 2.41 allocates, and Darwin answers EINVAL.
+        if sizeBits % uint64<int> alignment <> 0UL then
+            failwith
+                $"%s{operation}: size %d{sizeBits} is not a multiple of the alignment %d{alignment}; CoreLib never passes one, and the C libraries need not agree about it (glibc allocates 65 bytes at an alignment of 64, and Darwin fails with EINVAL)"
+
+        NativeBlockAlignment.ofBytes (max alignment NativeBlockAlignment.malloc.Bytes),
+        allocationSizeArgument $"%s{operation} (size)" size
+
     let private alignedAlloc (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -5805,32 +5834,19 @@ module NativeSystemNative =
             // `void* SystemNative_AlignedAlloc(uintptr_t alignment, uintptr_t size)`
             // (pal_memory.c) is `aligned_alloc`, or `posix_memalign` where that is
             // missing: an uninitialised block, or null when the size cannot be
-            // satisfied, as `SystemNative_Malloc` above. CoreLib's
-            // `NativeMemory.AlignedAlloc` and `AlignedRealloc` only ever pass a power
-            // of two no smaller than `sizeof(void*)`, and round the size up to a
-            // multiple of it; an alignment outside that is refused rather than given
-            // the C library's EINVAL, which no caller has needed.
+            // satisfied, as `SystemNative_Malloc` above.
             //
-            // The block is placed at the alignment asked for, or at `malloc`'s where
-            // that is larger, as both C libraries do. The alignment-mask model still
-            // claims for it only the 8-byte alignment `malloc` guarantees
-            // (`ManagedPointerSource.tryContainerBase`): never wrong, and a mask
-            // asking about the bits of a larger alignment is refused, not answered.
+            // The alignment-mask model claims for the block only the 8-byte alignment
+            // `malloc` guarantees (`ManagedPointerSource.tryContainerBase`): never
+            // wrong, and a mask asking about the bits of a larger alignment is
+            // refused, not answered.
             let operation = "SystemNative_AlignedAlloc"
 
-            let alignment =
-                match allocationSizeArgument $"%s{operation} (alignment)" instruction.Arguments.[0] with
-                | ValueSome alignment when alignment >= 8 && System.Numerics.BitOperations.IsPow2 alignment ->
-                    NativeBlockAlignment.ofBytes (max alignment NativeBlockAlignment.malloc.Bytes)
-                | ValueSome alignment ->
-                    failwith
-                        $"%s{operation}: alignment %d{alignment} is not a power of two of at least sizeof(void*); CoreLib never passes one, and the C library's EINVAL answer is not modelled"
-                | ValueNone ->
-                    failwith
-                        $"%s{operation}: alignment %O{instruction.Arguments.[0]} does not fit the interpreter's Int32 byte-count model; CoreLib passes one only with a size no smaller, which no caller has needed"
+            let alignment, size =
+                alignedRequestArguments operation instruction.Arguments.[0] instruction.Arguments.[1]
 
             let ptrSrc, state =
-                match allocationSizeArgument $"%s{operation} (size)" instruction.Arguments.[1] with
+                match size with
                 | ValueNone -> ManagedPointerSource.Null, state
                 | ValueSome size ->
                     IlMachineState.allocateNativeMemory MemoryBlockInitialization.Uninitialized alignment size state
@@ -5839,6 +5855,86 @@ module NativeSystemNative =
             |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptrSrc) ctx.Thread
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "void* (nuint, nuint)"
+
+    /// Move the block `ptr` names to a new one of `newSize` bytes: what `realloc` and
+    /// `SystemNative_AlignedRealloc` have in common. A null `ptr` names no block, so only allocates.
+    /// A size that cannot be satisfied is a null result and ENOMEM, and leaves the old block as it was.
+    let private reallocateBlock
+        (ctx : NativeCallContext)
+        (operation : string)
+        (ptr : CliType)
+        (alignment : NativeBlockAlignment)
+        (newSize : int voption)
+        (state : IlMachineState)
+        : ManagedPointerSource * IlMachineState
+        =
+        let target =
+            NativeCall.managedPointerOfPointerArgument operation "ptr" ptr
+            |> NativeCall.tryResolveNativeHeapFreeTarget
+
+        match target, newSize with
+        | Error reason, _ -> failwith $"%s{operation}: %s{reason}"
+        | Ok (Some block), ValueNone when not (NativeMemoryPool.isLive block (IlMachineState.getNativeMemoryPool state)) ->
+            failwith $"%s{operation}: %O{block} is not a live native-heap block, so it cannot be reallocated"
+        | Ok _, ValueNone -> ManagedPointerSource.Null, withErrnoOnly ctx UnixError.ENOMEM state
+        | Ok None, ValueSome size ->
+            IlMachineState.allocateNativeMemory MemoryBlockInitialization.Uninitialized alignment size state
+        | Ok (Some block), ValueSome size -> IlMachineState.reallocateNativeMemory block alignment size state
+
+    let private realloc (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _ ; ConcreteUIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePointer _) ->
+            // `void* SystemNative_Realloc(void* ptr, uintptr_t new_size)` (pal_memory.c) is
+            // `realloc(ptr, new_size)`.
+            let operation = "SystemNative_Realloc"
+
+            let newSize =
+                match allocationSizeArgument operation instruction.Arguments.[1] with
+                | ValueSome 0 ->
+                    failwith
+                        $"%s{operation}: a size of 0 is not modelled: glibc frees the block and returns null, and Darwin returns a new empty block. CoreLib passes 1 instead"
+                | newSize -> newSize
+
+            let ptrSrc, state =
+                reallocateBlock ctx operation instruction.Arguments.[0] NativeBlockAlignment.malloc newSize state
+
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptrSrc) ctx.Thread
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void* (void*, nuint)"
+
+    let private alignedRealloc (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        | [ ConcretePointer _
+            ConcreteUIntPtr state.TypeSystem.ConcreteTypes
+            ConcreteUIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePointer _) ->
+            // `void* SystemNative_AlignedRealloc(void* ptr, uintptr_t alignment, uintptr_t new_size)`
+            // (pal_memory.c) is `SystemNative_AlignedAlloc`, a `memcpy` of the smaller of `new_size`
+            // and `malloc_usable_size(ptr)`, and a `free`. The usable size may exceed the size that
+            // was asked for, and so copy bytes past it; those hold garbage, as the bytes past the old
+            // block's end do here.
+            let operation = "SystemNative_AlignedRealloc"
+
+            let alignment, newSize =
+                alignedRequestArguments operation instruction.Arguments.[1] instruction.Arguments.[2]
+
+            let ptrSrc, state =
+                reallocateBlock ctx operation instruction.Arguments.[0] alignment newSize state
+
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptrSrc) ctx.Thread
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "void* (void*, nuint, nuint)"
 
     let private dup (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -10653,6 +10749,8 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Malloc"), malloc
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Calloc"), calloc
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_AlignedAlloc"), alignedAlloc
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Realloc"), realloc
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_AlignedRealloc"), alignedRealloc
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Dup"), dup
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Close"), close
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_IsAtomicNonInheritablePipeCreationSupported"),
