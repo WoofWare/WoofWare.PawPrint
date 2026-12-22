@@ -426,3 +426,34 @@ module TestMemoryPoolModel =
             failwith $"%s{operation} took %d{large} ticks in the large block and %d{small} in the small one"
 
         TestContext.Out.WriteLine $"%s{operation}: large %d{large}, small %d{small}"
+
+    [<TestCase 0>]
+    [<TestCase 1>]
+    [<TestCase 1000>]
+    let ``Filling a range again costs little more than filling it the first time`` (overlayBytesOutside : int) : unit =
+        let count = 16384
+
+        let allocatedBy (f : unit -> StackMemoryPool) : int64 * StackMemoryPool =
+            let before = GC.GetAllocatedBytesForCurrentThread ()
+            let result = f ()
+            GC.GetAllocatedBytesForCurrentThread () - before, result
+
+        let block, pool =
+            StackMemoryPool.allocate
+                MemoryBlockInitialization.ZeroInitialized
+                (count + overlayBytesOutside)
+                StackMemoryPool.empty
+
+        let first, pool =
+            allocatedBy (fun () -> StackMemoryPool.fill block 0 count 1uy pool)
+
+        let pool = StackMemoryPool.fill block count overlayBytesOutside 2uy pool
+
+        let again, _ = allocatedBy (fun () -> StackMemoryPool.fill block 0 count 3uy pool)
+
+        TestContext.Out.WriteLine $"first %d{first} bytes, again %d{again}"
+
+        // Clearing the old bytes in one pass adds between a tenth and a quarter, and removing them
+        // one at a time more than a half.
+        if 5L * again > 7L * first then
+            failwith $"filling allocated %d{first} bytes the first time and %d{again} the second"

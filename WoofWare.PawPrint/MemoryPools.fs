@@ -246,9 +246,13 @@ module MemoryBlock =
     let private removeBytes (rangeStart : int) (rangeEnd : int) (bytes : Map<int, byte>) : Map<int, byte> =
         let rangeLength = rangeEnd - rangeStart
 
-        // Do whichever is less work, visiting every key or every offset of the range. `Map.count`
-        // would itself visit every key.
-        if Seq.length (Seq.truncate rangeLength bytes) < rangeLength then
+        // Filtering visits every key once, and removing one key visits the path to it, so filter
+        // unless there are many keys for each offset of the range. Counting the keys costs more than
+        // it can save when the range is short, as that of most stores is; and `Map.count` would
+        // visit every key.
+        let fewKeys = min (16L * int64 rangeLength) (int64 System.Int32.MaxValue) |> int
+
+        if rangeLength >= 64 && Seq.length (Seq.truncate fewKeys bytes) < fewKeys then
             bytes |> Map.filter (fun i _ -> i < rangeStart || i >= rangeEnd)
         else
             (bytes, seq { rangeStart .. rangeEnd - 1 })

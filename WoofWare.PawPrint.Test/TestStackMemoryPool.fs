@@ -765,6 +765,57 @@ module TestStackMemoryPool =
         StackMemoryPool.tryReadCell block 2 pool |> shouldEqual None
         StackMemoryPool.checkInvariants block pool
 
+    /// A 96-byte struct whose one field, a `long`, is at offset 0.
+    let private wideCell (n : int64) : CliType =
+        SynthesisedLayoutKind.ofFields
+            bct
+            allCt
+            (handleOf bct.TypedReference)
+            (Layout.Custom (size = 96, packingSize = 0))
+            System.Runtime.InteropServices.CharSet.Ansi
+            [
+                cliField "N" (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim n))) 0 (handleOf bct.Int64)
+            ]
+        |> CliType.ValueType
+
+    // However many overlay bytes there are for each byte of the cell: none but those outside it, a
+    // few, or many.
+    [<TestCase(200, false)>]
+    [<TestCase(200, true)>]
+    [<TestCase(4000, true)>]
+    let ``writeCell of a wide cell evicts exactly the overlay bytes it covers``
+        (blockLength : int, dense : bool)
+        : unit
+        =
+        let cell = wideCell 0x0102030405060708L
+        CliType.sizeOf cell |> shouldEqual 96
+        let offset = 60
+
+        let covered (i : int) : bool = i >= offset && i < offset + 96
+
+        let block, pool = allocateUninitialized blockLength StackMemoryPool.empty
+
+        let written =
+            [ 0 .. blockLength - 1 ]
+            |> List.filter (fun i -> dense || i = offset - 1 || i = offset + 96)
+            |> List.map (fun i -> i, byte (i % 251))
+
+        let pool =
+            (pool, written)
+            ||> List.fold (fun pool (i, b) -> StackMemoryPool.writeBytes block i [| b |] pool)
+
+        let pool = StackMemoryPool.writeCell block offset cell pool
+
+        StackMemoryPool.checkInvariants block pool
+        StackMemoryPool.tryReadCell block offset pool |> shouldEqual (Some cell)
+
+        let written = Map.ofList written
+
+        for i in 0 .. blockLength - 1 do
+            if not (covered i) then
+                StackMemoryPool.readBytes block i 1 pool
+                |> shouldEqual [| written |> Map.tryFind i |> Option.defaultValue 0xCDuy |]
+
     /// Cells of every primitive width at any offset, so that a new cell can replace an existing
     /// one exactly, cover several, or overlap the head or the tail of one. A cell written over
     /// part of an existing cell keeps the bytes of the old cell it does not cover, so the whole
