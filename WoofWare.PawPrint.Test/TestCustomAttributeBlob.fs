@@ -1812,6 +1812,117 @@ module TestCustomAttributeBlob =
             | Error msg -> msg |> shouldContainText expected
             | Ok other -> failwithf "%A: expected Error, got %A" elemType other
 
+    /// Bytes behind a length, as a SerString holds them, whatever they are.
+    let private rawSerString (bytes : byte array) : byte array =
+        Array.append [| byte bytes.Length |] bytes
+
+    let private illFormedUtf8 : byte array list =
+        [
+            [| 0xEDuy ; 0xA0uy ; 0x80uy |] // a surrogate
+            [| 0xF0uy ; 0x90uy ; 0x80uy |] // cut short
+            [| 0x61uy ; 0xFFuy ; 0x62uy |] // no lead byte
+            [| 0xC0uy ; 0x80uy |] // overlong
+        ]
+
+    [<Test>]
+    let ``a string is read exactly where its bytes are well-formed UTF-8`` () : unit =
+        // Short strings over the bytes that decide well-formedness, so that both outcomes are common.
+        let bytes =
+            Gen.elements
+                [
+                    0x00uy
+                    0x61uy
+                    0x80uy
+                    0xA0uy
+                    0xC3uy
+                    0xE2uy
+                    0xEDuy
+                    0xF0uy
+                    0x9Fuy
+                    0xFFuy
+                ]
+            |> Gen.listOf
+            |> Gen.resize 5
+            |> Gen.map List.toArray
+
+        let property (bytes : byte array) : unit =
+            // Replacement text encodes to other bytes than the ones it replaced.
+            let decoded = System.Text.Encoding.UTF8.GetString bytes
+            let wellFormed = System.Text.Encoding.UTF8.GetBytes decoded = bytes
+
+            match CustomAttribute.readSerString (immutable (rawSerString bytes)) 0 with
+            | Ok (actual, next) ->
+                wellFormed |> shouldEqual true
+                actual |> shouldEqual (Some decoded)
+                next |> shouldEqual (bytes.Length + 1)
+            | Error msg ->
+                wellFormed |> shouldEqual false
+                msg |> shouldContainText "not well-formed UTF-8"
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen bytes) property)
+
+    [<Test>]
+    let ``every kind of string argument refuses ill-formed UTF-8`` () : unit =
+        let isRefused (result : Result<'a, string>) : unit =
+            match result with
+            | Error msg -> msg |> shouldContainText "not well-formed UTF-8"
+            | Ok other -> failwithf "expected a refusal, got %A" other
+
+        for bytes in illFormedUtf8 do
+            let raw = rawSerString bytes
+            let element = Array.append [| 1uy ; 0uy ; 0uy ; 0uy |] raw
+            let string = CustomAttribSerializationType.Primitive PrimitiveType.String
+
+            for elemType, value in
+                [
+                    CustomAttribFieldOrPropType.Scalar string, raw
+                    CustomAttribFieldOrPropType.Scalar CustomAttribSerializationType.Type, raw
+                    CustomAttribFieldOrPropType.Scalar CustomAttribSerializationType.TaggedObject,
+                    Array.append [| 0x0Euy |] raw
+                    CustomAttribFieldOrPropType.SzArray (CustomAttribArrayElement.Element string), element
+                    CustomAttribFieldOrPropType.SzArray (
+                        CustomAttribArrayElement.Element CustomAttribSerializationType.Type
+                    ),
+                    element
+                ] do
+                CustomAttribute.readNamedArgValue elemType [] (immutable value) 0 |> isRefused
+
+            // The member's name, then an enum type's.
+            CustomAttribute.readNamedArgHeader (immutable (Array.append [| 0x53uy ; 0x0Euy |] raw)) 0
+            |> isRefused
+
+            CustomAttribute.readNamedArgHeader (immutable (Array.append [| 0x53uy ; 0x55uy |] raw)) 0
+            |> isRefused
+
+    /// CoreCLR compares the names `CallConvs` lists with the ones it knows, and does not read the
+    /// text of `EntryPoint`, so neither has to decode.
+    [<Test>]
+    let ``UnmanagedCallersOnly's arguments need not be well-formed UTF-8`` () : unit =
+        let swift = "System.Runtime.CompilerServices.CallConvSwift"
+
+        for bytes in illFormedUtf8 do
+            let blob =
+                Array.concat
+                    [
+                        [| 1uy ; 0uy ; 2uy ; 0uy |]
+                        [| 0x53uy ; 0x0Euy |]
+                        encodeSerString (Some "EntryPoint")
+                        rawSerString bytes
+                        [| 0x53uy ; 0x1Duy ; 0x50uy |]
+                        encodeSerString (Some "CallConvs")
+                        [| 3uy ; 0uy ; 0uy ; 0uy |]
+                        rawSerString bytes
+                        encodeSerString (Some swift)
+                        encodeSerString None
+                    ]
+
+            match CustomAttribute.parseUnmanagedCallersOnly (immutable blob) with
+            | UnmanagedCallersOnlyApplication.Parsed (CallConvsArgument.Types names, false) ->
+                names.Length |> shouldEqual 3
+                names |> List.skip 1 |> shouldEqual [ Some swift ; None ]
+                names.[0] |> shouldNotEqual (Some swift)
+            | other -> failwithf "expected the arguments to parse, got %A" other
+
     /// Minimal `ICustomAttributeTypeProvider` for the oracle test below. The corpus is primitives
     /// and strings only, so the type-name-resolving members are unreachable and say so.
     type private OracleTypeProvider () =

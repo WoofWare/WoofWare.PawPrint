@@ -5,7 +5,8 @@ using System.Runtime.CompilerServices;
 
 // Attributes emitted with blobs no compiler writes, instantiated through `GetCustomAttributes`: a boolean whose byte is
 // neither 0 nor 1, which keeps its byte, and a type name with an embedded NUL, which ends there. Each appears as a
-// constructor argument and as a named one.
+// constructor argument and as a named one. Then type names which do not resolve, whose exception the guest catches: a
+// missing type's, and one the NUL leaves empty.
 //
 // Returns 0 on success, or the number of the first check that failed.
 
@@ -59,6 +60,28 @@ public static class Program
         return Unsafe.As<bool, byte> (ref value);
     }
 
+    static object[] Instantiate (string assemblyName, byte[] blob)
+    {
+        AssemblyBuilder assembly = AssemblyBuilder.DefineDynamicAssembly (new AssemblyName (assemblyName), AssemblyBuilderAccess.Run);
+        ModuleBuilder module = assembly.DefineDynamicModule (assemblyName);
+        TypeBuilder t = module.DefineType ("Owner", TypeAttributes.Public);
+        t.SetCustomAttribute (typeof (RawAttribute).GetConstructor (new[] { typeof (bool), typeof (Type) }), blob);
+        return t.CreateType ().GetCustomAttributes (false);
+    }
+
+    static bool ResolverThrows (string assemblyName, byte[] blob)
+    {
+        try
+        {
+            Instantiate (assemblyName, blob);
+            return false;
+        }
+        catch (TypeLoadException e)
+        {
+            return e.StackTrace.Contains ("TypeNameResolver.GetTypeHelper") && !e.StackTrace.Contains ("GetTypeReferencedByCustomAttribute");
+        }
+    }
+
     public static int Main ()
     {
         byte[] blob = Concat (
@@ -70,12 +93,7 @@ public static class Program
             Field ("T", new byte[] { 0x50 }, String (Name)),
             Field ("Tail", new byte[] { 0x08 }, new byte[] { 5, 0, 0, 0 }));
 
-        AssemblyBuilder assembly = AssemblyBuilder.DefineDynamicAssembly (new AssemblyName ("RawArguments"), AssemblyBuilderAccess.Run);
-        ModuleBuilder module = assembly.DefineDynamicModule ("RawArguments");
-        TypeBuilder t = module.DefineType ("Owner", TypeAttributes.Public);
-        t.SetCustomAttribute (typeof (RawAttribute).GetConstructor (new[] { typeof (bool), typeof (Type) }), blob);
-
-        object[] attributes = t.CreateType ().GetCustomAttributes (false);
+        object[] attributes = Instantiate ("RawArguments", blob);
         if (attributes.Length != 1) return 1;
 
         RawAttribute raw = (RawAttribute) attributes[0];
@@ -86,6 +104,16 @@ public static class Program
         if (raw.Flags.Length != 3) return 6;
         if (Raw (raw.Flags[0]) != 0 || Raw (raw.Flags[1]) != 1 || Raw (raw.Flags[2]) != 4) return 7;
         if (raw.Tail != 5) return 8;
+
+        byte[] missing = String (System.Text.Encoding.UTF8.GetBytes ("No.Such"));
+        byte[] empty = String (new byte[] { 0, 0x61 });
+        byte[] none = new byte[] { 0xFF };
+        byte[] prolog = new byte[] { 1, 0, 0 };
+
+        if (!ResolverThrows ("MissingFixed", Concat (prolog, missing, new byte[] { 0, 0 }))) return 9;
+        if (!ResolverThrows ("EmptyFixed", Concat (prolog, empty, new byte[] { 0, 0 }))) return 10;
+        if (!ResolverThrows ("MissingNamed", Concat (prolog, none, new byte[] { 1, 0 }, Field ("T", new byte[] { 0x50 }, missing)))) return 11;
+        if (!ResolverThrows ("EmptyNamed", Concat (prolog, none, new byte[] { 1, 0 }, Field ("T", new byte[] { 0x50 }, empty)))) return 12;
         return 0;
     }
 }

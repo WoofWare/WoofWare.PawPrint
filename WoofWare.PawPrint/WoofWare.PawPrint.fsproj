@@ -250,6 +250,8 @@
     <Compile Include="Native\NativeDebugger.fs" />
     <Compile Include="Native\NativeEventPipe.fs" />
     <Compile Include="Native\NativeEventSource.fs" />
+    <!-- After IlMachineStateExecution.fs, whose call primitive it uses. -->
+    <Compile Include="TypeNameResolverCall.fs" />
     <Compile Include="Native\NativeCustomAttribute.fs" />
     <Compile Include="Native\NativeMdUtf8String.fs" />
     <Compile Include="Native\NativeModuleHandle.fs" />

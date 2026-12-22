@@ -264,11 +264,11 @@ module NativeCustomAttribute =
             | EvalStackValue.ObjectRef addr -> addr
             | other ->
                 failwith
-                    $"%s{operation}: expected a resolved RuntimeType on the eval stack, got %O{other}; TypeNameResolver.GetTypeReferencedByCustomAttribute throws rather than answering null"
+                    $"%s{operation}: expected a resolved RuntimeType on the eval stack, got %O{other}; TypeNameResolver.GetTypeHelper throws rather than answering null"
         )
 
     /// <summary>
-    /// Call CoreLib's <c>TypeNameResolver.GetTypeReferencedByCustomAttribute</c> on one type name
+    /// Call CoreLib's <c>TypeNameResolver.GetTypeHelper</c> on one type name
     /// from a blob. The handler must then return <c>pushedManagedCallee</c>; it is entered again with
     /// the <c>RuntimeType</c> on top of its frame's eval stack.
     /// </summary>
@@ -295,85 +295,35 @@ module NativeCustomAttribute =
                 $"TODO: %s{operation}: a type name in the blob is the empty string, which CoreCLR rejects with CustomAttributeFormatException; only hand-crafted metadata can produce it"
 
         // CoreCLR hands the name on as a NUL-terminated string (customattribute.cpp:452,
-        // `GetTypeReferencedByCustomAttribute (LPCUTF8, ...)`), so an embedded NUL ends it.
+        // `GetTypeReferencedByCustomAttribute (LPCUTF8, ...)`), so an embedded NUL ends it. What
+        // is left may be empty, for which the resolver throws.
         let name =
             match name.IndexOf '\000' with
             | -1 -> name
-            | 0 ->
-                failwith
-                    $"TODO: %s{operation}: a type name in the blob begins with a NUL, so CoreCLR resolves the empty name; only hand-crafted metadata can produce it"
             | nul -> name.Substring (0, nul)
 
-        let resolverType =
-            ctx.BaseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Reflection" "TypeNameResolver"
-            |> Option.defaultWith (fun () ->
-                failwith $"%s{operation}: System.Reflection.TypeNameResolver not found in corelib"
-            )
-
-        let resolverMethod =
-            resolverType.Methods
-            |> List.filter (fun m ->
-                m.Name = "GetTypeReferencedByCustomAttribute"
-                && m.IsStatic
-                && (
-                    match m.Signature.ParameterTypes with
-                    | [ TypeDefn.PrimitiveType PrimitiveType.String ; _ ] -> true
-                    | _ -> false
-                )
-            )
-            |> function
-                | [ m ] -> m
-                | [] ->
-                    failwith
-                        $"%s{operation}: TypeNameResolver.GetTypeReferencedByCustomAttribute(string, RuntimeModule) not found in corelib"
-                | ms ->
-                    failwith
-                        $"%s{operation}: TypeNameResolver.GetTypeReferencedByCustomAttribute(string, _) is ambiguous in corelib: %d{ms.Length} overloads"
-
-        let state, concretizedResolverResult =
-            ExecutionConcretization.concretizeMethodWithAllGenerics
+        let requestingAssembly, state =
+            NativeRuntimeTypeHelpers.getOrAllocateRuntimeAssembly
                 ctx.LoggerFactory
                 ctx.BaseClassTypes
-                ImmutableArray.Empty
-                resolverMethod
-                ImmutableArray.Empty
+                (NativeCall.qCallModuleToAssemblyFullName operation state (EvalStackValue.ofCliType decoratedModule))
                 state
 
-        let concretizedResolver, _declaringType =
-            BindingStop.bound concretizedResolverResult
-
-        let moduleAddr =
-            NativeCall.qCallModuleRuntimeModule operation ctx.BaseClassTypes state decoratedModule
-
-        let nameAddr, state =
-            IlMachineState.allocateManagedString ctx.LoggerFactory ctx.BaseClassTypes name state
-
-        let state =
-            state
-            |> IlMachineState.pushToEvalStack (CliType.ObjectRef (Some nameAddr)) ctx.Thread
-            |> IlMachineState.pushToEvalStack (CliType.ObjectRef (Some moduleAddr)) ctx.Thread
-
-        let threadState = state.ThreadState.[ctx.Thread]
-
-        // advanceProgramCounterOfCaller = false: the native QCall frame has no IL.
-        // ReturnValueDisposition.PushToCaller: the RuntimeType lands on this frame's
-        // eval stack for the next entry to read.
-        IlMachineStateExecution.callMethod
-            ctx.LoggerFactory
-            ctx.BaseClassTypes
-            None
-            ConstructionState.NotConstructing
-            IlMachineStateExecution.CallDispatch.Direct
-            false
-            false
-            concretizedResolver.Generics
-            concretizedResolver
-            ctx.Thread
-            threadState
-            None
-            ReturnValueDisposition.PushToCaller
-            ExceptionEscape.Propagate
-            state
+        match
+            TypeNameResolverCall.getTypeHelper
+                operation
+                ctx.LoggerFactory
+                ctx.BaseClassTypes
+                ctx.Thread
+                name
+                requestingAssembly
+                (NativeIntSource.Verbatim 0L)
+                state
+        with
+        | state, IlMachineStateExecution.CallCommitment.Committed
+        | state, IlMachineStateExecution.CallCommitment.Raised -> state
+        | _, IlMachineStateExecution.CallCommitment.Aborted fatal ->
+            failwith $"BUG: %s{operation}: calling TypeNameResolver.GetTypeHelper aborted the process: %O{fatal}"
 
     let private createCustomAttributeInstance (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State

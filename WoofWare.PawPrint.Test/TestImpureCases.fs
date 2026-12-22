@@ -7831,7 +7831,8 @@ module TestImpureCases =
             }
             {
                 // Emitted blobs no compiler writes: booleans of bytes other than 0 and 1, and type names with an embedded
-                // NUL. Dynamic-code switch overridden to true like its siblings; measured on real .NET 10 and 11 to exit 0.
+                // NUL or naming no type. Dynamic-code switch overridden to true like its siblings; measured on real .NET
+                // 10 and 11 to exit 0.
                 FileName = "TypeBuilderCustomAttributeRawArguments.cs"
                 ExpectedReturnCode = 0
                 KernelConfig = KernelConfig.Default
