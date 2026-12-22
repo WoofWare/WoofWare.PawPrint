@@ -771,8 +771,9 @@ module TestRuntimeConfig =
     let ``string values survive verbatim up to NUL truncation`` () =
         // The whole rule for string values in one property: what a guest sees is the JSON
         // string *decoded* (so every escape the serialiser chose has to be undone) and then
-        // cut at its first NUL, with names cut the same way, and refused if that leaves one name
-        // with two values.
+        // cut at its first NUL, with names cut the same way. Where that leaves one name several
+        // times, some hosts keep the first value and others the last, so it is refused if those
+        // differ.
         //
         // NULs stay in the generator's alphabet rather than being filtered out. Truncation is
         // the specified behaviour, not an inconvenience, and a generator that dodged it would
@@ -782,16 +783,13 @@ module TestRuntimeConfig =
             // `IndexOf`/`Substring`, so this is a second opinion and not a transcription.
             let cut (s : string) = s.Split('\000').[0]
 
-            let distinct = entries |> List.map (fun (k, v) -> cut k, cut v) |> List.distinct
+            let cutEntries = entries |> List.map (fun (k, v) -> cut k, cut v)
+            // `Map.ofList` keeps the last of each name.
+            let lastWins = Map.ofList cutEntries
+            let firstWins = Map.ofList (List.rev cutEntries)
+            if firstWins = lastWins then Some lastWins else None
 
-            if distinct |> List.distinctBy fst |> List.length = distinct.Length then
-                Some (Map.ofList distinct)
-            else
-                None
-
-        let property (kvs : (string * string) list) : bool =
-            let entries = Map.ofList kvs |> Map.toList
-
+        let property (entries : (string * string) list) : bool =
             let body =
                 entries
                 |> List.map (fun (k, v) -> $"{JsonSerializer.Serialize k}: {JsonSerializer.Serialize v}")
@@ -804,9 +802,22 @@ module TestRuntimeConfig =
             | Error (RuntimeConfigError.NotReproducible _), None -> true
             | _, _ -> false
 
-        let gen = Gen.zip jsonStringGen jsonStringGen |> Gen.listOf
+        // Names which are often one name once cut, with values which are often equal.
+        let nameGen =
+            Gen.frequency [ 3, jsonStringGen ; 2, Gen.elements [ "P" ; "P\000a" ; "P\000b" ; "Q\000" ] ]
+
+        let valueGen =
+            Gen.frequency [ 3, jsonStringGen ; 2, Gen.elements [ "x" ; "x\000z" ; "y" ] ]
+
+        let gen = Gen.zip nameGen valueGen |> Gen.listOf
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+        // The hosts agree about this one, whatever they make of the value in the middle.
+        property [ "P", "x" ; "P\000a", "y" ; "P\000b", "x" ] |> shouldEqual true
+
+        expected [ "P", "x" ; "P\000a", "y" ; "P\000b", "x" ]
+        |> shouldEqual (Some (Map.ofList [ "P", "x" ]))
 
     [<Test>]
     let ``integers render as their canonical decimal form`` () =

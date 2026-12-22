@@ -149,8 +149,9 @@ module TestFrameworkLocatorRatchet =
             {
                 File = "TestNoHostReads.fs"
                 Locator = "Location"
-                Count = 1
-                Reason = "locates each library assembly, to scan its IL for host reads"
+                Count = 2
+                Reason =
+                    "locates each library assembly, to scan its IL for host reads, and WoofWare.DotnetRuntimeLocator, for the scan's fixture to compile against"
             }
             {
                 File = "TestAssemblyBinding.fs"
