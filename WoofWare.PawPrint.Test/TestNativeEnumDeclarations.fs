@@ -210,6 +210,14 @@ public static unsafe class Program
         [
             native "Open" "nint" [ root "path" ; int32 "flags" ; zero "int" "mode" ] "answer >= 0"
             native "MkDir" "int" [ root "path" ; int32 "mode" ] "answer == -1"
+            // The path is absolute, so the kernel ignores the descriptor.
+            native
+                "OpenAt"
+                "nint"
+                [ descriptor "dirfd" ; root "path" ; int32 "flags" ; zero "int" "mode" ]
+                "answer >= 0"
+            native "MkDirAt" "int" [ descriptor "dirfd" ; root "path" ; int32 "mode" ] "answer == -1"
+            native "UnlinkAt" "int" [ descriptor "dirfd" ; root "path" ; int32 "flags" ] "answer == -1"
             native "Access" "int" [ root "path" ; int32 "mode" ] "answer == 0"
             native
                 "FileSystemSupportsLocking"
@@ -444,7 +452,7 @@ public static unsafe class Program
         : unit
         =
         match entryPoint, FrameworkUnderTest.runtime () with
-        | "FileSystemSupportsLocking", EmulatedRuntime.Net10 ->
+        | ("FileSystemSupportsLocking" | "OpenAt" | "MkDirAt" | "UnlinkAt"), EmulatedRuntime.Net10 ->
             // .NET 10 exports no such native, which the handler says once it has accepted the declaration.
             let exc =
                 Assert.Throws<GuestFailureException> (fun () ->
