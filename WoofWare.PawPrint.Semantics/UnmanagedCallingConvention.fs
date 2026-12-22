@@ -473,7 +473,7 @@ module UnmanagedCallingConvention =
 
 /// What CoreCLR's `PInvoke::MarshalingRequired` (`vm/dllimport.cpp`) makes of one type of the
 /// signature of an `[UnmanagedCallersOnly]` method, which needs no marshalling to be valid
-/// (`COMDelegate::ThrowIfInvalidUnmanagedCallersOnlyUsage`).
+/// (`COMDelegate::ThrowIfInvalidUnmanagedCallersOnlyUsage`), or of a P/Invoke.
 [<RequireQualifiedAccess>]
 type SignatureTypeMarshalling =
     /// It needs no marshalling, unless the parameter carries `[MarshalAs]`
@@ -544,7 +544,7 @@ module UnmanagedCallersOnly =
         | spelling -> [], spelling
 
     /// What `PInvoke::MarshalingRequired` makes of `spelling`, a type of the signature of an
-    /// `[UnmanagedCallersOnly]` method of `assembly` (its return type, `TypeDefn.Void` for none, or a
+    /// `[UnmanagedCallersOnly]` method or a P/Invoke of `assembly` (its return type, `TypeDefn.Void` for none, or a
     /// parameter's), where runtime marshalling is enabled for `assembly` or not (it carries no
     /// `[DisableRuntimeMarshalling]`, `Module::IsRuntimeMarshallingEnabled`). It reads past custom
     /// modifiers, as `PeekElemType` does.
