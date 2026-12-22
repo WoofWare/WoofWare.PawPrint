@@ -39,6 +39,32 @@ module TestPointerFieldByteView =
 
     let private loggerFactory = snd (LoggerFactory.makeTest ())
 
+    /// `System.ByReference`: a struct of CoreLib's whose only field, `Value`, is a pointer cell.
+    let private byReference : TypeInfo<GenericParamFromMetadata, TypeDefn> =
+        bct.ByReference
+        |> Option.defaultWith (fun () -> failwith "this CoreLib has no System.ByReference")
+
+    let private concreteTypes : AllConcreteTypes =
+        // `Corelib.concretizeAll` does not register `System.ByReference`.
+        let ctx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
+            {
+                TypeConcretization.ConcretizationContext.ConcreteTypes =
+                    Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
+                TypeConcretization.ConcretizationContext.LoadedAssemblies = loaded
+                TypeConcretization.ConcretizationContext.BaseTypes = bct
+            }
+
+        let _handle, ctx =
+            TypeConcretization.concretizeType
+                ctx
+                IAssemblyLoad.alreadyLoadedOnly
+                byReference.AssemblyFullName
+                ImmutableArray.Empty
+                ImmutableArray.Empty
+                (TypeDefn.FromDefinition (byReference.Identity, LoadedTypeInfo.signatureTypeKind bct loaded byReference))
+
+        ctx.ConcreteTypes
+
     let private preparedState : IlMachineState =
         let initialState =
             IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
@@ -46,7 +72,7 @@ module TestPointerFieldByteView =
         { initialState with
             TypeSystem =
                 { initialState.TypeSystem with
-                    ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
+                    ConcreteTypes = concreteTypes
                 }
         }
 
@@ -61,6 +87,18 @@ module TestPointerFieldByteView =
 
     let private objectHandle : ConcreteTypeHandle =
         AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes bct.Object
+
+    let private byReferenceHandle : ConcreteTypeHandle =
+        AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes byReference
+
+    /// `System.ByReference::Value`, keyed as `ldflda` keys it.
+    let private byReferenceValue : FieldId =
+        let value =
+            byReference.Fields
+            |> List.filter (fun field -> field.Name = "Value" && not field.IsStatic)
+            |> List.exactlyOne
+
+        FieldId.metadata byReferenceHandle value.Handle value.Name
 
     let private storageDeclared : ConcreteTypeHandle =
         AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes bct.TypedReference
@@ -211,6 +249,16 @@ module TestPointerFieldByteView =
 
         member this.Storage : CliValueType =
             storageOf this.WithLead this.WithReference this.Pointers
+
+        member this.FieldIds : FieldId list =
+            [
+                if this.WithLead then
+                    yield leadId
+                for i in 0 .. this.Pointers.Length - 1 do
+                    yield pointerId i
+                if this.WithReference then
+                    yield refId
+            ]
 
         member this.TargetOffset : int =
             fst (CliValueType.GetFieldLayoutById (pointerId this.Target) this.Storage)
@@ -432,5 +480,106 @@ module TestPointerFieldByteView =
                     (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
             )
             |> ignore<string>
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+    /// `&((Lone*)cursor)->P`, where `P` is the pointer that is `Lone`'s only field.
+    let private pointerFieldOfView (cursor : ManagedPointerSource) : AddressedByref =
+        cursor
+        |> ManagedPointerSource.appendProjection (ByrefProjection.ReinterpretAs byReferenceHandle)
+        |> ManagedPointerSource.appendProjection (ByrefProjection.Field byReferenceValue)
+        |> ManagedPointerSource.requireAddressed
+
+    /// The storage `cursor` views, as the struct it is.
+    let private readStorage (state : IlMachineState) (cursor : ManagedPointerSource) : CliType =
+        let cursor = ManagedPointerSource.requireAddressed cursor
+
+        let beforeTheView =
+            cursor.Projections
+            |> List.takeWhile (fun projection ->
+                match projection with
+                | ByrefProjection.ReinterpretAs _ -> false
+                | ByrefProjection.Field _
+                | ByrefProjection.ByteOffset _ -> true
+            )
+
+        { cursor with
+            Projections = beforeTheView
+        }
+        |> IlMachineState.readManagedByref bct state
+
+    /// `stind.i` into a pointer field through a byte view leaves the storage as `stfld` of the same
+    /// value leaves it: the field holds a pointer, and nothing else has changed.
+    [<TestCase true>]
+    [<TestCase false>]
+    let ``stind.i into a pointer field through a byte view stores the pointer`` (storesNull : bool) : unit =
+        let gen =
+            gen {
+                let! case = caseGen
+                let! stored = pointerGen
+                return case, stored
+            }
+
+        let property (case : Case, stored : CliRuntimePointer) : unit =
+            let payload =
+                if storesNull then
+                    CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
+                else
+                    CliType.RuntimePointer stored
+                    |> EvalStackValue.ofCliType
+                    |> EvalStackValue.toCliTypeCoerced nativeIntTemplate
+
+            let fieldAfterwards =
+                EvalStackValue.ofCliType payload
+                |> EvalStackValue.toCliTypeCoerced (CliType.RuntimePointer case.Pointers.[case.Target])
+
+            match fieldAfterwards with
+            | CliType.RuntimePointer _ -> ()
+            | other -> failwith $"expected stfld to leave a pointer in the field, got %O{other}"
+
+            let expected =
+                CliValueType.WithFieldSetById (pointerId case.Target) fieldAfterwards case.Storage
+
+            let state, cursor = case.CursorAt case.TargetOffset
+
+            let state =
+                IlMachineState.writeIndirectPrimitiveStore bct state (pointerFieldOfView cursor) payload
+
+            match readStorage state cursor with
+            | CliType.ValueType actual ->
+                for id in case.FieldIds do
+                    CliValueType.DereferenceFieldById id actual
+                    |> shouldEqual (CliValueType.DereferenceFieldById id expected)
+            | other -> failwith $"expected the storage to be a struct still, got %O{other}"
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+    /// An `int64` or a `double` is as wide as a pointer and is not one, so storing it over a pointer
+    /// field would leave a number where the next load of the field expects a pointer.
+    [<Test>]
+    let ``a store of a number over a pointer field through a byte view is refused`` () : unit =
+        let gen =
+            gen {
+                let! case = caseGen
+                // An array clears a cell with no byte image when the bytes stored are all zero.
+                let! bits = ArbMap.defaults |> ArbMap.generate<int64> |> Gen.filter (fun bits -> bits <> 0L)
+
+                let! payload =
+                    Gen.elements
+                        [
+                            CliNumericType.Int64 (Int64Source.Verbatim bits)
+                            CliNumericType.Float64 (System.BitConverter.Int64BitsToDouble bits)
+                        ]
+
+                return case, CliType.Numeric payload
+            }
+
+        let property (case : Case, payload : CliType) : unit =
+            let state, cursor = case.CursorAt case.TargetOffset
+
+            messageOf (fun () ->
+                IlMachineState.writeIndirectPrimitiveStore bct state (pointerFieldOfView cursor) payload
+            )
+            |> shouldContainText "refusing byte view"
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
