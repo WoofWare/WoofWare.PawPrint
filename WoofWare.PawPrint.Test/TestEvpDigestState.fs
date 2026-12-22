@@ -51,6 +51,21 @@ module TestEvpDigestState =
                         "57edf4a22be3c955ac49da2e2107b67a"
                     ]
             }
+        | EvpDigestAlgorithm.Sha1 ->
+            {
+                Host = SHA1.HashData
+                DigestSize = 20
+                BlockSize = 64
+                LengthSize = 8
+                // FIPS 180-4's worked examples.
+                KnownAnswers =
+                    [
+                        "", "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+                        "abc", "a9993e364706816aba3e25717850c26c9cd0d89d"
+                        "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+                        "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+                    ]
+            }
         | EvpDigestAlgorithm.Sha256 ->
             {
                 Host = SHA256.HashData

@@ -1,6 +1,7 @@
 namespace WoofWare.PawPrint
 
 open System
+open System.Collections.Generic
 open Checked
 
 /// Identifies which PE image byte range a pointer describes.
@@ -117,7 +118,14 @@ module CompositeShape =
 /// closed concrete type, an open generic type definition (e.g. `Box<>`), a
 /// generic parameter (`T` / `U`) belonging to a type or method, or a shape built
 /// over one of those.
+///
+/// A target may hold one object in several positions, so the tree it denotes can be exponentially larger
+/// than what it holds: `Pair<X, X>` over `X = Pair<Y, Y>` and so on doubles at each level. Equality and
+/// ordering are those of the tree, at a cost bounded by the product of what the two targets hold. A
+/// function that descends into a target's <c>Parts</c> must likewise visit each object once, not each
+/// occurrence.
 [<RequireQualifiedAccess>]
+[<CustomEquality ; CustomComparison>]
 type RuntimeTypeHandleTarget =
     | Closed of ConcreteTypeHandle
     | OpenGenericTypeDefinition of ResolvedTypeIdentity
@@ -216,6 +224,147 @@ type RuntimeTypeHandleTarget =
 
             $"open function pointer (%s{args}) -> %s{ret}"
 
+    /// The targets this one is directly built over, in order: an open construction's arguments, a
+    /// shape's element, a function pointer's parameter types and then its return type if it has one.
+    /// Empty for everything else.
+    member internal this.Parts : RuntimeTypeHandleTarget list =
+        match this with
+        | RuntimeTypeHandleTarget.OpenConstructed (_, arguments) -> arguments
+        | RuntimeTypeHandleTarget.Composite (_, element) -> [ element ]
+        | RuntimeTypeHandleTarget.FunctionPointer signature ->
+            match signature.ReturnType with
+            | MethodReturnType.Void -> signature.ParameterTypes
+            | MethodReturnType.Returns ty -> signature.ParameterTypes @ [ ty ]
+        | RuntimeTypeHandleTarget.Closed _
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+        | RuntimeTypeHandleTarget.GenericParameter _
+        | RuntimeTypeHandleTarget.MethodGenericParameter _
+        | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> []
+
+    static member private Rank (target : RuntimeTypeHandleTarget) : int =
+        match target with
+        | RuntimeTypeHandleTarget.Closed _ -> 0
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ -> 1
+        | RuntimeTypeHandleTarget.GenericParameter _ -> 2
+        | RuntimeTypeHandleTarget.MethodGenericParameter _ -> 3
+        | RuntimeTypeHandleTarget.OpenConstructed _ -> 4
+        | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> 5
+        | RuntimeTypeHandleTarget.Composite _ -> 6
+        | RuntimeTypeHandleTarget.FunctionPointer _ -> 7
+
+    /// Everything a signature says except which types its `Parts` are. Mapped rather than read field by
+    /// field, so that a field added to `TypeMethodSignature` is compared too.
+    static member private SignatureShape (signature : TypeMethodSignature<RuntimeTypeHandleTarget>) =
+        TypeMethodSignature.map () (fun () _ -> (), ()) signature |> snd
+
+    /// Orders two targets by everything but their `Parts`.
+    static member private CompareHeads (left : RuntimeTypeHandleTarget, right : RuntimeTypeHandleTarget) : int =
+        match left, right with
+        | RuntimeTypeHandleTarget.Closed left, RuntimeTypeHandleTarget.Closed right -> compare left right
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition left,
+          RuntimeTypeHandleTarget.OpenGenericTypeDefinition right -> compare left right
+        | RuntimeTypeHandleTarget.GenericParameter (leftOwner, leftPosition),
+          RuntimeTypeHandleTarget.GenericParameter (rightOwner, rightPosition) ->
+            compare struct (leftOwner, leftPosition) struct (rightOwner, rightPosition)
+        | RuntimeTypeHandleTarget.MethodGenericParameter (leftOwner, leftMethod, leftPosition),
+          RuntimeTypeHandleTarget.MethodGenericParameter (rightOwner, rightMethod, rightPosition) ->
+            compare struct (leftOwner, leftMethod, leftPosition) struct (rightOwner, rightMethod, rightPosition)
+        | RuntimeTypeHandleTarget.OpenConstructed (left, _), RuntimeTypeHandleTarget.OpenConstructed (right, _) ->
+            compare left right
+        | RuntimeTypeHandleTarget.DynamicMethodsClass left, RuntimeTypeHandleTarget.DynamicMethodsClass right ->
+            compare left right
+        | RuntimeTypeHandleTarget.Composite (left, _), RuntimeTypeHandleTarget.Composite (right, _) ->
+            compare left right
+        | RuntimeTypeHandleTarget.FunctionPointer left, RuntimeTypeHandleTarget.FunctionPointer right ->
+            compare (RuntimeTypeHandleTarget.SignatureShape left) (RuntimeTypeHandleTarget.SignatureShape right)
+        | _ ->
+            match compare (RuntimeTypeHandleTarget.Rank left) (RuntimeTypeHandleTarget.Rank right) with
+            | 0 -> failwith $"logic error: two targets of one case were not compared by its fields: %O{left}, %O{right}"
+            | order -> order
+
+    static member private Compare (left : RuntimeTypeHandleTarget, right : RuntimeTypeHandleTarget) : int =
+        match left, right with
+        // The commonest pair by far, and one with no parts to remember.
+        | RuntimeTypeHandleTarget.Closed left, RuntimeTypeHandleTarget.Closed right -> compare left right
+        | _ ->
+
+        // The pairs of objects this comparison has met. It lives no longer than the comparison, so object
+        // identity saves work and never reaches an answer. Pairs, and not each left object's last partner:
+        // one left object can stand opposite two right objects that are equal, at every level, and
+        // remembering either alone would forget the other.
+        let met =
+            HashIdentity.FromFunctions
+                (fun (struct (left, right) : struct (RuntimeTypeHandleTarget * RuntimeTypeHandleTarget)) ->
+                    HashCode.Combine (LanguagePrimitives.PhysicalHash left, LanguagePrimitives.PhysicalHash right)
+                )
+                (fun (struct (a, b)) (struct (c, d)) -> obj.ReferenceEquals (a, c) && obj.ReferenceEquals (b, d))
+            |> HashSet
+
+        // Depth first, and in order, so everything beneath a pair is compared before the pair can be met
+        // again: a pair met before has been found equal, or the first difference would have ended this.
+        // A worklist rather than recursion, so that a deep target does not exhaust the stack.
+        let rec go (pending : struct (RuntimeTypeHandleTarget list * RuntimeTypeHandleTarget list) list) : int =
+            match pending with
+            | [] -> 0
+            | struct ([], []) :: pending -> go pending
+            | struct ([], _ :: _) :: _ -> -1
+            | struct (_ :: _, []) :: _ -> 1
+            | struct (left :: leftRest, right :: rightRest) :: pending ->
+                let pending = struct (leftRest, rightRest) :: pending
+
+                // Asked before either side is read, since reading a function pointer costs its width and
+                // one can stand in every position of another.
+                if obj.ReferenceEquals (left, right) || not (met.Add (struct (left, right))) then
+                    go pending
+                else
+                    match RuntimeTypeHandleTarget.CompareHeads (left, right) with
+                    | 0 -> go (struct (left.Parts, right.Parts) :: pending)
+                    | order -> order
+
+        go [ struct ([ left ], [ right ]) ]
+
+    override this.Equals (other : obj) : bool =
+        match other with
+        | :? RuntimeTypeHandleTarget as other -> RuntimeTypeHandleTarget.Compare (this, other) = 0
+        | _ -> false
+
+    /// Reads this target and the cases and scalar fields of its `Parts`, and nothing deeper.
+    override this.GetHashCode () : int =
+        let head (target : RuntimeTypeHandleTarget) : int =
+            match target with
+            | RuntimeTypeHandleTarget.Closed handle -> hash handle
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity -> hash (1, identity)
+            | RuntimeTypeHandleTarget.GenericParameter (owner, position) -> hash (2, owner, position)
+            | RuntimeTypeHandleTarget.MethodGenericParameter (owner, method, position) ->
+                hash (3, owner, method, position)
+            | RuntimeTypeHandleTarget.OpenConstructed (definition, _) -> hash (4, definition)
+            | RuntimeTypeHandleTarget.DynamicMethodsClass scope -> hash (5, scope)
+            | RuntimeTypeHandleTarget.Composite (shape, _) -> hash (6, shape)
+            | RuntimeTypeHandleTarget.FunctionPointer signature ->
+                // Nothing that costs the signature's width, since one signature can be every part.
+                hash (7, signature.Header, signature.GenericParameterCount, signature.RequiredParameterCount)
+
+        (head this, this.Parts)
+        ||> List.fold (fun acc part -> HashCode.Combine (acc, head part))
+
+    interface IEquatable<RuntimeTypeHandleTarget> with
+        member this.Equals (other : RuntimeTypeHandleTarget) : bool = this.Equals (box other)
+
+    interface IComparable<RuntimeTypeHandleTarget> with
+        member this.CompareTo (other : RuntimeTypeHandleTarget) : int =
+            // A caller in another language can pass null, which sorts first.
+            if isNull (box other) then
+                1
+            else
+                RuntimeTypeHandleTarget.Compare (this, other)
+
+    interface IComparable with
+        member this.CompareTo (other : obj) : int =
+            match other with
+            | null -> 1
+            | :? RuntimeTypeHandleTarget as other -> RuntimeTypeHandleTarget.Compare (this, other)
+            | _ -> invalidArg (nameof other) "expected a RuntimeTypeHandleTarget"
+
 [<RequireQualifiedAccess>]
 module RuntimeTypeHandleTarget =
     /// Refuse a query about a byref, pointer, array or function pointer over a type variable that
@@ -230,6 +379,23 @@ module RuntimeTypeHandleTarget =
         match target with
         | RuntimeTypeHandleTarget.Closed _ -> true
         | _ -> false
+
+    /// Whether `predicate` holds of `target` and of everything it is built over, asked of each object
+    /// once however many positions it stands in. A target is asked before its parts, and nothing is
+    /// asked after the first that fails.
+    let private forallNodes (predicate : RuntimeTypeHandleTarget -> bool) (target : RuntimeTypeHandleTarget) : bool =
+        let asked = HashSet<RuntimeTypeHandleTarget> HashIdentity.Reference
+
+        // A worklist rather than recursion, so that a deep target does not exhaust the stack.
+        let rec go (pending : RuntimeTypeHandleTarget list) : bool =
+            match pending with
+            | [] -> true
+            | target :: pending ->
+                if not (asked.Add target) then go pending
+                elif predicate target then go (target.Parts @ pending)
+                else false
+
+        go [ target ]
 
     /// The target for <paramref name="shape"/> over <paramref name="element"/>, canonicalised. Use
     /// this rather than the `Composite` case directly: `TypeHandleRegistry` keys guest `Type`
@@ -369,36 +535,31 @@ module RuntimeTypeHandleTarget =
     /// pointer its parameter and return types. The dynamic-methods class is visible: its MethodTable has no
     /// metadata, but `CreateMinimalMethodTable` (methodtable.cpp:663) sets its class attributes to
     /// `tdPublic | tdSealed`, and `IsTypeDefExternallyVisible` returns at `tdPublic`.
-    let rec isExternallyVisible
+    let isExternallyVisible
         (loadedAssemblies : LoadedAssemblies)
         (concreteTypes : AllConcreteTypes)
         (target : RuntimeTypeHandleTarget)
         : bool
         =
-        let recurse = isExternallyVisible loadedAssemblies concreteTypes
-
         let definitionVisible (identity : ResolvedTypeIdentity) : bool =
             let assembly = loadedAssemblies.ByDefinitionName identity.AssemblyFullName
 
             TypeVisibility.isTypeDefExternallyVisible assembly assembly.TypeDefs.[identity.TypeDefinition.Get]
 
-        match target with
-        | RuntimeTypeHandleTarget.Closed handle ->
-            ConcreteTypeVisibility.isExternallyVisible loadedAssemblies concreteTypes handle
-        | RuntimeTypeHandleTarget.GenericParameter _
-        | RuntimeTypeHandleTarget.MethodGenericParameter _ -> true
-        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity -> definitionVisible identity
-        | RuntimeTypeHandleTarget.OpenConstructed (identity, arguments) ->
-            definitionVisible identity && List.forall recurse arguments
-        | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> true
-        | RuntimeTypeHandleTarget.Composite (_, element) -> recurse element
-        | RuntimeTypeHandleTarget.FunctionPointer signature ->
-            List.forall recurse signature.ParameterTypes
-            && (
-                match signature.ReturnType with
-                | MethodReturnType.Void -> true
-                | MethodReturnType.Returns returnType -> recurse returnType
-            )
+        target
+        |> forallNodes (fun target ->
+            match target with
+            | RuntimeTypeHandleTarget.Closed handle ->
+                ConcreteTypeVisibility.isExternallyVisible loadedAssemblies concreteTypes handle
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
+            | RuntimeTypeHandleTarget.OpenConstructed (identity, _) -> definitionVisible identity
+            | RuntimeTypeHandleTarget.GenericParameter _
+            | RuntimeTypeHandleTarget.MethodGenericParameter _
+            | RuntimeTypeHandleTarget.DynamicMethodsClass _
+            // Its parts decide.
+            | RuntimeTypeHandleTarget.Composite _
+            | RuntimeTypeHandleTarget.FunctionPointer _ -> true
+        )
 
     /// Is this target the definition <paramref name="definition"/> applied to exactly its own
     /// formal parameters, in declaration order? CoreCLR calls that the *typical instantiation*,
@@ -460,49 +621,40 @@ module RuntimeTypeHandleTarget =
 
         RuntimeTypeHandleTarget.OpenConstructed (definition, arguments)
 
-    /// Recursively check the canonicalisation rules `openConstructed` establishes. Called at
-    /// `TypeHandleRegistry.getOrAllocate`, the one choke point through which a target becomes a
-    /// guest-visible `Type`, so that anything constructing the DU case directly is caught before
-    /// it can hand the guest a duplicate identity.
-    let rec assertWellFormed (target : RuntimeTypeHandleTarget) : unit =
-        match target with
-        | RuntimeTypeHandleTarget.OpenConstructed (definition, arguments) ->
+    /// Check the canonicalisation rules `openConstructed`, `composite` and `functionPointer` establish,
+    /// of `target` and everything it is built over. Called at `TypeHandleRegistry.getOrAllocate`, the one
+    /// choke point through which a target becomes a guest-visible `Type`, so that anything constructing
+    /// a DU case directly is caught before it can hand the guest a duplicate identity.
+    let assertWellFormed (target : RuntimeTypeHandleTarget) : unit =
+        let refuse (target : RuntimeTypeHandleTarget) (collapsed : RuntimeTypeHandleTarget) : 'a =
+            failwith $"RuntimeTypeHandleTarget: %O{target} is not canonical; it should have been built as %O{collapsed}"
+
+        target
+        |> forallNodes (fun target ->
+            match target with
             // Re-running the constructor must be a no-op: anything it would have collapsed or
             // rejected is by definition not canonical.
-            match openConstructed definition arguments with
-            | RuntimeTypeHandleTarget.OpenConstructed _ -> ()
-            | collapsed ->
-                failwith
-                    $"RuntimeTypeHandleTarget: %O{target} is not canonical; it should have been built as %O{collapsed}"
-
-            arguments |> List.iter assertWellFormed
-        | RuntimeTypeHandleTarget.Composite (shape, element) ->
-            match composite shape element with
-            | RuntimeTypeHandleTarget.Composite _ -> ()
-            | collapsed ->
-                failwith
-                    $"RuntimeTypeHandleTarget: %O{target} is not canonical; it should have been built as %O{collapsed}"
-
-            assertWellFormed element
-        | RuntimeTypeHandleTarget.FunctionPointer signature ->
-            match functionPointer signature with
-            | RuntimeTypeHandleTarget.FunctionPointer _ -> ()
-            | collapsed ->
-                failwith
-                    $"RuntimeTypeHandleTarget: %O{target} is not canonical; it should have been built as %O{collapsed}"
-
-            signature.ParameterTypes |> List.iter assertWellFormed
-
-            match signature.ReturnType with
-            | MethodReturnType.Void -> ()
-            | MethodReturnType.Returns ty -> assertWellFormed ty
-        | RuntimeTypeHandleTarget.Closed _
-        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
-        | RuntimeTypeHandleTarget.GenericParameter _
-        | RuntimeTypeHandleTarget.MethodGenericParameter _
-        // A leaf carrying one string, with no canonicalisation rules to check: there is exactly
-        // one dynamic-methods class per scope assembly and nothing it could collapse to.
-        | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> ()
+            | RuntimeTypeHandleTarget.OpenConstructed (definition, arguments) ->
+                match openConstructed definition arguments with
+                | RuntimeTypeHandleTarget.OpenConstructed _ -> true
+                | collapsed -> refuse target collapsed
+            | RuntimeTypeHandleTarget.Composite (shape, element) ->
+                match composite shape element with
+                | RuntimeTypeHandleTarget.Composite _ -> true
+                | collapsed -> refuse target collapsed
+            | RuntimeTypeHandleTarget.FunctionPointer signature ->
+                match functionPointer signature with
+                | RuntimeTypeHandleTarget.FunctionPointer _ -> true
+                | collapsed -> refuse target collapsed
+            | RuntimeTypeHandleTarget.Closed _
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+            | RuntimeTypeHandleTarget.GenericParameter _
+            | RuntimeTypeHandleTarget.MethodGenericParameter _
+            // A leaf carrying one string, with no canonicalisation rules to check: there is exactly
+            // one dynamic-methods class per scope assembly and nothing it could collapse to.
+            | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> true
+        )
+        |> ignore<bool>
 
 /// The root storage location that a managed pointer points into.
 [<NoComparison>]

@@ -123,6 +123,7 @@
     <Compile Include="TestNativeIntSource.fs" />
     <Compile Include="TestPointerHashSynthesis.fs" />
     <Compile Include="TestRuntimeTypeHandleTarget.fs" />
+    <Compile Include="TestOpenTargetSharing.fs" />
     <Compile Include="TestCliTypeBytes.fs" />
     <Compile Include="TestCliTypeReinterpret.fs" />
     <Compile Include="TestCliTypeCellPaths.fs" />
@@ -141,6 +142,7 @@
     <Compile Include="TestMarshalOffsetOf.fs" />
     <Compile Include="TestMarshalLayoutClass.fs" />
     <Compile Include="TestMarshalBoolCharFields.fs" />
+    <Compile Include="TestMarshalFixedStringFields.fs" />
     <Compile Include="TestMarshalIllegalFieldNesting.fs" />
     <Compile Include="TestMarshalByValArrayLayout.fs" />
     <Compile Include="TestStructureMarshalerRefusal.fs" />
@@ -301,6 +303,7 @@
     <Compile Include="TestFieldBindingFailure.fs" />
     <Compile Include="TestEscapeAnalysis.fs" />
     <Compile Include="TestEscapeAnalysisConstraintViolation.fs" />
+    <Compile Include="TestEscapeAnalysisCircularHierarchy.fs" />
     <Compile Include="TestConstrainedType.fs" />
     <Compile Include="TestFunctionPointerConcretization.fs" />
     <Compile Include="Netstandard21FSharpCore.fs" />
@@ -482,8 +485,10 @@
     <Compile Include="TestFabricatedArrayByrefAdd.fs" />
     <Compile Include="TestFabricatedCpblk.fs" />
     <Compile Include="TestNullBlockOperationRefusals.fs" />
+    <Compile Include="TestNativeHeapRefusals.fs" />
     <Compile Include="TestSinCosOverlapRefusals.fs" />
     <Compile Include="TestMathFTruncateSignallingNaN.fs" />
+    <Compile Include="TestFileTimesRefusals.fs" />
     <Compile Include="TestFusedMultiplyAddNaN.fs" />
     <Compile Include="TestUnsafeAsPointerOperandRefusal.fs" />
     <Compile Include="TestFabricatedRankOneArrayCast.fs" />
@@ -544,6 +549,7 @@
     <Compile Include="TestFabricatedTypedReferenceInstantiation.fs" />
     <Compile Include="TestTypedReferenceArgumentPerRuntime.fs" />
     <Compile Include="TestFabricatedEntryPoint.fs" />
+    <Compile Include="TestCircularBaseType.fs" />
     <Compile Include="TestFabricatedNativeKind.fs" />
     <Compile Include="TestFabricatedIntrinsicWithoutIl.fs" />
     <Compile Include="TestFabricatedMethodWithoutIl.fs" />
@@ -570,6 +576,7 @@
     <Compile Include="TestNativeContractTable.fs" />
     <Compile Include="TestNativeIdentity.fs" />
     <Compile Include="TestNativeDispatch.fs" />
+    <Compile Include="TestNativeEnumDeclarations.fs" />
     <Compile Include="TestSharedNativeField.fs" />
     <Compile Include="TestVmBoundField.fs" />
     <Compile Include="TestVmLaidOutClass.fs" />
@@ -724,6 +731,6 @@
     <PackageReference Include="FsCheck.NUnit" Version="3.3.2" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1"/>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0"/>
-    <PackageReference Include="WoofWare.DotnetRuntimeLocator" Version="0.6.1"/>
+    <PackageReference Include="WoofWare.DotnetRuntimeLocator" Version="0.11.1"/>
   </ItemGroup>
 </Project>

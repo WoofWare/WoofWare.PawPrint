@@ -50,6 +50,7 @@
     <Compile Include="GcHandleRegistry.fs" />
     <Compile Include="MerkleDamgard.fs" />
     <Compile Include="Md5.fs" />
+    <Compile Include="Sha1.fs" />
     <Compile Include="Sha256.fs" />
     <Compile Include="EvpDigestRegistry.fs" />
     <Compile Include="TypeHandleRegistry.fs" />
@@ -193,6 +194,7 @@
     <Compile Include="Native\FileSystemTypePal.fs" />
     <Compile Include="Native\FileLockingPal.fs" />
     <Compile Include="Native\FileStatusPal.fs" />
+    <Compile Include="Native\FileTimesPal.fs" />
     <Compile Include="Native\DirectoryEntryPal.fs" />
     <Compile Include="Native\DirectoryStream.fs" />
     <Compile Include="Native\SocketShimPal.fs" />

@@ -34,6 +34,14 @@ type StructMarshalFieldKind =
     /// the guest CoreLib's own code; the flags are the struct's `BestFitMappingAttribute`, as
     /// `StructMarshalStub.bestFitFlags` reads it.
     | AnsiChar of bestFit : bool * throwOnUnmappableChar : bool
+    /// CoreCLR's `MARSHAL_TYPE_FIXED_CSTR`: a `[MarshalAs(ByValTStr, SizeConst = length)] string`
+    /// field becomes `length` bytes inline, by `StubHelpers.CSTRMarshaler.ConvertFixedToNative` on
+    /// the way out and `ConvertFixedToManaged` on the way back (ilmarshalers.cpp:1904, :1920). The
+    /// flags are as for `AnsiChar`.
+    | FixedAnsiString of length : int * bestFit : bool * throwOnUnmappableChar : bool
+    /// CoreCLR's `MARSHAL_TYPE_FIXED_WSTR`: as `FixedAnsiString`, but `length` UTF-16 code units, by
+    /// `StubHelpers.FixedWSTRMarshaler` (ilmarshalers.cpp:1881, :1894).
+    | FixedUtf16String of length : int
 
 /// One field's contribution to the unmanaged image: where it goes, how it gets there, and the
 /// managed value it starts from.
@@ -143,6 +151,40 @@ module StructMarshalStub =
                 (System.Reflection.Metadata.TypeDefinitionHandle.op_Implicit concreteType.Definition.Get)
         )
 
+    /// The first of `steps` that is a fixed string sharing a native byte with another step, and that
+    /// other step.
+    let private tryFindOverlappedFixedString
+        (steps : StructMarshalStep list)
+        : (StructMarshalStep * StructMarshalStep) option
+        =
+        let rangeOf (step : StructMarshalStep) : int * int =
+            step.Placement.NativeOffset, step.Placement.NativeOffset + step.Placement.NativeSize.Size
+
+        let indexed = List.indexed steps
+
+        indexed
+        |> List.tryPick (fun (i, step) ->
+            match step.Kind with
+            | StructMarshalFieldKind.FixedAnsiString _
+            | StructMarshalFieldKind.FixedUtf16String _ ->
+                let start, finish = rangeOf step
+
+                indexed
+                |> List.tryPick (fun (j, other) ->
+                    let otherStart, otherFinish = rangeOf other
+
+                    if i <> j && start < otherFinish && otherStart < finish then
+                        Some (step, other)
+                    else
+                        None
+                )
+            | StructMarshalFieldKind.CopyBytes
+            | StructMarshalFieldKind.OADate
+            | StructMarshalFieldKind.WinBool
+            | StructMarshalFieldKind.CBool
+            | StructMarshalFieldKind.AnsiChar _ -> None
+        )
+
     /// Derive the write plan for `value`'s unmanaged image, or say why we can't.
     ///
     /// The offsets come from `CliValueType.TryComputeNativeLayout`, i.e. from the same walk that
@@ -248,6 +290,28 @@ module StructMarshalStub =
                             }
                     | None ->
 
+                    match placement.Field.MarshallingDescriptor with
+                    | Some (FieldMarshalDescriptor.ByValTStr length) ->
+                        // The layout has refused this descriptor on a field that is not a string, and
+                        // a length that is not positive.
+                        NativeCharSet.ofCharSet vt.CharSet
+                        |> Result.mapError (MarshalSizeError.prefixField placement.Field.Name)
+                        |> Result.map (fun charSet ->
+                            let kind =
+                                match charSet with
+                                | NativeCharSet.Ansi ->
+                                    let bestFit, throwOnUnmappableChar = bestFit.Value
+                                    StructMarshalFieldKind.FixedAnsiString (length, bestFit, throwOnUnmappableChar)
+                                | NativeCharSet.Unicode -> StructMarshalFieldKind.FixedUtf16String length
+
+                            {
+                                Placement = placement
+                                Kind = kind
+                                Value = contents
+                            }
+                        )
+                    | _ ->
+
                     // A `[MarshalAs]` descriptor selects the field's native type, and CoreCLR
                     // rejects most pairings outright: `Int32` admits only `I4`/`U4`
                     // (`IDS_EE_BADMARSHAL_*`), and a `DateTime` field admits only DEFAULT and
@@ -323,17 +387,27 @@ module StructMarshalStub =
             match failures with
             | err :: _ -> Result.Error err
             | [] ->
-                Result.Ok
-                    {
-                        NativeSize = nativeSize
-                        Steps =
-                            steps
-                            |> List.map (fun step ->
-                                match step with
-                                | Result.Ok step -> step
-                                | Result.Error err -> failwith $"unreachable: %s{err.Reason}"
-                            )
-                    }
+
+            let steps =
+                steps
+                |> List.map (fun step ->
+                    match step with
+                    | Result.Ok step -> step
+                    | Result.Error err -> failwith $"unreachable: %s{err.Reason}"
+                )
+
+            match tryFindOverlappedFixedString steps with
+            | Some (fixedString, other) ->
+                MarshalSizeError.NotImplemented
+                    $"field %s{fixedString.Placement.Field.Name} is a ByValTStr whose native bytes overlap those of field %s{other.Placement.Field.Name}; CoreCLR writes such a string only as far as its terminator, leaving the other field's bytes after it, and PawPrint writes the whole of it"
+                |> Result.Error
+            | None ->
+
+            Result.Ok
+                {
+                    NativeSize = nativeSize
+                    Steps = steps
+                }
         | _ ->
             MarshalSizeError.NotImplemented $"only value types have a struct-marshal plan; got %O{value}"
             |> Result.Error
@@ -445,11 +519,9 @@ module StructMarshalStub =
     /// evaluation stack, which starts empty and which nothing but this code pushes to. Same
     /// marker idiom as `NativeRuntimeTypeQCall`.
     ///
-    /// A conversion helper that returns *void* pushes nothing, so the count never advances and
-    /// the stub would re-enter forever. CoreLib has several such marshallers
-    /// (`CSTRMarshaler.ConvertFixedToNative`, `FixedWSTRMarshaler`); implementing one requires
-    /// pushing a sentinel of our own first, as the `Unmarshal` direction does for the void
-    /// `DateTime` constructor.
+    /// A conversion helper that returns *void* pushes nothing, so the stub pushes that conversion's
+    /// result itself, before the call: a fixed string's helper writes through a pointer, and its
+    /// result is the address of the scratch memory it was given to write to.
     ///
     /// Result *i* is attributed to conversion *i* of a plan that is recomputed on every pass, so
     /// the attribution is sound only while the plan's step order is a deterministic function of
@@ -557,7 +629,11 @@ module StructMarshalStub =
     ///   which it calls on the way back (ilmarshalers.cpp:1260);
     /// - `AnsiCharMarshaler.ConvertToNative(char, bool, bool) -> byte` and
     ///   `AnsiCharMarshaler.ConvertToManaged(byte) -> char`, likewise for its ANSI `char`
-    ///   marshaller (ilmarshalers.cpp:1448, :1459).
+    ///   marshaller (ilmarshalers.cpp:1448, :1459);
+    /// - `CSTRMarshaler.ConvertFixedToNative(int, string, IntPtr, int)` and
+    ///   `CSTRMarshaler.ConvertFixedToManaged(IntPtr, int) -> string`, for its ANSI fixed-string
+    ///   marshaller, and `FixedWSTRMarshaler.ConvertToNative(string, IntPtr, int)` and
+    ///   `FixedWSTRMarshaler.ConvertToManaged(IntPtr, int) -> string` for its UTF-16 one.
     let private stubHelperMethod
         (operation : string)
         (className : string)
@@ -825,8 +901,8 @@ module StructMarshalStub =
                 (ManagedPointerSource.requireAddressed (addressOf nativeOffset state))
                 value
 
-        /// Write the unmanaged image: each step contributes its native value at its placement, and
-        /// for .NET 10's stub every byte not covered by a step is zeroed.
+        /// Write the unmanaged image: `writeStep` writes each step's native form at its placement,
+        /// and for .NET 10's stub every byte not covered by a step is zeroed.
         ///
         /// The gaps have to be zeroed because .NET 10's stub does the equivalent with `initblk`
         /// over the whole image — at the top of its Marshal stream (dllimport.cpp:1290, "so we can
@@ -844,7 +920,7 @@ module StructMarshalStub =
         /// such trouble.
         let writeImage
             (plan : StructMarshalPlan)
-            (valueFor : StructMarshalStep -> CliType)
+            (writeStep : StructMarshalStep -> IlMachineState -> IlMachineState)
             (state : IlMachineState)
             : IlMachineState
             =
@@ -889,45 +965,73 @@ module StructMarshalStub =
             // the same bytes, and CoreCLR marshals them in declaration order, so the later one
             // wins.
             for step in plan.Steps do
-                state <- writeAt step.Placement.NativeOffset (valueFor step) state
+                state <- writeStep step state
 
             state
 
-        /// The zero of a step's *native* form. Not the zero of its managed form: an `OADate`
+        /// The zero of a step's *native* form, where that is a single value; `None` for a fixed
+        /// string, which is a run of characters. Not the zero of its managed form: an `OADate`
         /// step's native cell is a `double`, and installing a zeroed `DateTime` there would leave
         /// the destination holding a managed-shaped cell.
-        let nativeZero (step : StructMarshalStep) : CliType =
+        let nativeZero (step : StructMarshalStep) : CliType option =
             match step.Kind with
-            | StructMarshalFieldKind.OADate -> CliType.Numeric (CliNumericType.Float64 0.0)
-            | StructMarshalFieldKind.WinBool -> CliType.Numeric (CliNumericType.Int32 0)
+            | StructMarshalFieldKind.OADate -> Some (CliType.Numeric (CliNumericType.Float64 0.0))
+            | StructMarshalFieldKind.WinBool -> Some (CliType.Numeric (CliNumericType.Int32 0))
             | StructMarshalFieldKind.CBool
-            | StructMarshalFieldKind.AnsiChar _ -> CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy))
-            | StructMarshalFieldKind.CopyBytes -> CliType.ZeroLike step.Value
+            | StructMarshalFieldKind.AnsiChar _ ->
+                Some (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy)))
+            | StructMarshalFieldKind.CopyBytes -> Some (CliType.ZeroLike step.Value)
+            | StructMarshalFieldKind.FixedAnsiString _
+            | StructMarshalFieldKind.FixedUtf16String _ -> None
 
         let clearImage (plan : StructMarshalPlan) (state : IlMachineState) : IlMachineState =
-            writeImage plan nativeZero state
+            let clearStep (step : StructMarshalStep) (state : IlMachineState) : IlMachineState =
+                match nativeZero step with
+                | Some zero -> writeAt step.Placement.NativeOffset zero state
+                | None ->
+                    CellAwareMemOps.clear
+                        baseClassTypes
+                        operation
+                        state
+                        (addressOf step.Placement.NativeOffset state)
+                        step.Placement.NativeSize.Size
 
-        /// Read a step's native value, which for every kind but `CopyBytes` is a single scalar of
-        /// the width and type its `nativeZero` has.
+            writeImage plan clearStep state
+
+        /// Read the native value of a step whose native form is a single value.
         let readNativeScalar
             (step : StructMarshalStep)
             (native : ManagedPointerSource)
             (state : IlMachineState)
             : CliType
             =
-            IlMachineState.readManagedByrefAs
-                baseClassTypes
+            match nativeZero step with
+            | Some zero ->
+                IlMachineState.readManagedByrefAs
+                    baseClassTypes
+                    state
+                    zero
+                    (ManagedPointerSource.requireAddressed native)
+            | None ->
+                failwith $"%s{operation}: field %s{step.Placement.Field.Name} has no scalar native form: %O{step.Kind}"
+
+        let pushInt32 (value : int) (state : IlMachineState) : IlMachineState =
+            IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 value)) thread state
+
+        /// Push an address as the `IntPtr` a fixed-string helper takes.
+        let pushNativeAddress (address : ManagedPointerSource) (state : IlMachineState) : IlMachineState =
+            IlMachineState.pushToEvalStack'
+                (EvalStackValue.NativeInt (NativeIntSource.ofManagedPointer address))
+                thread
                 state
-                (nativeZero step)
-                (ManagedPointerSource.requireAddressed native)
 
         match call.Operation with
         | StructMarshalOperation.Cleanup ->
             // CoreLib calls the stub with `Cleanup` before `Marshal` when `fDeleteOld` is set, to
             // release whatever the previous contents owned. Every field kind we support owns
-            // nothing — a copied value, an OADate double, a BOOL and an ANSI byte all live
-            // entirely inside the destination buffer — so there is nothing to release, and a field kind that *did*
-            // own native memory (a `ByValTStr`, an allocated array) would have to release it
+            // nothing — a copied value, an OADate double, a BOOL, an ANSI byte and a fixed string
+            // all live entirely inside the destination buffer — so there is nothing to release. A
+            // field kind that *did* own native memory (an `LPStr`, say) would have to release it
             // here; `tryComputePlan` refuses every such kind today.
             //
             // The zeroing, though, is not optional: .NET 10's stub clears the native image after the
@@ -950,7 +1054,8 @@ module StructMarshalStub =
             // `OADate` field is `ldflda home; ldind.r8 native; call DateMarshaler.ConvertToManaged;
             // call DateTime::.ctor(long)` (ilmarshalers.cpp:1251), so each takes two guest calls,
             // and an `AnsiChar` field is `ldind.u1 native; call AnsiCharMarshaler.ConvertToManaged`
-            // and a store (ilmarshalers.cpp:1459), so one; the stub is re-entered after each call.
+            // and a store (ilmarshalers.cpp:1459), so one, as is a fixed string's, whose helper takes
+            // the native address and the field's length; the stub is re-entered after each call.
             // Progress is kept on this frame's evaluation stack, which nothing but this code pushes
             // to. Top first, it holds one of:
             //
@@ -958,8 +1063,8 @@ module StructMarshalStub =
             //   k                             fields 0..k-1 have been unmarshalled;
             //   ticks; &home; k               field k-1 is a DateTime whose tick count is in hand,
             //                                 and whose constructor is next;
-            //   c; k                          field k-1 is an ANSI char converted to `c`, which is
-            //                                 yet to be stored.
+            //   v; k                          field k-1 is an ANSI char or a fixed string,
+            //                                 converted to `v`, which is yet to be stored.
             //
             // The counter is sound only while the plan's step order is a deterministic function
             // of the type, which `typePlan` is: it is computed from the type's zero, never from
@@ -1046,7 +1151,7 @@ module StructMarshalStub =
                             state
 
                     state
-                    |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 (index + 1))) thread
+                    |> pushInt32 (index + 1)
                     |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer (homeOf step)) thread
                     |> IlMachineState.pushToEvalStack oaDate thread
                     |> callGuest convertToManaged
@@ -1081,8 +1186,40 @@ module StructMarshalStub =
                             state
 
                     state
-                    |> IlMachineState.pushToEvalStack (CliType.Numeric (CliNumericType.Int32 (index + 1))) thread
+                    |> pushInt32 (index + 1)
                     |> IlMachineState.pushToEvalStack nativeByte thread
+                    |> callGuest convertToManaged
+                | StructMarshalFieldKind.FixedAnsiString (length, _, _) ->
+                    let state, convertToManaged =
+                        stubHelperMethod
+                            operation
+                            "CSTRMarshaler"
+                            "ConvertFixedToManaged"
+                            2
+                            loggerFactory
+                            baseClassTypes
+                            state
+
+                    state
+                    |> pushInt32 (index + 1)
+                    |> pushNativeAddress native
+                    |> pushInt32 length
+                    |> callGuest convertToManaged
+                | StructMarshalFieldKind.FixedUtf16String length ->
+                    let state, convertToManaged =
+                        stubHelperMethod
+                            operation
+                            "FixedWSTRMarshaler"
+                            "ConvertToManaged"
+                            2
+                            loggerFactory
+                            baseClassTypes
+                            state
+
+                    state
+                    |> pushInt32 (index + 1)
+                    |> pushNativeAddress native
+                    |> pushInt32 length
                     |> callGuest convertToManaged
 
             let frame = IlMachineState.getFrame thread frameId state
@@ -1105,20 +1242,31 @@ module StructMarshalStub =
 
                 let state, ctor = dateTimeTicksCtor operation loggerFactory baseClassTypes state
                 callGuest ctor state
-            | [ EvalStackValue.Int32 _ as converted ; EvalStackValue.Int32 (Int32Source.Verbatim k) ] ->
+            | [ converted ; EvalStackValue.Int32 (Int32Source.Verbatim k) ] ->
                 let step =
                     if 0 < k && k <= steps.Length then
                         Some steps.[k - 1]
                     else
                         None
 
-                match step with
-                | Some ({
-                            Kind = StructMarshalFieldKind.AnsiChar _
-                        } as step) ->
+                let convertedField =
+                    match step, converted with
+                    | Some step, EvalStackValue.Int32 _ ->
+                        match step.Kind with
+                        | StructMarshalFieldKind.AnsiChar _ -> Some (step, CliType.Char (0uy, 0uy))
+                        | _ -> None
+                    | Some step, EvalStackValue.ObjectRef _ ->
+                        match step.Kind with
+                        | StructMarshalFieldKind.FixedAnsiString _
+                        | StructMarshalFieldKind.FixedUtf16String _ -> Some (step, CliType.ObjectRef None)
+                        | _ -> None
+                    | _, _ -> None
+
+                match convertedField with
+                | Some (step, template) ->
                     let _, state = IlMachineState.popEvalStack thread state
                     let _, state = IlMachineState.popEvalStack thread state
-                    let value = EvalStackValue.toCliTypeCoerced (CliType.Char (0uy, 0uy)) converted
+                    let value = EvalStackValue.toCliTypeCoerced template converted
 
                     IlMachineState.writeManagedByrefWithBase
                         baseClassTypes
@@ -1128,7 +1276,7 @@ module StructMarshalStub =
                     |> unmarshalFrom k
                 | _ ->
                     failwith
-                        $"%s{operation}: unmarshalling %O{typeHandle}, found a converted value %O{converted} for field %d{k - 1}, which is not an ANSI char field"
+                        $"%s{operation}: unmarshalling %O{typeHandle}, found a converted value %O{converted} for field %d{k - 1}, which no conversion of that field produces"
             | stack ->
 
             let resumeAt, state =
@@ -1181,7 +1329,9 @@ module StructMarshalStub =
             |> List.filter (fun step ->
                 match step.Kind with
                 | StructMarshalFieldKind.OADate
-                | StructMarshalFieldKind.AnsiChar _ -> true
+                | StructMarshalFieldKind.AnsiChar _
+                | StructMarshalFieldKind.FixedAnsiString _
+                | StructMarshalFieldKind.FixedUtf16String _ -> true
                 | StructMarshalFieldKind.CopyBytes
                 | StructMarshalFieldKind.WinBool
                 | StructMarshalFieldKind.CBool -> false
@@ -1196,6 +1346,20 @@ module StructMarshalStub =
             // frame, so the dispatch loop runs the callee and then re-enters us with its result on
             // our evaluation stack.
             let next = conversions.[completedCount]
+
+            // A fixed string's helper writes through a pointer, which in CoreCLR is into the image.
+            // Here it writes to zeroed memory of the stub's own, copied into the image once every
+            // conversion has completed. So a helper that throws after writing part of the string
+            // leaves the image zeroed, as CoreCLR's Cleanup stream does.
+            let pushScratch (state : IlMachineState) : ManagedPointerSource * IlMachineState =
+                let scratch, state =
+                    IlMachineState.allocateStackMemory
+                        thread
+                        MemoryBlockInitialization.ZeroInitialized
+                        next.Placement.NativeSize.Size
+                        state
+
+                scratch, pushNativeAddress scratch state
 
             match next.Kind with
             | StructMarshalFieldKind.OADate ->
@@ -1220,6 +1384,46 @@ module StructMarshalStub =
                 |> IlMachineState.pushToEvalStack next.Value thread
                 |> IlMachineState.pushToEvalStack (CliType.ofBool bestFit) thread
                 |> IlMachineState.pushToEvalStack (CliType.ofBool throwOnUnmappableChar) thread
+                |> callGuest convertToNative
+            | StructMarshalFieldKind.FixedAnsiString (length, bestFit, throwOnUnmappableChar) ->
+                let state, convertToNative =
+                    stubHelperMethod
+                        operation
+                        "CSTRMarshaler"
+                        "ConvertFixedToNative"
+                        4
+                        loggerFactory
+                        baseClassTypes
+                        state
+
+                let flags =
+                    (if bestFit then 1 else 0) ||| (if throwOnUnmappableChar then 1 <<< 8 else 0)
+
+                let scratch, state = pushScratch state
+
+                state
+                |> pushInt32 flags
+                |> IlMachineState.pushToEvalStack next.Value thread
+                |> pushNativeAddress scratch
+                |> pushInt32 length
+                |> callGuest convertToNative
+            | StructMarshalFieldKind.FixedUtf16String length ->
+                let state, convertToNative =
+                    stubHelperMethod
+                        operation
+                        "FixedWSTRMarshaler"
+                        "ConvertToNative"
+                        3
+                        loggerFactory
+                        baseClassTypes
+                        state
+
+                let scratch, state = pushScratch state
+
+                state
+                |> IlMachineState.pushToEvalStack next.Value thread
+                |> pushNativeAddress scratch
+                |> pushInt32 length
                 |> callGuest convertToNative
             | StructMarshalFieldKind.CopyBytes
             | StructMarshalFieldKind.WinBool
@@ -1249,28 +1453,49 @@ module StructMarshalStub =
             | other ->
                 failwith $"%s{operation}: field %s{step.Placement.Field.Name} marshals as a bool, but holds %O{other}"
 
-        let valueFor (step : StructMarshalStep) : CliType =
+        let writeStep (step : StructMarshalStep) (state : IlMachineState) : IlMachineState =
+            let writeValue (value : CliType) : IlMachineState =
+                writeAt step.Placement.NativeOffset value state
+
             match step.Kind with
-            | StructMarshalFieldKind.CopyBytes -> step.Value
+            | StructMarshalFieldKind.CopyBytes -> writeValue step.Value
             | StructMarshalFieldKind.WinBool ->
-                CliType.Numeric (CliNumericType.Int32 (if managedBool step then 1 else 0))
+                writeValue (CliType.Numeric (CliNumericType.Int32 (if managedBool step then 1 else 0)))
             | StructMarshalFieldKind.CBool ->
                 CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim (if managedBool step then 1uy else 0uy)))
+                |> writeValue
             | StructMarshalFieldKind.OADate ->
                 match nextConversion step with
-                | EvalStackValue.Float (EvalStackFloat.Double f) -> CliType.Numeric (CliNumericType.Float64 f)
+                | EvalStackValue.Float (EvalStackFloat.Double f) ->
+                    writeValue (CliType.Numeric (CliNumericType.Float64 f))
                 | other ->
                     failwith
                         $"%s{operation}: expected DateMarshaler.ConvertToNative's double for field %s{step.Placement.Field.Name}, found %O{other}"
             | StructMarshalFieldKind.AnsiChar _ ->
                 match nextConversion step with
                 | EvalStackValue.Int32 (Int32Source.Verbatim b) when 0 <= b && b <= 255 ->
-                    CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim (byte b)))
+                    writeValue (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim (byte b))))
                 | other ->
                     failwith
                         $"%s{operation}: expected AnsiCharMarshaler.ConvertToNative's byte for field %s{step.Placement.Field.Name}, found %O{other}"
+            | StructMarshalFieldKind.FixedAnsiString _
+            | StructMarshalFieldKind.FixedUtf16String _ ->
+                let scratch =
+                    managedPointerOf
+                        operation
+                        $"the converted string for field %s{step.Placement.Field.Name}"
+                        (nextConversion step)
 
-        let state = writeImage plan valueFor state
+                CellAwareMemOps.copy
+                    baseClassTypes
+                    operation
+                    CellAwareCopyPolicy.CpblkForward
+                    state
+                    (addressOf step.Placement.NativeOffset state)
+                    scratch
+                    step.Placement.NativeSize.Size
+
+        let state = writeImage plan writeStep state
 
         if not (List.isEmpty remainingConversions) then
             failwith

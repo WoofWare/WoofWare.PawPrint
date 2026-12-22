@@ -483,24 +483,44 @@ type BaseClassTypes<'corelib> =
 [<RequireQualifiedAccess>]
 module TypeInfo =
     // CoreCLR's `TypeString::AppendNestedTypeDef` (`vm/typestring.cpp`), with `render` applied to
-    // each Namespace column and Name before they are joined.
-    let rec private nestedName
+    // each Namespace column and Name before they are joined. A loop, not a recursion, because a
+    // NestedClass table may chain more rows than the stack has room for.
+    let private nestedName
         (render : string -> string)
-        (get : TypeDefinitionHandle -> TypeInfo<_, _>)
+        (get : TypeDefinitionHandle -> TypeInfo<'a, 'b>)
         (ty : TypeInfo<'a, 'b>)
         : string
         =
-        let own =
-            if String.IsNullOrEmpty ty.Namespace then
-                render ty.Name
+        let own (row : TypeInfo<'a, 'b>) : string =
+            if String.IsNullOrEmpty row.Namespace then
+                render row.Name
             else
-                $"%s{render ty.Namespace}.%s{render ty.Name}"
+                $"%s{render row.Namespace}.%s{render row.Name}"
 
-        if ty.IsNested then
-            let parent = get ty.DeclaringType |> nestedName render get
-            $"%s{parent}+%s{own}"
+        if not ty.IsNested then
+            own ty
         else
-            own
+
+        let seen = HashSet<TypeDefinitionHandle> ()
+        // Innermost first.
+        let parts = ResizeArray<string> ()
+        let mutable current = ty
+        let mutable walking = true
+
+        while walking do
+            if not (seen.Add current.TypeDefHandle) then
+                failwith
+                    $"the types enclosing %s{own ty} in %s{ty.AssemblyFullName} form a cycle among its NestedClass rows, so it has no full name"
+
+            parts.Add (own current)
+
+            if current.IsNested then
+                current <- get current.DeclaringType
+            else
+                walking <- false
+
+        parts.Reverse ()
+        String.Join ("+", parts)
 
     /// The type's full name by CoreCLR's nesting rule, `TypeString::AppendNestedTypeDef`
     /// (`vm/typestring.cpp`): each row of the nesting chain, outermost first, is its own Namespace
@@ -508,13 +528,13 @@ module TypeInfo =
     /// `typeof(Enclosing.Inner).FullName` is `Enclosing+Inner`, and a row with namespace `A` and name
     /// `Sys` nested in `Probe.Outer` is `Probe.Outer+A.Sys`. The columns are as the metadata holds
     /// them; `escapedFullName` is the spelling `Type.FullName` and `Type.ToString()` give a
-    /// non-generic type.
+    /// non-generic type. Fails if the enclosing types form a cycle.
     let fullName (get : TypeDefinitionHandle -> TypeInfo<_, _>) (ty : TypeInfo<'a, 'b>) : string = nestedName id get ty
 
     /// `fullName` as `Type.FullName` and `Type.ToString()` render it for a non-generic type: each
     /// Namespace column and Name is escaped by `TypeNameEscaping.escape` before the rows are joined,
     /// as CoreCLR's `TypeNameBuilder::AddName` escapes each, so the `.` and `+` that join them are
-    /// never escaped.
+    /// never escaped. Fails if the enclosing types form a cycle.
     let escapedFullName (get : TypeDefinitionHandle -> TypeInfo<_, _>) (ty : TypeInfo<'a, 'b>) : string =
         nestedName TypeNameEscaping.escape get ty
 

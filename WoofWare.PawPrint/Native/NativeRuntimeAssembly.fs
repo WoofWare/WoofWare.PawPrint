@@ -9,7 +9,7 @@ module NativeRuntimeAssembly =
     /// forwarder led nowhere, or the type it found depends on one that cannot be loaded.
     /// </summary>
     /// <remarks>
-    /// Three cases because .NET 10 does three different things, measured at both
+    /// Separate cases because .NET 10 answers each differently, measured at both
     /// <c>throwOnError</c> settings. They are not interchangeable: collapsing any two makes one of
     /// the two answers wrong.
     /// </remarks>
@@ -25,7 +25,11 @@ module NativeRuntimeAssembly =
 
         /// Raise <c>TypeLoadException</c>. Nothing on the way out catches it, so the guest sees it
         /// whichever way it asked.
-        | BaseTypeAbsent of TypeResolutionMiss
+        | BaseTypeAbsent of AbsentBaseType
+
+        /// Raise <c>TypeLoadException</c>, as for <c>BaseTypeAbsent</c>, naming this definition, at
+        /// which the base chain of the type found is circular.
+        | BaseTypeCircular of ResolvedTypeIdentity
 
     let private splitAtLastDot (name : string) : string * string =
         // CoreCLR's ns::FindSep walks back from the end and splits at the
@@ -672,12 +676,14 @@ module NativeRuntimeAssembly =
                 // catches it `when (!throwOnFileNotFound)` — so raising it is what lets
                 // `throwOnError: false` answer null while `throwOnError: true` throws.
                 ForwarderMiss.AssemblyUnavailable reference, state, None
-            | ExportedTypeResolution.BaseTypeAbsent typeMiss ->
+            | ExportedTypeResolution.BaseTypeAbsent absent ->
                 // The type was found; something in its base chain is not declared where the
                 // metadata says. That is a load failure of a *type*, not of an assembly, so the
                 // catch in `RuntimeAssembly.GetTypeCore` does not apply and the guest sees it
                 // either way.
-                ForwarderMiss.BaseTypeAbsent typeMiss, state, None
+                ForwarderMiss.BaseTypeAbsent absent, state, None
+            | ExportedTypeResolution.BaseTypeCircular definition ->
+                ForwarderMiss.BaseTypeCircular definition, state, None
 
         // The walk asks the far side for the forwarder row's own spelling, exactly. Under
         // `ignoreCase` that is not the question CoreCLR asked: it carries the fold across the hop,
@@ -804,56 +810,65 @@ module NativeRuntimeAssembly =
                 refuseIfPastFirstHop state export None reference.Name.Name
                 ofResolution (state, ExportedTypeResolution.AssemblyUnavailable reference)
 
-        let resolved =
-            match topLevel with
-            | None -> None
-            | Some (definingAssembly, top) ->
-                let rec walk
-                    (parent : TypeInfo<GenericParamFromMetadata, TypeDefn>)
-                    (rest : string list)
-                    : TypeInfo<GenericParamFromMetadata, TypeDefn> option
-                    =
-                    match rest with
-                    | [] -> Some parent
-                    | segment :: rest ->
-                        match nestedTypeDef definingAssembly parent.TypeDefHandle segment with
-                        | None -> None
-                        | Some child -> walk child rest
+        // Allocating a type's `RuntimeType` walks its base chain, and that walk cannot load, so
+        // whatever the lookup arrives at is primed here: the forwarder path primed the *forwarded*
+        // type, but nothing has primed a `TypeDef` hit in the asking assembly or a nested type.
+        // Priming can itself need an assembly nobody supplies, which is reported the way the
+        // forwarder path reports it, because it is the same fact.
+        let prime
+            (state : IlMachineState)
+            (definingAssembly : DumpedAssembly)
+            (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+            : IlMachineState * ForwarderMiss option
+            =
+            let assemblies, failure =
+                TypeResolution.tryPrimeBaseChain
+                    ctx.LoggerFactory
+                    state.DotnetRuntimeDirs
+                    state.TypeSystem._LoadedAssemblies
+                    definingAssembly
+                    typeInfo
 
-                walk top nestedNames |> Option.map (fun typeInfo -> definingAssembly, typeInfo)
-
-        // Arriving at the type is not enough to hand it over: allocating its `RuntimeType`
-        // walks its base chain, and that walk cannot load. The forwarder path primed the
-        // *forwarded* type, but a `TypeDef` hit in the asking assembly and a nested type
-        // reached by the walk have not been primed by anything, and nothing guarantees that
-        // any other route touched them first. Priming can itself need an assembly nobody
-        // supplies, which is reported the way the forwarder path reports it, because it is
-        // the same fact.
-        let outcome, state =
-            match resolved with
-            | None -> Choice1Of2 miss, state
-            | Some (definingAssembly, typeInfo) ->
-                match
-                    TypeResolution.tryPrimeBaseChain
-                        ctx.LoggerFactory
-                        state.DotnetRuntimeDirs
-                        state.TypeSystem._LoadedAssemblies
-                        definingAssembly
-                        typeInfo
-                with
-                | assemblies, None ->
-                    Choice2Of2 typeInfo, state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
-                | assemblies, Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.NoSuchAssembly reference)) ->
-                    Choice1Of2 (ForwarderMiss.AssemblyUnavailable reference),
-                    state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
-                | assemblies, Some (BaseChainFailure.BaseTypeAbsent typeMiss) ->
-                    Choice1Of2 (ForwarderMiss.BaseTypeAbsent typeMiss),
-                    state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
-                | _, Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.LoadingNotPermitted _) as failure) ->
+            let miss =
+                match failure with
+                | None -> None
+                | Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.NoSuchAssembly reference)) ->
+                    Some (ForwarderMiss.AssemblyUnavailable reference)
+                | Some (BaseChainFailure.BaseTypeAbsent absent) -> Some (ForwarderMiss.BaseTypeAbsent absent)
+                | Some (BaseChainFailure.Circular definition) -> Some (ForwarderMiss.BaseTypeCircular definition)
+                | Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.LoadingNotPermitted _) as failure) ->
                     // Unreachable: the loader used here reads files.
                     failwith $"%s{operation}: %s{string<BaseChainFailure> failure}"
-                | _, Some (BaseChainFailure.Unmodelled unmodelled) ->
-                    failwith $"%s{operation}: %s{unmodelled.Diagnostic}"
+                | Some (BaseChainFailure.Unmodelled unmodelled) -> failwith $"%s{operation}: %s{unmodelled.Diagnostic}"
+
+            state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies), miss
+
+        // `AssemblyNative_GetTypeCore` loads the type each segment names before it looks the next
+        // segment up inside it, so an enclosing type that cannot be loaded is what is reported,
+        // whatever the nested type is like and whether or not there is one.
+        let rec walk
+            (state : IlMachineState)
+            (definingAssembly : DumpedAssembly)
+            (current : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+            (rest : string list)
+            : Choice<ForwarderMiss, TypeInfo<GenericParamFromMetadata, TypeDefn>> * IlMachineState
+            =
+            match prime state definingAssembly current with
+            | state, Some miss -> Choice1Of2 miss, state
+            | state, None ->
+
+            match rest with
+            | [] -> Choice2Of2 current, state
+            | segment :: rest ->
+
+            match nestedTypeDef definingAssembly current.TypeDefHandle segment with
+            | None -> Choice1Of2 ForwarderMiss.AnswerNull, state
+            | Some child -> walk state definingAssembly child rest
+
+        let outcome, state =
+            match topLevel with
+            | None -> Choice1Of2 miss, state
+            | Some (definingAssembly, top) -> walk state definingAssembly top nestedNames
 
         match outcome with
         | Choice1Of2 miss ->
@@ -879,25 +894,35 @@ module NativeRuntimeAssembly =
                     ctx.BaseClassTypes.FileNotFoundException
                     (Some $"Could not load file or assembly '%s{reference.FullName}'.")
                     state
-            | ForwarderMiss.BaseTypeAbsent typeMiss ->
-                // Wording measured off .NET 10, which reports the *base* type's name and the
-                // assembly that was supposed to declare it. `TypeName` is that same name there
-                // and stays null here, for the reason given on the sibling arm above.
-                let message =
-                    match typeMiss with
-                    | TypeResolutionMiss.TopLevelTypeAbsent (searchedIn, missNs, missName) ->
-                        let qualified =
-                            match missNs with
-                            | None
-                            | Some "" -> missName
-                            | Some missNs -> $"%s{missNs}.%s{missName}"
+            | ForwarderMiss.BaseTypeAbsent absent ->
+                // Measured on .NET 10 and 11: they report the *base* type, as the reference to it
+                // spells it.
+                let typeName =
+                    if absent.Namespace = "" then
+                        absent.Name
+                    else
+                        $"%s{absent.Namespace}.%s{absent.Name}"
 
-                        $"Could not load type '%s{qualified}' from assembly '%s{searchedIn}'."
-                    | TypeResolutionMiss.NestedTypeAbsent (searchedIn, declaringType, missNs, missName) ->
-                        let spelled = if missNs = "" then missName else $"%s{missNs}.%s{missName}"
-                        $"Could not load type '%s{declaringType}+%s{spelled}' from assembly '%s{searchedIn}'."
+                NativeHandlerResult.raiseExceptionWithFields
+                    ctx.BaseClassTypes.TypeLoadException
+                    (IlMachineMemberResolution.classLoadGeneralFields typeName absent.Scope)
+                    state
+            | ForwarderMiss.BaseTypeCircular definition ->
+                let definedIn =
+                    state.TypeSystem._LoadedAssemblies.ByDefinitionName definition.AssemblyFullName
 
-                NativeHandlerResult.raiseExceptionWithMessage ctx.BaseClassTypes.TypeLoadException (Some message) state
+                // `ClassLoader::ThrowTypeLoadException` renders the name with
+                // `TypeString::AppendTypeKey`: the nesting chain, with reserved characters escaped,
+                // and no instantiation even for a generic definition.
+                let typeName =
+                    TypeInfo.escapedFullName
+                        (fun h -> definedIn.TypeDefs.[h])
+                        definedIn.TypeDefs.[definition.TypeDefinition.Get]
+
+                NativeHandlerResult.raiseExceptionWithFields
+                    ctx.BaseClassTypes.TypeLoadException
+                    (IlMachineMemberResolution.classLoadGeneralFields typeName definedIn.DefinitionFullName)
+                    state
         | Choice2Of2 typeInfo ->
             let runtimeTypeAddr, state =
                 if typeInfo.Generics.IsEmpty then
