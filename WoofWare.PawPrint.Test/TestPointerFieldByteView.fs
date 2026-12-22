@@ -519,7 +519,8 @@ module TestPointerFieldByteView =
 
         Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
 
-    /// An `ldfld` starting partway into a stored pointer names no cell.
+    /// An `ldfld` starting partway into a stored pointer names no cell, and a pointer is never put
+    /// together from bytes, whether they have numbers or only names.
     [<Test>]
     let ``ldfld of a pointer field misaligned with the stored pointer is refused`` () : unit =
         let gen =
@@ -532,10 +533,20 @@ module TestPointerFieldByteView =
         let property (case : Case, residue : int) : unit =
             let state, cursor = case.CursorAt (case.TargetOffset + residue)
 
-            messageOf (fun () ->
-                IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
-            )
-            |> shouldContainText "refusing byte view"
+            let message =
+                messageOf (fun () ->
+                    IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
+                )
+
+            // The other refusals are of a read past the end of the storage, and of numbers.
+            let image = image case
+            let start = case.TargetOffset + residue
+
+            if
+                start + pointerSize <= image.Length
+                && (UInt8Source.tryValues image.[start .. start + pointerSize - 1]).IsNone
+            then
+                message |> shouldContainText "refusing byte view"
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
 
