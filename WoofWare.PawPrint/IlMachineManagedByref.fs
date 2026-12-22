@@ -4409,7 +4409,8 @@ module IlMachineManagedByref =
         | CliByteAddressabilityRejection.NativeIntSourceNotByteAddressable _
         | CliByteAddressabilityRejection.Int64SourceNotByteAddressable _
         // The destination cell is one byte wide and holds a named byte, so a byte-wide payload
-        // covers it exactly and replacing the cell is the same range as scattering into it.
+        // covers it exactly and replacing the cell is the same range as scattering into it. The
+        // cell stays a `byte`; see `replacementFor`.
         | CliByteAddressabilityRejection.UInt8SourceNotByteAddressable _ -> true
         | CliByteAddressabilityRejection.RuntimePointer ->
             match CliType.unwrapPrimitiveLike newValue with
@@ -4426,6 +4427,18 @@ module IlMachineManagedByref =
         | CliByteAddressability.ByteAddressable -> None
         | CliByteAddressability.SymbolicallyAddressable rejection
         | CliByteAddressability.Rejected rejection -> Some rejection
+
+    /// What to replace `existing` with to store `newValue` over the whole of it. A cell holding a
+    /// named byte is a `byte`, and must stay one: `stind.i1` stores every byte as an `sbyte`, and a
+    /// later load sign- or zero-extends by the type of the cell it finds. Any other cell takes the
+    /// value in its own shape.
+    let private replacementFor (existing : CliType) (newValue : CliType) : CliType =
+        match existing, CliType.ByteAddressability newValue with
+        | CliType.Numeric (CliNumericType.UInt8 _), CliByteAddressability.ByteAddressable when
+            CliType.sizeOf newValue = 1
+            ->
+            CliType.ofBytesLike existing (CliType.ToBytes newValue)
+        | _ -> newValue
 
     let private writeExactWidthPrimitiveTypedStore
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -4708,7 +4721,7 @@ module IlMachineManagedByref =
                             baseClassTypes
                             state
                             src
-                            newValue
+                            (replacementFor existing newValue)
                             $"destination cell's existing %s{rejection.Description}"
                             (Some existing)
                     | ValueNone -> writeManagedByrefBytesOrTypedCell baseClassTypes state src newValue
@@ -4728,7 +4741,7 @@ module IlMachineManagedByref =
                             baseClassTypes
                             state
                             src
-                            newValue
+                            (replacementFor existing newValue)
                             $"destination's existing %s{rejection.Description}"
                             (Some existing)
                     | _ -> writeManagedByrefBytesOrTypedCell baseClassTypes state src newValue

@@ -21,6 +21,22 @@ public static unsafe class Program
         public int Tail;
     }
 
+    private struct WithHandle
+    {
+        public nint Handle;
+    }
+
+    private sealed class ByteField
+    {
+        public byte Value;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Set(ref byte destination, byte value)
+    {
+        destination = value;
+    }
+
     private static byte ByteAt<T>(ref T storage, int offset)
     {
         return Unsafe.Add(ref Unsafe.As<T, byte>(ref storage), offset);
@@ -82,6 +98,29 @@ public static unsafe class Program
         // The array now holds the bytes of an address, and is an ordinary array still.
         taken[0] = 7;
         if (taken[0] != 7) return 10;
+
+        // A `byte` that has held one is still unsigned: a number stored over it through a byref
+        // reads back as it was stored, however large.
+        byte local = ByteAt(ref target, 0);
+        Set(ref local, 255);
+        int widened = local;
+        if (widened != 255) return 11;
+
+        WithHandle handle = new WithHandle { Handle = typeof(string).TypeHandle.Value };
+        local = ByteAt(ref handle, 0);
+        Set(ref local, 254);
+        widened = local;
+        if (widened != 254) return 12;
+
+        ByteField field = new ByteField { Value = ByteAt(ref target, 1) };
+        Set(ref field.Value, 253);
+        widened = field.Value;
+        if (widened != 253) return 13;
+
+        taken[1] = ByteAt(ref target, 2);
+        Set(ref taken[1], 252);
+        widened = taken[1];
+        if (widened != 252) return 14;
 
         return 0;
     }
