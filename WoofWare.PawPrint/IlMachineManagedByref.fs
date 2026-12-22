@@ -2395,9 +2395,10 @@ module IlMachineManagedByref =
             | TransparentWrapperOutcome.NotTransparent ->
                 failwith
                     $"TODO: object-reference field %O{field} of a byte view is not a transparent single-field wrapper of object-reference storage (storage cell %O{storageValue}); bytewise reinterpret over object-reference storage is not modelled: %O{src}"
-        | CliType.RuntimePointer _ ->
-            failwith
-                $"TODO: runtime-pointer field %O{field} of a byte view; pointer byte views are not modelled: %O{src}"
+        // A pointer has no byte image either, but the byte readers serve one by naming the storage
+        // cell its extent picks out, handing over that cell's pointer. They refuse a pointer
+        // template when no cell matches, because `CliType.OfBytesLike` makes no pointer from bytes.
+        | CliType.RuntimePointer _
         | CliType.Numeric _
         | CliType.Bool _
         | CliType.Char _
