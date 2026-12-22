@@ -282,15 +282,19 @@ module NativeCall =
 
             // Terminates without a bound of its own: a read past the end of the storage `ptr` points
             // into raises.
-            let rec loop (charIndex : int) (chars : char list) : string =
-                let c = readUtf16Char operation baseClassTypes state charConcreteType ptr charIndex
+            // The length is found before anything is kept, because untouched memory costs a block
+            // nothing: collecting while scanning could exhaust the host before reaching the end of a
+            // large block that holds no terminator.
+            let charAt : int -> char =
+                readUtf16Char operation baseClassTypes state charConcreteType ptr
 
-                if c = char 0 then
-                    chars |> List.rev |> Array.ofList |> System.String
+            let rec lengthFrom (charIndex : int) : int =
+                if charAt charIndex = char 0 then
+                    charIndex
                 else
-                    loop (charIndex + 1) (c :: chars)
+                    lengthFrom (charIndex + 1)
 
-            loop 0 []
+            Array.init (lengthFrom 0) charAt |> System.String
 
     /// The bytes of `value` as a NUL-terminated `char*`: each of its UTF-16 code units as two
     /// little-endian bytes, in order, then two zero bytes.
@@ -430,16 +434,19 @@ module NativeCall =
 
             // Terminates without a bound of its own: a read past the end of the storage `ptr` points
             // into raises.
-            let rec loop (byteIndex : int) (bytes : byte list) : byte array =
-                let b =
-                    readNumericByte operation baseClassTypes state byteConcreteType ptr byteIndex
+            // The length is found before anything is kept, because untouched memory costs a block
+            // nothing: collecting while scanning could exhaust the host before reaching the end of a
+            // large block that holds no terminator.
+            let byteAt : int -> byte =
+                readNumericByte operation baseClassTypes state byteConcreteType ptr
 
-                if b = 0uy then
-                    bytes |> List.rev |> Array.ofList
+            let rec lengthFrom (byteIndex : int) : int =
+                if byteAt byteIndex = 0uy then
+                    byteIndex
                 else
-                    loop (byteIndex + 1) (b :: bytes)
+                    lengthFrom (byteIndex + 1)
 
-            loop 0 []
+            Array.init (lengthFrom 0) byteAt
 
     /// `readNullTerminatedBytes`, but scanning at most `maxBytes` bytes of guest
     /// memory — for callers whose own boundary imposes a limit.
