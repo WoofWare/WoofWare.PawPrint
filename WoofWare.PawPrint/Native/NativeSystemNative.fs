@@ -1431,6 +1431,48 @@ module NativeSystemNative =
             |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
             |> NativeHandlerResult.completed
 
+    /// The times `SystemNative_UTimensat` and `SystemNative_FUTimens` read
+    /// through their `times` argument, before they make any call.
+    ///
+    /// The shim reads them itself and screens nothing, so a pointer that names
+    /// no storage is refused as a fault rather than answered EFAULT.
+    let private fileTimesArgument
+        (ctx : NativeCallContext)
+        (operation : string)
+        (argument : CliType)
+        (state : IlMachineState)
+        : TimesArgument
+        =
+        let pointer = bufferPointerArgument operation "times" argument
+
+        let times =
+            match BufferPointer.dereferenceable pointer with
+            | Some storage -> storage
+            | None ->
+                failwith
+                    $"%s{operation}: `times` is %O{pointer}, which names no storage. The C reads two `TimeSpec`s through it unscreened, so a real run would fault; PawPrint does not model that fault. Pass a pointer to two `TimeSpec`s."
+
+        let bytes = readBytesThrough ctx operation times FileTimesPal.TimesByteCount state
+
+        FileTimesPal.decode (bytes.AsSpan ())
+
+    /// Linux's `futimens(3)`: set the times of what `fd` names.
+    let private linuxFutimens
+        (caller : Caller<ThreadId>)
+        (fd : int)
+        (times : TimesArgument)
+        (system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+        : SyscallAnswer * UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+        =
+        // glibc screens a negative descriptor itself, and otherwise makes the
+        // call utimensat(fd, NULL, times, 0). The screen shows: measured on
+        // glibc 2.41, a descriptor not held succeeds when both times are
+        // UTIME_OMIT, while -1 and AT_FDCWD (-100) are EBADF.
+        if fd < 0 then
+            SyscallAnswer.Failed UnixError.EBADF, system
+        else
+            UnixPathResolution.utimensat caller fd NullablePathArgument.Null times 0 system
+
     /// `SystemNative_Rename`: the only syscall here that takes two pathnames,
     /// and so the only one where *when* each is read out of guest memory is
     /// observable.
@@ -1851,7 +1893,7 @@ module NativeSystemNative =
             returning -1 (withErrnoOnly ctx error state)
         | FileStatusAnswer.Reported status ->
 
-        // The shim's futimens, which glibc makes utimensat(fd, NULL, times, 0).
+        // The shim's futimens.
         let fieldsOf (time : UnixTimestamp) : TimespecFields =
             {
                 Seconds = UnixTimestamp.seconds time
@@ -1862,15 +1904,7 @@ module NativeSystemNative =
             TimesArgument.Fields (fieldsOf status.AccessTime, fieldsOf status.ModificationTime)
 
         let timesFailed, state =
-            match
-                UnixPathResolution.utimensat
-                    (state.Kernel.Caller ctx.Thread)
-                    destination
-                    NullablePathArgument.Null
-                    times
-                    0
-                    (system state)
-            with
+            match linuxFutimens (state.Kernel.Caller ctx.Thread) destination times (system state) with
             | SyscallAnswer.Failed error, system -> Some error, withErrno ctx error system state
             | SyscallAnswer.Completed _, system -> None, withAnswered system state
 
@@ -4107,6 +4141,56 @@ module NativeSystemNative =
                 state
         | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int)"
 
+    let private uTimensat (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_UTimensat(const char* path, TimeSpec* times)`
+        // (pal_time.c): an EINTR-retrying `utimensat(2)` from `AT_FDCWD`, which
+        // sets a symbolic link's own times. CoreLib reaches it from
+        // `File.SetLastWriteTime`, `File.SetLastAccessTime` and their siblings,
+        // each given a path.
+        | [ ConcretePointer _ ; ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "SystemNative_UTimensat"
+            let times = fileTimesArgument ctx operation instruction.Arguments.[1] state
+            let flavour = SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform
+
+            // `pathSyscall` reads the path before the kernel is asked, so a
+            // path PawPrint cannot read (the address of a runtime structure) is
+            // refused even with both times omitted, where Linux would succeed
+            // without reading it.
+            pathSyscall
+                ctx
+                operation
+                ""
+                (fun path system ->
+                    let path =
+                        match bufferPointerArgument operation "path" instruction.Arguments.[0], flavour with
+                        | BufferPointer.RawAddress 0UL, SimulatedUnixFlavour.Linux ->
+                            // glibc screened a null path itself, answering
+                            // EINVAL, until 2.41, which passes it to the kernel.
+                            failwith
+                                $"%s{operation}: `path` is null, which glibc 2.40 answers EINVAL for and glibc 2.41 passes to the kernel, so there is no one answer. Pass a path."
+                        | BufferPointer.RawAddress 0UL, SimulatedUnixFlavour.Darwin -> NullablePathArgument.Null
+                        | BufferPointer.RawAddress _, _
+                        | BufferPointer.Storage _, _
+                        | BufferPointer.Symbolic _, _
+                        | BufferPointer.Unstatable _, _ -> NullablePathArgument.NotNull path
+
+                    UnixPathResolution.utimensat
+                        (state.Kernel.Caller ctx.Thread)
+                        (AtDirectory.atFdCwd flavour)
+                        path
+                        times
+                        (FileTimesPal.utimensatFlags flavour)
+                        system
+                )
+                state
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte*, TimeSpec*)"
+
     let private access (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -4740,6 +4824,46 @@ module NativeSystemNative =
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
                 |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
+
+    let private fUTimens (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_FUTimens(intptr_t fd, TimeSpec* times)`
+        // (pal_time.c): an EINTR-retrying `futimens(3)`. CoreLib reaches it from
+        // `File.SetLastWriteTime` and `File.SetLastAccessTime` given a
+        // `SafeFileHandle`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "SystemNative_FUTimens"
+            let fd = fdArgument operation instruction.Arguments.[0]
+
+            match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+            | SimulatedUnixFlavour.Darwin ->
+                failwith
+                    $"%s{operation}: fd %d{fd}: the emulated kernel provides no futimens(2) for Darwin, whose utimensat(2) cannot name an object by its descriptor alone. Add the call to WoofWare.PosixKernel, or set the times by path."
+            | SimulatedUnixFlavour.Linux ->
+
+            let times = fileTimesArgument ctx operation instruction.Arguments.[1] state
+
+            let changed =
+                try
+                    linuxFutimens (state.Kernel.Caller ctx.Thread) fd times state.Kernel.System
+                with :? UnmodelledException as e ->
+                    KernelRefusal.failAdvising $"%s{operation}: fd %d{fd}" "" e
+
+            match changed with
+            | SyscallAnswer.Failed error, system ->
+                withErrno ctx error system state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim -1)) ctx.Thread
+                |> NativeHandlerResult.completed
+            | SyscallAnswer.Completed _, system ->
+                withAnswered system state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) ctx.Thread
+                |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, TimeSpec*)"
 
     let private posixFAdvise (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -10725,6 +10849,8 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CopyFile"), copyFileNative
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FTruncate"), fTruncate
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FChMod"), fChMod
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_UTimensat"), uTimensat
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FUTimens"), fUTimens
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_PosixFAdvise"), posixFAdvise
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FStat"), fStat
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FLock"), fLock

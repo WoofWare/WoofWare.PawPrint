@@ -487,6 +487,7 @@
     <Compile Include="TestNativeHeapRefusals.fs" />
     <Compile Include="TestSinCosOverlapRefusals.fs" />
     <Compile Include="TestMathFTruncateSignallingNaN.fs" />
+    <Compile Include="TestFileTimesRefusals.fs" />
     <Compile Include="TestFusedMultiplyAddNaN.fs" />
     <Compile Include="TestUnsafeAsPointerOperandRefusal.fs" />
     <Compile Include="TestFabricatedRankOneArrayCast.fs" />
