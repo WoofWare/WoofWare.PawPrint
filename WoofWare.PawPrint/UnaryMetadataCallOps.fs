@@ -2117,9 +2117,9 @@ module internal UnaryMetadataCallOps =
         // `Nullable<T>` and `ActivatorCache` substitutes its own `ReturnNull` stub, while
         // `GetBoxInfo` and `GetCreateUninitializedObjectInfo` substitute the underlying `T`'s
         // MethodTable before returning. That
-        // matters beyond tidiness: `Box` never boxes `Nullable<T>` as itself, and the unbox
-        // reader relies on it, so allocating one here would put a heap object on the heap that no
-        // reader is prepared for.
+        // matters beyond tidiness: every caller hands the object to the guest, for which a boxed
+        // `Nullable<T>` is null or a boxed `T`, so allocating one here would show the guest an
+        // object real .NET never does.
         match AllConcreteTypes.lookup typeHandle state.TypeSystem.ConcreteTypes with
         | Some ct when InternalTypeKind.kind ctx.BaseClassTypes ct = InternalTypeKind.Nullable ->
             failwith
