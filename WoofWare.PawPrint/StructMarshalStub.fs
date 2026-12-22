@@ -901,78 +901,18 @@ module StructMarshalStub =
                 (ManagedPointerSource.requireAddressed (addressOf nativeOffset state))
                 value
 
-        /// Write the unmanaged image: `writeStep` writes each step's native form at its placement,
-        /// and for .NET 10's stub every byte not covered by a step is zeroed.
+        /// Zero the whole unmanaged image, padding included, as .NET 10's stub does with `initblk` at
+        /// the top of its Marshal stream (dllimport.cpp:1290, "so we can do a partial cleanup if
+        /// marshalling fails") and at the end of its Cleanup stream (:1319). A guest reading the
+        /// buffer can see it.
         ///
-        /// The gaps have to be zeroed because .NET 10's stub does the equivalent with `initblk`
-        /// over the whole image — at the top of its Marshal stream (dllimport.cpp:1290, "so we can
-        /// do a partial cleanup if marshalling fails") and at the end of its Cleanup stream
-        /// (:1319) — and a guest reading the buffer can see the difference.
-        ///
-        /// The field ranges are not zeroed first, since writing each field slot as a typed value
-        /// replaces whatever it covers.
-        ///
-        /// Known limitation (#801): `CellAwareMemOps.clear` replaces a pointer cell only when the
-        /// cleared range covers all of it. Reuse one buffer for two different struct layouts —
-        /// `{ IntPtr; DateTime }` then `{ int; DateTime }` — and the second layout's padding at
-        /// bytes 4..7 lands inside the first's pointer cell, whose bytes 0..3 have no value to
-        /// keep, so the gap clear throws. CoreCLR's `initblk` has no notion of cells and so has no
-        /// such trouble.
-        let writeImage
-            (plan : StructMarshalPlan)
-            (writeStep : StructMarshalStep -> IlMachineState -> IlMachineState)
-            (state : IlMachineState)
-            : IlMachineState
-            =
-            let mutable state = state
-            let mutable cursor = 0
+        /// Known limitation: a pointer cell in the buffer that lies only partly inside the image
+        /// cannot be cleared, since its bytes outside have no value to keep.
+        let clearImage (plan : StructMarshalPlan) (state : IlMachineState) : IlMachineState =
+            CellAwareMemOps.clear baseClassTypes operation state (addressOf 0 state) plan.NativeSize.Size
 
-            // Placements ascend for sequential layout but not for explicit layout, and explicit
-            // fields may overlap; ordering by offset makes the gap walk correct for both, and
-            // `max` keeps an overlapped range from being re-zeroed as if it were a gap.
-            //
-            // .NET 11's body writes the fields alone, into an image its caller has zeroed.
-            let zeroesGaps =
-                match call.Kind with
-                | StubKind.MarshalStub -> true
-                | StubKind.StructureMarshalerBody -> false
-
-            if zeroesGaps then
-                for step in plan.Steps |> List.sortBy (fun s -> s.Placement.NativeOffset) do
-                    let offset = step.Placement.NativeOffset
-
-                    if offset > cursor then
-                        state <-
-                            CellAwareMemOps.clear
-                                baseClassTypes
-                                operation
-                                state
-                                (addressOf cursor state)
-                                (offset - cursor)
-
-                    cursor <- max cursor (offset + step.Placement.NativeSize.Size)
-
-                if cursor < plan.NativeSize.Size then
-                    state <-
-                        CellAwareMemOps.clear
-                            baseClassTypes
-                            operation
-                            state
-                            (addressOf cursor state)
-                            (plan.NativeSize.Size - cursor)
-
-            // Fields last, and in declaration order: under explicit layout two fields may cover
-            // the same bytes, and CoreCLR marshals them in declaration order, so the later one
-            // wins.
-            for step in plan.Steps do
-                state <- writeStep step state
-
-            state
-
-        /// The zero of a step's *native* form, where that is a single value; `None` for a fixed
-        /// string, which is a run of characters. Not the zero of its managed form: an `OADate`
-        /// step's native cell is a `double`, and installing a zeroed `DateTime` there would leave
-        /// the destination holding a managed-shaped cell.
+        /// The zero of a step's *native* form, which is the shape to read that form as, where it is a
+        /// single value; `None` for a fixed string, which is a run of characters.
         let nativeZero (step : StructMarshalStep) : CliType option =
             match step.Kind with
             | StructMarshalFieldKind.OADate -> Some (CliType.Numeric (CliNumericType.Float64 0.0))
@@ -983,20 +923,6 @@ module StructMarshalStub =
             | StructMarshalFieldKind.CopyBytes -> Some (CliType.ZeroLike step.Value)
             | StructMarshalFieldKind.FixedAnsiString _
             | StructMarshalFieldKind.FixedUtf16String _ -> None
-
-        let clearImage (plan : StructMarshalPlan) (state : IlMachineState) : IlMachineState =
-            let clearStep (step : StructMarshalStep) (state : IlMachineState) : IlMachineState =
-                match nativeZero step with
-                | Some zero -> writeAt step.Placement.NativeOffset zero state
-                | None ->
-                    CellAwareMemOps.clear
-                        baseClassTypes
-                        operation
-                        state
-                        (addressOf step.Placement.NativeOffset state)
-                        step.Placement.NativeSize.Size
-
-            writeImage plan clearStep state
 
         /// Read the native value of a step whose native form is a single value.
         let readNativeScalar
@@ -1495,7 +1421,10 @@ module StructMarshalStub =
                     scratch
                     step.Placement.NativeSize.Size
 
-        let state = writeImage plan writeStep state
+        // In declaration order: under explicit layout two fields may cover the same bytes, and
+        // CoreCLR marshals them in declaration order, so the later one wins.
+        let state =
+            (state, plan.Steps) ||> List.fold (fun state step -> writeStep step state)
 
         if not (List.isEmpty remainingConversions) then
             failwith
