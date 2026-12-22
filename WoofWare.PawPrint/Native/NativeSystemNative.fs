@@ -4758,17 +4758,19 @@ module NativeSystemNative =
 
         match signature.ParameterTypes, signature.ReturnType with
         // `intptr_t SystemNative_OpenAt(intptr_t dirfd, const char* path,
-        // int32_t flags, int32_t mode)`: `SystemNative_Open` from `dirfd`. The
-        // flags are matched loosely, as they are there.
+        // int32_t flags, int32_t mode)`: `SystemNative_Open` from `dirfd`.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
-            _
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
             let operation = "SystemNative_OpenAt"
             requireNet11Export ctx operation
             openFrom ctx operation (Some 0) 1
-        | _ -> NativeCall.refuseDeclaration ctx "nint (nint, byte*, OpenFlags, int)"
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "nint (nint dirfd, byte* path, int flags, int mode), where flags may be an enum over int"
 
     let private mkDirAt (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -4778,7 +4780,9 @@ module NativeSystemNative =
         match signature.ParameterTypes, signature.ReturnType with
         // `int32_t SystemNative_MkDirAt(intptr_t dirfd, const char* path,
         // int32_t mode)`: an EINTR-retrying `mkdirat(2)`, given the mode raw.
-        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; _ ],
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "SystemNative_MkDirAt"
             requireNet11Export ctx operation
@@ -4792,7 +4796,10 @@ module NativeSystemNative =
                 1
                 (fun path system -> UnixNamespace.mkdirat (state.Kernel.Caller ctx.Thread) dirfd path mode system)
                 state
-        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (nint dirfd, byte* path, int mode), where mode may be an enum over int"
 
     let private unlinkAt (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -4803,9 +4810,11 @@ module NativeSystemNative =
         // `int32_t SystemNative_UnlinkAt(intptr_t dirfd, const char* path,
         // int32_t flags)`: `unlinkat(2)`, given the platform's `AT_REMOVEDIR`
         // for PAL_AT_REMOVEDIR (1), and EINVAL without the syscall for any word
-        // but that and 0. The flags are matched loosely because CoreLib
-        // declares them as an enum.
-        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; _ ],
+        // but that and 0. CoreLib declares the flags as its
+        // `Interop.Sys.UnlinkAtFlags` enum.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "SystemNative_UnlinkAt"
             requireNet11Export ctx operation
@@ -4827,7 +4836,10 @@ module NativeSystemNative =
                 1
                 (fun path system -> UnixNamespace.unlinkat (state.Kernel.Caller ctx.Thread) dirfd path flags system)
                 state
-        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, UnlinkAtFlags)"
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (nint dirfd, byte* path, int flags), where flags may be an enum over int"
 
     let private fileSystemSupportsLocking (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
