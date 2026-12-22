@@ -260,6 +260,10 @@ module internal UnaryMetadataFieldOps =
     /// in a single-field struct holding that very field. The shape of `src` therefore decides, and
     /// nothing is read through it: a pointer to a heap object's whole value addresses the wrapper,
     /// which contains the field, and any other pointer addresses the primitive, which *is* it.
+    ///
+    /// In the state returned, the layout of the field's declaring type is one that a byref's `Field`
+    /// step can be resolved in: its fields' types are registered and their assemblies loaded. The
+    /// field's token can be the first thing in the run to need that.
     let private classifyFieldThroughByref
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (fieldId : FieldId)
@@ -272,27 +276,6 @@ module internal UnaryMetadataFieldOps =
         | FieldId.ContinuationSlot _
         | FieldId.InlineArrayElement _ -> FieldThroughByref.Projected, state
         | FieldId.Metadata (declaringType, _, _) ->
-
-        let isCorelibNonGeneric =
-            match declaringType with
-            | ConcreteTypeHandle.Concrete _ ->
-                match AllConcreteTypes.lookup declaringType state.TypeSystem.ConcreteTypes with
-                | Some ct ->
-                    ct.AssemblyFullName = baseClassTypes.Corelib.DefinitionFullName
-                    && ct.Generics.IsEmpty
-                | None -> failwith $"BUG: field %O{fieldId} names a declaring type that is not concretized"
-            | ConcreteTypeHandle.Byref _
-            | ConcreteTypeHandle.Pointer _
-            | ConcreteTypeHandle.FunctionPointer _
-            | ConcreteTypeHandle.OneDimArrayZero _
-            | ConcreteTypeHandle.Continuation _
-            | ConcreteTypeHandle.Array _ -> false
-
-        // `zeroOf` stores only CoreLib's non-generic primitives as bare cells, so this guard is
-        // exact rather than heuristic; it spares every other field the zero-value lookup.
-        if not isCorelibNonGeneric then
-            FieldThroughByref.Projected, state
-        else
 
         let declaringZero, state =
             IlMachineState.cliTypeZeroOfHandle state baseClassTypes declaringType
@@ -383,10 +366,10 @@ module internal UnaryMetadataFieldOps =
                 let relationship, state =
                     classifyFieldThroughByref baseClassTypes fieldId (ManagedPointerSource.Byref addressed) state
 
-                let dest, state =
+                let dest =
                     match relationship with
                     | FieldThroughByref.Projected -> IlMachineState.fieldAddress baseClassTypes state fieldId addressed
-                    | FieldThroughByref.IsContainer _ -> addressed, state
+                    | FieldThroughByref.IsContainer _ -> addressed
 
                 IlMachineState.writeManagedByrefWithBase baseClassTypes state dest valueToStore
             | EvalStackValue.NativeInt _ -> failwith "unexpectedly setting field on a nativeint"
@@ -734,10 +717,9 @@ module internal UnaryMetadataFieldOps =
 
             match classifyFieldThroughByref baseClassTypes fieldId src state with
             | FieldThroughByref.Projected, state ->
-                let address, state =
-                    IlMachineState.fieldAddress baseClassTypes state fieldId addressed
-
-                state, ManagedPointerSource.Byref address
+                state,
+                IlMachineState.fieldAddress baseClassTypes state fieldId addressed
+                |> ManagedPointerSource.Byref
             | FieldThroughByref.IsContainer _, state -> state, src
         | NativeInt nativeIntSource ->
             failwith

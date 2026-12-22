@@ -2511,19 +2511,22 @@ module IlMachineManagedByref =
     /// address of an `x`. The result then records the view as `D`, exactly as if the cast had been
     /// written with `Unsafe.As`.
     ///
-    /// Computes an address and nothing else, so `src` need not address live storage.
+    /// Computes an address and nothing else, so `src` need not address live storage. `D`'s layout
+    /// must already have been built by `cliTypeZeroOfHandle`, in `state` or an ancestor of it: this
+    /// neither loads the assemblies of its fields' types nor registers those types, and nor does
+    /// whatever later resolves the address.
     let fieldAddress
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)
         (field : FieldId)
         (src : AddressedByref)
-        : AddressedByref * IlMachineState
+        : AddressedByref
         =
         let projectFrom (src : AddressedByref) : AddressedByref =
             AddressedByref.appendProjection (ByrefProjection.Field field) src
 
         match FieldId.tryDeclaringType field with
-        | None -> projectFrom src, state
+        | None -> projectFrom src
         | Some declaringType ->
 
         let isLaidOutAsDeclaringType (addressed : CliType) : bool =
@@ -2568,21 +2571,14 @@ module IlMachineManagedByref =
                 | ValueNone -> true
 
         if addressesDeclaringType then
-            projectFrom src, state
+            projectFrom src
         else
 
-        // This registers the types of `declaringType`'s own fields as well as loading their
-        // assemblies. Whatever later walks the chain resolves `declaringType`'s layout without
-        // doing either, and nothing before this need have: a field token can be all that names it.
-        let declaringZero, state =
-            IlMachineTypeResolution.cliTypeZeroOfHandle state baseClassTypes declaringType
-
-        match declaringZero with
+        match zeroOfHandleWithoutLoading baseClassTypes state declaringType with
         | CliType.ValueType _ ->
             src
             |> AddressedByref.appendProjection (ByrefProjection.ReinterpretAs declaringType)
-            |> projectFrom,
-            state
+            |> projectFrom
         // Not a layout that memory can be viewed as: a reference type's zero is an object reference,
         // and a CoreLib primitive's is a bare cell, whose own field is the cell itself. The `Field`
         // step is then resolved by identity in what `src` addresses.
@@ -2590,7 +2586,7 @@ module IlMachineManagedByref =
         | CliType.Bool _
         | CliType.Char _
         | CliType.ObjectRef _
-        | CliType.RuntimePointer _ -> projectFrom src, state
+        | CliType.RuntimePointer _ -> projectFrom src
 
     let readManagedByrefField
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -2609,8 +2605,8 @@ module IlMachineManagedByref =
         | ValueSome _ ->
             // `field` of a raw byte root, directly or after further `Field` steps, is an
             // address like any other `Field` step off that root, and is read at it.
-            let address, state = fieldAddress baseClassTypes state field src
-            readManagedByref baseClassTypes state address
+            fieldAddress baseClassTypes state field src
+            |> readManagedByref baseClassTypes state
         | ValueNone ->
 
         match peelByteView (Some baseClassTypes) state projs with
