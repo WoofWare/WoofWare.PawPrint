@@ -483,9 +483,11 @@ type BaseClassTypes<'corelib> =
 [<RequireQualifiedAccess>]
 module TypeInfo =
     // CoreCLR's `TypeString::AppendNestedTypeDef` (`vm/typestring.cpp`), with `render` applied to
-    // each Namespace column and Name before they are joined.
+    // each Namespace column and Name before they are joined. `inner` holds the rows this one encloses,
+    // on the way out from the type being named: a chain of NestedClass rows that repeats one never ends.
     let rec private nestedName
         (render : string -> string)
+        (inner : TypeDefinitionHandle list)
         (get : TypeDefinitionHandle -> TypeInfo<_, _>)
         (ty : TypeInfo<'a, 'b>)
         : string
@@ -496,8 +498,13 @@ module TypeInfo =
             else
                 $"%s{render ty.Namespace}.%s{render ty.Name}"
 
-        if ty.IsNested then
-            let parent = get ty.DeclaringType |> nestedName render get
+        if List.contains ty.TypeDefHandle inner then
+            failwith
+                $"the types enclosing %s{own} in %s{ty.AssemblyFullName} form a cycle among its NestedClass rows, so it has no full name"
+        elif ty.IsNested then
+            let parent =
+                get ty.DeclaringType |> nestedName render (ty.TypeDefHandle :: inner) get
+
             $"%s{parent}+%s{own}"
         else
             own
@@ -508,15 +515,16 @@ module TypeInfo =
     /// `typeof(Enclosing.Inner).FullName` is `Enclosing+Inner`, and a row with namespace `A` and name
     /// `Sys` nested in `Probe.Outer` is `Probe.Outer+A.Sys`. The columns are as the metadata holds
     /// them; `escapedFullName` is the spelling `Type.FullName` and `Type.ToString()` give a
-    /// non-generic type.
-    let fullName (get : TypeDefinitionHandle -> TypeInfo<_, _>) (ty : TypeInfo<'a, 'b>) : string = nestedName id get ty
+    /// non-generic type. Fails if the enclosing types form a cycle.
+    let fullName (get : TypeDefinitionHandle -> TypeInfo<_, _>) (ty : TypeInfo<'a, 'b>) : string =
+        nestedName id [] get ty
 
     /// `fullName` as `Type.FullName` and `Type.ToString()` render it for a non-generic type: each
     /// Namespace column and Name is escaped by `TypeNameEscaping.escape` before the rows are joined,
     /// as CoreCLR's `TypeNameBuilder::AddName` escapes each, so the `.` and `+` that join them are
-    /// never escaped.
+    /// never escaped. Fails if the enclosing types form a cycle.
     let escapedFullName (get : TypeDefinitionHandle -> TypeInfo<_, _>) (ty : TypeInfo<'a, 'b>) : string =
-        nestedName TypeNameEscaping.escape get ty
+        nestedName TypeNameEscaping.escape [] get ty
 
     let withGenerics<'a, 'b, 'field> (gen : 'b ImmutableArray) (t : TypeInfo<'a, 'field>) : TypeInfo<'b, 'field> =
         {

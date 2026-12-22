@@ -32,35 +32,43 @@ module BaseChainLoading =
             let refreshedSourceAssembly = newAssemblies.[sourceAssembly.Name]
             ensureTypeRefResolved loadAssembly newAssemblies refreshedSourceAssembly typeRef
 
-    let rec private ensureTypeDefnResolved
+    /// The definition a base type's TypeSpec names, if it is one that a base type may have: a
+    /// `GENERICINST CLASS`. CoreCLR refuses any other before it loads the type the TypeSpec names
+    /// (`ClassLoader::LoadApproxTypeThrowing`, clsload.cpp), so what lies beyond one is not walked.
+    let private ensureTypeSpecResolved
         (loadAssembly : IAssemblyLoad)
         (assemblies : LoadedAssemblies)
         (sourceAssembly : DumpedAssembly)
-        (ty : TypeDefn)
+        (typeSpec : TypeDefn)
         : LoadedAssemblies * Result<DumpedAssembly * TypeDefinitionHandle, BaseChainFailure>
         =
-        match ty with
-        | TypeDefn.GenericInstantiation (generic, _) ->
-            ensureTypeDefnResolved loadAssembly assemblies sourceAssembly generic
         // A custom modifier annotates the signature; the type definition being named is the
-        // unmodified one. Stepping into `Modifier` would resolve `InAttribute`/`IsVolatile`/etc.
-        | TypeDefn.Modified m -> ensureTypeDefnResolved loadAssembly assemblies sourceAssembly m.Unmodified
-        | TypeDefn.FromDefinition (identity, _) ->
-            let resolvedAssembly = assemblies.ByDefinitionName identity.AssemblyFullName
-            assemblies, Ok (resolvedAssembly, identity.TypeDefinition.Get)
-        | TypeDefn.FromReference (typeRef, _) -> ensureTypeRefResolved loadAssembly assemblies sourceAssembly typeRef
-        | unexpected ->
+        // unmodified one, and CoreCLR reads each element type past any modifiers before it.
+        let rec unmodified (ty : TypeDefn) : TypeDefn =
+            match ty with
+            | TypeDefn.Modified m -> unmodified m.Unmodified
+            | ty -> ty
+
+        let malformed () : LoadedAssemblies * Result<DumpedAssembly * TypeDefinitionHandle, BaseChainFailure> =
             assemblies,
             Error (
                 BaseChainFailure.Unmodelled
                     {
                         Diagnostic =
-                            sprintf
-                                "Unexpected TypeDefn shape while resolving base type from %s: %O"
-                                sourceAssembly.DefinitionFullName
-                                unexpected
+                            $"a class in %s{sourceAssembly.DefinitionFullName} names its base type by a TypeSpec that is not an instantiation of a generic class, which CoreCLR refuses: %O{typeSpec}"
                     }
             )
+
+        match unmodified typeSpec with
+        | TypeDefn.GenericInstantiation (generic, _) ->
+            match unmodified generic with
+            | TypeDefn.FromDefinition (identity, SignatureTypeKind.Class) ->
+                let resolvedAssembly = assemblies.ByDefinitionName identity.AssemblyFullName
+                assemblies, Ok (resolvedAssembly, identity.TypeDefinition.Get)
+            | TypeDefn.FromReference (typeRef, SignatureTypeKind.Class) ->
+                ensureTypeRefResolved loadAssembly assemblies sourceAssembly typeRef
+            | _ -> malformed ()
+        | _ -> malformed ()
 
     /// <summary>
     /// Load the assemblies the base-type chain of <paramref name="handle"/>, a definition of
@@ -109,7 +117,7 @@ module BaseChainLoading =
         | Some (BaseTypeInfo.TypeSpec baseHandle) ->
             let typeSpec = assy.TypeSpecs.[baseHandle].Signature
 
-            match ensureTypeDefnResolved loadAssembly assemblies assy typeSpec with
+            match ensureTypeSpecResolved loadAssembly assemblies assy typeSpec with
             | newAssemblies, Error failure -> newAssemblies, Some failure
             | newAssemblies, Ok (resolvedAssembly, resolvedHandle) ->
                 ensureBaseTypeAssembliesLoaded loadAssembly newAssemblies visited resolvedAssembly resolvedHandle

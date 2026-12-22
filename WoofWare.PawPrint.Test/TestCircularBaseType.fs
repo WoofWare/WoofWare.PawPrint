@@ -53,6 +53,18 @@ module TestCircularBaseType =
             e.Throw ()
             failwith "unreachable"
 
+    /// How a class's extends clause spells its base class.
+    [<RequireQualifiedAccess>]
+    type private Spelling =
+        /// As a compiler does: a generic base as a `GENERICINST CLASS`, and any other by its token.
+        | WellFormed
+        /// By its token, even if it is generic.
+        | Token
+        /// As a `CLASS` TypeSpec, which CoreCLR refuses.
+        | ClassSpec
+        /// As a `GENERICINST VALUETYPE` TypeSpec, which CoreCLR refuses.
+        | ValueTypeInstantiation
+
     /// A class of a hand-made set of assemblies.
     type private Class =
         {
@@ -67,6 +79,7 @@ module TestCircularBaseType =
             Enclosing : int option
             /// Its base class, by its index in the set; `None` for `System.Object`.
             Base : int option
+            BaseSpelling : Spelling
         }
 
     let private topLevel (assembly : string) (ns : string) (name : string) (baseClass : int option) : Class =
@@ -77,6 +90,7 @@ module TestCircularBaseType =
             Arity = 0
             Enclosing = None
             Base = baseClass
+            BaseSpelling = Spelling.WellFormed
         }
 
     /// The TypeDef row of the class at `index`: `<Module>` is row 1, and an assembly's classes follow
@@ -154,22 +168,31 @@ module TestCircularBaseType =
         let baseToken (c : Class) : EntityHandle =
             match c.Base with
             | None -> objectRef
-            | Some index when classes.[index].Arity = 0 -> definition index
             | Some index ->
-                let blob = BlobBuilder ()
-                blob.WriteByte 0x15uy // GENERICINST
-                blob.WriteByte 0x12uy // CLASS
-                blob.WriteCompressedInteger (CodedIndex.TypeDefOrRef (definition index))
-                blob.WriteCompressedInteger 1
 
-                if c.Arity = 0 then
-                    blob.WriteByte 0x08uy // I4
-                else
-                    blob.WriteByte 0x13uy // VAR
-                    blob.WriteCompressedInteger 0
+            let spec (signature : byte list) (arguments : bool) : EntityHandle =
+                let blob = BlobBuilder ()
+                blob.WriteBytes (Array.ofList signature)
+                blob.WriteCompressedInteger (CodedIndex.TypeDefOrRef (definition index))
+
+                if arguments then
+                    blob.WriteCompressedInteger 1
+
+                    if c.Arity = 0 then
+                        blob.WriteByte 0x08uy // I4
+                    else
+                        blob.WriteByte 0x13uy // VAR
+                        blob.WriteCompressedInteger 0
 
                 md.AddTypeSpecification (md.GetOrAddBlob blob)
                 |> TypeSpecificationHandle.op_Implicit
+
+            match c.BaseSpelling with
+            | Spelling.WellFormed when classes.[index].Arity = 1 -> spec [ 0x15uy ; 0x12uy ] true // GENERICINST CLASS
+            | Spelling.WellFormed
+            | Spelling.Token -> definition index
+            | Spelling.ClassSpec -> spec [ 0x12uy ] false // CLASS
+            | Spelling.ValueTypeInstantiation -> spec [ 0x15uy ; 0x11uy ] true // GENERICINST VALUETYPE
 
         let mutable nextMethod = 1
 
@@ -328,9 +351,15 @@ module TestCircularBaseType =
         | CycleAcrossAssemblies
         /// The chain's cycle passes through both a generic class and one that is not.
         | CycleThroughGeneric
+        /// The chain reaches a cycle by way of a generic class named without an instantiation.
+        | CycleThroughBareGeneric
+        /// The chain ends, and names a generic class without an instantiation on the way.
+        | EndsThroughBareGeneric
+        /// The chain reaches, before it repeats a class, a TypeSpec that no base class may have.
+        | MalformedSpec
 
     let private chainOf (classes : Class list) (start : int) : Chain list =
-        let rec follow (seen : int list) (current : int) : Chain list =
+        let rec follow (seen : int list) (bare : bool) (current : int) : Chain list =
             match List.tryFindIndex ((=) current) seen with
             | Some position ->
                 let cycle = List.take (position + 1) seen
@@ -346,13 +375,21 @@ module TestCircularBaseType =
 
                     if (cycle |> List.distinctBy (fun i -> classes.[i].Arity)).Length > 1 then
                         Chain.CycleThroughGeneric
+
+                    if bare then
+                        Chain.CycleThroughBareGeneric
                 ]
             | None ->
-                match classes.[current].Base with
-                | None -> [ Chain.Ends ]
-                | Some next -> follow (current :: seen) next
+                match classes.[current].Base, classes.[current].BaseSpelling with
+                | None, _ ->
+                    [
+                        if bare then Chain.EndsThroughBareGeneric else Chain.Ends
+                    ]
+                | Some _, (Spelling.ClassSpec | Spelling.ValueTypeInstantiation) -> [ Chain.MalformedSpec ]
+                | Some next, Spelling.WellFormed -> follow (current :: seen) bare next
+                | Some next, Spelling.Token -> follow (current :: seen) (bare || classes.[next].Arity = 1) next
 
-        follow [] start
+        follow [] false start
 
     let private genClasses : Gen<Class list> =
         gen {
@@ -363,23 +400,36 @@ module TestCircularBaseType =
                 |> List.map (fun index ->
                     gen {
                         let! assembly = Gen.elements [ "Left" ; "Right" ]
-                        let! arity = Gen.frequency [ 2, Gen.constant 0 ; 1, Gen.constant 1 ]
+                        let! arity = Gen.elements [ 0 ; 1 ]
 
                         let! baseClass =
-                            Gen.frequency [ 1, Gen.constant None ; 4, Gen.choose (0, count - 1) |> Gen.map Some ]
+                            Gen.frequency [ 1, Gen.constant None ; 3, Gen.choose (0, count - 1) |> Gen.map Some ]
+
+                        let! spelling =
+                            Gen.frequency
+                                [
+                                    7, Gen.constant Spelling.WellFormed
+                                    5, Gen.constant Spelling.Token
+                                    1, Gen.constant Spelling.ClassSpec
+                                    1, Gen.constant Spelling.ValueTypeInstantiation
+                                ]
 
                         let suffix = if arity = 0 then "" else "`1"
 
                         return
                             { topLevel assembly "N" $"C%d{index}%s{suffix}" baseClass with
                                 Arity = arity
+                                BaseSpelling = spelling
                             }
                     }
                 )
                 |> Gen.sequenceToList
         }
 
-    /// Every class of a generated set loads, or is refused naming the same class, as on the host.
+    /// Every class of a generated set loads, or is refused naming the same class, as on the host. Where
+    /// the host refuses a base's TypeSpec for its shape, that is what the walk stops at too, without
+    /// reporting a cycle; and it only loads assemblies, so it passes a generic base named without an
+    /// instantiation, which the host refuses once it has followed the rest of the chain.
     [<Test>]
     let ``Loading a base chain agrees with the host, circular or not`` () : unit =
         let property (cover : Chain -> unit) (classes : Class list) : unit =
@@ -390,7 +440,7 @@ module TestCircularBaseType =
             let assemblies =
                 LoadedAssemblies.ofAssemblies HostImage.nativeRuntime (corelib :: List.ofSeq dumped.Values)
 
-            let outcome (index : int) (c : Class) : string option =
+            let outcome (index : int) (c : Class) : Result<string option, UnmodelledBinding> =
                 let handle = MetadataTokens.TypeDefinitionHandle (rowOf classes index)
 
                 let assemblies, failure =
@@ -401,17 +451,26 @@ module TestCircularBaseType =
                         handle
 
                 match failure with
-                | None -> None
-                | Some (BaseChainFailure.Circular definition) -> Some (refusalMessage assemblies definition)
+                | None -> Ok None
+                | Some (BaseChainFailure.Circular definition) -> Ok (Some (refusalMessage assemblies definition))
+                | Some (BaseChainFailure.Unmodelled unmodelled) -> Error unmodelled
                 | Some other -> failwith $"unexpected failure: %O{other}"
 
-            classes |> List.mapi outcome |> shouldEqual host
+            for index, (c, host) in List.indexed (List.zip classes host) do
+                let chain = chainOf classes index
 
-            for index in 0 .. classes.Length - 1 do
-                chainOf classes index |> List.iter cover
+                match chain, outcome index c with
+                | [ Chain.MalformedSpec ], Error _ -> host.IsSome |> shouldEqual true
+                | [ Chain.EndsThroughBareGeneric ], Ok None -> host.IsSome |> shouldEqual true
+                | _, Ok outcome when not (List.contains Chain.MalformedSpec chain) -> outcome |> shouldEqual host
+                | _, outcome -> failwith $"%A{chain}: the host answered %A{host}, and PawPrint %A{outcome}"
+
+                List.iter cover chain
 
         let coverage =
-            terminates (fun () -> CoverageSample.check Config.QuickThrowOnFailure (Arb.fromGen genClasses) property)
+            terminates (fun () ->
+                CoverageSample.check (Config.QuickThrowOnFailure.WithMaxTest 400) (Arb.fromGen genClasses) property
+            )
 
         for chain in
             [
@@ -421,6 +480,9 @@ module TestCircularBaseType =
                 Chain.EntersCycle
                 Chain.CycleAcrossAssemblies
                 Chain.CycleThroughGeneric
+                Chain.CycleThroughBareGeneric
+                Chain.EndsThroughBareGeneric
+                Chain.MalformedSpec
             ] do
             Assert.That (coverage.Count chain, Is.GreaterThanOrEqualTo 20, $"%A{chain}")
 
@@ -564,6 +626,31 @@ public static class Program
 
         onHost |> shouldEqual (RealRuntimeResult.NormalExit 0)
         onPawPrint |> shouldEqual (FabricatedOutcome.Exited 0)
+
+    /// Naming a class whose enclosing types never end must stop too, rather than overflow the stack and
+    /// end the process.
+    [<Test>]
+    let ``A class that encloses itself has no full name`` () : unit =
+        let classes =
+            [
+                { topLevel "Left" "N" "K" (Some 0) with
+                    Enclosing = Some 1
+                }
+                { topLevel "Left" "N" "K2" None with
+                    Enclosing = Some 0
+                }
+            ]
+
+        let left = (read (emitAll classes)).["Left"]
+
+        let k = left.TypeDefs.[MetadataTokens.TypeDefinitionHandle (rowOf classes 0)]
+
+        for render in [ TypeInfo.fullName ; TypeInfo.escapedFullName ] do
+            let failure =
+                Assert.Catch (fun () -> render (fun h -> left.TypeDefs.[h]) k |> ignore<string>)
+
+            failure.Message
+            |> shouldContainText "the types enclosing N.K in Left, Version=1.0.0.0"
 
     /// PawPrint finds CoreLib by following the base chain of the class declaring `Main`, before any
     /// guest code runs.

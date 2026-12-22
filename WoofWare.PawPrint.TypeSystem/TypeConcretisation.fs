@@ -217,10 +217,9 @@ module AllConcreteTypes =
             decorations.Reverse ()
             current, String.Concat decorations
 
-        // `TypeInfo.fullName` is the CLR's own nesting rule, but it recurses over `DeclaringType`
-        // and is shared with guest-visible reflection output, so it cannot be bounded in place.
-        // This walks the same chain iteratively, refusing to revisit a row, so corrupt metadata
-        // costs a marker rather than the process.
+        // `TypeInfo.fullName` is the CLR's own nesting rule, but it fails where a type's enclosing
+        // types form a cycle. This walks the same chain, refusing to revisit a row, so corrupt
+        // metadata costs a marker rather than the description.
         let nestedName (assembly : DumpedAssembly) (typeDef : TypeInfo<GenericParamFromMetadata, TypeDefn>) : string =
             // Each row of the chain is its own Namespace column and Name, as in `TypeInfo.fullName`.
             let own (row : TypeInfo<GenericParamFromMetadata, TypeDefn>) : string =
