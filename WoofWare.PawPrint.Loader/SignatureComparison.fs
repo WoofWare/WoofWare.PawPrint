@@ -24,13 +24,30 @@ module SignatureComparison =
     /// malformed metadata could make cyclic, and a cycle would otherwise hang the interpreter.
     let private maxNestingDepth : int = 256
 
+    /// What a comparison was being made for, to say in a failure. Held as data and rendered only when
+    /// something fails, because the text is long and almost every comparison is answered.
+    [<RequireQualifiedAccess>]
+    type private Operation =
+        /// The caller's own description.
+        | Described of string
+        /// Two type tokens, each of a signature of one of these modules.
+        | ComparingTokens of leftModule : DumpedAssembly * rightModule : DumpedAssembly
+
+        override this.ToString () : string =
+            match this with
+            | Operation.Described operation -> operation
+            | Operation.ComparingTokens (leftModule, rightModule) ->
+                $"comparing a signature of %s{leftModule.DefinitionFullName} with one of %s{rightModule.DefinitionFullName}"
+
     /// One nominal type as `CompareTypeTokens` sees it: a token in a module. A reference is a row
-    /// of the module that spells it; a definition is a row of the module that declares it.
+    /// of the module that spells it; a definition is a row of the module that declares it, with the
+    /// identity that names that row.
     [<RequireQualifiedAccess>]
     type private NominalToken =
         | Reference of TypeRef
-        | Definition of TypeInfo<GenericParamFromMetadata, TypeDefn>
+        | Definition of ResolvedTypeIdentity * TypeInfo<GenericParamFromMetadata, TypeDefn>
 
+    [<Struct>]
     type private Nominal =
         {
             Module : DumpedAssembly
@@ -40,7 +57,7 @@ module SignatureComparison =
     /// The nominal leaf of a decoded signature, as a token in the module that holds it. For a
     /// reference that is the module the blob came from; a definition is looked up in its own.
     let private nominalOfLeaf
-        (operation : string)
+        (operation : Operation)
         (assemblies : LoadedAssemblies)
         (blobModule : DumpedAssembly)
         (defn : TypeDefn)
@@ -57,34 +74,34 @@ module SignatureComparison =
                 assemblies.TryByDefinitionName identity.AssemblyFullName
                 |> Option.defaultWith (fun () ->
                     failwith
-                        $"%s{operation}: type definition %O{identity.TypeDefinition.Get} names unloaded assembly %s{identity.AssemblyFullName}"
+                        $"%O{operation}: type definition %O{identity.TypeDefinition.Get} names unloaded assembly %s{identity.AssemblyFullName}"
                 )
 
             {
                 Module = definingAssembly
-                Token = NominalToken.Definition definingAssembly.TypeDefs.[identity.TypeDefinition.Get]
+                Token = NominalToken.Definition (identity, definingAssembly.TypeDefs.[identity.TypeDefinition.Get])
             }
-        | other -> failwith $"%s{operation}: %O{other} is not a nominal type reference"
+        | other -> failwith $"%O{operation}: %O{other} is not a nominal type reference"
 
     /// The namespace and name the token's own row carries. A nested type's row has an empty
     /// namespace and only its own leaf name, with its enclosing type reachable separately.
     let private nameOf (nominal : Nominal) : string * string =
         match nominal.Token with
         | NominalToken.Reference typeRef -> typeRef.Namespace, typeRef.Name
-        | NominalToken.Definition typeDef -> typeDef.Namespace, typeDef.Name
+        | NominalToken.Definition (_, typeDef) -> typeDef.Namespace, typeDef.Name
 
     /// A failure to bind that PawPrint does not model, with what was being done when it arose.
-    let private unmodelled (operation : string) (what : string) : Result<'a, TypeBindingFailure> =
+    let private unmodelled (operation : Operation) (what : string) : Result<'a, TypeBindingFailure> =
         Error (
             TypeBindingFailure.Unmodelled
                 {
-                    Diagnostic = $"%s{operation}: %s{what}"
+                    Diagnostic = $"%O{operation}: %s{what}"
                 }
         )
 
     /// The enclosing type's token in the same module, or None for a top-level type. Metadata whose
     /// enclosing row is not in the module is unmodelled.
-    let private enclosingOf (operation : string) (nominal : Nominal) : Result<Nominal option, TypeBindingFailure> =
+    let private enclosingOf (operation : Operation) (nominal : Nominal) : Result<Nominal option, TypeBindingFailure> =
         match nominal.Token with
         | NominalToken.Reference typeRef ->
             match typeRef.ResolutionScope with
@@ -104,14 +121,14 @@ module SignatureComparison =
             | TypeRefResolutionScope.Assembly _
             | TypeRefResolutionScope.ModuleDef _
             | TypeRefResolutionScope.ModuleRef _ -> Ok None
-        | NominalToken.Definition typeDef ->
+        | NominalToken.Definition (_, typeDef) ->
             if typeDef.IsNested then
                 match nominal.Module.TypeDefs.TryGetValue typeDef.DeclaringType with
                 | true, enclosing ->
                     Ok (
                         Some
                             { nominal with
-                                Token = NominalToken.Definition enclosing
+                                Token = NominalToken.Definition (enclosing.Identity, enclosing)
                             }
                     )
                 | false, _ ->
@@ -140,7 +157,7 @@ module SignatureComparison =
         : LoadedAssemblies * Result<ResolvedTypeIdentity option, TypeBindingFailure>
         =
         match nominal.Token with
-        | NominalToken.Definition typeDef -> assemblies, Ok (Some typeDef.Identity)
+        | NominalToken.Definition (identity, _) -> assemblies, Ok (Some identity)
         | NominalToken.Reference typeRef ->
             match LoadedTypeResolution.resolveTypeRef assemblies nominal.Module ImmutableArray.Empty typeRef with
             | TypeResolutionResult.Resolved (_, identity, _) -> assemblies, Ok (Some identity)
@@ -187,7 +204,7 @@ module SignatureComparison =
     /// answer is reached, and a failure to bind is reported where CoreCLR throws.
     let rec private compareNominal
         (loadAssembly : IAssemblyLoad)
-        (operation : string)
+        (operation : Operation)
         (depth : int)
         (assemblies : LoadedAssemblies)
         (left : Nominal)
@@ -216,7 +233,7 @@ module SignatureComparison =
             // and CoreCLR does not take this shortcut for them. The module check is what makes
             // the comparison meaningful, since a handle indexes its own module's tables.
             assemblies, Ok true
-        | NominalToken.Definition lDef, NominalToken.Definition rDef ->
+        | NominalToken.Definition (lIdentity, _), NominalToken.Definition (rIdentity, _) ->
             // Two definitions are the same type only if they are the same definition. CoreCLR has
             // one escape from that — CLR type equivalence, which makes separately embedded
             // `[TypeIdentifier]` interop types compare equal — but `CompareTypeTokens` reaches it
@@ -225,7 +242,7 @@ module SignatureComparison =
             // "two type defs can't be the same unless they are identical". PawPrint models a
             // Linux guest (`SimulatedUnixPlatform`), so equivalence is not a behaviour it should
             // reproduce; a build for a Windows guest would have to revisit it.
-            assemblies, Ok (lDef.Identity = rDef.Identity)
+            assemblies, Ok (lIdentity = rIdentity)
         | _, _ ->
 
         if nameOf left <> nameOf right then
@@ -268,7 +285,6 @@ module SignatureComparison =
     /// CoreCLR throws. The element types' kinds, class or value type, are not compared.
     let compareTypeTokens
         (loadAssembly : IAssemblyLoad)
-        (operation : string)
         (assemblies : LoadedAssemblies)
         (leftModule : DumpedAssembly)
         (left : TypeDefn)
@@ -276,6 +292,8 @@ module SignatureComparison =
         (right : TypeDefn)
         : LoadedAssemblies * Result<bool, TypeBindingFailure>
         =
+        let operation = Operation.ComparingTokens (leftModule, rightModule)
+
         compareNominal
             loadAssembly
             operation
@@ -385,7 +403,7 @@ module SignatureComparison =
                 // parameter counts differ, rather than trying to predict it.
                 assemblies,
                 unmodelled
-                    operation
+                    (Operation.Described operation)
                     $"comparing two function pointer signatures that spell the same GENERIC calling convention and the same generic-parameter count (in %s{leftAssembly.DefinitionFullName} against %s{rightAssembly.DefinitionFullName}); from here CoreCLR compares elements read at a one-integer offset into each blob, reinterpreting the parameter-count byte as an element type, which cannot be reproduced from a decoded signature"
             elif List.length l.ParameterTypes <> List.length r.ParameterTypes then
                 // For a non-GENERIC signature this *is* CoreCLR's `argCnt` comparison: the integer it
@@ -409,6 +427,8 @@ module SignatureComparison =
             if lKind <> rKind then
                 assemblies, Ok false
             else
+                let operation = Operation.Described operation
+
                 compareNominal
                     (TypeResolution.directoryLoader loggerFactory dotnetRuntimeDirs)
                     operation

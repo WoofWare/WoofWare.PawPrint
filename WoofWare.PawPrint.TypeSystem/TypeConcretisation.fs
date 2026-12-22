@@ -1708,6 +1708,7 @@ module TypeConcretization =
         | Unsubstituted
 
     /// The token space and generic context one signature element is spelled in.
+    [<Struct>]
     type private ElementContext =
         {
             AssemblyFullName : string
@@ -1996,6 +1997,35 @@ module TypeConcretization =
             | Ok true, ctx -> allEqual compare ctx rest
             | answered -> answered
 
+    /// `allEqual` of the elements of two arrays of one length, paired by index.
+    let private allEqualPairwise
+        (compare :
+            ConcretizationContext<DumpedAssembly>
+                -> 'a
+                -> 'a
+                -> Result<bool, TypeBindingFailure> * ConcretizationContext<DumpedAssembly>)
+        (ctx : ConcretizationContext<DumpedAssembly>)
+        (left : ImmutableArray<'a>)
+        (right : ImmutableArray<'a>)
+        : Result<bool, TypeBindingFailure> * ConcretizationContext<DumpedAssembly>
+        =
+        if left.Length <> right.Length then
+            failwith $"logic error: asked to compare %d{left.Length} element(s) pairwise with %d{right.Length}"
+
+        let rec go
+            (ctx : ConcretizationContext<DumpedAssembly>)
+            (index : int)
+            : Result<bool, TypeBindingFailure> * ConcretizationContext<DumpedAssembly>
+            =
+            if index >= left.Length then
+                Ok true, ctx
+            else
+                match compare ctx left.[index] right.[index] with
+                | Ok true, ctx -> go ctx (index + 1)
+                | answered -> answered
+
+        go ctx 0
+
     /// `MetaSig::CompareElementType` (siginfo.cpp:3781), which is a comparison of *blobs*: two
     /// signature elements are the same only if they are spelled with the same element types, so
     /// `M(object)` and `M(class System.Object)` are different signatures, and a custom modifier is
@@ -2130,8 +2160,6 @@ module TypeConcretization =
         let recurse (ctx : ConcretizationContext<DumpedAssembly>) (l : TypeDefn) (r : TypeDefn) =
             compareElements ctx loadAssembly proofs (Element.Spelled (leftCtx, l)) (Element.Spelled (rightCtx, r))
 
-        let recursePair (ctx : ConcretizationContext<DumpedAssembly>) (l : TypeDefn, r : TypeDefn) = recurse ctx l r
-
         match leftTy, rightTy with
         // A modifier is compared before what it modifies, in blob order, with `modreq` and `modopt`
         // distinguished (:4082-4100). So `modopt(A) modopt(B) int32` and `modopt(B) modopt(A) int32`
@@ -2140,13 +2168,9 @@ module TypeConcretization =
             if leftMod.IsRequired <> rightMod.IsRequired then
                 Ok false, ctx
             else
-                allEqual
-                    recursePair
-                    ctx
-                    [
-                        leftMod.Modifier, rightMod.Modifier
-                        leftMod.Unmodified, rightMod.Unmodified
-                    ]
+                match recurse ctx leftMod.Modifier rightMod.Modifier with
+                | Ok true, ctx -> recurse ctx leftMod.Unmodified rightMod.Unmodified
+                | answered -> answered
         | TypeDefn.Modified _, _
         | _, TypeDefn.Modified _ -> Ok false, ctx
 
@@ -2182,11 +2206,9 @@ module TypeConcretization =
                 Ok false, ctx
             else
 
-            allEqual
-                recursePair
-                ctx
-                ((leftGeneric, rightGeneric)
-                 :: List.zip (List.ofSeq leftArgs) (List.ofSeq rightArgs))
+            match recurse ctx leftGeneric rightGeneric with
+            | Ok true, ctx -> allEqualPairwise recurse ctx leftArgs rightArgs
+            | answered -> answered
 
         | TypeDefn.FunctionPointer leftSignature, TypeDefn.FunctionPointer rightSignature ->
             // The whole of the function pointer's signature is compared, return type included
@@ -2243,17 +2265,20 @@ module TypeConcretization =
             let assemblies, same =
                 SignatureComparison.compareTypeTokens
                     loadAssembly
-                    $"comparing a signature of %s{leftCtx.AssemblyFullName} with one of %s{rightCtx.AssemblyFullName}"
                     ctx.LoadedAssemblies
                     (ctx.LoadedAssemblies.ByDefinitionName leftCtx.AssemblyFullName)
                     leftTy
                     (ctx.LoadedAssemblies.ByDefinitionName rightCtx.AssemblyFullName)
                     rightTy
 
-            same,
-            { ctx with
-                LoadedAssemblies = assemblies
-            }
+            // Almost no comparison loads anything, and the context of one that did not needs no copy.
+            if LanguagePrimitives.PhysicalEquality assemblies ctx.LoadedAssemblies then
+                same, ctx
+            else
+                same,
+                { ctx with
+                    LoadedAssemblies = assemblies
+                }
 
         // Unreachable rather than merely unequal: the enclosing match on `Element` resolves a
         // generic type parameter on either side through its instantiation before this one is
@@ -2600,9 +2625,8 @@ module TypeConcretization =
         else
             let proofs = provedEqualFor left right
 
-            List.zip (List.ofSeq left.Arguments) (List.ofSeq right.Arguments)
-            |> allEqual
-                (fun ctx (l, r) ->
+            allEqualPairwise
+                (fun ctx l r ->
                     compareElements
                         ctx
                         loadAssembly
@@ -2611,6 +2635,8 @@ module TypeConcretization =
                         (elementOfArgument ContextOrigin.Root r)
                 )
                 ctx
+                left.Arguments
+                right.Arguments
 
 /// High-level API for concretizing types
 [<RequireQualifiedAccess>]

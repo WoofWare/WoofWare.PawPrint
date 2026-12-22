@@ -2686,7 +2686,8 @@ public struct S2<T> : IC<T[]> { }
 
     /// `n` instantiations of one interface make `n(n-1)/2` duplicate comparisons, as CoreCLR's
     /// `ExpandApproxInterface` makes them, so the work is quadratic: 128 cost at most 8 times what 64
-    /// do, where quadratic work gives 4. What one comparison costs is #2335.
+    /// do, where quadratic work gives 4. Each comparison tells two definitions of one image apart,
+    /// which CoreCLR does in a few instructions, so it must cost little here too.
     [<Test>]
     let ``Many instantiations of one interface cost work quadratic in their number`` () : unit =
         let warm, _, _, _ = sketchOutcome (manyInstantiations 8) "C"
@@ -2704,6 +2705,13 @@ public struct S2<T> : IC<T[]> { }
         TestContext.Progress.WriteLine $"many instantiations: %d{allocated64} bytes at 64, %d{allocated128} at 128"
 
         Assert.That (allocated128, Is.LessThanOrEqualTo (8L * allocated64))
+
+        // What each row costs apart from its comparisons is the same in both, so taking the smaller
+        // twice from the larger leaves 128 * 127 / 2 - 2 * (64 * 63 / 2) = 64 * 64 comparisons.
+        let perComparison = (allocated128 - 2L * allocated64) / (64L * 64L)
+        TestContext.Progress.WriteLine $"many instantiations: %d{perComparison} bytes a comparison"
+        // 668 in Release, and about 1030 in Debug.
+        Assert.That (perComparison, Is.LessThanOrEqualTo 1100L)
 
     /// `J0<T>`, and `Jk<T>` with two rows each giving its predecessor `J(k-1)` two arguments, under
     /// `C : J<depth><int>`. The image holds two rows a level; each row's arguments cannot be read, and
