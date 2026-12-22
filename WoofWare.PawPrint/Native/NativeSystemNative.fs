@@ -4200,6 +4200,7 @@ module NativeSystemNative =
                 ctx
                 operation
                 ""
+                0
                 (fun path system ->
                     let path =
                         match bufferPointerArgument operation "path" instruction.Arguments.[0], flavour with
