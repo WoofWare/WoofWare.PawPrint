@@ -330,6 +330,43 @@ module TestRuntimeTypeHandleTarget =
             thrown.Message |> shouldContainText $"open %O{convention} function pointer"
 
     [<Test>]
+    let ``a closed type holding a function pointer that names an unmanaged convention is refused`` () =
+        gen {
+            let! convention = Gen.elements namedUnmanaged
+            let! parameter = genConcrete 2
+            let! shapes = Gen.choose (0, 3) |> Gen.bind (fun count -> Gen.listOfLength count genShape)
+            let! beneathFunctionPointer = Gen.elements [ None ; Some true ; Some false ]
+            return convention, parameter, shapes, beneathFunctionPointer
+        }
+        |> check (fun (convention, parameter, shapes, beneathFunctionPointer) ->
+            let build (convention : SignatureCallingConvention) : RuntimeTypeHandleTarget =
+                let pointer =
+                    signature [ parameter ] MethodReturnType.Void
+                    |> withConvention convention
+                    |> ConcreteTypeHandle.FunctionPointer
+
+                let held =
+                    match beneathFunctionPointer with
+                    | None -> pointer
+                    | Some true ->
+                        ConcreteTypeHandle.FunctionPointer (signature [ parameter ; pointer ] MethodReturnType.Void)
+                    | Some false ->
+                        ConcreteTypeHandle.FunctionPointer (signature [] (MethodReturnType.Returns pointer))
+
+                (held, shapes)
+                ||> List.fold (fun handle shape -> CompositeShape.applyConcrete shape handle)
+                |> RuntimeTypeHandleTarget.Closed
+
+            RuntimeTypeHandleTarget.assertWellFormed (build SignatureCallingConvention.Unmanaged)
+            RuntimeTypeHandleTarget.assertWellFormed (build SignatureCallingConvention.Default)
+
+            let thrown =
+                Assert.Throws<exn> (fun () -> RuntimeTypeHandleTarget.assertWellFormed (build convention))
+
+            thrown.Message |> shouldContainText "not canonical"
+        )
+
+    [<Test>]
     let ``ToString renders every target`` () =
         genTarget 4
         |> check (fun target -> string target |> String.length |> shouldBeGreaterThan 0)
