@@ -212,7 +212,8 @@ module IlMachineManagedByref =
     /// this refuses it.
     ///
     /// Read side only. A write of a native int into a pointer cell is routed by
-    /// `destinationNeedsWholeCellStore` instead.
+    /// `destinationNeedsWholeCellStore` instead, and `tryStoreNativeIntAsPointerThroughByteView`
+    /// says what the cell then holds.
     let private isPointerCellReadAsNativeInt (cell : CliType) (target : CliType) : bool =
         match cell, CliType.unwrapPrimitiveLikeDeep target with
         | CliType.RuntimePointer _, CliType.Numeric (CliNumericType.NativeInt _) -> true
@@ -4347,7 +4348,8 @@ module IlMachineManagedByref =
     ///
     /// The pointer-cell arm additionally consults the payload, which the two
     /// numeric-provenance arms have no need to. Whole-cell replacement restamps the cell with
-    /// the payload's shape, and only a pointer-shaped payload leaves a pointer slot still
+    /// the payload's shape (or, for a native int stored through a byte view, with the pointer that
+    /// native int is), and only a pointer-shaped payload leaves a pointer slot still
     /// holding a pointer. On a 64-bit runtime `stind.i8`/`stind.r8` through a `long*`/`double*`
     /// alias of the same slot are *also* exact-width stores, so width alone cannot tell them
     /// apart; restamping for those would turn the cell into `Numeric Int64`/`Float64` and the
@@ -4386,6 +4388,48 @@ module IlMachineManagedByref =
         | CliByteAddressability.ByteAddressable -> None
         | CliByteAddressability.SymbolicallyAddressable rejection
         | CliByteAddressability.Rejected rejection -> Some rejection
+
+    /// Store the native int `newValue` into the pointer cell that `src` names through a byte view,
+    /// leaving the cell holding the pointer that native int is, as `stfld` would. `existing` is what
+    /// a read through `src` gives.
+    ///
+    /// `ValueNone` means this is not such a store, or that the storage the view is taken over has no
+    /// one cell where `src` points.
+    let private tryStoreNativeIntAsPointerThroughByteView
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (src : AddressedByref)
+        (existing : CliType)
+        (newValue : CliType)
+        : IlMachineState voption
+        =
+        match splitFirstReinterpret src.Projections, existing, CliType.unwrapPrimitiveLikeDeep newValue with
+        | Some (prefixProjs, reinterpretTy, reinterpretProjs),
+          CliType.RuntimePointer _,
+          CliType.Numeric (CliNumericType.NativeInt _) ->
+            let storageProjs, byteOffset = splitTrailingPrefixByteOffset prefixProjs
+            let rootValue = readRootValueFor state src.Root src.Projections
+            let storageValue = readProjectedValue state rootValue storageProjs
+
+            // A view can run past the storage it is taken over, into the next array element say.
+            // No cell of the storage is named there, and only a store of bytes can reach it.
+            match
+                tryWriteByteViewByNaming
+                    baseClassTypes
+                    state
+                    storageValue
+                    byteOffset
+                    reinterpretTy
+                    reinterpretProjs
+                    (coerceToCellShape existing newValue)
+            with
+            | ValueNone -> ValueNone
+            | ValueSome None -> ValueSome state
+            | ValueSome (Some updatedStorage) ->
+                match applyProjectionsForWriteIfChanged state rootValue storageProjs updatedStorage with
+                | None -> ValueSome state
+                | Some updatedRoot -> ValueSome (writeRootValue state src.Root updatedRoot)
+        | _ -> ValueNone
 
     let private writeExactWidthPrimitiveTypedStore
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -4473,7 +4517,9 @@ module IlMachineManagedByref =
                     failwith
                         $"TODO: primitive indirect store of %O{newValue} through %O{src} cannot preserve %s{reason}: destination is %d{existingSize} bytes but value is %d{newSize} bytes"
 
-                writeManagedByrefWithBase baseClassTypes state src newValue
+                match tryStoreNativeIntAsPointerThroughByteView baseClassTypes state src existing newValue with
+                | ValueSome state -> state
+                | ValueNone -> writeManagedByrefWithBase baseClassTypes state src newValue
 
     /// Flatten a `stind` destination over a byte-addressable block root
     /// (`StackMemoryByte` / `NativeMemoryByte`) to a single byte offset
@@ -4519,7 +4565,9 @@ module IlMachineManagedByref =
     /// width proves that byte scatter and whole-cell replacement have the same
     /// address range. This records the payload's primitive shape
     /// when it differs from the previous same-width primitive template: the
-    /// tag is part of the value being stored.
+    /// tag is part of the value being stored. A native int stored into a pointer
+    /// field through a byte view is recorded as a pointer instead, as `stfld`
+    /// records it, because a byte view finds the field by its being a pointer.
     /// Same-width
     /// byte-renderable stores restamp the cell when the primitive shape differs,
     /// even if the bytes are identical; byte-identical differently-sized stores
