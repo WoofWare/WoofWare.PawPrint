@@ -212,7 +212,8 @@ module IlMachineManagedByref =
     /// this refuses it.
     ///
     /// Read side only. A write of a native int into a pointer cell is routed by
-    /// `destinationNeedsWholeCellStore` instead.
+    /// `destinationNeedsWholeCellStore` instead, and `writeExactWidthPrimitiveTypedStore` says
+    /// what the cell then holds.
     let private isPointerCellReadAsNativeInt (cell : CliType) (target : CliType) : bool =
         match cell, CliType.unwrapPrimitiveLikeDeep target with
         | CliType.RuntimePointer _, CliType.Numeric (CliNumericType.NativeInt _) -> true
@@ -4347,7 +4348,8 @@ module IlMachineManagedByref =
     ///
     /// The pointer-cell arm additionally consults the payload, which the two
     /// numeric-provenance arms have no need to. Whole-cell replacement restamps the cell with
-    /// the payload's shape, and only a pointer-shaped payload leaves a pointer slot still
+    /// the payload's shape (or, for a native int stored through a byte view, with the pointer that
+    /// native int is), and only a pointer-shaped payload leaves a pointer slot still
     /// holding a pointer. On a 64-bit runtime `stind.i8`/`stind.r8` through a `long*`/`double*`
     /// alias of the same slot are *also* exact-width stores, so width alone cannot tell them
     /// apart; restamping for those would turn the cell into `Numeric Int64`/`Float64` and the
@@ -4473,6 +4475,16 @@ module IlMachineManagedByref =
                     failwith
                         $"TODO: primitive indirect store of %O{newValue} through %O{src} cannot preserve %s{reason}: destination is %d{existingSize} bytes but value is %d{newSize} bytes"
 
+                // `stind.i` stores a native int, and a pointer field reached through a byte view
+                // of its struct is found by the pointer cell it is, so the cell has to hold a
+                // pointer afterwards too: give the value the shape `stfld` would. A null is given
+                // it as well, and so is written by naming the cell, as every other pointer is.
+                let newValue =
+                    match splitFirstReinterpret src.Projections, existing, CliType.unwrapPrimitiveLikeDeep newValue with
+                    | Some _, CliType.RuntimePointer _, CliType.Numeric (CliNumericType.NativeInt _) ->
+                        coerceToCellShape existing newValue
+                    | _ -> newValue
+
                 writeManagedByrefWithBase baseClassTypes state src newValue
 
     /// Flatten a `stind` destination over a byte-addressable block root
@@ -4519,7 +4531,9 @@ module IlMachineManagedByref =
     /// width proves that byte scatter and whole-cell replacement have the same
     /// address range. This records the payload's primitive shape
     /// when it differs from the previous same-width primitive template: the
-    /// tag is part of the value being stored.
+    /// tag is part of the value being stored. A native int stored into a pointer
+    /// field through a byte view is recorded as a pointer instead, as `stfld`
+    /// records it, because a byte view finds the field by its being a pointer.
     /// Same-width
     /// byte-renderable stores restamp the cell when the primitive shape differs,
     /// even if the bytes are identical; byte-identical differently-sized stores
