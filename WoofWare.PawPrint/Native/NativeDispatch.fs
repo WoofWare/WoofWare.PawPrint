@@ -130,15 +130,82 @@ module NativeDispatch =
         | Some handler -> Some (handler ctx)
         | None -> fallback |> List.tryPick (fun handler -> handler ctx)
 
+    /// What `method`, a P/Invoke of `assembly`, declares that has CoreCLR refuse the call, or do more than pass
+    /// each argument, and return the result, as its type alone says. One description for each such thing; empty
+    /// if there is none. `SetLastError` is not one: dispatch does what it asks (`clearLastError`,
+    /// `captureLastError`). Nor is a calling convention that CoreCLR accepts, whether or not it is the native's.
+    let internal unsupportedDeclaration
+        (assembly : DumpedAssembly)
+        (method : System.Reflection.Metadata.MethodDefinitionHandle)
+        : string list
+        =
+        match UnmanagedTarget.ofPInvoke assembly method with
+        | UnmanagedTarget.FunctionPointer _ -> failwith "BUG: a P/Invoke was read as a function pointer"
+        | UnmanagedTarget.PInvoke facts ->
+
+        let refusesConventions =
+            facts.RefusesConventions
+            || match UnmanagedCallingConvention.ofPInvoke assembly method with
+               | UnmanagedConventionRead.Reads _ -> false
+               | UnmanagedConventionRead.MultipleBases
+               | UnmanagedConventionRead.Unreadable _
+               | UnmanagedConventionRead.NullArray -> true
+
+        [
+            if not facts.PreservesSignature then
+                yield "it says `PreserveSig = false`"
+
+            for position in facts.MarshalledPositions do
+                if position = 0 then
+                    yield "its return value has a `MarshalAs`"
+                else
+                    yield $"its parameter %d{position} has a `MarshalAs`"
+
+            if facts.ConvertsLocale then
+                yield "it has an `LCIDConversion`"
+
+            if facts.TakesVariableArguments then
+                yield "it takes a variable argument list"
+
+            if facts.Synchronized then
+                yield "it is synchronized"
+
+            if refusesConventions then
+                yield "CoreCLR refuses the calling conventions it names"
+        ]
+
+    // A handler is written for a signature, and pattern matches on it, but nothing in a signature
+    // says how CoreCLR marshals the call. CoreLib is exempt because its declarations are what the
+    // handlers were written for, and a few of them do carry a `MarshalAs`.
+    let private refuseUnsupportedDeclaration (ctx : NativeCallContext) : unit =
+        let method = ctx.Instruction.ExecutingMethod
+
+        match method.TryNativeImport, method.TryMetadata with
+        | Some import, Some facts when
+            ctx.TargetAssembly.DefinitionFullName
+            <> ctx.BaseClassTypes.Corelib.DefinitionFullName
+            ->
+            match unsupportedDeclaration ctx.TargetAssembly facts.Handle with
+            | [] -> ()
+            | reasons ->
+                let reasons = String.concat "; " reasons
+
+                failwith
+                    $"%s{import.EntryPointName}: refusing the declaration %s{NativeCall.describeMethod ctx}, because %s{reasons}. PawPrint implements only P/Invokes whose arguments and result pass as their types say, and real .NET would convert them, or refuse the call."
+        | _ -> ()
+
     /// Run the native method `ctx` is executing, using the handlers of the runtime whose CoreLib
     /// the run loaded (`ctx.BaseClassTypes.Corelib`): the one keyed by the method's
     /// `NativeIdentity` if there is one, and otherwise the first that implements it of those
-    /// matched by name. `None` if no handler implements it.
+    /// matched by name. `None` if no handler implements it. Throws if the method is a P/Invoke outside
+    /// CoreLib whose declaration has CoreCLR marshal the call other than as the types it passes say.
     ///
     /// A call a handler makes into `WoofWare.PosixKernel` that the library's model does not
     /// cover throws `UnmodelledException`; a handler that has more to say about it catches it
     /// itself (`KernelRefusal`), and this names the entry point for every other.
     let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+        refuseUnsupportedDeclaration ctx
+
         try
             let runtime = EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
             tryExecuteWith (keyedHandlers runtime) (handlersFor runtime) ctx

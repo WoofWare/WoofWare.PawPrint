@@ -256,6 +256,8 @@ public static class Entry
             Identity : NativeIdentity
             /// Whether the method is marked `[Intrinsic]`.
             IsIntrinsic : bool
+            /// `NativeDispatch.unsupportedDeclaration` of a P/Invoke.
+            UnsupportedDeclaration : string list
         }
 
     /// Every named native that some supported runtime's linux-x64 or osx-arm64 pack declares, once per
@@ -286,6 +288,11 @@ public static class Entry
                                                 Assembly = Path.GetFileNameWithoutExtension path
                                                 Identity = identity
                                                 IsIntrinsic = IntrinsicBody.isIntrinsic assembly handle
+                                                UnsupportedDeclaration =
+                                                    if method.TryNativeImport.IsSome then
+                                                        NativeDispatch.unsupportedDeclaration assembly handle
+                                                    else
+                                                        []
                                             }
                                     | Error _ -> ()
                                 | MethodBody.Il _
@@ -401,3 +408,131 @@ public static class Entry
                         yield runtime, identity
         ]
         |> shouldEqual []
+
+    /// One P/Invoke for each way a declaration can have CoreCLR do more than pass each argument and the
+    /// result as its type says, and some that have it do no more.
+    let private declarations : string =
+        """
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+public static unsafe class Declarations
+{
+    [DllImport("lib")] public static extern int Plain(int x, byte* p);
+    [DllImport("lib", SetLastError = true, EntryPoint = "Other")] public static extern int SetsLastError();
+    [DllImport("lib", CallingConvention = CallingConvention.Cdecl)] public static extern int Cdecl();
+    [DllImport("lib"), SuppressGCTransition] public static extern int SuppressesTransition();
+
+    [DllImport("lib", PreserveSig = false)] public static extern int NoPreserveSig();
+    [DllImport("lib")] [return: MarshalAs(UnmanagedType.I4)] public static extern int MarshalsReturn();
+    [DllImport("lib")] public static extern int MarshalsParameter(int x, [MarshalAs(UnmanagedType.I2)] int y);
+    [DllImport("lib"), LCIDConversion(0)] public static extern int PassesLocale();
+    [DllImport("lib")] public static extern int TakesVariableArguments(__arglist);
+    [DllImport("lib"), MethodImpl(MethodImplOptions.Synchronized)] public static extern int Synchronized();
+    [DllImport("lib"), UnmanagedCallConv(CallConvs = new[] { typeof(CallConvSwift) })] public static extern int Swift();
+    [DllImport("lib"), UnmanagedCallConv(CallConvs = new[] { typeof(CallConvMemberFunction) })] public static extern int Member();
+    [DllImport("lib"), UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl), typeof(CallConvStdcall) })] public static extern int TwoConventions();
+    [DllImport("lib"), UnmanagedCallConv(CallConvs = null)] public static extern int NullConventions();
+}
+"""
+
+    [<Test>]
+    let ``a declaration that has CoreCLR do more than pass values is unsupported`` () : unit =
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        use image =
+            new MemoryStream (
+                Roslyn.compileAssembly "Declarations" OutputKind.DynamicallyLinkedLibrary [] [ declarations ]
+            )
+
+        use assembly = Assembly.read loggerFactory (Some "Declarations.dll") image
+
+        [
+            for KeyValue (handle, method) in assembly.Methods do
+                if method.TryNativeImport.IsSome then
+                    yield method.Name, NativeDispatch.unsupportedDeclaration assembly handle
+        ]
+        |> Map.ofList
+        |> shouldEqual (
+            Map.ofList
+                [
+                    "Plain", []
+                    "SetsLastError", []
+                    "Cdecl", []
+                    "SuppressesTransition", []
+                    "NoPreserveSig", [ "it says `PreserveSig = false`" ]
+                    "MarshalsReturn", [ "its return value has a `MarshalAs`" ]
+                    "MarshalsParameter", [ "its parameter 2 has a `MarshalAs`" ]
+                    "PassesLocale", [ "it has an `LCIDConversion`" ]
+                    "TakesVariableArguments", [ "it takes a variable argument list" ]
+                    "Synchronized", [ "it is synchronized" ]
+                    "Swift", []
+                    "Member", []
+                    "TwoConventions", [ "CoreCLR refuses the calling conventions it names" ]
+                    "NullConventions", [ "CoreCLR refuses the calling conventions it names" ]
+                ]
+        )
+
+    /// Dispatch refuses an unsupported declaration outside CoreLib, so no framework assembly but CoreLib
+    /// may have one.
+    [<Test>]
+    let ``CoreLib alone of the framework declares P/Invokes that dispatch would refuse of a guest`` () : unit =
+        declaredNatives.Force ()
+        |> Seq.filter (fun native -> native.UnsupportedDeclaration <> [])
+        |> Seq.map (fun native -> native.Assembly, native.Identity, native.UnsupportedDeclaration)
+        |> Set.ofSeq
+        |> shouldEqual (
+            [
+                NativeIdentity.CoreLib (TabulatedNative.QCall "ThreadNative_SetPriority")
+                NativeIdentity.PInvoke ("libSystem.Globalization.Native", "GlobalizationNative_ChangeCase")
+                NativeIdentity.PInvoke ("libSystem.Globalization.Native", "GlobalizationNative_ChangeCaseInvariant")
+                NativeIdentity.PInvoke ("libSystem.Globalization.Native", "GlobalizationNative_ChangeCaseTurkish")
+            ]
+            |> List.map (fun identity -> "System.Private.CoreLib", identity, [ "its return value has a `MarshalAs`" ])
+            |> Set.ofList
+        )
+
+    /// The handler would answer the process id. Real .NET takes that for a successful HRESULT, and the call
+    /// returns 0.
+    [<Test>]
+    let ``a guest calling an unsupported declaration is refused before its handler runs`` () : unit =
+        let source =
+            """
+using System.Runtime.InteropServices;
+
+public static class Program
+{
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetPid", PreserveSig = false)]
+    private static extern int GetPid();
+
+    public static int Main(string[] args)
+    {
+        return GetPid() == 0 ? 1 : 2;
+    }
+}
+"""
+
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+        use peImage = new MemoryStream (Roslyn.compile [ source ])
+
+        let host =
+            HostConfig.Default (
+                FrameworkUnderTest.assembliesFor
+                    (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                    GuestApplication.InMemory
+            )
+
+        let name = "NoPreserveSig.cs"
+
+        let exc =
+            Assert.Throws<GuestFailureException> (fun () ->
+                BoundedRun.runWith loggerFactory BoundedRun.defaultMaxSteps name (Some name) peImage host
+                |> ignore<RunEnd>
+            )
+
+        exc.Message
+        |> shouldContainText "SystemNative_GetPid: refusing the declaration PawPrintTestAssembly .Program::GetPid"
+
+        exc.Message |> shouldContainText "it says `PreserveSig = false`"
