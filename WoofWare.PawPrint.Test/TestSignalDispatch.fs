@@ -1089,7 +1089,7 @@ module TestSignalDispatch =
         // `open(2)`'s flag word in the platform's own numbering, by way of the
         // shim's, as `SystemNative_Open` passes it.
         let flagWord (palFlags : int) : int =
-            match OpenFlagsPal.decode state.Kernel.UnixPlatform palFlags with
+            match OpenFlagsPal.openWord (FrameworkUnderTest.runtime ()) state.Kernel.UnixPlatform palFlags with
             | Some word -> word
             | None -> failwith $"the shim refuses PAL flags 0x%x{palFlags}"
 
@@ -1296,7 +1296,12 @@ module TestSignalDispatch =
         let pathBytes = PathArgumentBytes.Bytes (UnixPath.toByteString path)
 
         let flags =
-            match OpenFlagsPal.decode state.Kernel.UnixPlatform (OpenFlagsPal.ReadOnly ||| OpenFlagsPal.Create) with
+            match
+                OpenFlagsPal.openWord
+                    (FrameworkUnderTest.runtime ())
+                    state.Kernel.UnixPlatform
+                    (OpenFlagsPal.ReadOnly ||| OpenFlagsPal.Create)
+            with
             | Some word -> word
             | None -> failwith "the shim refuses O_RDONLY | O_CREAT"
 
