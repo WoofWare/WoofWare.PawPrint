@@ -1449,9 +1449,14 @@ module NativeSystemNative =
         (state : IlMachineState)
         : TimesArgument
         =
+        let pointer = bufferPointerArgument operation "times" argument
+
         let times =
-            bufferPointerArgument operation "times" argument
-            |> requireUnscreenedStorage operation "times"
+            match BufferPointer.dereferenceable pointer with
+            | Some storage -> storage
+            | None ->
+                failwith
+                    $"%s{operation}: `times` is %O{pointer}, which names no storage. The C reads two `TimeSpec`s through it unscreened, so a real run would fault; PawPrint does not model that fault. Pass a pointer to two `TimeSpec`s."
 
         let bytes = readBytesThrough ctx operation times FileTimesPal.TimesByteCount state
 
@@ -4070,18 +4075,27 @@ module NativeSystemNative =
             let times = fileTimesArgument ctx operation instruction.Arguments.[1] state
             let flavour = SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform
 
+            // `pathSyscall` reads the path before the kernel is asked, so a
+            // path PawPrint cannot read (the address of a runtime structure) is
+            // refused even with both times omitted, where Linux would succeed
+            // without reading it.
             pathSyscall
                 ctx
                 operation
                 ""
                 (fun path system ->
                     let path =
-                        match bufferPointerArgument operation "path" instruction.Arguments.[0] with
-                        | BufferPointer.RawAddress 0UL -> NullablePathArgument.Null
-                        | BufferPointer.RawAddress _
-                        | BufferPointer.Storage _
-                        | BufferPointer.Symbolic _
-                        | BufferPointer.Unstatable _ -> NullablePathArgument.NotNull path
+                        match bufferPointerArgument operation "path" instruction.Arguments.[0], flavour with
+                        | BufferPointer.RawAddress 0UL, SimulatedUnixFlavour.Linux ->
+                            // glibc screened a null path itself, answering
+                            // EINVAL, until 2.41, which passes it to the kernel.
+                            failwith
+                                $"%s{operation}: `path` is null, which glibc 2.40 answers EINVAL for and glibc 2.41 passes to the kernel, so there is no one answer. Pass a path."
+                        | BufferPointer.RawAddress 0UL, SimulatedUnixFlavour.Darwin -> NullablePathArgument.Null
+                        | BufferPointer.RawAddress _, _
+                        | BufferPointer.Storage _, _
+                        | BufferPointer.Symbolic _, _
+                        | BufferPointer.Unstatable _, _ -> NullablePathArgument.NotNull path
 
                     UnixPathResolution.utimensat
                         (state.Kernel.Caller ctx.Thread)
