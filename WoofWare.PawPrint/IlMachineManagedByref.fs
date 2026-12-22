@@ -2482,10 +2482,9 @@ module IlMachineManagedByref =
         |> AddressedByref.appendProjection (ByrefProjection.Field field)
         |> readManagedByref baseClassTypes state
 
-    /// A value laid out as whatever `root` holds is, reading nothing through the pointer, so that it
-    /// answers for an array element past the end as for one inside. `ValueNone` where the root
-    /// says nothing about a type: raw memory, a frame that has returned, and a static slot that
-    /// nothing has initialised.
+    /// A value laid out as whatever `root` holds is; for an array element outside the array, as an
+    /// element of it would be. `ValueNone` where the root says nothing about a type: raw memory, a
+    /// frame that has returned, and a static slot that nothing has initialised.
     let private tryRootLayoutTemplate (state : IlMachineState) (root : ByrefRoot) : CliType voption =
         let tryFrame (thread : ThreadId) (frame : FrameId) : MethodState option =
             state.ThreadState
@@ -2505,7 +2504,16 @@ module IlMachineManagedByref =
         | ByrefRoot.HeapObjectField (addr, field) ->
             CliValueType.FieldLayoutTemplateById field (ManagedHeap.get addr state.ManagedHeap).Contents
             |> ValueSome
-        | ByrefRoot.ArrayElement (arr, _) -> ValueSome (ManagedHeap.getArrayElementZero arr state.ManagedHeap)
+        | ByrefRoot.ArrayElement (arr, index) ->
+            // A whole-element store through a cast pointer leaves the element holding a value of
+            // another type than the array's, so only an address outside the array goes by the
+            // array's own element type.
+            let shape = ManagedHeap.getArrayShape arr state.ManagedHeap
+
+            if index >= 0 && index < shape.Length then
+                ValueSome (IlMachineThreadState.getArrayValue arr index state)
+            else
+                ValueSome shape.ElementZero
         | ByrefRoot.StaticField (ty, field, owner) ->
             match getStatic owner ty field state with
             | Some value -> ValueSome value
