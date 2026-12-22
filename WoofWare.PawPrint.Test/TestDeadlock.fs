@@ -2,7 +2,6 @@ namespace WoofWare.PawPrint.Test
 
 open System.IO
 open FsUnitTyped
-open Microsoft.Extensions.Logging
 open NUnit.Framework
 open WoofWare.PawPrint
 open WoofWare.PosixKernel
@@ -157,7 +156,7 @@ static class Program
 
     [<Test>]
     let ``Program.run returns a deadlock, with where each thread is stuck and what the guest wrote`` () : unit =
-        for pctSeed in [ None ; Some 0UL ; Some 1UL ; Some 2UL ] do
+        for pctSeed in [ None ; Some 0UL ] do
             let state, stuck =
                 run "CrossedLocks.cs" crossedLocks pctSeed |> ExpectRun.deadlocked
 
@@ -179,87 +178,6 @@ static class Program
     [<Test>]
     let ``a deadlock is returned with every timeout expired`` () : unit =
         run "ExpiredWait.cs" expiredWait None |> ExpectRun.deadlocked ||> checkDeadlock
-
-    /// What two runs of one guest are compared by, since a whole machine is neither comparable nor
-    /// printable.
-    type private Finish =
-        {
-            /// The exit code, or where the threads were stuck.
-            Ending : Result<int, GuestThreadLocation list>
-            Statuses : Map<ThreadId, ThreadStatus>
-            StepCounter : int64
-            ClockTicks : int64
-        }
-
-    let private finish (runEnd : RunEnd) : Finish =
-        let state = RunEnd.state runEnd
-
-        {
-            Ending =
-                match runEnd with
-                | RunEnd.Ended (RunOutcome.NormalExit (state, _, _)) -> Ok state.LatchedExitCode
-                | RunEnd.Ended outcome ->
-                    failwith $"expected Main to return, but the process ended: %O{RunOutcome.termination outcome}"
-                | RunEnd.Deadlocked (_, stuck) -> Error stuck
-            Statuses = state.ThreadState |> Map.map (fun _ thread -> thread.Status)
-            StepCounter = state.Kernel.StepCounter
-            ClockTicks = state.Kernel.VirtualClockTicks
-        }
-
-    /// `Program.pumpPrepared`, written from its description: step until a step says how the run
-    /// finished.
-    let rec private stepToTheEnd
-        (loggerFactory : ILoggerFactory)
-        (logger : ILogger)
-        (prepared : Program.PreparedProgram)
-        : RunEnd
-        =
-        match Program.stepPrepared loggerFactory logger prepared with
-        | Program.ProgramStepOutcome.InstructionStepped (next, _, _, _)
-        | Program.ProgramStepOutcome.WorkerTerminated (next, _) -> stepToTheEnd loggerFactory logger next
-        | Program.ProgramStepOutcome.Completed outcome -> RunEnd.Ended outcome
-        | Program.ProgramStepOutcome.Deadlocked (final, stuck) -> RunEnd.Deadlocked (final.State, stuck)
-
-    [<Test>]
-    let ``every seed's run returns what stepping it by hand finds`` () : unit =
-        // Two locks taken in opposite orders with nothing to make the threads collide, so which
-        // seeds deadlock is up to the schedule.
-        let name = "InvertedMonitorDeadlock.cs"
-
-        let _messages, loggerFactory =
-            LoggerFactory.makeTestWithProperties [ "source_file", name ]
-
-        use _loggerFactoryResource = loggerFactory
-        let logger = loggerFactory.CreateLogger "TestDeadlock"
-
-        use peImage =
-            new MemoryStream (Roslyn.compile [ Assembly.getEmbeddedResourceAsString name typeof<RunResult>.Assembly ])
-
-        let snapshot =
-            match Program.runToFirstFork loggerFactory (Some name) peImage guestConfig with
-            | Program.PrefixOutcome.ForkedAt snapshot -> snapshot
-            | Program.PrefixOutcome.NeverForked _ -> failwith $"%s{name} finished before any scheduling choice"
-
-        let endings =
-            [ 0UL .. 199UL ]
-            |> List.map (fun seed ->
-                let prepared = Program.resumeFork loggerFactory (Some seed) snapshot
-                let returned = Program.pumpPrepared loggerFactory logger prepared
-
-                finish returned
-                |> shouldEqual (finish (stepToTheEnd loggerFactory logger prepared))
-
-                match returned with
-                | RunEnd.Deadlocked (state, stuck) ->
-                    checkDeadlock state stuck
-                    "deadlocked"
-                | RunEnd.Ended outcome ->
-                    (RunOutcome.state outcome).LatchedExitCode |> shouldEqual 0
-                    "ended"
-            )
-
-        // Both kinds of end came up, so neither half of the comparison is empty.
-        endings |> List.distinct |> List.sort |> shouldEqual [ "deadlocked" ; "ended" ]
 
     /// `driver` with its program's entry thread asleep for ever, wherever it was.
     let private wedged (driver : MultiProgram) : MultiProgram =

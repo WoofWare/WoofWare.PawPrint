@@ -288,6 +288,15 @@ module TestScheduleFork =
             resumed.Stdout |> shouldEqual expected.Stdout
             resumed.Stderr |> shouldEqual expected.Stderr
 
+            // `pumpPrepared` finds the end that stepping by hand does, a deadlock's state included.
+            Program.resumeFork loggerFactory (Some seed) snapshot
+            |> Program.pumpPrepared loggerFactory (loggerFactory.CreateLogger "TestScheduleFork")
+            |> endOf
+            |> shouldEqual
+                { resumed with
+                    Steps = []
+                }
+
             // Not redundant with the trace comparison: it pins that the *first* resumed tick is
             // the contended one, so a snapshot taken a tick early or late — which would still
             // produce matching suffixes if the surrounding ticks happened to be forced — fails.
