@@ -8,8 +8,8 @@ open WoofWare.PawPrint
 open WoofWare.PawPrint.Test.LinuxCoreLibFlavour
 open WoofWare.PosixKernel
 
-/// The OpenSSL EVP cipher natives, reached the way `System.Security.Cryptography.Aes` reaches them on
-/// Linux.
+/// The OpenSSL EVP cipher natives, reached the way `System.Security.Cryptography`'s `Aes` and
+/// `TripleDES` reach them on Linux.
 ///
 /// Linux-flavour only, for the reason `TestEvpDigestNatives` gives.
 [<TestFixture>]
@@ -168,6 +168,7 @@ public unsafe class Program
 
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpSha256")] static extern IntPtr EvpSha256();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpAes128Cbc")] static extern IntPtr EvpAes128Cbc();
+    [DllImport(Lib, EntryPoint = "CryptoNative_EvpDes3Cbc")] static extern IntPtr EvpDes3Cbc();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpCipherCreate2")] static extern IntPtr Create(IntPtr type, byte* key, int keyLength, byte* iv, int enc);
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpCipherDestroy")] static extern void Destroy(IntPtr ctx);
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpCipherReset")] static extern int Reset(IntPtr ctx, byte* iv, int ivLength);
@@ -194,6 +195,139 @@ BODY
 }
 """
             .Replace ("BODY", body)
+
+    /// The guest for triple DES: `KEYBYTES` stands for the length of its key. A key of two DES keys works
+    /// only through a transform, for which CoreLib makes it three; the one-shot methods hand the short one
+    /// to OpenSSL.
+    let private tripleDesSource =
+        """
+using System;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+
+public class Program
+{
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_Write")]
+    static extern unsafe int Write(IntPtr fd, byte* buffer, int bufferSize);
+
+    static byte[] Data(int length, int step)
+    {
+        byte[] data = new byte[length];
+        for (int i = 0; i < data.Length; i++) data[i] = (byte)(i * step + (i >> 4));
+        return data;
+    }
+
+    static unsafe void Emit(byte[] bytes)
+    {
+        fixed (byte* p = bytes)
+        {
+            if (Write((IntPtr)1, p, bytes.Length) != bytes.Length) throw new Exception("short write");
+        }
+    }
+
+    static bool Same(byte[] a, byte[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+        return true;
+    }
+
+    static bool Transform(TripleDES des, CipherMode mode, PaddingMode padding, int feedback, byte[] text)
+    {
+        des.Mode = mode;
+        des.Padding = padding;
+        des.FeedbackSize = feedback;
+
+        using (ICryptoTransform encryptor = des.CreateEncryptor())
+        using (ICryptoTransform decryptor = des.CreateDecryptor())
+        {
+            byte[] encrypted = encryptor.TransformFinalBlock(text, 0, text.Length);
+            Emit(encrypted);
+            return Same(decryptor.TransformFinalBlock(encrypted, 0, encrypted.Length), text);
+        }
+    }
+
+    public static int Main(string[] args)
+    {
+        byte[] iv = Data(8, 11);
+        byte[] text = Data(50, 7);
+        byte[] blocks = Data(32, 5);
+
+        using (TripleDES des = TripleDES.Create())
+        {
+            des.Key = Data(KEYBYTES, 3);
+            des.IV = iv;
+
+            if (!Transform(des, CipherMode.ECB, PaddingMode.PKCS7, 8, text)) return 1;
+            if (!Transform(des, CipherMode.CBC, PaddingMode.PKCS7, 8, text)) return 2;
+            if (!Transform(des, CipherMode.CFB, PaddingMode.None, 8, text)) return 3;
+            if (!Transform(des, CipherMode.CFB, PaddingMode.None, 64, blocks)) return 4;
+
+            if (KEYBYTES == 24)
+            {
+                byte[] cbc = des.EncryptCbc(text, iv, PaddingMode.PKCS7);
+                Emit(cbc);
+                if (!Same(des.DecryptCbc(cbc, iv, PaddingMode.PKCS7), text)) return 5;
+            }
+        }
+
+        // A key and IV of the runtime's own choosing.
+        using (TripleDES des = TripleDES.Create())
+        {
+            if (!Same(des.DecryptCbc(des.EncryptCbc(text, des.IV), des.IV), text)) return 6;
+        }
+
+        return 0;
+    }
+}
+"""
+
+    [<TestCase 16>]
+    [<TestCase 24>]
+    let ``triple DES through the EVP cipher natives agrees with the host on the linux-x64 CoreLib``
+        (keyBytes : int)
+        : unit
+        =
+        let frameworkDir = FrameworkUnderTest.requireLinuxFrameworkDirectory ()
+
+        let terminalState =
+            runOnLinuxFramework
+                $"EvpTripleDesNatives%d{keyBytes}.cs"
+                frameworkDir
+                (tripleDesSource.Replace ("KEYBYTES", string<int> keyBytes))
+
+        loadedCorelibPath terminalState |> shouldEqual (corelibPath frameworkDir)
+        terminalState.LatchedExitCode |> shouldEqual 0
+
+        let data (length : int) (step : int) : byte[] =
+            Array.init length (fun i -> byte (i * step + (i >>> 4)))
+
+        let iv = data 8 11
+        let text = data 50 7
+        let blocks = data 32 5
+        use des = TripleDES.Create ()
+
+        // The three DES keys that a key of two stands for.
+        des.Key <-
+            match keyBytes with
+            | 16 -> Array.append (data 16 3) (data 8 3)
+            | _ -> data keyBytes 3
+
+        let expected =
+            [
+                des.EncryptEcb (text, PaddingMode.PKCS7)
+                des.EncryptCbc (text, iv, PaddingMode.PKCS7)
+                des.EncryptCfb (text, iv, PaddingMode.None, 8)
+                des.EncryptCfb (blocks, iv, PaddingMode.None, 64)
+                if keyBytes = 24 then
+                    des.EncryptCbc (text, iv, PaddingMode.PKCS7)
+            ]
+            |> Array.concat
+
+        OutputLogEntry.bytesFor FileDescriptorRole.StandardOutput terminalState.Kernel.OutputLog
+        |> Seq.toArray
+        |> hex
+        |> shouldEqual (hex expected)
 
     /// What CoreLib's callers cannot see: input short of a block is held back; an update may write over
     /// its own input; and a message that is not a whole number of blocks fails, leaving `*outl` alone.
@@ -282,6 +416,10 @@ BODY
             "a key of the wrong length",
             "Create(aes, p, 256, zero, 1);",
             [ "CryptoNative_EvpCipherCreate2" ; "keyLength" ]
+            // `TripleDES.EncryptCbc` gives this for a key of two DES keys.
+            "a triple DES key of two DES keys",
+            "Create(EvpDes3Cbc(), zero, 128, zero, 1);",
+            [ "CryptoNative_EvpCipherCreate2" ; "keyLength" ; "3DES" ]
             "no direction", "Create(aes, zero, 128, zero, -1);", [ "CryptoNative_EvpCipherCreate2" ; "enc" ]
             "a null IV", "Create(aes, zero, 128, null, 1);", [ "CryptoNative_EvpCipherCreate2" ; "iv" ]
             "a reset without an IV", "Reset(ctx, null, 0);", [ "CryptoNative_EvpCipherReset" ; "pIv" ]

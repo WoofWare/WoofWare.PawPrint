@@ -18,11 +18,13 @@ module BlockCipher =
     let keySize (cipher : BlockCipher) : int =
         match cipher with
         | BlockCipher.Aes size -> AesKeySize.bytes size
+        | BlockCipher.TripleDes -> TripleDesBlockCipher.KeySize
 
     /// Bytes in a block.
     let blockSize (cipher : BlockCipher) : int =
         match cipher with
         | BlockCipher.Aes _ -> AesBlockCipher.BlockSize
+        | BlockCipher.TripleDes -> TripleDesBlockCipher.BlockSize
 
     /// The length in bytes of the initialisation vector that `mode` takes over this cipher, which is 0
     /// for a mode that takes none.
@@ -35,7 +37,9 @@ module BlockCipher =
 
 /// A block cipher's key, prepared for use.
 [<RequireQualifiedAccess>]
-type private BlockCipherKey = | Aes of AesKey
+type private BlockCipherKey =
+    | Aes of AesKey
+    | TripleDes of TripleDesKey
 
 [<RequireQualifiedAccess>]
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
@@ -48,14 +52,17 @@ module private BlockCipherKey =
 
         match cipher with
         | BlockCipher.Aes _ -> BlockCipherKey.Aes (AesBlockCipher.expandKey key)
+        | BlockCipher.TripleDes -> BlockCipherKey.TripleDes (TripleDesBlockCipher.expandKey key)
 
     let encryptBlock (key : BlockCipherKey) (block : byte[]) : byte[] =
         match key with
         | BlockCipherKey.Aes key -> AesBlockCipher.encryptBlock key block
+        | BlockCipherKey.TripleDes key -> TripleDesBlockCipher.encryptBlock key block
 
     let decryptBlock (key : BlockCipherKey) (block : byte[]) : byte[] =
         match key with
         | BlockCipherKey.Aes key -> AesBlockCipher.decryptBlock key block
+        | BlockCipherKey.TripleDes key -> TripleDesBlockCipher.decryptBlock key block
 
 /// What a mode of operation (NIST SP 800-38A) carries from one byte or block to the next.
 [<RequireQualifiedAccess>]
