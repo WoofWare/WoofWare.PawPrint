@@ -78,9 +78,7 @@ type WaitHandleId =
         match this with
         | WaitHandleId.WaitHandleId i -> $"<wait handle #%i{i}>"
 
-/// A digest algorithm the emulated OpenSSL shim can run: what a `const EVP_MD*` names.
-/// Round-trips through guest code as an `IntPtr` (see `OpenSslPointer.EvpMd`), which
-/// `Interop.Crypto` caches in a static and hands back to every other EVP entry point.
+/// An algorithm of the emulated OpenSSL shim's whose digests are all of one length.
 [<RequireQualifiedAccess>]
 type EvpDigestAlgorithm =
     | Md5
@@ -102,6 +100,31 @@ type EvpDigestAlgorithm =
         | EvpDigestAlgorithm.Sha3_256 -> "SHA3-256"
         | EvpDigestAlgorithm.Sha3_384 -> "SHA3-384"
         | EvpDigestAlgorithm.Sha3_512 -> "SHA3-512"
+
+/// An algorithm of the emulated OpenSSL shim's whose output is as long as its caller asks for: an
+/// extendable-output function.
+[<RequireQualifiedAccess>]
+type EvpXofAlgorithm =
+    | Shake128
+    | Shake256
+
+    override this.ToString () =
+        match this with
+        | EvpXofAlgorithm.Shake128 -> "SHAKE128"
+        | EvpXofAlgorithm.Shake256 -> "SHAKE256"
+
+/// What a `const EVP_MD*` names. Round-trips through guest code as an `IntPtr` (see
+/// `OpenSslPointer.EvpMd`), which `Interop.Crypto` caches in a static and hands back to every other EVP
+/// entry point.
+[<RequireQualifiedAccess>]
+type EvpMdAlgorithm =
+    | Digest of EvpDigestAlgorithm
+    | Xof of EvpXofAlgorithm
+
+    override this.ToString () =
+        match this with
+        | EvpMdAlgorithm.Digest algorithm -> $"%O{algorithm}"
+        | EvpMdAlgorithm.Xof algorithm -> $"%O{algorithm}"
 
 /// A value of the Objective-C runtime that `libobjc`'s entry points hand to the guest, which
 /// holds it as an `IntPtr` (see `NativeIntSource.ObjcPtr`) and hands it back to `objc_msgSend`.
@@ -217,7 +240,7 @@ type EvpCipherCtxHandle =
 [<RequireQualifiedAccess>]
 type OpenSslPointer =
     /// `const EVP_MD*`: what `CryptoNative_EvpSha256` and its siblings return.
-    | EvpMd of EvpDigestAlgorithm
+    | EvpMd of EvpMdAlgorithm
     /// `EVP_MD_CTX*`: what `CryptoNative_EvpMdCtxCreate` and `CryptoNative_EvpMdCtxCopyEx` return.
     | EvpMdCtx of EvpMdCtxHandle
     /// What `CryptoNative_HmacCreate` and `CryptoNative_HmacCopy` return: an `HMAC_CTX*` on .NET 10,

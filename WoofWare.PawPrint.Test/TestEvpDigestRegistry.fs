@@ -47,8 +47,13 @@ module TestEvpDigestRegistry =
     let ``handles are minted from a counter starting at one`` () : unit =
         let mintThree () : EvpMdCtxHandle list =
             let registry = EvpDigestRegistry.empty ()
-            let first, registry = EvpDigestRegistry.create EvpDigestAlgorithm.Sha256 registry
-            let second, registry = EvpDigestRegistry.create EvpDigestAlgorithm.Sha256 registry
+
+            let first, registry =
+                EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+
+            let second, registry =
+                EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+
             let registry = EvpDigestRegistry.destroy "test" first registry
             let third, _ = EvpDigestRegistry.copy "test" second registry
             [ first ; second ; third ]
@@ -62,7 +67,10 @@ module TestEvpDigestRegistry =
     [<Test>]
     let ``a copy continues independently of the original`` () : unit =
         let registry = EvpDigestRegistry.empty ()
-        let original, registry = EvpDigestRegistry.create EvpDigestAlgorithm.Sha256 registry
+
+        let original, registry =
+            EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+
         let registry = update "update" original "abc" registry
         let copied, registry = EvpDigestRegistry.copy "copy" original registry
         let registry = update "update" original "def" registry
@@ -77,7 +85,10 @@ module TestEvpDigestRegistry =
     [<Test>]
     let ``current reports the digest so far without finalising`` () : unit =
         let registry = EvpDigestRegistry.empty ()
-        let handle, registry = EvpDigestRegistry.create EvpDigestAlgorithm.Sha256 registry
+
+        let handle, registry =
+            EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+
         let registry = update "update" handle "hello " registry
 
         hex (EvpDigestContext.current "current" handle (EvpDigestRegistry.get "current" handle registry))
@@ -90,12 +101,19 @@ module TestEvpDigestRegistry =
     [<Test>]
     let ``reset after finalising starts a fresh computation`` () : unit =
         let registry = EvpDigestRegistry.empty ()
-        let handle, registry = EvpDigestRegistry.create EvpDigestAlgorithm.Sha256 registry
+
+        let handle, registry =
+            EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+
         let registry = update "update" handle "first" registry
         let first, registry = finalise "final" handle registry
 
         let registry =
-            EvpDigestRegistry.set "reset" handle (EvpDigestContext.reset EvpDigestAlgorithm.Sha256) registry
+            EvpDigestRegistry.set
+                "reset"
+                handle
+                (EvpDigestContext.reset (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256))
+                registry
 
         let registry = update "update" handle "second" registry
         let second, _ = finalise "final" handle registry
@@ -132,7 +150,10 @@ module TestEvpDigestRegistry =
     [<Test>]
     let ``a destroyed handle is refused by name`` () : unit =
         let registry = EvpDigestRegistry.empty ()
-        let handle, registry = EvpDigestRegistry.create EvpDigestAlgorithm.Sha256 registry
+
+        let handle, registry =
+            EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+
         let registry = EvpDigestRegistry.destroy "destroy" handle registry
 
         EvpDigestRegistry.isLive handle registry |> shouldEqual false
@@ -161,7 +182,7 @@ module TestEvpDigestRegistry =
                 EvpDigestRegistry.set
                     "CryptoNative_EvpDigestReset"
                     handle
-                    (EvpDigestContext.reset EvpDigestAlgorithm.Sha256)
+                    (EvpDigestContext.reset (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256))
                     registry
                 |> ignore<EvpDigestRegistry>
             )
@@ -180,7 +201,10 @@ module TestEvpDigestRegistry =
     [<Test>]
     let ``a finalised context refuses everything but reset and destroy`` () : unit =
         let registry = EvpDigestRegistry.empty ()
-        let handle, registry = EvpDigestRegistry.create EvpDigestAlgorithm.Sha256 registry
+
+        let handle, registry =
+            EvpDigestRegistry.create (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256) registry
+
         let _, registry = finalise "final" handle registry
         let context = EvpDigestRegistry.get "get" handle registry
 
@@ -208,5 +232,7 @@ module TestEvpDigestRegistry =
                 |> ignore<ImmutableArray<byte>>
             )
 
-        EvpDigestContext.algorithm context |> shouldEqual EvpDigestAlgorithm.Sha256
+        EvpDigestContext.algorithm context
+        |> shouldEqual (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256)
+
         EvpDigestRegistry.destroy "destroy" handle registry |> ignore<EvpDigestRegistry>

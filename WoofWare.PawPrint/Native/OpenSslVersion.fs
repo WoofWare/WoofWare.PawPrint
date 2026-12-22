@@ -28,3 +28,12 @@ module OpenSslVersion =
         | OpenSslVersion.V3_0_22 -> 0x30000160L
         | OpenSslVersion.V3_5_10 -> 0x305000a0L
         | OpenSslVersion.V3_6_5 -> 0x30600050L
+
+    /// Whether it has `EVP_DigestSqueeze`.
+    let hasDigestSqueeze (version : OpenSslVersion) : bool =
+        match version with
+        | OpenSslVersion.V1_1_1w
+        | OpenSslVersion.V3_0_2
+        | OpenSslVersion.V3_0_22 -> false
+        | OpenSslVersion.V3_5_10
+        | OpenSslVersion.V3_6_5 -> true

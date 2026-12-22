@@ -33,18 +33,37 @@ module LinuxCoreLibFlavour =
 
         dirs
 
-    let runOnLinuxFramework (name : string) (frameworkDir : string) (source : string) : IlMachineState =
+    /// As `runOnLinuxFramework`, on the default kernel as `configure` changes it.
+    let runOnLinuxFrameworkWith
+        (configure : KernelConfig -> KernelConfig)
+        (name : string)
+        (frameworkDir : string)
+        (source : string)
+        : IlMachineState
+        =
         let image = Roslyn.compile [ source ]
         let _, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
         use peImage = new MemoryStream (image)
 
-        let outcome =
-            Program.run loggerFactory (Some name) peImage (HostConfig.Default (runtimeDirsPreferringLinux frameworkDir))
+        let host = HostConfig.Default (runtimeDirsPreferringLinux frameworkDir)
+
+        let host =
+            { host with
+                Guest =
+                    { host.Guest with
+                        Kernel = configure host.Guest.Kernel
+                    }
+            }
+
+        let outcome = Program.run loggerFactory (Some name) peImage host
 
         match outcome with
         | RunEnd.Ended (RunOutcome.NormalExit (terminalState, _, _)) -> terminalState
         | other -> failwith $"Expected the guest to exit normally on the linux-x64 CoreLib, got %O{other}"
+
+    let runOnLinuxFramework (name : string) (frameworkDir : string) (source : string) : IlMachineState =
+        runOnLinuxFrameworkWith id name frameworkDir source
 
     let loadedCorelibPath (terminalState : IlMachineState) : string =
         (FrameworkUnderTest.loadedCoreLib terminalState).OriginalPath
