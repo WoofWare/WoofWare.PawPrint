@@ -1041,6 +1041,11 @@ module RealRuntime =
                 match inheritedIgnores with
                 | [] -> muxerPath, dllPath :: List.ofArray args
                 | signos ->
+                    // `env` would take such a path for another variable, and run the guest's image.
+                    if muxerPath.Contains '=' then
+                        failwith
+                            $"RealRuntime: the oracle cannot start a guest with signals ignored through the muxer %s{muxerPath}, whose path has an '=' in it. Install .NET at a path without one."
+
                     let trap = signos |> List.map string<int> |> String.concat " "
 
                     "/bin/sh",
