@@ -130,15 +130,114 @@ module NativeDispatch =
         | Some handler -> Some (handler ctx)
         | None -> fallback |> List.tryPick (fun handler -> handler ctx)
 
+    /// What `method`, a P/Invoke of `assembly`, declares that has CoreCLR refuse the call, or do more than pass
+    /// each argument, and return the result, as its type alone says. One description for each such thing; empty
+    /// if there is none. What types it passes is not considered. Nor is `SetLastError`, where CoreCLR accepts it:
+    /// `clearLastError` and `captureLastError` do what it asks.
+    let internal unsupportedDeclaration
+        (assembly : DumpedAssembly)
+        (method : System.Reflection.Metadata.MethodDefinitionHandle)
+        : string list
+        =
+        match UnmanagedTarget.ofPInvoke assembly method with
+        | UnmanagedTarget.FunctionPointer _ -> failwith "BUG: a P/Invoke was read as a function pointer"
+        | UnmanagedTarget.PInvoke facts ->
+
+        let info = assembly.Methods.[method]
+        let convention = UnmanagedCallingConvention.ofPInvoke assembly method
+
+        let isAsync =
+            match info.TryMetadata with
+            // `MethodImplAttributes.Async`, which the `System.Reflection` of this project's target
+            // framework does not name.
+            | Some facts -> facts.ImplAttributes.HasFlag (enum<System.Reflection.MethodImplAttributes> 0x2000)
+            | None -> failwith $"BUG: the P/Invoke %s{info.Name} was read from metadata, but has none"
+
+        let refusesConvention =
+            facts.RefusesConventions
+            || UnmanagedCallingConvention.refusesThiscallWithoutArguments convention info.Signature
+            || match convention with
+               | UnmanagedConventionRead.Reads (UnmanagedCallConvBase.Fastcall, _)
+               | UnmanagedConventionRead.MultipleBases
+               | UnmanagedConventionRead.Unreadable _
+               | UnmanagedConventionRead.NullArray -> true
+               | UnmanagedConventionRead.Reads (UnmanagedCallConvBase.Cdecl, _)
+               | UnmanagedConventionRead.Reads (UnmanagedCallConvBase.Stdcall, _)
+               | UnmanagedConventionRead.Reads (UnmanagedCallConvBase.Thiscall, _)
+               | UnmanagedConventionRead.Reads (UnmanagedCallConvBase.Swift, _) -> false
+
+        [
+            if not facts.PreservesSignature then
+                yield "it says `PreserveSig = false`"
+
+            // Without runtime marshalling, CoreCLR ignores these, and refuses `SetLastError`.
+            if facts.RuntimeMarshalling then
+                for position in facts.MarshalledPositions do
+                    if position = 0 then
+                        yield "its return value has a `MarshalAs`"
+                    else
+                        yield $"its parameter %d{position} has a `MarshalAs`"
+            elif facts.SetsLastError then
+                yield "it says `SetLastError = true`, and its assembly disables runtime marshalling"
+
+            if facts.ConvertsLocale then
+                yield "it has an `LCIDConversion`"
+
+            if facts.TakesVariableArguments then
+                yield "it takes a variable argument list"
+
+            if facts.Synchronized then
+                yield "it is synchronized"
+
+            if not info.IsStatic then
+                yield "it is an instance method"
+
+            if not info.Generics.IsEmpty || not info.DeclaringTypeGenerics.IsEmpty then
+                yield "it is generic, or its type is"
+
+            if isAsync then
+                yield "it is runtime-async"
+
+            if MethodInfo.isUnmanagedCallersOnly info then
+                yield "it is `UnmanagedCallersOnly`"
+
+            if refusesConvention then
+                yield "CoreCLR refuses its calling convention"
+        ]
+
+    // A handler is written for a signature, and pattern matches on it, but nothing in a signature
+    // says how CoreCLR marshals the call.
+    let private refuseUnsupportedDeclaration (ctx : NativeCallContext) : unit =
+        let method = ctx.Instruction.ExecutingMethod
+
+        match method.TryNativeImport, method.TryMetadata with
+        // No framework assembly declares an unsupported P/Invoke, and most calls are of CoreLib's, so
+        // these are not looked at.
+        | Some import, Some facts when
+            ctx.TargetAssembly.DefinitionFullName
+            <> ctx.BaseClassTypes.Corelib.DefinitionFullName
+            ->
+            match unsupportedDeclaration ctx.TargetAssembly facts.Handle with
+            | [] -> ()
+            | reasons ->
+                let reasons = String.concat "; " reasons
+
+                failwith
+                    $"%s{import.EntryPointName}: refusing the declaration %s{NativeCall.describeMethod ctx}, because %s{reasons}. PawPrint implements only P/Invokes whose arguments and result pass as their types alone say, and for this one real .NET may convert them, or refuse the call."
+        | _ -> ()
+
     /// Run the native method `ctx` is executing, using the handlers of the runtime whose CoreLib
     /// the run loaded (`ctx.BaseClassTypes.Corelib`): the one keyed by the method's
     /// `NativeIdentity` if there is one, and otherwise the first that implements it of those
-    /// matched by name. `None` if no handler implements it.
+    /// matched by name. `None` if no handler implements it. Throws if the method is a P/Invoke outside
+    /// CoreLib whose declaration has CoreCLR marshal the call other than as the types it passes say.
     ///
     /// A call a handler makes into `WoofWare.PosixKernel` that the library's model does not
     /// cover throws `UnmodelledException`; a handler that has more to say about it catches it
     /// itself (`KernelRefusal`), and this names the entry point for every other.
     let tryExecute (ctx : NativeCallContext) : NativeHandlerResult option =
+        refuseUnsupportedDeclaration ctx
+
         try
             let runtime = EmulatedRuntime.ofCoreLib ctx.BaseClassTypes.Corelib
             tryExecuteWith (keyedHandlers runtime) (handlersFor runtime) ctx
