@@ -139,6 +139,56 @@ type HmacCtxHandle =
         match this with
         | HmacCtxHandle.HmacCtxHandle i -> $"<HMAC_CTX #%i{i}>"
 
+/// How long an AES key is, which is the only parameter of the block cipher.
+[<RequireQualifiedAccess>]
+type AesKeySize =
+    | Aes128
+    | Aes192
+    | Aes256
+
+    override this.ToString () =
+        match this with
+        | AesKeySize.Aes128 -> "AES-128"
+        | AesKeySize.Aes192 -> "AES-192"
+        | AesKeySize.Aes256 -> "AES-256"
+
+/// The modes of operation AES is modelled in (NIST SP 800-38A).
+[<RequireQualifiedAccess>]
+type AesMode =
+    | Ecb
+    | Cbc
+    /// Cipher feedback, a byte at a time.
+    | Cfb8
+    /// Cipher feedback, a block at a time.
+    | Cfb128
+
+    override this.ToString () =
+        match this with
+        | AesMode.Ecb -> "ECB"
+        | AesMode.Cbc -> "CBC"
+        | AesMode.Cfb8 -> "CFB8"
+        | AesMode.Cfb128 -> "CFB128"
+
+/// A cipher the emulated OpenSSL shim can run: what a `const EVP_CIPHER*` names.
+[<RequireQualifiedAccess>]
+type EvpCipherAlgorithm =
+    | Aes of AesKeySize * AesMode
+
+    override this.ToString () =
+        match this with
+        | EvpCipherAlgorithm.Aes (size, mode) -> $"%O{size}-%O{mode}"
+
+/// Opaque handle for one `EVP_CIPHER_CTX` minted by `CryptoNative_EvpCipherCreate2`. Round-trips
+/// through guest code as an `IntPtr` (see `OpenSslPointer.EvpCipherCtx`), wrapped by the BCL in a
+/// `SafeEvpCipherCtxHandle`. Globally scoped within the `IlMachineState`; never reused after
+/// `CryptoNative_EvpCipherDestroy`, so that use-after-free is caught at the use site.
+type EvpCipherCtxHandle =
+    | EvpCipherCtxHandle of int64
+
+    override this.ToString () =
+        match this with
+        | EvpCipherCtxHandle.EvpCipherCtxHandle i -> $"<EVP_CIPHER_CTX #%i{i}>"
+
 /// A pointer the emulated OpenSSL shim handed out, by the C type it points to and the object it
 /// names. libcrypto's allocations have no numeric address here.
 [<RequireQualifiedAccess>]
@@ -150,12 +200,18 @@ type OpenSslPointer =
     /// What `CryptoNative_HmacCreate` and `CryptoNative_HmacCopy` return: an `HMAC_CTX*` on .NET 10,
     /// and on .NET 11 a `DN_MAC_CTX*`, the shim's own wrapper around one or an `EVP_MAC_CTX*`.
     | HmacCtx of HmacCtxHandle
+    /// `const EVP_CIPHER*`: what `CryptoNative_EvpAes128Cbc` and its siblings return.
+    | EvpCipher of EvpCipherAlgorithm
+    /// `EVP_CIPHER_CTX*`: what `CryptoNative_EvpCipherCreate2` returns.
+    | EvpCipherCtx of EvpCipherCtxHandle
 
     override this.ToString () =
         match this with
         | OpenSslPointer.EvpMd algorithm -> $"<EVP_MD for %O{algorithm}>"
         | OpenSslPointer.EvpMdCtx handle -> $"%O{handle}"
         | OpenSslPointer.HmacCtx handle -> $"%O{handle}"
+        | OpenSslPointer.EvpCipher algorithm -> $"<EVP_CIPHER for %O{algorithm}>"
+        | OpenSslPointer.EvpCipherCtx handle -> $"%O{handle}"
 
 /// An assembly binder: the native half of an `AssemblyLoadContext`, which decides what an assembly
 /// reference binds to. `AssemblyNative_InitializeAssemblyLoadContext` returns one, and it round-trips

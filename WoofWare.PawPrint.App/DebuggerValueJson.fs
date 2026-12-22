@@ -67,9 +67,9 @@ type internal DebuggerValueContext =
 /// (`pointer`), `functionPointer` (`target`, and `method` when the target is a managed method),
 /// `typeHandle` / `typeDesc` / `methodTable` / `methodTableAuxiliaryData` (`target`),
 /// `perInstInfo` / `perInstDict` (`type`), `methodHandle` / `fieldHandle` / `eventPipeProvider`
-/// / `eventPipeEvent` / `evpMdCtx` / `hmacCtx` (`id`, decimal string), `assembly` / `module` /
+/// / `eventPipeEvent` / `evpMdCtx` / `hmacCtx` / `evpCipherCtx` (`id`, decimal string), `assembly` / `module` /
 /// `metadataImport` (`name`), `gcHandle` (`handle`, `tag`), `lowLevelMonitor` / `waitHandle`
-/// (`id`), `evpMd` (`algorithm`), `objc` (one of `class`, `selector` and `object`, naming it),
+/// (`id`), `evpMd` / `evpCipher` (`algorithm`), `objc` (one of `class`, `selector` and `object`, naming it),
 /// `crossStorageOffset` (as above), or `opaqueHashBits` (`value`). A type `target` has `type`, the description of a closed type or null for an open
 /// one, and `text`.
 [<RequireQualifiedAccess>]
@@ -501,6 +501,11 @@ module internal DebuggerValueJson =
             writeIdSource writer "evpMdCtx" id
         | NativeIntSource.OpenSslPtr (OpenSslPointer.HmacCtx (HmacCtxHandle.HmacCtxHandle id)) ->
             writeIdSource writer "hmacCtx" id
+        | NativeIntSource.OpenSslPtr (OpenSslPointer.EvpCipher algorithm) ->
+            writer.WriteString ("kind", "evpCipher")
+            writer.WriteString ("algorithm", string<EvpCipherAlgorithm> algorithm)
+        | NativeIntSource.OpenSslPtr (OpenSslPointer.EvpCipherCtx (EvpCipherCtxHandle.EvpCipherCtxHandle id)) ->
+            writeIdSource writer "evpCipherCtx" id
         | NativeIntSource.AssemblyBinderPtr binder ->
             writer.WriteString ("kind", "assemblyBinder")
 
