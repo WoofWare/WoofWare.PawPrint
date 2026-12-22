@@ -108,8 +108,7 @@ module Blittability =
         // returns a null stub, so CoreLib's `SpanHelpers.Memmove` is intercepted and routed
         // through `CellAwareMemOps.copy`; and the stub path reads the source struct structurally
         // (`readSource`) and writes each field as a typed value, so a pointer cell survives into
-        // the destination intact. Reading the destination back through a byte view
-        // (`Marshal.ReadIntPtr`) is refused by `executeLdind` (#801).
+        // the destination intact.
         | Some accepted -> ofDescriptor accepted descriptor
         | None ->
 

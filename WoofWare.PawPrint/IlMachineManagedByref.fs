@@ -207,9 +207,9 @@ module IlMachineManagedByref =
     ///
     /// Such a read is the pointer itself, so it has an answer that needs no byte image: the
     /// evaluation stack already flattens a `CliType.RuntimePointer` to a native int without loss,
-    /// and `coerceToCellShape` puts that into the template's shape. A read of the same cell as any
-    /// other type — an `Int64`, or anything narrower — would be a read of the pointer's bytes, and
-    /// this refuses it.
+    /// and `coerceToCellShape` puts that into the template's shape. A read of the same cell as an
+    /// `int64` is `tryReadPointerAcrossInt64`'s; as anything else, it would be a read of the
+    /// pointer's bytes, and is refused.
     ///
     /// Read side only. A write of a native int into a pointer cell is routed by
     /// `destinationNeedsWholeCellStore` instead.
@@ -379,14 +379,43 @@ module IlMachineManagedByref =
         =
         tryNameCellWith isCellByteAccessible byteOffset storage target
 
+    /// The value a read of a whole cell holding `cell` as a `target` gives, where one of the two is
+    /// an `int64` and the other a native int or a pointer, and the cell holds a pointer with no
+    /// byte image. All are one eight-byte word, so the read is `conv.i8` or its inverse, and keeps
+    /// the pointer's provenance. `Marshal.ReadIntPtr` and `WriteIntPtr` access memory as an `int64`,
+    /// so a pointer stored by one route is read by the other.
+    let private tryReadPointerAcrossInt64 (cell : CliType) (target : CliType) : CliType option =
+        let nativeInt (source : NativeIntSource) : CliType =
+            CliType.Numeric (CliNumericType.NativeInt source)
+
+        match CliType.unwrapPrimitiveLikeDeep cell, CliType.unwrapPrimitiveLikeDeep target with
+        | CliType.Numeric (CliNumericType.NativeInt source), CliType.Numeric (CliNumericType.Int64 _) ->
+            Int64Source.widenedNativeInt source true
+            |> CliNumericType.Int64
+            |> CliType.Numeric
+            |> Some
+        | CliType.RuntimePointer _, CliType.Numeric (CliNumericType.Int64 _) ->
+            match coerceToCellShape (nativeInt (NativeIntSource.Verbatim 0L)) cell with
+            | CliType.Numeric (CliNumericType.NativeInt source) ->
+                Int64Source.widenedNativeInt source true
+                |> CliNumericType.Int64
+                |> CliType.Numeric
+                |> Some
+            | other -> failwith $"pointer cell %O{cell} became %O{other}, which is not a native int"
+        | CliType.Numeric (CliNumericType.Int64 (Int64Source.WidenedNativeInt (source, _))),
+          (CliType.Numeric (CliNumericType.NativeInt _) | CliType.RuntimePointer _) ->
+            coerceToCellShape target (nativeInt source) |> Some
+        | _ -> None
+
     /// `true` iff a read of a whole cell holding `cell` as a `target` has an answer, where storage
     /// with no byte image has to name the cell to reach it at all.
     ///
     /// Everything `isCellByteAccessible` accepts qualifies. So does a cell with no byte image that
     /// already *is* the target once put into the target's shape: a primitive-like wrapper and what
-    /// it wraps (`isCellCoercionCompatible`), or a pointer cell read as a native int
-    /// (`isPointerCellReadAsNativeInt`). Such a cell has no bits to reinterpret, so a read of it
-    /// as anything else — an `int64`, or anything narrower — is still refused.
+    /// it wraps (`isCellCoercionCompatible`), a pointer cell read as a native int
+    /// (`isPointerCellReadAsNativeInt`), or either of those and an `int64`
+    /// (`tryReadPointerAcrossInt64`). Such a cell has no bits to reinterpret, so a read of it as
+    /// anything else — a `double`, or anything narrower — is refused.
     ///
     /// Read side only. A write of a native int into a pointer cell would restamp the cell with the
     /// payload's shape, which is why `tryNameCellForByteAccess` does not accept that pair.
@@ -394,6 +423,7 @@ module IlMachineManagedByref =
         isCellByteAccessible cell target
         || isCellCoercionCompatible cell target
         || isPointerCellReadAsNativeInt cell target
+        || (tryReadPointerAcrossInt64 cell target).IsSome
 
     /// The cell a read names by its extent, when the storage it lands in has no byte image. See
     /// `isCellByteReadable` for which cells qualify, and `readCellNamedForByteRead` for how the
@@ -414,7 +444,9 @@ module IlMachineManagedByref =
         elif isCellByteAccessible cell template then
             CliType.ofBytesLike template (CliType.ToBytes cell)
         else
-            coerceToCellShape template cell
+            match tryReadPointerAcrossInt64 cell template with
+            | Some value -> value
+            | None -> coerceToCellShape template cell
 
     /// Write `newValue` into the cell at `path` of `storage`, the path having come from
     /// `tryNameCellForByteAccess`. A cell with a byte image keeps its own type and takes the value's
