@@ -9425,6 +9425,8 @@ module TestImpureCases =
 
         use peImage = new MemoryStream (image)
 
+        let oracleDiscarded = ref false
+
         try
             let interpretGuest () =
                 BoundedRun.run
@@ -9452,16 +9454,23 @@ module TestImpureCases =
                     let realResult, pawPrintResult =
                         DifferentialOracle.alongsideInterpreted
                             (fun () ->
-                                RealRuntime.executeWithSeed
-                                    case.KernelConfig.FileSystem
-                                    case.KernelConfig.Environment
-                                    case.KernelConfig.StandardStreams
-                                    [||]
-                                    image
+                                HostSocketFilter.runOracle
+                                    case.FileName
+                                    (fun () ->
+                                        RealRuntime.executeWithSeed
+                                            case.KernelConfig.FileSystem
+                                            case.KernelConfig.Environment
+                                            case.KernelConfig.StandardStreams
+                                            [||]
+                                            image
+                                    )
                             )
                             interpretGuest
 
-                    Some realResult, pawPrintResult
+                    if realResult.IsNone then
+                        oracleDiscarded.Value <- true
+
+                    realResult, pawPrintResult
                 else
                     None, interpretGuest ()
 
@@ -9499,6 +9508,10 @@ module TestImpureCases =
             LoggerFactory.writeToTestOutput messages
 
             reraise ()
+
+        // Last, so that a skip says PawPrint's own run passed everything above.
+        if oracleDiscarded.Value then
+            Assert.Ignore (HostSocketFilter.skipReason case.FileName)
 
     let runTest (case : EndToEndTestCase) : unit =
         runTestOn
