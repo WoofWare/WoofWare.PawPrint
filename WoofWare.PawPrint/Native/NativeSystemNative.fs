@@ -4108,6 +4108,40 @@ module NativeSystemNative =
                 state
         | _ -> NativeCall.refuseDeclaration ctx "int (byte* path, int mode), where mode may be an enum over int"
 
+    let private mkFifo (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_MkFifo(const char* pathName, uint32_t mode)`
+        // (pal_io.c): an EINTR-retrying `mkfifo(3)`, given the mode raw.
+        // CoreLib never calls it; `System.Formats.Tar` does.
+        | [ ConcretePointer _ ; NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.UInt32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "SystemNative_MkFifo"
+            let mode = NativeCall.uint32Argument operation instruction.Arguments.[1] |> int
+            let fifo = 0o010000
+
+            let nodeMode =
+                match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+                // glibc makes a FIFO by `mknod` of `mode | S_IFIFO`, so another
+                // type's bits in `mode` reach the kernel. Measured on Linux
+                // 6.18.5 with glibc 2.41: EINVAL for each, before the path.
+                | SimulatedUnixFlavour.Linux -> mode ||| fifo
+                // A system call of its own, which looks only at the permission
+                // bits. Measured on Darwin 27.3.
+                | SimulatedUnixFlavour.Darwin -> (mode &&& 0o7777) ||| fifo
+
+            pathSyscall
+                ctx
+                operation
+                ""
+                0
+                (fun path system -> UnixNamespace.mknod (state.Kernel.Caller ctx.Thread) path nodeMode 0u system)
+                state
+        | _ -> NativeCall.refuseDeclaration ctx "int (byte* path, uint mode), where mode may be an enum over uint"
+
     let private unlink (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -11037,6 +11071,7 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkDirAt"), mkDirAt
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_UnlinkAt"), unlinkAt
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkDir"), mkDir
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkFifo"), mkFifo
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Unlink"), unlink
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ChDir"), chDir
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_RmDir"), rmDir
