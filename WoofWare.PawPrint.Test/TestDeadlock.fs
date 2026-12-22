@@ -95,6 +95,21 @@ static class Program
 }
 """
 
+    /// `Main` joins itself with no timeout, so it waits for its own end.
+    let private selfJoin : string =
+        """
+using System.Threading;
+
+static class Program
+{
+    static int Main()
+    {
+        Thread.CurrentThread.Join(); // JOINS ITSELF
+        return 0;
+    }
+}
+"""
+
     let private guestConfig : GuestConfig =
         GuestConfig.Default (
             FrameworkUnderTest.assembliesFor
@@ -178,6 +193,14 @@ static class Program
     [<Test>]
     let ``a deadlock is returned with every timeout expired`` () : unit =
         run "ExpiredWait.cs" expiredWait None |> ExpectRun.deadlocked ||> checkDeadlock
+
+    [<Test>]
+    let ``a thread that joins itself with no timeout is returned as a deadlock, stuck at the join`` () : unit =
+        let state, stuck = run "SelfJoin.cs" selfJoin None |> ExpectRun.deadlocked
+
+        checkDeadlock state stuck
+
+        stuck |> List.map guestLine |> shouldEqual [ lineOf "// JOINS ITSELF" selfJoin ]
 
     /// `driver` with its program's entry thread asleep for ever, wherever it was.
     let private wedged (driver : MultiProgram) : MultiProgram =
