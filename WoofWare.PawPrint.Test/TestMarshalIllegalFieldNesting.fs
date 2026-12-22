@@ -340,6 +340,12 @@ public class LayoutClass { public int A; }
             | Some UnmanagedType.Error
             | Some UnmanagedType.ByValTStr
             | Some UnmanagedType.ByValArray -> false
+            // A pointer to a native string.
+            | None
+            | Some UnmanagedType.LPStr
+            | Some UnmanagedType.LPWStr
+            | Some UnmanagedType.LPTStr
+            | Some UnmanagedType.LPUTF8Str -> fieldType <> "string"
             | _ -> true
         else
             // `MARSHAL_TYPE_CURRENCY`: an OLE `CY`, eight bytes. Named by string because naming
@@ -462,8 +468,8 @@ public class LayoutClass { public int A; }
                 $"""
 using System.Runtime.InteropServices;
 namespace %s{mixedNamespace};
-public struct IllegalFirst {{ [MarshalAs(UnmanagedType.I1)] public int F; public string S; }}
-public struct IllegalLast {{ public string S; [MarshalAs(UnmanagedType.I1)] public int F; }}
+public struct IllegalFirst {{ [MarshalAs(UnmanagedType.I1)] public int F; [MarshalAs(UnmanagedType.BStr)] public string S; }}
+public struct IllegalLast {{ [MarshalAs(UnmanagedType.BStr)] public string S; [MarshalAs(UnmanagedType.I1)] public int F; }}
 """
             ]
 
@@ -501,12 +507,12 @@ public struct IllegalLast {{ public string S; [MarshalAs(UnmanagedType.I1)] publ
             | CliType.ValueType vt, _ -> vt
             | other, _ -> failwith $"%s{name} should be a value type, but its zero is %O{other}"
 
-        // PawPrint cannot lay the type out at all, because of the string field...
+        // PawPrint cannot lay the type out at all, because of the `BSTR` field...
         match
             CliValueType.TryComputeNativeLayout state.TypeSystem.ConcreteTypes state.TypeSystem._LoadedAssemblies bct vt
         with
         | Result.Error (MarshalSizeError.NotImplemented _) -> ()
-        | other -> failwith $"%s{name}: expected PawPrint not to lay out a string field, got %A{other}"
+        | other -> failwith $"%s{name}: expected PawPrint not to lay out a BSTR field, got %A{other}"
 
         // ...but it need not, to know that `Marshal.SizeOf` refuses it.
         match
