@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint.Test
 open System.Collections.Immutable
 open System.IO
 open System.Reflection.Metadata
+open System.Text.RegularExpressions
 open FsUnitTyped
 open Microsoft.Extensions.Logging
 open NUnit.Framework
@@ -799,7 +800,7 @@ public sealed class TypeAttribute : System.Attribute
         |> snd
 
     [<Test>]
-    let ``TYPE fixed arg: first entry calls TypeNameResolver with the name and the decorated module, writing nothing``
+    let ``TYPE fixed arg: first entry calls TypeNameResolver with the name and the decorated assembly, writing nothing``
         ()
         : unit
         =
@@ -818,12 +819,11 @@ public sealed class TypeAttribute : System.Attribute
 
         let threadState = state.ThreadState.[prep.Thread]
 
-        // The callee is CoreLib's own resolver -- the method CoreCLR's `GetTypeHelper` calls
-        // into -- given the name as a managed string and the decorated module as its scope.
+        // The callee is the resolver CoreCLR's own `GetTypeHelper` calls, given the name as a span
+        // and the decorated module's assembly to look an unqualified name up in.
         let activeFrame = threadState.MethodState
 
-        activeFrame.ExecutingMethod.Name
-        |> shouldEqual "GetTypeReferencedByCustomAttribute"
+        activeFrame.ExecutingMethod.Name |> shouldEqual "GetTypeHelper"
 
         activeFrame.ExecutingMethod.RequiredDeclaringType.Namespace
         |> shouldEqual "System.Reflection"
@@ -831,17 +831,48 @@ public sealed class TypeAttribute : System.Attribute
         activeFrame.ExecutingMethod.RequiredDeclaringType.Name
         |> shouldEqual "TypeNameResolver"
 
-        activeFrame.Arguments.Length |> shouldEqual 2
+        activeFrame.Arguments.Length |> shouldEqual 5
 
         match activeFrame.Arguments.[0] with
-        | CliType.ObjectRef (Some nameAddr) ->
-            ManagedHeap.getStringContents nameAddr state.ManagedHeap
-            |> shouldEqual (Some "System.Int32")
-        | other -> failwithf "Expected resolver arg 0 to be the type name, got %A" other
+        | CliType.ValueType span ->
+            let field (name : string) : CliType =
+                CliValueType.DereferenceFieldById
+                    (IlMachineState.requiredOwnInstanceFieldId state span.Declared name)
+                    span
 
-        match activeFrame.Arguments.[1] with
-        | CliType.ObjectRef (Some moduleAddr) -> moduleAddr |> shouldEqual prep.ModuleAddr
-        | other -> failwithf "Expected resolver arg 1 to be the decorated RuntimeModule, got %A" other
+            field "_length"
+            |> shouldEqual (CliType.Numeric (CliNumericType.Int32 "System.Int32".Length))
+
+            match field "_reference" with
+            | CliType.RuntimePointer (CliRuntimePointer.Managed (ManagedPointerSource.Byref {
+                                                                                                Root = ByrefRoot.StringCharAt (nameAddr,
+                                                                                                                               0)
+                                                                                                Projections = []
+                                                                                            })) ->
+                ManagedHeap.getStringContents nameAddr state.ManagedHeap
+                |> shouldEqual (Some "System.Int32")
+            | other -> failwithf "Expected the span to start at a string's first character, got %A" other
+        | other -> failwithf "Expected resolver arg 0 to be the type name's span, got %A" other
+
+        let assemblyAddr, _ =
+            NativeRuntimeTypeHelpers.getOrAllocateRuntimeAssembly
+                fixture.LoggerFactory
+                fixture.BaseClassTypes
+                fixture.GuestAssembly.Name.FullName
+                state
+
+        // The assembly; throwOnError; not requireAssemblyQualifiedName; no unsafe accessor.
+        activeFrame.Arguments
+        |> Seq.skip 1
+        |> Seq.map CliType.unwrapPrimitiveLike
+        |> Seq.toList
+        |> shouldEqual
+            [
+                CliType.ObjectRef (Some assemblyAddr)
+                CliType.ofBool true
+                CliType.ofBool false
+                CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
+            ]
 
         // Beneath it, this frame holds only the sentinel: the answer lands above it on return.
         (qCallFrame fixture threadState).EvaluationStack.Values
@@ -1066,11 +1097,11 @@ public sealed class TypeAttribute : System.Attribute
             State = state
         |}
 
-    let private invokeNamedArgHandler
+    let private executeNamedArgHandler
         (fixture : Fixture)
         (thread : ThreadId)
         (state : IlMachineState)
-        : IlMachineState
+        : NativeHandlerResult
         =
         let ctx : NativeCallContext =
             {
@@ -1083,10 +1114,20 @@ public sealed class TypeAttribute : System.Attribute
                 TargetType = fixture.CustomAttributeType
             }
 
-        match NativeDispatch.tryExecute ctx with
-        | Some (NativeHandlerResult.Completed (state, _)) -> state
-        | Some other -> failwithf "expected Completed, got %A" other
-        | None -> failwith "NativeCustomAttribute handler did not match CreatePropertyOrFieldData"
+        NativeDispatch.tryExecute ctx
+        |> Option.defaultWith (fun () ->
+            failwith "NativeCustomAttribute handler did not match CreatePropertyOrFieldData"
+        )
+
+    let private invokeNamedArgHandler
+        (fixture : Fixture)
+        (thread : ThreadId)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        match executeNamedArgHandler fixture thread state with
+        | NativeHandlerResult.Completed (state, _) -> state
+        | other -> failwithf "expected Completed, got %A" other
 
     /// Encode one NamedArg: kind tag, one-byte FieldOrPropType, SerString name, then value bytes.
     let private namedArgBlob (kindTag : byte) (typeTag : byte) (name : string) (value : byte array) : byte array =
@@ -1340,72 +1381,150 @@ public sealed class TypeAttribute : System.Attribute
         readCursorIndex prep2.IntPtrArr state2
         |> shouldEqual (prep2.BlobArr, blob.Length)
 
-    /// Each out-of-scope serialization type fails with its own message, naming the construct and
-    /// the capability it needs, so a diagnostic identifies which feature the blob required. An
-    /// array names its element type too, which takes one row per kind an element can be: that is
-    /// the only position those kinds are described from, a scalar TYPE or TAGGED_OBJECT being
-    /// refused by a message of its own before any description is asked for.
+    /// What the handler tells the managed caller of the member's type, for each type of argument
+    /// whose value resolves no name. Each slot was seeded non-null.
     [<Test>]
-    let ``out-of-scope serialization types each fail with their own message`` () : unit =
-        let cases =
+    let ``the member's type is reported just where CoreCLR reports it`` () : unit =
+        let fixture = makeFixture ()
+        let nullArray = Array.replicate 4 0xFFuy
+        let emptyArray = Array.zeroCreate<byte> 4
+
+        let cases : (string * byte array * byte array * bool * string option) list =
             [
-                // SZARRAY of I4: element count then elements.
-                [|
-                    0x53uy
-                    0x1Duy
-                    0x08uy
-                    0x01uy
-                    byte 'F'
-                    0x00uy
-                    0x00uy
-                    0x00uy
-                    0x00uy
-                |],
-                "SZARRAY type (element int32)"
-                // SZARRAY of each remaining element kind. The refusal precedes the value, so these
-                // need no bytes past the member name.
-                [| 0x53uy ; 0x1Duy ; 0x50uy ; 0x01uy ; byte 'F' |], "(element TYPE (0x50))"
-                [| 0x53uy ; 0x1Duy ; 0x51uy ; 0x01uy ; byte 'F' |], "(element TAGGED_OBJECT (0x51))"
-                Array.concat
-                    [
-                        [| 0x53uy ; 0x1Duy ; 0x55uy ; 0x04uy |]
-                        System.Text.Encoding.UTF8.GetBytes "MyEn"
-                        [| 0x01uy ; byte 'F' |]
-                    ],
-                "(element ENUM (0x55) named \"MyEn\")"
-                // ENUM naming its type by a SerString.
-                Array.concat
-                    [
-                        [| 0x53uy ; 0x55uy ; 0x04uy |]
-                        System.Text.Encoding.UTF8.GetBytes "MyEn"
-                        [| 0x01uy ; byte 'F' ; 0x00uy ; 0x00uy ; 0x00uy ; 0x00uy |]
-                    ],
-                "ENUM"
-                [| 0x53uy ; 0x50uy ; 0x01uy ; byte 'F' ; 0xFFuy |], "TYPE (0x50)"
-                [| 0x53uy ; 0x51uy ; 0x01uy ; byte 'F' ; 0x0Euy ; 0xFFuy |], "TAGGED_OBJECT (0x51)"
-                // SZARRAY whose element tag is itself SZARRAY. The reader takes that second byte
-                // as the element tag and stops, so this reaches the SZARRAY refusal rather than
-                // spending a host stack frame per 0x1D; the refusal names the tag it kept.
-                [|
-                    0x53uy
-                    0x1Duy
-                    0x1Duy
-                    0x01uy
-                    byte 'F'
-                    0xFFuy
-                    0xFFuy
-                    0xFFuy
-                    0xFFuy
-                |],
-                "0x1D, which names no serialization type"
+                // description, FieldOrPropType, value, whether the value is null, reported type
+                "a null Type", [| 0x50uy |], [| 0xFFuy |], true, Some "System.Type"
+                "an object holding null", [| 0x51uy |], [| 0x0Euy ; 0xFFuy |], true, Some "System.Object"
+                "an object holding a bool", [| 0x51uy |], [| 0x02uy ; 0x01uy |], false, Some "System.Object"
+                "a null int[]", [| 0x1Duy ; 0x08uy |], nullArray, true, Some "System.Int32[]"
+                "a null string[]", [| 0x1Duy ; 0x0Euy |], nullArray, true, Some "System.String[]"
+                "a null Type[]", [| 0x1Duy ; 0x50uy |], nullArray, true, Some "System.Type[]"
+                "a null object[]", [| 0x1Duy ; 0x51uy |], nullArray, true, Some "System.Object[]"
+                "an int[]", [| 0x1Duy ; 0x08uy |], emptyArray, false, None
+                "a string[]", [| 0x1Duy ; 0x0Euy |], emptyArray, false, None
+                "a Type[]", [| 0x1Duy ; 0x50uy |], emptyArray, false, None
+                "an object[]", [| 0x1Duy ; 0x51uy |], emptyArray, false, None
             ]
 
-        for blob, expectedFragment in cases do
-            let fixture = makeFixture ()
+        let actual =
+            cases
+            |> List.map (fun (description, elemType, value, _, _) ->
+                let blob =
+                    Array.concat [ [| 0x54uy |] ; elemType ; [| 0x01uy ; byte 'P' |] ; value ]
+
+                let prep = prepareNamedArgInvocation fixture blob 0
+                let state = invokeNamedArgHandler fixture prep.Thread prep.State
+
+                readCursorIndex prep.IntPtrArr state |> shouldEqual (prep.BlobArr, blob.Length)
+
+                let reported =
+                    readObjectSlot prep.TypeArr state
+                    |> Option.map (fun addr ->
+                        match
+                            NativeCall.runtimeTypeHandleTargetOfRuntimeTypeRef
+                                "test"
+                                state
+                                (EvalStackValue.ObjectRef addr)
+                        with
+                        | RuntimeTypeHandleTarget.Closed handle ->
+                            AllConcreteTypes.describe
+                                state.TypeSystem._LoadedAssemblies
+                                state.TypeSystem.ConcreteTypes
+                                handle
+                            // `describe` follows a type's name with its token and assembly.
+                            |> fun described -> Regex.Replace (described, @"#\d+ \[System\.Private\.CoreLib\]", "")
+                        | other -> failwithf "%s: expected a closed type, got %A" description other
+                    )
+
+                description, (readObjectSlot prep.ValueArr state).IsNone, reported
+            )
+
+        actual
+        |> shouldEqual (
+            cases
+            |> List.map (fun (description, _, _, isNull, reported) -> description, isNull, reported)
+        )
+
+    /// An enum's name is resolved by a managed call, during which the handler has written nothing;
+    /// entered again with the answer on its frame, it reads the value at that enum's width, boxes it
+    /// as that enum and reports that type.
+    [<Test>]
+    let ``an enum named arg is resolved by a managed call, and then boxed and reported as the enum`` () : unit =
+        let fixture = makeFixture ()
+
+        let name = System.Text.Encoding.UTF8.GetBytes "System.DayOfWeek"
+
+        let blob =
+            Array.concat
+                [
+                    [| 0x54uy ; 0x55uy ; byte name.Length |]
+                    name
+                    [| 0x01uy ; byte 'D' ; 0x05uy ; 0x00uy ; 0x00uy ; 0x00uy |]
+                ]
+
+        let prep = prepareNamedArgInvocation fixture blob 0
+
+        match executeNamedArgHandler fixture prep.Thread prep.State with
+        | NativeHandlerResult.PushedManagedCallee (state, _) ->
+            state.ThreadState.[prep.Thread].MethodState.ExecutingMethod.Name
+            |> shouldEqual "GetTypeHelper"
+
+            for slot in [ prep.NameArr ; prep.TypeArr ; prep.ValueArr ] do
+                IlMachineState.getArrayValue slot 0 state
+                |> shouldEqual (outSlotSentinel fixture)
+
+            readCursorIndex prep.IntPtrArr state |> shouldEqual (prep.BlobArr, 0)
+        | other -> failwithf "expected PushedManagedCallee, got %A" other
+
+        let state, handle =
+            requiredTopLevelType fixture.Corelib "System" "DayOfWeek"
+            |> concretizeTypeInfo fixture.LoggerFactory fixture.BaseClassTypes prep.State
+
+        let answer, state =
+            IlMachineState.getOrAllocateType
+                fixture.LoggerFactory
+                fixture.BaseClassTypes
+                (RuntimeTypeHandleTarget.Closed handle)
+                state
+
+        let state =
+            state
+            |> IlMachineState.pushToEvalStack (CliType.ObjectRef (Some answer)) prep.Thread
+            |> invokeNamedArgHandler fixture prep.Thread
+
+        readObjectSlot prep.TypeArr state |> shouldEqual (Some answer)
+        readCursorIndex prep.IntPtrArr state |> shouldEqual (prep.BlobArr, blob.Length)
+
+        state.ThreadState.[prep.Thread].MethodState.EvaluationStack.Values
+        |> shouldEqual []
+
+        match readObjectSlot prep.ValueArr state with
+        | None -> failwith "expected a boxed value"
+        | Some addr -> objectTypeName fixture addr state |> shouldEqual "System.DayOfWeek"
+
+    /// Types only hand-crafted metadata can write, which the handler refuses rather than raising in
+    /// the guest.
+    [<Test>]
+    let ``malformed argument types each fail with their own message`` () : unit =
+        let fixture = makeFixture ()
+        let value = Array.replicate 4 0xFFuy
+
+        let cases =
+            [
+                [| 0x55uy ; 0xFFuy |], "null sentinel"
+                [| 0x55uy ; 0x00uy |], "empty string"
+                [| 0x1Duy ; 0x55uy ; 0xFFuy |], "null sentinel"
+                // The reader takes the second SZARRAY as the element's tag, and stops.
+                [| 0x1Duy ; 0x1Duy |], "0x1D"
+            ]
+
+        for elemType, expectedFragment in cases do
+            let blob =
+                Array.concat [ [| 0x53uy |] ; elemType ; [| 0x01uy ; byte 'F' |] ; value ]
+
             let prep = prepareNamedArgInvocation fixture blob 0
 
             let exn =
-                Assert.Throws (fun () -> invokeNamedArgHandler fixture prep.Thread prep.State |> ignore)
+                Assert.Throws (fun () -> executeNamedArgHandler fixture prep.Thread prep.State |> ignore)
 
             exn.Message |> shouldContainText expectedFragment
 

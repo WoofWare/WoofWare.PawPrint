@@ -129,7 +129,9 @@ ITEM_TYPES = (
     "FootprintInput",
 )
 
-# The configuration CI builds, tests and packs, and so the one whose items count.
+# The configuration CI packs, and tests on every runner but one, and so the one whose
+# items count. The other runner tests Debug, which it too builds from the test footprint
+# alone, so an item that only Debug has fails that build rather than going unnoticed.
 CONFIGURATION = "Release"
 
 

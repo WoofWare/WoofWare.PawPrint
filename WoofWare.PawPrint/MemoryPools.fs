@@ -1,5 +1,8 @@
 namespace WoofWare.PawPrint
 
+open System.Collections.Generic
+open System.Collections.Immutable
+
 /// What a byte of a new memory block reads as until something writes it.
 [<RequireQualifiedAccess>]
 type MemoryBlockInitialization =
@@ -18,6 +21,68 @@ module MemoryBlockInitialization =
         match initialization with
         | MemoryBlockInitialization.ZeroInitialized -> 0uy
         | MemoryBlockInitialization.Uninitialized -> 0xCDuy
+
+/// The typed cells of a memory block, each with the offset it starts at, in ascending order of
+/// offset. Two of these are equal when they hold equal cells at the same offsets.
+[<CustomEquality ; NoComparison>]
+type MemoryCells =
+    | MemoryCells of ImmutableList<struct (int * CliType)>
+
+    override this.Equals (other : obj) : bool =
+        // `ImmutableList` itself compares by reference.
+        match other with
+        | :? MemoryCells as other ->
+            let (MemoryCells this) = this
+            let (MemoryCells other) = other
+
+            // No shortcut for one list compared with itself: a cell holding a NaN does not equal
+            // itself.
+            this.Count = other.Count && Seq.forall2 (=) this other
+        | _ -> false
+
+    override this.GetHashCode () : int =
+        let (MemoryCells this) = this
+        (0, this) ||> Seq.fold (fun acc cell -> 31 * acc + hash cell)
+
+[<RequireQualifiedAccess>]
+module MemoryCells =
+    let empty : MemoryCells = MemoryCells ImmutableList.Empty
+
+    let private byOffset : IComparer<struct (int * CliType)> =
+        Comparer.Create (fun (struct (a : int, _)) (struct (b : int, _)) -> a.CompareTo b)
+
+    /// The position of the first cell starting after `offset`, which is the number of cells if
+    /// there is none.
+    let indexOfFirstAfter (offset : int) (MemoryCells cells) : int =
+        // `byOffset` ignores the cell. A miss answers the complement of the position of the next
+        // larger element.
+        let found =
+            cells.BinarySearch (struct (offset, Unchecked.defaultof<CliType>), byOffset)
+
+        if found >= 0 then found + 1 else ~~~found
+
+    /// The cell at position `index`, with the offset it starts at.
+    let item (index : int) (MemoryCells cells) : struct (int * CliType) = cells.[index]
+
+    /// The last cell starting at or before `offset`, with the offset it starts at.
+    let tryLastAtOrBefore (offset : int) (cells : MemoryCells) : struct (int * CliType) voption =
+        match indexOfFirstAfter offset cells with
+        | 0 -> ValueNone
+        | next -> ValueSome (item (next - 1) cells)
+
+    /// Remove `count` cells from position `index` on.
+    let removeRange (index : int) (count : int) (MemoryCells cells) : MemoryCells =
+        MemoryCells (cells.RemoveRange (index, count))
+
+    /// Put `cell` at `offset`, replacing the cell which starts there if there is one.
+    let set (offset : int) (cell : CliType) (cells : MemoryCells) : MemoryCells =
+        let next = indexOfFirstAfter offset cells
+        let (MemoryCells items) = cells
+
+        match tryLastAtOrBefore offset cells with
+        | ValueSome (struct (existing, _)) when existing = offset ->
+            MemoryCells (items.SetItem (next - 1, struct (offset, cell)))
+        | _ -> MemoryCells (items.Insert (next, struct (offset, cell)))
 
 /// Frame-owned typed-cell storage for `localloc`. A block stores typed CliType
 /// "cells" at known offsets together with a sparse byte overlay for raw byte
@@ -43,9 +108,9 @@ type MemoryBlock =
         /// All of a fresh block or none of it; a `calloc`ed block which `realloc` has grown is
         /// zeroed only in part.
         ZeroedPrefix : int
-        /// Offset -> typed cell. Cells must not overlap each other; cell ranges
-        /// are also disjoint from `Bytes` keys.
-        Cells : Map<int, CliType>
+        /// Every cell has at least one byte. Cells must not overlap each other; cell ranges are
+        /// also disjoint from `Bytes` keys.
+        Cells : MemoryCells
         /// Offset -> raw byte. Keys must not lie inside any cell range.
         Bytes : Map<int, byte>
     }
@@ -99,7 +164,7 @@ module MemoryBlock =
                 match initialization with
                 | MemoryBlockInitialization.ZeroInitialized -> byteCount
                 | MemoryBlockInitialization.Uninitialized -> 0
-            Cells = Map.empty
+            Cells = MemoryCells.empty
             Bytes = Map.empty
         }
 
@@ -123,36 +188,13 @@ module MemoryBlock =
             failwith
                 $"%s{operation}: byte range [%d{byteOffset}, %d{rangeEnd}) is outside %s{containerDesc} of length %d{blockLength}"
 
-    let private rangesIntersect (aOffset : int) (aSize : int) (bOffset : int) (bSize : int) : bool =
-        aOffset < bOffset + bSize && bOffset < aOffset + aSize
-
     /// Find the unique cell whose covered range contains `offset`, if any.
-    /// Cells don't overlap, so at most one matches.
     let private tryFindCellCoveringRaw (offset : int) (block : MemoryBlock) : (int * CliType) option =
-        // F# `Map` iterates entries in key order, so we can stop as soon as a
-        // cell starts past `offset` (no later cell can contain `offset`) or as
-        // soon as we find a cover.
-        use enumerator =
-            (block.Cells :> System.Collections.Generic.IEnumerable<_>).GetEnumerator ()
-
-        let mutable result = None
-        let mutable continueScan = true
-
-        while continueScan && enumerator.MoveNext () do
-            let kvp = enumerator.Current
-            let cellOffset = kvp.Key
-            let cell = kvp.Value
-
-            if cellOffset > offset then
-                continueScan <- false
-            else
-                let cellSize = CliType.sizeOf cell
-
-                if offset < cellOffset + cellSize then
-                    result <- Some (cellOffset, cell)
-                    continueScan <- false
-
-        result
+        // Cells have bytes and do not overlap, so no earlier cell reaches past the start of this one.
+        match MemoryCells.tryLastAtOrBefore offset block.Cells with
+        | ValueSome (struct (cellOffset, cell)) when offset < cellOffset + CliType.sizeOf cell ->
+            Some (cellOffset, cell)
+        | _ -> None
 
     /// Find the unique cell whose covered range contains `offset`, if any.
     /// Returns `None` for an in-range offset that no cell covers, and also for
@@ -164,27 +206,36 @@ module MemoryBlock =
             tryFindCellCoveringRaw offset block
 
     /// Return the cell that begins at exactly `offset`, if any.
-    let tryReadCell (offset : int) (block : MemoryBlock) : CliType option = Map.tryFind offset block.Cells
+    let tryReadCell (offset : int) (block : MemoryBlock) : CliType option =
+        match MemoryCells.tryLastAtOrBefore offset block.Cells with
+        | ValueSome (struct (cellOffset, cell)) when cellOffset = offset -> Some cell
+        | _ -> None
 
     /// Fail unless `block` satisfies the invariants stated on its fields: every cell and
-    /// overlay byte lies within the block, cells are pairwise disjoint, and no overlay byte
-    /// lies inside a cell.
+    /// overlay byte lies within the block, every cell has a byte, cells are pairwise disjoint, and
+    /// no overlay byte lies inside a cell.
     let checkInvariants (containerDesc : string) (block : MemoryBlock) : unit =
         checkRange "MemoryBlock.checkInvariants (zeroed prefix)" containerDesc block.Size 0 block.ZeroedPrefix
 
+        let (MemoryCells cells) = block.Cells
+
         let cells =
-            block.Cells
-            |> Map.toList
-            |> List.map (fun (offset, cell) -> offset, CliType.sizeOf cell)
+            cells
+            |> Seq.map (fun (struct (offset, cell)) -> offset, CliType.sizeOf cell)
+            |> List.ofSeq
 
         for offset, size in cells do
             checkRange "MemoryBlock.checkInvariants (cell)" containerDesc block.Size offset size
 
-        // `Map.toList` is in key order, so each cell need only be checked against its successor.
+            if size <= 0 then
+                failwith $"MemoryBlock.checkInvariants: the cell at %d{offset} in %s{containerDesc} has no bytes"
+
+        // Each cell ending no later than its successor starts says both that they are in order and
+        // that no two overlap.
         for (offset, size), (nextOffset, _) in List.pairwise cells do
             if offset + size > nextOffset then
                 failwith
-                    $"MemoryBlock.checkInvariants: cells at %d{offset} (size %d{size}) and %d{nextOffset} overlap in %s{containerDesc}"
+                    $"MemoryBlock.checkInvariants: cells at %d{offset} (size %d{size}) and %d{nextOffset} overlap or are out of order in %s{containerDesc}"
 
         for KeyValue (byteOffset, _) in block.Bytes do
             checkRange "MemoryBlock.checkInvariants (overlay byte)" containerDesc block.Size byteOffset 1
@@ -214,6 +265,29 @@ module MemoryBlock =
             | Some b -> MemoryByteSource.Overlay b
             | None -> MemoryByteSource.Unwritten
 
+    /// Remove the keys in `[rangeStart, rangeEnd)`.
+    let private removeBytes (rangeStart : int) (rangeEnd : int) (bytes : Map<int, byte>) : Map<int, byte> =
+        let rangeLength = rangeEnd - rangeStart
+
+        // Filtering visits every key once, and removing one key visits the path to it, so filter
+        // unless there are many keys for each offset of the range. Counting the keys costs more than
+        // it can save when the range is short, as that of most stores is; and `Map.count` would
+        // visit every key.
+        let fewKeys = min (16L * int64 rangeLength) (int64 System.Int32.MaxValue) |> int
+
+        if rangeLength >= 64 && Seq.length (Seq.truncate fewKeys bytes) < fewKeys then
+            let inRange (i : int) : bool = i >= rangeStart && i < rangeEnd
+
+            // `Map.filter` builds a new map even when it drops nothing, and a caller holding many
+            // states of the pool wants those with the same overlay to share it.
+            if bytes |> Map.exists (fun i _ -> inRange i) then
+                bytes |> Map.filter (fun i _ -> not (inRange i))
+            else
+                bytes
+        else
+            (bytes, seq { rangeStart .. rangeEnd - 1 })
+            ||> Seq.fold (fun bytes i -> if bytes.ContainsKey i then Map.remove i bytes else bytes)
+
     /// Remove the cells and overlay bytes intersecting `[offset, offset + count)`.
     ///
     /// A cell only partly inside the range keeps the bytes of it that lie outside: they move
@@ -230,52 +304,46 @@ module MemoryBlock =
         else
             let rangeEnd = offset + count
 
-            let cells =
-                block.Cells
-                |> Map.filter (fun cellOffset cell ->
-                    not (rangesIntersect cellOffset (CliType.sizeOf cell) offset count)
-                )
+            // The cells intersecting the range are consecutive: from the one covering `offset`, or
+            // else the first starting after it, to the last starting before `rangeEnd`.
+            let firstEvicted =
+                let next = MemoryCells.indexOfFirstAfter offset block.Cells
 
-            let mutable bytes =
-                block.Bytes
-                |> Map.filter (fun byteOffset _ -> byteOffset < offset || byteOffset >= rangeEnd)
+                match tryFindCellCoveringRaw offset block with
+                | Some _ -> next - 1
+                | None -> next
 
-            if
-                Map.count cells = Map.count block.Cells
-                && Map.count bytes = Map.count block.Bytes
-            then
-                block
-            else
+            let afterEvicted = MemoryCells.indexOfFirstAfter (rangeEnd - 1) block.Cells
+            let mutable bytes = removeBytes offset rangeEnd block.Bytes
 
             // The kept bytes of a partly-intersected cell. They lie outside the range and
             // inside the cell being removed, so they land on no surviving cell and on no
             // surviving overlay byte: the overlay never held a key inside a cell.
-            for KeyValue (cellOffset, cell) in block.Cells do
+            for index in firstEvicted .. afterEvicted - 1 do
+                let struct (cellOffset, cell) = MemoryCells.item index block.Cells
                 let cellSize = CliType.sizeOf cell
                 let cellEnd = cellOffset + cellSize
+                let headCount = max 0 (offset - cellOffset)
+                let tailCount = max 0 (cellEnd - rangeEnd)
 
-                if rangesIntersect cellOffset cellSize offset count then
-                    let headCount = max 0 (offset - cellOffset)
-                    let tailCount = max 0 (cellEnd - rangeEnd)
+                // Keep the `keptCount` bytes of the cell starting at block offset `keptStart`.
+                let keep (keptStart : int) (keptCount : int) : unit =
+                    match CliType.TryBytesAt (keptStart - cellOffset) keptCount cell with
+                    | Ok kept ->
+                        for i in 0 .. keptCount - 1 do
+                            bytes <- Map.add (keptStart + i) kept.[i] bytes
+                    | Error rejection ->
+                        failwith
+                            $"MemoryBlock.evictRange: byte range [%d{offset}, %d{rangeEnd}) covers only part of the cell at %d{cellOffset} (size %d{cellSize}) in %s{containerDesc}, and the bytes [%d{keptStart}, %d{keptStart + keptCount}) of that cell have no byte image to keep: %s{rejection.Description}"
 
-                    // Keep the `keptCount` bytes of the cell starting at block offset `keptStart`.
-                    let keep (keptStart : int) (keptCount : int) : unit =
-                        match CliType.TryBytesAt (keptStart - cellOffset) keptCount cell with
-                        | Ok kept ->
-                            for i in 0 .. keptCount - 1 do
-                                bytes <- Map.add (keptStart + i) kept.[i] bytes
-                        | Error rejection ->
-                            failwith
-                                $"MemoryBlock.evictRange: byte range [%d{offset}, %d{rangeEnd}) covers only part of the cell at %d{cellOffset} (size %d{cellSize}) in %s{containerDesc}, and the bytes [%d{keptStart}, %d{keptStart + keptCount}) of that cell have no byte image to keep: %s{rejection.Description}"
+                if headCount > 0 then
+                    keep cellOffset headCount
 
-                    if headCount > 0 then
-                        keep cellOffset headCount
-
-                    if tailCount > 0 then
-                        keep rangeEnd tailCount
+                if tailCount > 0 then
+                    keep rangeEnd tailCount
 
             { block with
-                Cells = cells
+                Cells = MemoryCells.removeRange firstEvicted (afterEvicted - firstEvicted) block.Cells
                 Bytes = bytes
             }
 
@@ -310,10 +378,16 @@ module MemoryBlock =
         let size = CliType.sizeOf value
         checkRange "MemoryBlock.writeCell" containerDesc block.Size offset size
 
+        // Such a cell would come between an offset and the cell covering it. No value of a type which
+        // has values in memory is empty: only the contents of a class can be.
+        if size <= 0 then
+            failwith
+                $"MemoryBlock.writeCell: refusing to store %O{value}, which occupies no bytes, at offset %d{offset} in %s{containerDesc}"
+
         let evicted = evictRange containerDesc offset size block
 
         { evicted with
-            Cells = evicted.Cells |> Map.add offset value
+            Cells = MemoryCells.set offset value evicted.Cells
         }
 
     /// Replace an existing cell at `cellOffset` whose new size matches the
@@ -327,7 +401,7 @@ module MemoryBlock =
         (block : MemoryBlock)
         : MemoryBlock
         =
-        match Map.tryFind cellOffset block.Cells with
+        match tryReadCell cellOffset block with
         | None ->
             failwith
                 $"MemoryBlock.replaceCell: no cell at offset %d{cellOffset} in %s{containerDesc} (this is an interpreter bug)"
@@ -340,7 +414,7 @@ module MemoryBlock =
                     $"MemoryBlock.replaceCell: refusing to change cell size at offset %d{cellOffset} in %s{containerDesc} (was %d{existingSize}, would be %d{updatedSize})"
 
             { block with
-                Cells = block.Cells |> Map.add cellOffset updated
+                Cells = MemoryCells.set cellOffset updated block.Cells
             }
 
     /// Write a single byte through the byte overlay. Caller must ensure

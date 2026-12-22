@@ -52,6 +52,7 @@
     <Compile Include="Md5.fs" />
     <Compile Include="Sha1.fs" />
     <Compile Include="Sha256.fs" />
+    <Compile Include="Sha512.fs" />
     <Compile Include="EvpDigestRegistry.fs" />
     <Compile Include="TypeHandleRegistry.fs" />
     <Compile Include="FieldHandleRegistry.fs" />
@@ -254,6 +255,8 @@
     <Compile Include="Native\NativeDebugger.fs" />
     <Compile Include="Native\NativeEventPipe.fs" />
     <Compile Include="Native\NativeEventSource.fs" />
+    <!-- After IlMachineStateExecution.fs, whose call primitive it uses. -->
+    <Compile Include="TypeNameResolverCall.fs" />
     <Compile Include="Native\NativeCustomAttribute.fs" />
     <Compile Include="Native\NativeMdUtf8String.fs" />
     <Compile Include="Native\NativeModuleHandle.fs" />

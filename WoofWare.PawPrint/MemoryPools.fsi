@@ -87,7 +87,8 @@ module StackMemoryPool =
     /// byte to have a value (a null reference's are zero), and leaving uncovered a byte with
     /// none (of a tagged pointer, or of a live reference) fails rather than dropping it. The
     /// eviction is what keeps the non-overlap invariant true, and it is why a stale byte
-    /// cannot resurface once a covering cell is later displaced.
+    /// cannot resurface once a covering cell is later displaced. Fails if `value` occupies no
+    /// bytes, as the contents of a class with no fields do.
     val writeCell :
         blockId : StackMemoryBlockId -> offset : int -> value : CliType -> pool : StackMemoryPool -> StackMemoryPool
 

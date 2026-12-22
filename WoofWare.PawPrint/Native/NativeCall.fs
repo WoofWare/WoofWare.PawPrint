@@ -870,30 +870,6 @@ module NativeCall =
         && method.Name = methodName
         && method.Signature.ParameterTypes.Length = parameterCount
 
-    /// The `RuntimeModule` object a `QCallModule` argument wraps. `QCallModule(ref RuntimeModule)`
-    /// stores `Unsafe.AsPointer(ref module)` in `_ptr`, so the object is one dereference behind
-    /// that pointer, exactly as an `ObjectHandleOnStack`'s is.
-    let qCallModuleRuntimeModule
-        (operation : string)
-        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
-        (state : IlMachineState)
-        (arg : CliType)
-        : ManagedHeapAddress
-        =
-        match arg with
-        | CliType.ValueType vt ->
-            let ptrField = IlMachineState.requiredOwnInstanceFieldId state vt.Declared "_ptr"
-
-            let ptr =
-                CliValueType.DereferenceFieldById ptrField vt
-                |> managedPointerOfPointerArgument operation "QCallModule._ptr"
-
-            match IlMachineState.readManagedByref baseClassTypes state (ManagedPointerSource.requireAddressed ptr) with
-            | CliType.ObjectRef (Some addr) -> addr
-            | CliType.ObjectRef None -> failwith $"%s{operation}: QCallModule._ptr pointed at a null RuntimeModule"
-            | other -> failwith $"%s{operation}: expected an object reference behind QCallModule._ptr, got %O{other}"
-        | other -> failwith $"%s{operation}: expected QCallModule value type, got %O{other}"
-
     let methodTableOfEvalStackValue (operation : string) (arg : EvalStackValue) : ConcreteTypeHandle =
         EvalStackValue.requireMethodTable operation arg
 
@@ -981,6 +957,35 @@ module NativeCall =
 
             assemblyFullNameOfHandle concreteTypeHandle
 
+    /// A type that CoreCLR passes to a native, or returns from one, exactly as it does `primitive`: `primitive`
+    /// itself, or an enum over it, whatever the enum is called and wherever it is declared. An enum over another
+    /// integer does not match, even one of the same width.
+    let (|PrimitiveOrEnumOver|_|)
+        (ctx : NativeCallContext)
+        (primitive : PrimitiveType)
+        (handle : ConcreteTypeHandle)
+        : unit option
+        =
+        let state = ctx.State
+
+        match handle with
+        | ConcretePrimitive state.TypeSystem.ConcreteTypes actual -> if actual = primitive then Some () else None
+        | _ ->
+
+        let state, isEnum =
+            IlMachineState.isEnumValueType ctx.LoggerFactory ctx.BaseClassTypes state handle
+
+        if not isEnum then
+            None
+        else
+
+        match IlMachineState.enumUnderlyingHandle ctx.LoggerFactory ctx.BaseClassTypes state handle with
+        | None -> None
+        | Some (state, underlying) ->
+            match underlying with
+            | ConcretePrimitive state.TypeSystem.ConcreteTypes actual when actual = primitive -> Some ()
+            | _ -> None
+
     /// The type by which a native's declaration passes an `int32_t` of the C: an `int`, or an enum over `int`, in
     /// any assembly, which has no namespace and is named `enumName`. A type of that name which is not such an enum
     /// does not match, because CoreCLR passes it as something other than an `int32_t`.
@@ -990,19 +995,9 @@ module NativeCall =
         match handle with
         | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 -> Some ()
         | NamedType state.TypeSystem.ConcreteTypes ("", name, generics) when name = enumName && generics.IsEmpty ->
-            let state, isEnum =
-                IlMachineState.isEnumValueType ctx.LoggerFactory ctx.BaseClassTypes state handle
-
-            if not isEnum then
-                None
-            else
-
-            match IlMachineState.enumUnderlyingHandle ctx.LoggerFactory ctx.BaseClassTypes state handle with
-            | None -> None
-            | Some (state, underlying) ->
-                match underlying with
-                | ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 -> Some ()
-                | _ -> None
+            match handle with
+            | PrimitiveOrEnumOver ctx PrimitiveType.Int32 -> Some ()
+            | _ -> None
         | _ -> None
 
     /// The method `ctx` is executing, as `Assembly Namespace.Type::Name(parameters) -> return`.
