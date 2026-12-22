@@ -1121,7 +1121,9 @@ module internal UnaryMetadataObjectOps =
                     |> Tuple.withRight WhatWeDid.Executed
                 | Some boxed when boxed.ConcreteType = targetConcreteTypeHandle ->
                     // CoreCLR has a "for safety's sake" arm here that copies a genuinely boxed
-                    // `Nullable<T>` straight through. Nothing in this interpreter can produce one:
+                    // `Nullable<T>` straight through. Only `RuntimeTypeHandle_InternalAlloc` makes
+                    // one, for reflection, whose managed code neither unboxes it nor hands it to
+                    // the guest. No boxing path does:
                     // every path that boxes — `box`, the `constrained.` callvirt fallback in
                     // UnaryMetadataCallOps (reachable with a `Nullable<T>` receiver, since
                     // `Object::GetType` is not virtual and so is inherited by every value type),
@@ -1132,7 +1134,7 @@ module internal UnaryMetadataObjectOps =
                     // assumption ever stops holding, instead of silently answering
                     // InvalidCastException like the arm below.
                     failwith
-                        $"Unbox_Any: operand at %O{addr} is a boxed Nullable`1 (%O{targetConcreteTypeHandle}), which no PawPrint boxing path can create; CoreCLR's Nullable::UnBox copies it through, but that arm is deliberately unmodelled here"
+                        $"Unbox_Any: operand at %O{addr} is a boxed Nullable`1 (%O{targetConcreteTypeHandle}), which only RuntimeTypeHandle.InternalAlloc makes, for reflection's own use; CoreCLR's Nullable::UnBox copies it through, but that arm is deliberately unmodelled here"
                 | Some _
                 | None ->
                     IlMachineStateExecution.raiseRuntimeException

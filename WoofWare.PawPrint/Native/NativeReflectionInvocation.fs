@@ -366,10 +366,10 @@ module internal NativeReflectionInvocation =
             if NativeRuntimeTypeHelpers.argumentIsNullable ctx.BaseClassTypes state target.DeclaringType then
                 // CoreCLR constructs into a *true* boxed `Nullable<T>` and then
                 // `Nullable::NormalizeBox`es the result down to a boxed `T` or to null
-                // (reflectioninvocation.cpp:620). PawPrint's boxing deliberately never produces a
-                // box whose type is `Nullable<T>`, so there is no such buffer to construct into.
+                // (reflectioninvocation.cpp:620). The resumption branch of `invokeMethod` does no
+                // such normalising, so it would hand the guest an object whose type is `Nullable<T>`.
                 failwith
-                    $"TODO: %s{operation} with isConstructor=true on %s{describe ()}, a constructor of Nullable<T>; CoreCLR constructs into a true boxed Nullable and then normalises it to a boxed T or null, and PawPrint has no true boxed Nullable to construct into"
+                    $"TODO: %s{operation} with isConstructor=true on %s{describe ()}, a constructor of Nullable<T>; CoreCLR constructs into a true boxed Nullable and then normalises it to a boxed T or null, which PawPrint does not do"
 
         // A value-type receiver the *caller* supplied needs no handling here: CoreCLR forms `this`
         // as `gc.target->UnBox()` (reflectioninvocation.cpp:502), a pointer into the payload of the
@@ -405,28 +405,9 @@ module internal NativeReflectionInvocation =
                 failwith
                     $"TODO: %s{operation} on %s{describe ()}, a virtual instance method of a value type; CoreCLR may hold an unboxing stub here, whose `this` is the box rather than its payload, and PawPrint does not model unboxing stubs"
 
-        // `what` names the thing being classified in the message: the parameter itself, or the
-        // element a byref parameter points at. The managed layer classifies the two identically
-        // (`MethodInvokerCommon.Initialize` strips the byref first and sets `IsValueType` from what
-        // remains, MethodInvokerCommon.cs:42), so a `Nullable<T>` is unservable in both positions
-        // and for the same reason.
-        let rejectValueShape (index : int) (what : string) (ty : ConcreteTypeHandle) : unit =
-            match ty with
-            | ConcreteTypeHandle.Byref _ ->
-                // The signature blob grammar (ECMA-335 II.23.2.12) has no byref-to-byref, so this
-                // is a malformed image rather than a guest shape.
-                failwith
-                    $"%s{operation} on %s{describe ()}: %s{what} of parameter %d{index} is itself a byref, which no signature can encode"
-            | _ ->
-
-            if NativeRuntimeTypeHelpers.argumentIsNullable ctx.BaseClassTypes state ty then
-                // `CheckValue` converts the incoming object to a *true* boxed `Nullable<T>` before
-                // the byref is formed, so the byref addresses a `Nullable<T>` inside a box that is
-                // itself a `Nullable<T>` — the one shape PawPrint's boxing deliberately never
-                // produces.
-                failwith
-                    $"TODO: %s{operation} on %s{describe ()}: %s{what} of parameter %d{index} is a Nullable<T>, which arrives as a true boxed Nullable rather than as a boxed T"
-
+        // A `Nullable<T>` needs nothing of its own here, as a parameter or as a byref's element:
+        // `RuntimeType.CheckValue` makes an object whose type is `Nullable<T>` itself before the
+        // byref is formed, so the byref addresses a whole nullable, as it would any other struct.
         let rejectParameterShape (index : int) (parameterType : ConcreteTypeHandle) : unit =
             match parameterType with
             | ConcreteTypeHandle.Byref element ->
@@ -441,8 +422,13 @@ module internal NativeReflectionInvocation =
                     // byref addresses.
                     failwith
                         $"TODO: %s{operation} on %s{describe ()}: parameter %d{index} is a byref to the pointer or function pointer %O{element}, whose argument storage and copy-back are not modelled"
-                | _ -> rejectValueShape index "the byref element" element
-            | _ -> rejectValueShape index "the type" parameterType
+                | ConcreteTypeHandle.Byref _ ->
+                    // The signature blob grammar (ECMA-335 II.23.2.12) has no byref-to-byref, so this
+                    // is a malformed image rather than a guest shape.
+                    failwith
+                        $"%s{operation} on %s{describe ()}: the byref element of parameter %d{index} is itself a byref, which no signature can encode"
+                | _ -> ()
+            | _ -> ()
 
         target.Method.Signature.ParameterTypes |> List.iteri rejectParameterShape
 
