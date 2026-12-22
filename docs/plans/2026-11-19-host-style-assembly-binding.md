@@ -222,7 +222,7 @@ frameworks the other way round.
 * **Published guests.** `TestConsumerCases` runs `[publish, pack, ...runtimeDirs ()]`. `TestFSharpPureCases` runs
   `[publish, ...runtimeDirs ()]`, with no pack, and relies on the publish's FSharp.Core shadowing the test host's.
   `GuestPublish.publish` refuses a publish holding a file named as a framework file.
-* **`PatchedCoreLib`** puts a directory holding a CoreLib with a different major at the head of the list, to test
+* **`StubCoreLib`** puts a directory holding a CoreLib with a different major at the head of the list, to test
   `UnsupportedRuntimeException`.
 
 ### The pinned packs (measured)
@@ -592,7 +592,7 @@ Commits, in order:
    unset; a missing file is a miss); the entry-name refusal of Q6; `GuestConfig.Assemblies` replaces
    `DotnetRuntimeDirs`; `FrameworkUnderTest.assembliesFor` builds the input (pack as `Microsoft.NETCore.App`, the
    shared ASP.NET Core) and calls the function; the App reads the files, refuses the settings of Q10 and Q7, and
-   calls the function; `PatchedCoreLib`'s tests build a TPA naming the patched CoreLib.
+   calls the function; `StubCoreLib`'s tests build a TPA naming the stub CoreLib.
 4. **Docs.** `docs/user/run-a-program.md`; `docs/divergences.md` (the host-properties entry, per Q9); the test
    project's `AGENTS.md` ("binding is by simple name and takes the first hit"); `FrameworkUnderTest`'s docstrings.
 
@@ -955,8 +955,8 @@ in C#, and its generators, its transcription and its real-host test would carry 
      `DotnetRuntimeDirs`, and `UnsupportedRuntimeException` changes with it. `assembliesFor` builds the input and
      calls the function. The App reads the runtimeconfig, takes the self-contained path or asks the locator for
      the frameworks, reads the `deps.json` files, gathers the settings of decision 10, and calls the function.
-     `WoofWare.PawPrint.Performance` moves the same way. `PatchedCoreLib`'s tests build a TPA that names the
-     patched CoreLib.
+     `WoofWare.PawPrint.Performance` moves the same way. `StubCoreLib`'s tests build a TPA that names the
+     stub CoreLib.
   4. Docs, as the plan lists, and the divergence entry of decision 9.
   5. The token rename of decision 3, and nothing else.
 

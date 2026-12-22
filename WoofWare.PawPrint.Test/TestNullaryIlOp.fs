@@ -3,7 +3,6 @@ namespace WoofWare.PawPrint.Test
 open System
 open System.Collections.Generic
 open System.Collections.Immutable
-open System.IO
 open System.Reflection.Emit
 open System.Runtime.InteropServices
 open FsCheck

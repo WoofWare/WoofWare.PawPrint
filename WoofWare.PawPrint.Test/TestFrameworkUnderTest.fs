@@ -185,7 +185,7 @@ module TestFrameworkUnderTest =
     [<TestCase 12us>]
     let ``A CoreLib of another major ahead of the framework fails the selection`` (major : uint16) : unit =
         withTempDir (fun dir ->
-            let patched = PatchedCoreLib.write major dir
+            let stub = StubCoreLib.write major dir
 
             let dirs =
                 seq {
@@ -196,7 +196,7 @@ module TestFrameworkUnderTest =
 
             match FrameworkUnderTest.check (FrameworkUnderTest.runtime ()) dirs with
             | Error (FrameworkUnderTestError.CoreLibMismatch (_, _, path, Error unsupported)) ->
-                path |> shouldEqual (Some patched)
+                path |> shouldEqual (Some stub)
                 unsupported.FoundMajor |> shouldEqual (int major)
             | other -> failwith $"expected CoreLibMismatch, got %O{other}"
         )
@@ -456,12 +456,12 @@ module TestFrameworkUnderTest =
     [<TestCase 12us>]
     let ``A CoreLib of another major does not serve the framework under test`` (major : uint16) : unit =
         withTempDir (fun dir ->
-            let patched = PatchedCoreLib.write major dir
-            let corelib = Assembly.readFile NullLoggerFactory.Instance patched
+            let stub = StubCoreLib.write major dir
+            let corelib = Assembly.readFile NullLoggerFactory.Instance stub
 
             match FrameworkUnderTest.checkServes (FrameworkUnderTest.runtime ()) corelib with
             | Error (FrameworkUnderTestError.CoreLibMismatch (_, _, path, Error unsupported)) ->
-                path |> shouldEqual (Some patched)
+                path |> shouldEqual (Some stub)
                 unsupported.FoundMajor |> shouldEqual (int major)
             | other -> failwith $"expected CoreLibMismatch, got %O{other}"
         )
@@ -478,9 +478,7 @@ module TestFrameworkUnderTest =
             IlMachineState.initial
                 NullLoggerFactory.Instance
                 (FrameworkUnderTest.assembliesFor GuestFramework.Located GuestApplication.InMemory)
-                (corelib
-                 |> Option.map NativeRuntimeMachine.ofCoreLib
-                 |> Option.defaultValue HostImage.nativeRuntime)
+                HostImage.nativeRuntime
                 entry
 
         match corelib with
@@ -497,8 +495,8 @@ module TestFrameworkUnderTest =
     [<Test>]
     let ``A state that loaded a CoreLib of another major does not serve the framework under test`` () : unit =
         withTempDir (fun dir ->
-            let patched = PatchedCoreLib.write 12us dir
-            let corelib = Assembly.readFile NullLoggerFactory.Instance patched
+            let stub = StubCoreLib.write 12us dir
+            let corelib = Assembly.readFile NullLoggerFactory.Instance stub
 
             let e =
                 Assert.Throws<Exception> (fun () -> FrameworkUnderTest.assertServes (stateHaving (Some corelib)))
