@@ -652,6 +652,200 @@ public static class Program
             failure.Message
             |> shouldContainText "the types enclosing N.K in Left, Version=1.0.0.0"
 
+    /// As ``A class that encloses itself has no full name``, for a cycle that is reached only through
+    /// more enclosing types than the stack has room for.
+    [<Test>]
+    let ``A long chain of enclosing types leading to a cycle has no full name`` () : unit =
+        let classes =
+            [
+                topLevel "Left" "N" "K" None
+                { topLevel "Left" "N" "K2" None with
+                    Enclosing = Some 0
+                }
+            ]
+
+        let nested =
+            (read (emitAll classes)).["Left"].TypeDefs.[MetadataTokens.TypeDefinitionHandle (rowOf classes 1)]
+
+        let last = 1_000_000
+
+        let row (handle : TypeDefinitionHandle) : TypeInfo<GenericParamFromMetadata, TypeDefn> =
+            let row =
+                MetadataTokens.GetRowNumber (TypeDefinitionHandle.op_Implicit handle : EntityHandle)
+
+            { nested with
+                TypeDefHandle = handle
+                DeclaringType = MetadataTokens.TypeDefinitionHandle (min last (row + 1))
+            }
+
+        let failure =
+            Assert.Catch (fun () ->
+                TypeInfo.fullName row (row (MetadataTokens.TypeDefinitionHandle 1))
+                |> ignore<string>
+            )
+
+        failure.Message |> shouldContainText "form a cycle"
+
+    /// The image of an assembly `name` that declares no types but `<Module>`, and what `addRows` adds.
+    let private emitRows (name : string) (addRows : MetadataBuilder -> unit) : byte[] =
+        let md = MetadataBuilder ()
+
+        md.AddModule (
+            0,
+            md.GetOrAddString $"%s{name}.dll",
+            md.GetOrAddGuid (Guid.NewGuid ()),
+            GuidHandle (),
+            GuidHandle ()
+        )
+        |> ignore<ModuleDefinitionHandle>
+
+        md.AddAssembly (
+            md.GetOrAddString name,
+            Version (1, 0, 0, 0),
+            StringHandle (),
+            BlobHandle (),
+            enum<AssemblyFlags> 0,
+            AssemblyHashAlgorithm.None
+        )
+        |> ignore<AssemblyDefinitionHandle>
+
+        md.AddTypeDefinition (
+            TypeAttributes.NotPublic,
+            StringHandle (),
+            md.GetOrAddString "<Module>",
+            EntityHandle (),
+            MetadataTokens.FieldDefinitionHandle 1,
+            MetadataTokens.MethodDefinitionHandle 1
+        )
+        |> ignore<TypeDefinitionHandle>
+
+        addRows md
+
+        let image = BlobBuilder ()
+
+        ManagedPEBuilder(PEHeaderBuilder.CreateLibraryHeader (), MetadataRootBuilder md, BlobBuilder ()).Serialize image
+        |> ignore<BlobContentId>
+
+        image.ToArray ()
+
+    /// Rows that lead to one another and never to a definition: `length` of them, each leading to the
+    /// next and the last to the first.
+    [<TestCase 1>]
+    [<TestCase 2>]
+    [<TestCase 3>]
+    let ``A reference that never arrives at a definition is refused`` (length : int) : unit =
+        let next (index : int) : int = (index + 1) % length
+
+        let resolve
+            (images : (string * byte[]) list)
+            (f : Map<string, DumpedAssembly> -> LoadedAssemblies -> TypeResolutionResult)
+            : unit
+            =
+            let dumped = read images
+
+            let assemblies =
+                LoadedAssemblies.ofAssemblies HostImage.nativeRuntime (corelib :: List.ofSeq dumped.Values)
+
+            match terminates (fun () -> f dumped assemblies) with
+            | TypeResolutionResult.Unmodelled unmodelled ->
+                unmodelled.Diagnostic |> shouldContainText "never arrives at a definition"
+            | other -> failwith $"expected a refusal, got %A{other}"
+
+        // Assemblies that each forward `N.T` to the next.
+        let forwarders =
+            [
+                for index in 0 .. length - 1 do
+                    let name = $"F%d{index}"
+
+                    name,
+                    emitRows
+                        name
+                        (fun md ->
+                            let target =
+                                md.AddAssemblyReference (
+                                    md.GetOrAddString $"F%d{next index}",
+                                    Version (1, 0, 0, 0),
+                                    StringHandle (),
+                                    BlobHandle (),
+                                    enum<AssemblyFlags> 0,
+                                    BlobHandle ()
+                                )
+
+                            md.AddExportedType (
+                                enum<TypeAttributes> 0x00200000, // tdForwarder
+                                md.GetOrAddString "N",
+                                md.GetOrAddString "T",
+                                AssemblyReferenceHandle.op_Implicit target,
+                                0
+                            )
+                            |> ignore<ExportedTypeHandle>
+                        )
+            ]
+
+        resolve
+            forwarders
+            (fun dumped assemblies ->
+                let first = dumped.["F0"]
+
+                match first.TryGetTopLevelExportedType (Some "N") "T" with
+                | None -> failwith "test bug: F0 forwards no N.T"
+                | Some export ->
+                    LoadedTypeResolution.resolveTypeFromExport first assemblies ImmutableArray.Empty export
+            )
+
+        // One assembly's rows, each nested in the next.
+        let exported =
+            emitRows
+                "Exports"
+                (fun md ->
+                    for index in 0 .. length - 1 do
+                        md.AddExportedType (
+                            TypeAttributes.NestedPublic,
+                            StringHandle (),
+                            md.GetOrAddString $"E%d{index}",
+                            ExportedTypeHandle.op_Implicit (MetadataTokens.ExportedTypeHandle (next index + 1)),
+                            0
+                        )
+                        |> ignore<ExportedTypeHandle>
+                )
+
+        resolve
+            [ "Exports", exported ]
+            (fun dumped assemblies ->
+                let exports = dumped.["Exports"]
+
+                LoadedTypeResolution.resolveTypeFromExport
+                    exports
+                    assemblies
+                    ImmutableArray.Empty
+                    exports.ExportedTypes.[MetadataTokens.ExportedTypeHandle 1]
+            )
+
+        let references =
+            emitRows
+                "References"
+                (fun md ->
+                    for index in 0 .. length - 1 do
+                        md.AddTypeReference (
+                            TypeReferenceHandle.op_Implicit (MetadataTokens.TypeReferenceHandle (next index + 1)),
+                            StringHandle (),
+                            md.GetOrAddString $"R%d{index}"
+                        )
+                        |> ignore<TypeReferenceHandle>
+                )
+
+        resolve
+            [ "References", references ]
+            (fun dumped assemblies ->
+                let references = dumped.["References"]
+
+                LoadedTypeResolution.resolveTypeRef
+                    assemblies
+                    references
+                    ImmutableArray.Empty
+                    references.TypeRefs.[MetadataTokens.TypeReferenceHandle 1]
+            )
+
     /// PawPrint finds CoreLib by following the base chain of the class declaring `Main`, before any
     /// guest code runs.
     [<Test>]
