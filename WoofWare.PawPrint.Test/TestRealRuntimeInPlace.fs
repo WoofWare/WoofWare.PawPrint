@@ -384,8 +384,7 @@ public static class Program
                     )
             )
 
-    /// A variable no test ever gives the guest, so it reads as the test host's value of it, which
-    /// is null unless the test host was started with it.
+    /// A variable no test ever gives the guest, so it reads as null whatever the test host holds.
     [<Literal>]
     let private AbsentVariable = "WOOFWARE_TEST_ABSENT"
 
@@ -458,7 +457,7 @@ public static class Program
 
     /// Run `printsEnvironmentImage` at `dllPath` with `variables` as its environment entries,
     /// asking for each of them and for `AbsentVariable`, and check it printed exactly what it was
-    /// given, and the test host's value of `AbsentVariable`, which the overlay does not unset.
+    /// given, and null for `AbsentVariable`.
     let private readsEnvironment (dllPath : string) (variables : Map<string, string>) : unit =
         let names = (variables |> Map.toList |> List.map fst) @ [ AbsentVariable ]
 
@@ -472,11 +471,7 @@ public static class Program
 
         let expected =
             names
-            |> List.map (fun name ->
-                match Map.tryFind name variables with
-                | Some value -> printedLine name (Some value)
-                | None -> printedLine name (Option.ofObj (Environment.GetEnvironmentVariable name))
-            )
+            |> List.map (fun name -> printedLine name (Map.tryFind name variables))
             |> String.concat ""
 
         (run.Result, run.Stdout, run.Stderr)
@@ -499,14 +494,14 @@ public static class Program
     /// The two variables are the test's own, set in the test host for its duration under names no
     /// other test uses, so the test does not depend on what the test host was started with.
     [<Test>]
-    let ``an environment entry replaces the test host's value of that variable, and leaves the others`` () : unit =
+    let ``the guest reads an environment entry's value and none of the test host's`` () : unit =
         let suffix = Guid.NewGuid().ToString "N"
         let replaced = "WOOFWARE_TEST_REPLACED_" + suffix
-        let inherited = "WOOFWARE_TEST_INHERITED_" + suffix
+        let unshared = "WOOFWARE_TEST_UNSHARED_" + suffix
 
         try
             Environment.SetEnvironmentVariable (replaced, "the test host's value")
-            Environment.SetEnvironmentVariable (inherited, "inherited from the test host")
+            Environment.SetEnvironmentVariable (unshared, "the test host's alone")
 
             laidOut
                 "PrintsEnvironment"
@@ -517,24 +512,23 @@ public static class Program
                         RealRuntime.captureAssemblyInPlace
                             AppContextProperties.empty
                             [ EnvironmentPal.nameValueEntry replaced "the entry's value" ]
-                            [| replaced ; inherited |]
+                            [| replaced ; unshared |]
                             dllPath
 
                     (run.Result, run.Stdout, run.Stderr)
                     |> shouldEqual (
                         RealRuntimeResult.NormalExit 0,
-                        printedLine replaced (Some "the entry's value")
-                        + printedLine inherited (Some "inherited from the test host"),
+                        printedLine replaced (Some "the entry's value") + printedLine unshared None,
                         ""
                     )
                 )
 
-            // The overlay is on the child's environment alone.
+            // The entry is in the child's environment alone.
             Environment.GetEnvironmentVariable replaced
             |> shouldEqual "the test host's value"
         finally
             Environment.SetEnvironmentVariable (replaced, null)
-            Environment.SetEnvironmentVariable (inherited, null)
+            Environment.SetEnvironmentVariable (unshared, null)
 
     /// Prints the name of the culture `fr-FR` constructs, or the name of the exception
     /// constructing it throws.
@@ -568,13 +562,11 @@ public static class Program
                 ]
 
     /// CoreLib reads `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT` first and the AppContext property
-    /// only when the variable is unset or unparseable, so a caller comparing with PawPrint, whose
-    /// kernel sets the variable, must hand the oracle the variable and not only the property.
+    /// only when the variable is unset or unparseable.
     ///
-    /// Invariant mode constructs `fr-FR` anyway when predefined cultures are not required, which
-    /// a test host may have set by the same means, so the test requires them.
+    /// Here the variable is the one the kernel sets by default.
     [<Test>]
-    let ``DOTNET_SYSTEM_GLOBALIZATION_INVARIANT in the environment decides over the AppContext property`` () : unit =
+    let ``the kernel's default DOTNET_SYSTEM_GLOBALIZATION_INVARIANT decides over the AppContext property`` () : unit =
         laidOut
             "ConstructsCulture"
             constructsCultureImage.Value
@@ -583,10 +575,7 @@ public static class Program
                 let run =
                     RealRuntime.captureAssemblyInPlace
                         (AppContextProperties.ofMap (Map.ofList [ "System.Globalization.Invariant", "false" ]))
-                        [
-                            EnvironmentPal.nameValueEntry "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT" "1"
-                            EnvironmentPal.nameValueEntry "DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY" "1"
-                        ]
+                        []
                         [||]
                         dllPath
 
@@ -616,6 +605,30 @@ public static class Program
 """
                 ]
 
+    /// Prints the value of the environment variable its first argument names, and then its second
+    /// argument, each on a line.
+    let private printsArgumentsImage : Lazy<byte[]> =
+        lazy
+            Roslyn.compileAssembly
+                "PrintsArguments"
+                OutputKind.ConsoleApplication
+                []
+                [
+                    """
+using System;
+
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        Console.WriteLine(Environment.GetEnvironmentVariable(args[0]) ?? "unset");
+        Console.WriteLine(args[1]);
+        return 0;
+    }
+}
+"""
+                ]
+
     /// Run `marksImage` with `entries`, and return the message of the exception the oracle
     /// raises, failing if it raises none or if the guest ran.
     let private environmentRefusal (entries : string list) : string =
@@ -638,12 +651,12 @@ public static class Program
                 | Ok run -> failwith $"expected the oracle to refuse the environment %A{entries}, but it ran: %A{run}"
             )
 
-    /// A child process's environment overlay maps names to values, so it cannot hold an entry with
-    /// no name, nor two values for one name, both of which PawPrint's kernel can hold.
+    /// The oracle gives a child each variable once, by name, so it cannot give it an entry with no
+    /// name, nor two values for one name, both of which PawPrint's kernel can hold.
     [<TestCase("WOOFWARE_TEST_NO_EQUALS", "", "WOOFWARE_TEST_NO_EQUALS")>]
     [<TestCase("=WOOFWARE_TEST_LEADING_EQUALS", "", "=WOOFWARE_TEST_LEADING_EQUALS")>]
     [<TestCase("WOOFWARE_TEST_TWICE=1", "WOOFWARE_TEST_TWICE=2", "WOOFWARE_TEST_TWICE")>]
-    let ``an environment entry the overlay cannot express is refused, not run``
+    let ``an environment entry the oracle cannot express is refused, not run``
         (first : string)
         (second : string)
         (named : string)
@@ -663,6 +676,67 @@ public static class Program
 
         environmentRefusal [ "WOOFWARE_TEST_SURROGATE=a" + string (char 0xD800) ]
         |> shouldContainText "WOOFWARE_TEST_SURROGATE"
+
+    /// Each of these changes how real .NET starts the guest, where it writes files of its own, or
+    /// how it encodes what the guest prints, and PawPrint gives none of them that meaning.
+    [<TestCase("DOTNET_ROLL_FORWARD", "LatestMajor")>]
+    [<TestCase("DOTNET_ROLL_FORWARD_TO_PRERELEASE", "1")>]
+    [<TestCase("DOTNET_ROLL_FORWARD_ON_NO_CANDIDATE_FX", "2")>]
+    [<TestCase("DOTNET_DISABLE_RUNTIME_VERSIONS", "10.0.0")>]
+    [<TestCase("DOTNET_ADDITIONAL_DEPS", "/nonexistent")>]
+    [<TestCase("DOTNET_SHARED_STORE", "/nonexistent")>]
+    [<TestCase("DOTNET_STARTUP_HOOKS", "/nonexistent.dll")>]
+    [<TestCase("DOTNET_RUNTIME_ID", "linux-x64")>]
+    [<TestCase("DOTNET_HOST_TRACE", "1")>]
+    [<TestCase("COREHOST_TRACE", "1")>]
+    [<TestCase("CORE_SERVICING", "/nonexistent")>]
+    [<TestCase("TMPDIR", "./")>]
+    [<TestCase("TMPDIR", "s/tmp")>]
+    [<TestCase("LC_ALL", "en_US.ISO-8859-1")>]
+    [<TestCase("LC_MESSAGES", "en_US.US-ASCII")>]
+    [<TestCase("LANG", "en_US.ISO-8859-1@euro")>]
+    let ``an environment entry that changes how real .NET runs the guest is refused, not run``
+        (name : string)
+        (value : string)
+        : unit
+        =
+        environmentRefusal [ EnvironmentPal.nameValueEntry name value ]
+        |> shouldContainText name
+
+    /// The controls for the refusals above: neither a UTF-8 locale, nor one naming no encoding,
+    /// nor an absolute or empty `TMPDIR` changes what they refuse for. The guest's output has to
+    /// survive the locale, so what it prints is not ASCII.
+    [<TestCase("TMPDIR", "/tmp")>]
+    [<TestCase("TMPDIR", "")>]
+    [<TestCase("LC_ALL", "")>]
+    [<TestCase("LC_ALL", "C")>]
+    [<TestCase("LC_ALL", "fr_FR@euro")>]
+    [<TestCase("LC_ALL", "en_US.UTF-8")>]
+    [<TestCase("LANG", "en_US.utf8")>]
+    let ``an environment entry that leaves the launch and the output's encoding alone reaches the guest``
+        (name : string)
+        (value : string)
+        : unit
+        =
+        laidOut
+            "PrintsArguments"
+            printsArgumentsImage.Value
+            None
+            (fun dllPath ->
+                let run =
+                    RealRuntime.captureAssemblyInPlace
+                        AppContextProperties.empty
+                        [ EnvironmentPal.nameValueEntry name value ]
+                        [| name ; "\u00e9\u4e2d" |]
+                        dllPath
+
+                (run.Result, run.Stdout, run.Stderr)
+                |> shouldEqual (
+                    RealRuntimeResult.NormalExit 0,
+                    value + Environment.NewLine + "\u00e9\u4e2d" + Environment.NewLine,
+                    ""
+                )
+            )
 
     /// Writes two lines to stdout, the second with no newline and the first ended by "\r\n", one
     /// line to stderr, and exits 3; or, given the argument `throw`, writes one line to stdout and
@@ -1148,42 +1222,4 @@ public static class Program
                     |]
 
                 directoryContents dllPath |> shouldEqual before
-            )
-
-    /// The host would otherwise read `DOTNET_ROLL_FORWARD` over the runtimeconfig's roll-forward
-    /// policy and could run the guest on a later runtime than the framework under test.
-    [<Test>]
-    let ``environment entries asking to roll forward leave the guest on the framework under test`` () : unit =
-        laidOut
-            "EndsAsTold"
-            endsAsToldImage.Value
-            None
-            (fun dllPath ->
-                let run =
-                    RealRuntime.captureAssemblyInPlace
-                        AppContextProperties.empty
-                        [
-                            EnvironmentPal.nameValueEntry "DOTNET_ROLL_FORWARD" "LatestMajor"
-                            EnvironmentPal.nameValueEntry "DOTNET_ROLL_FORWARD_TO_PRERELEASE" "1"
-                        ]
-                        [| "framework" |]
-                        dllPath
-
-                let printed =
-                    run.Stdout.Split Environment.NewLine
-                    |> Array.choose (fun line ->
-                        if line.StartsWith ("framework: ", StringComparison.Ordinal) then
-                            Some (FrameworkUnderTest.resolveLinks (line.Substring "framework: ".Length))
-                        else
-                            None
-                    )
-
-                (run.Result, run.Stderr, printed)
-                |> shouldEqual (
-                    RealRuntimeResult.NormalExit 0,
-                    "",
-                    [|
-                        FrameworkUnderTest.resolveLinks (FrameworkUnderTest.sharedFrameworkDirectory ())
-                    |]
-                )
             )

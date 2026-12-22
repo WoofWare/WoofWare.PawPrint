@@ -247,14 +247,15 @@ public static class Program
                 |> ignore<RealRuntimeResult>
             )
 
-        exn.Message |> shouldContainText $"the environment names %s{name}, which"
+        exn.Message
+        |> shouldContainText $"does not give a guest the environment entry \"%s{name}=0\""
 
     let private shouldRefuseTrace (run : unit -> RealRuntimeResult) : unit =
         let exn = Assert.Throws<Exception> (fun () -> run () |> ignore<RealRuntimeResult>)
         exn.Message |> shouldContainText "does not say for certain"
 
-    /// The host's trace quotes the guest's arguments and some variables, newlines included, before
-    /// the guest runs. 261 has the low 8 bits of 5.
+    /// The host's trace quotes the guest's arguments, newlines included, before the guest runs. 261
+    /// has the low 8 bits of 5.
     [<Test>]
     let ``text spelling the host's report of an exit code is not read as one`` () : unit =
         let exits =
@@ -265,15 +266,6 @@ public static class Program
 
         for image in [ exits ; returns ] do
             shouldRefuseTrace (fun () -> RealRuntime.executeWithRealRuntime [| text |] image)
-
-            shouldRefuseTrace (fun () ->
-                RealRuntime.executeWithSeed
-                    FileSystemSeed.empty
-                    [ $"CORE_SERVICING=%s{text}" ]
-                    StandardStreamsConfig.piped
-                    [||]
-                    image
-            )
 
     /// Shutdown runs the handler after the host has reported the 256, and the resolver has the host
     /// write more.

@@ -178,10 +178,10 @@ module RealRuntime =
         | [| record |] when isRecord (Array.last lines) ->
             Some (int (Convert.ToUInt32 (record.Substring HostTraceExitCode.Length, 16)))
         | _ ->
-            // Before the guest runs, the host quotes its arguments and some variables, which may hold
-            // a line spelled like the record; but it goes on to write other lines. After the record
-            // it writes only what shutdown brings about, such as a `ProcessExit` handler resolving
-            // an assembly's dependencies. So a record followed by anything may be either.
+            // Before the guest runs, the host quotes its arguments, which may hold a line spelled like
+            // the record; but it goes on to write other lines. After the record it writes only what
+            // shutdown brings about, such as a `ProcessExit` handler resolving an assembly's
+            // dependencies. So a record followed by anything may be either.
             failwith
                 $"The host's trace of guest %s{description} has a line spelled \"%s{HostTraceExitCode}\" which is not its only one or not its last, so it does not say for certain what the guest's exit code is."
 
@@ -364,55 +364,127 @@ module RealRuntime =
         let metadata = peReader.GetMetadataReader ()
         metadata.GetString (metadata.GetAssemblyDefinition().Name)
 
-    /// The variables `entries` sets, as the name-to-value overlay a child
-    /// process's `ProcessStartInfo.Environment` takes.
+    /// The environment variables through which .NET's hosting layer (hostfxr and hostpolicy) lets
+    /// the environment change which runtime or files a framework-dependent guest runs on, or what
+    /// the host prints: those whose names are here, or begin with one of `hostingVariablePrefixes`.
+    let private hostingVariables : Set<string> =
+        [
+            "DOTNET_ROLL_FORWARD"
+            "DOTNET_ROLL_FORWARD_TO_PRERELEASE"
+            "DOTNET_ROLL_FORWARD_ON_NO_CANDIDATE_FX"
+            "DOTNET_DISABLE_RUNTIME_VERSIONS"
+            "DOTNET_ADDITIONAL_DEPS"
+            "DOTNET_SHARED_STORE"
+            "DOTNET_STARTUP_HOOKS"
+            "DOTNET_RUNTIME_ID"
+            "CORE_SERVICING"
+        ]
+        |> Set.ofList
+
+    /// The host's tracing settings, which it reads under either prefix, and by which the oracle has
+    /// it trace each guest (`hostTraceEnvironment`).
+    let private hostingVariablePrefixes : string list = [ "DOTNET_HOST_" ; "COREHOST_" ]
+
+    /// Why the oracle does not give a guest the variable `name` with the value `value`, if it does
+    /// not: real .NET gives it a meaning that PawPrint does not, or that `runCapturing` cannot
+    /// read the guest's output under.
+    let private refusedVariable (name : string) (value : string) : string option =
+        if
+            Set.contains name hostingVariables
+            || hostingVariablePrefixes
+               |> List.exists (fun prefix -> name.StartsWith (prefix, StringComparison.Ordinal))
+        then
+            Some
+                ".NET's hosting layer reads it before the guest starts, and it can change which files the guest runs on or what is printed"
+        else
+
+        match name with
+        // The runtime creates its diagnostics pipes in this directory.
+        | "TMPDIR" when value <> "" && not (value.StartsWith '/') ->
+            Some
+                "the runtime would create files of its own in the guest's working directory, which a relative TMPDIR is read against"
+        // The variables `EncodingHelper.GetCharset` in System.Console reads, and what it takes for
+        // the charset. A charset .NET does not know leaves the console on UTF-8, so refusing
+        // every other name refuses some that would do no harm.
+        | "LC_ALL"
+        | "LC_MESSAGES"
+        | "LANG" ->
+            match value.IndexOf '.' with
+            | -1 -> None
+            | dot ->
+                match value.Substring(dot + 1).Split('@').[0].ToLowerInvariant () with
+                | ""
+                | "utf-8"
+                | "utf8" -> None
+                | charset ->
+                    Some $"the guest's console would encode its output as %s{charset}, and the oracle reads it as UTF-8"
+        | _ -> None
+
+    /// The whole environment of a guest launched with `entries`, by name: the variables they set,
+    /// and each of `EmulatedKernel.defaultEnvironment` whose name they do not. It is what PawPrint's
+    /// kernel holds for the same entries, and nothing in it comes from the test host. Neither the
+    /// muxer nor the runtime needs a variable to start, so nothing is added for them; `runCapturing`
+    /// adds only `hostTraceEnvironment`.
     ///
-    /// That overlay can express only distinct `NAME=VALUE` pairs, so this fails
-    /// on an entry with no `=`, an entry beginning with `=`, and a second entry
-    /// naming a variable: the oracle would otherwise run with a different
-    /// environment from the one PawPrint's kernel holds for the same
-    /// description. It also fails on an entry no process could hold intact
-    /// (see `EnvironmentPal.tryEncodeEntry`), which PawPrint's kernel refuses
-    /// and the child would receive altered, and on one naming a variable of
-    /// `hostTraceEnvironment`, whose value the oracle replaces.
+    /// The child gets each variable once, so this fails on an entry with no `=`, an entry
+    /// beginning with `=`, and a second entry naming a variable, all of which PawPrint's kernel can
+    /// hold. It also fails on an entry no process could hold intact (see
+    /// `EnvironmentPal.tryEncodeEntry`), which PawPrint's kernel refuses and the child would receive
+    /// altered; and on one `refusedVariable` names, under which the oracle would answer for a
+    /// different launch.
+    ///
+    /// A variable that configures the runtime itself, such as `DOTNET_gcServer`, is passed on: what
+    /// it does to the comparison is the caller's to know.
     let private oracleEnvironment (entries : string list) : Map<string, string> =
-        (Map.empty, entries)
+        let supplied =
+            (Map.empty, entries)
+            ||> List.fold (fun acc entry ->
+                match EnvironmentPal.tryEncodeEntry entry with
+                | Ok _ -> ()
+                | Error problem ->
+                    failwith
+                        $"RealRuntime: the oracle cannot give a guest %s{problem}, since it would reach the guest altered"
+
+                match entry.IndexOf '=' with
+                | index when index > 0 ->
+                    let name = entry.Substring (0, index)
+
+                    if Map.containsKey name acc then
+                        failwith
+                            $"RealRuntime: the environment names %s{name} twice, which the oracle cannot give a process"
+
+                    let value = entry.Substring (index + 1)
+
+                    match refusedVariable name value with
+                    | None -> ()
+                    | Some reason ->
+                        failwith
+                            $"RealRuntime: the oracle does not give a guest the environment entry %A{entry}: %s{reason}"
+
+                    Map.add name value acc
+                | _ ->
+                    failwith
+                        $"RealRuntime: the environment entry %A{entry} has no name before an '=', which the oracle cannot give a process"
+            )
+
+        (supplied, EmulatedKernel.defaultEnvironment)
         ||> List.fold (fun acc entry ->
-            match EnvironmentPal.tryEncodeEntry entry with
-            | Ok _ -> ()
-            | Error problem ->
-                failwith
-                    $"RealRuntime: the oracle cannot give a guest %s{problem}, since it would reach the guest altered"
+            let index = entry.IndexOf '='
+            let name = entry.Substring (0, index)
 
-            match entry.IndexOf '=' with
-            | index when index > 0 ->
-                let name = entry.Substring (0, index)
-
-                if hostTraceEnvironment "" |> List.exists (fun (reserved, _) -> reserved = name) then
-                    failwith
-                        $"RealRuntime: the environment names %s{name}, which the oracle sets for a purpose of its own, so the guest would not see the value given"
-
-                if Map.containsKey name acc then
-                    failwith
-                        $"RealRuntime: the environment names %s{name} twice, which the oracle process's environment overlay cannot express"
-
+            if Map.containsKey name acc then
+                acc
+            else
                 Map.add name (entry.Substring (index + 1)) acc
-            | _ ->
-                failwith
-                    $"RealRuntime: the environment entry %A{entry} has no name before an '=', which the oracle process's environment overlay cannot express"
         )
 
-    /// Run `exePath` to completion and classify how it terminated.
+    /// Run the `dotnet` muxer with `arguments`, started with the signals `inheritedIgnores` (raw
+    /// numbers on the host) ignored, to completion, and classify how it terminated.
     ///
     /// We do it in a separate process so that e.g. calling `Environment.Exit` does not terminate the host.
     ///
-    /// `environment` is overlaid on the test host's own environment, which the
-    /// child otherwise inherits whole: a name here replaces the host's value of
-    /// it, and every other host variable comes through untouched. The
-    /// `DOTNET_HOST_TRACE*` variables are the exception: the oracle sets them, to
-    /// have the whole exit code from the host.
-    ///
-    /// `exePath` must be the `dotnet` muxer, or something which execs it.
+    /// `environment` is the child's whole environment but for the variables of
+    /// `hostTraceEnvironment`, which this adds: it inherits nothing from the test host's.
     ///
     /// `standardStreams` is PawPrint's `KernelConfig.StandardStreams`: its
     /// `Input` is written into the child's standard input, a pipe, and the pipe
@@ -426,7 +498,7 @@ module RealRuntime =
     /// Echoes nothing: see `runToCompletion` for the echoing variant.
     let private runCapturing
         (timeout : TimeSpan)
-        (exePath : string)
+        (inheritedIgnores : int list)
         (arguments : string list)
         (workingDirectory : string)
         (environment : Map<string, string>)
@@ -448,24 +520,39 @@ module RealRuntime =
                     | :? UnauthorizedAccessException -> ()
             }
 
-        let childEnvironment =
-            let inherited =
-                Environment.GetEnvironmentVariables ()
-                |> Seq.cast<Collections.DictionaryEntry>
-                |> Seq.map (fun entry -> string entry.Key, string entry.Value)
-                |> Map.ofSeq
-
-            let requested =
-                Map.fold (fun acc name value -> Map.add name value acc) inherited environment
-
-            (requested, hostTraceEnvironment traceDirectory)
+        let environment =
+            (environment, hostTraceEnvironment traceDirectory)
             ||> List.fold (fun acc (name, value) -> Map.add name value acc)
-            |> Map.toList
+
+        // A disposition of SIG_IGN survives execve(2), so a shell that
+        // ignores the signals and then execs the muxer starts the guest
+        // with them ignored, as `nohup` starts its command. The shell exports
+        // variables of its own, such as `PWD`, so `env -i` gives the guest its
+        // environment afresh.
+        let exePath, arguments =
+            match inheritedIgnores with
+            | [] -> muxerPath, arguments
+            | signos ->
+                let trap = signos |> List.map string<int> |> String.concat " "
+
+                "/bin/sh",
+                [
+                    yield "-c"
+                    yield $"trap '' %s{trap}; exec \"$0\" \"$@\""
+                    yield "/usr/bin/env"
+                    yield "-i"
+
+                    for KeyValue (name, value) in environment do
+                        yield $"%s{name}=%s{value}"
+
+                    yield muxerPath
+                    yield! arguments
+                ]
 
         // A published app runs from its own directory; match that rather than leaking the test
         // host's working directory, which varies by how the suite was invoked.
         let child =
-            HostChild.spawn exePath arguments workingDirectory childEnvironment standardStreams
+            HostChild.spawn exePath arguments workingDirectory (Map.toList environment) standardStreams
 
         // Dedicated threads, since each spends its life blocked on the child.
         let onOwnThread (work : unit -> 'a) : Tasks.Task<'a> =
@@ -652,7 +739,7 @@ module RealRuntime =
     /// `runCapturing`, echoing what the guest wrote on the calling thread.
     let private runToCompletion
         (timeout : TimeSpan)
-        (exePath : string)
+        (inheritedIgnores : int list)
         (arguments : string list)
         (workingDirectory : string)
         (environment : Map<string, string>)
@@ -661,7 +748,7 @@ module RealRuntime =
         : RealRuntimeResult
         =
         let run =
-            runCapturing timeout exePath arguments workingDirectory environment standardStreams description
+            runCapturing timeout inheritedIgnores arguments workingDirectory environment standardStreams description
 
         echo run
         run.Result
@@ -1048,25 +1135,14 @@ module RealRuntime =
 
             materialiseSeed tempDir seed
 
-            // A disposition of SIG_IGN survives execve(2), so a shell that
-            // ignores the signals and then execs the muxer starts the guest
-            // with them ignored, as `nohup` starts its command.
-            let exePath, arguments =
-                match inheritedIgnores with
-                | [] -> muxerPath, dllPath :: List.ofArray args
-                | signos ->
-                    let trap = signos |> List.map string<int> |> String.concat " "
-
-                    "/bin/sh",
-                    [ "-c" ; $"trap '' %s{trap}; exec \"$0\" \"$@\"" ; muxerPath ; dllPath ]
-                    @ List.ofArray args
+            let environment = oracleEnvironment environment
 
             runToCompletion
                 timeout
-                exePath
-                arguments
+                inheritedIgnores
+                (dllPath :: List.ofArray args)
                 tempDir
-                (oracleEnvironment environment)
+                environment
                 standardStreams
                 assemblyName
         finally
@@ -1101,15 +1177,16 @@ module RealRuntime =
     /// for a reason that has nothing to do with the code under test; probe named
     /// paths only. A seed that collides with either name is refused outright.
     ///
-    /// `environment` holds `KernelConfig.Environment`-style entries, and the
-    /// variables they set are overlaid on the host's environment in the guest
-    /// process: it is the same description PawPrint's kernel is given, so a guest
-    /// may name a variable from it. The two environments still differ outside
-    /// those variables -- PawPrint's holds only its seeded defaults, the
-    /// oracle's holds whatever the test host was started with -- so a guest may
-    /// not assert anything about a variable the entries do not name, nor about
-    /// the order of the environment. Entries the overlay cannot express are
-    /// refused; see `oracleEnvironment`.
+    /// `environment` is `KernelConfig.Environment`: the guest's environment is
+    /// those entries and the kernel's defaults they do not displace, as
+    /// PawPrint's is, whatever the test host was started with. The guest also
+    /// has `DOTNET_HOST_TRACE`, `DOTNET_HOST_TRACE_VERBOSITY` and
+    /// `DOTNET_HOST_TRACEFILE`, by which the oracle learns its exit code, and
+    /// on macOS CoreFoundation adds `__CF_USER_TEXT_ENCODING` within its process.
+    /// PawPrint's has none of these, and its order is not the oracle's, so a
+    /// guest may not assert anything about either. Entries the oracle cannot give a process, and those
+    /// under which it would answer for a different launch, are refused; see
+    /// `oracleEnvironment`.
     ///
     /// `standardStreams` is `KernelConfig.StandardStreams`: the guest's
     /// standard input is a pipe into which the oracle writes `Input` before
@@ -1190,20 +1267,10 @@ module RealRuntime =
     /// directory with `..` in it is refused. An assembly in the temp directory, or in a
     /// directory above it, is refused, since the scratch directories go there.
     ///
-    /// `environment` holds `KernelConfig.Environment`-style entries, and the variables they set
-    /// are overlaid on the test host's environment in the guest process, as for
-    /// `executeWithTimeoutAndSeed`: a name here replaces the test host's value of it. The guest's
-    /// environment still differs from PawPrint's in every variable the entries do not name, which
-    /// reaches the real runtime from the test host. The oracle does not add the defaults PawPrint's
-    /// kernel seeds, so a caller comparing with PawPrint names
-    /// `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT` itself; CoreLib reads that variable in preference to
-    /// the `System.Globalization.Invariant` property. Entries the overlay cannot express are
-    /// refused before any process starts; see `oracleEnvironment`. Roll-forward is disabled on the
-    /// host's command line, which the host prefers to the environment, so `DOTNET_ROLL_FORWARD`,
-    /// from the entries or the test host, cannot move the guest to another framework version. The
-    /// oracle does not police any other variable: an entry naming a host or runtime variable such
-    /// as `CORE_SERVICING`, `TMPDIR` or a locale variable can change where the runtime's files come
-    /// from, where it writes files of its own, and how the guest's output is encoded (issue #2334).
+    /// `environment` is `KernelConfig.Environment`, from which the guest's environment is made as for
+    /// `executeWithTimeoutAndSeed`; an entry the oracle refuses fails before any process starts. The
+    /// kernel's defaults include `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT`, which CoreLib reads in
+    /// preference to the `System.Globalization.Invariant` property.
     ///
     /// `Stdout` and `Stderr` are what the guest wrote, rebuilt as lines (see `CapturedRun`), so a
     /// caller comparing them claims the same lines, not the same bytes.
@@ -1315,19 +1382,10 @@ module RealRuntime =
             let configPath = Path.Combine (scratch, "guest.runtimeconfig.json")
             File.WriteAllText (configPath, runtimeConfigFor OracleFrameworks.NetCoreApp configProperties)
 
-            // The runtimeconfig already disables roll-forward, but the host prefers
-            // `DOTNET_ROLL_FORWARD`, which `environment` or the test host may set, to it; the
-            // command line is the one setting the host prefers to the environment.
             runCapturing
                 guestTimeout
-                muxerPath
-                ("exec"
-                 :: "--roll-forward"
-                 :: "Disable"
-                 :: "--runtimeconfig"
-                 :: configPath
-                 :: dllPath
-                 :: List.ofArray args)
+                []
+                ("exec" :: "--runtimeconfig" :: configPath :: dllPath :: List.ofArray args)
                 directory
                 environment
                 StandardStreamsConfig.piped
@@ -1358,8 +1416,8 @@ module RealRuntime =
     /// filesystem folds them.
     ///
     /// Each guest's runtimeconfig names `frameworks` and holds `configProperties`; `environment`
-    /// holds `KernelConfig.Environment`-style entries, overlaid on the test host's environment as
-    /// for `executeWithSeed`. Each guest gets the standard guest time limit, and a guest that
+    /// is `KernelConfig.Environment`, from which every guest's environment is made as for
+    /// `executeWithSeed`. Each guest gets the standard guest time limit, and a guest that
     /// outlives it fails the run once every guest has ended.
     ///
     /// What the guests wrote is echoed on the calling thread, each under a line naming it by its
@@ -1402,7 +1460,7 @@ module RealRuntime =
                         (fun () ->
                             runCapturing
                                 guestTimeout
-                                muxerPath
+                                []
                                 arguments
                                 tempDir
                                 environment

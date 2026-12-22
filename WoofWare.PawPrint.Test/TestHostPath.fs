@@ -354,8 +354,8 @@ public static class Program
         psi.RedirectStandardOutput <- true
         psi.RedirectStandardError <- true
 
-        for name in [ "DOTNET_STARTUP_HOOKS" ; "DOTNET_ROLL_FORWARD" ] do
-            psi.Environment.Remove name |> ignore<bool>
+        // The test host's variables include some the host reads, such as `DOTNET_ROLL_FORWARD`.
+        psi.Environment.Clear ()
 
         use proc = Process.Start psi
         let stdout = proc.StandardOutput.ReadToEndAsync ()
