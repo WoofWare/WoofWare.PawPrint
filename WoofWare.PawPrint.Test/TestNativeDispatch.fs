@@ -250,13 +250,16 @@ public static class Entry
     type private DeclaredNative =
         {
             Runtime : EmulatedRuntime
+            Flavour : SimulatedUnixFlavour
+            /// The simple name of the assembly declaring it.
+            Assembly : string
             Identity : NativeIdentity
             /// Whether the method is marked `[Intrinsic]`.
             IsIntrinsic : bool
         }
 
     /// Every named native that some supported runtime's linux-x64 or osx-arm64 pack declares, once per
-    /// runtime declaring it.
+    /// assembly of each pack declaring it.
     let private declaredNatives : Lazy<Set<DeclaredNative>> =
         lazy
             let _, loggerFactory = LoggerFactory.makeTest ()
@@ -279,6 +282,8 @@ public static class Entry
                                         yield
                                             {
                                                 Runtime = runtime
+                                                Flavour = flavour
+                                                Assembly = Path.GetFileNameWithoutExtension path
                                                 Identity = identity
                                                 IsIntrinsic = IntrinsicBody.isIntrinsic assembly handle
                                             }
@@ -318,6 +323,70 @@ public static class Entry
                     yield native.Runtime, native.Identity
         ]
         |> shouldEqual []
+
+    /// Whether PawPrint implements a declared native. `newobj` runs `String`'s constructors without a
+    /// handler; every other native that a supported framework declares has a keyed one if any.
+    let private isImplemented (native : DeclaredNative) : bool =
+        match native.Identity with
+        | NativeIdentity.StringConstructor -> true
+        | NativeIdentity.CoreLib _
+        | NativeIdentity.PInvoke _ -> (NativeDispatch.keyedHandlers native.Runtime).ContainsKey native.Identity
+
+    /// Prints every native the supported frameworks declare that PawPrint does not implement, one line
+    /// each: which packs declare it, its library or kind, its name, and the assemblies declaring it.
+    /// A native with a handler that refuses some of its inputs counts as implemented, and one listed
+    /// may be unreachable, because PawPrint intercepts its managed caller. To run it:
+    ///
+    /// `dotnet test --filter "Name~survey" --logger "console;verbosity=detailed"`
+    [<Test>]
+    [<Explicit "Prints a report, and checks nothing">]
+    let ``survey of the natives PawPrint does not implement`` () : unit =
+        let describe (identity : NativeIdentity) : string * string =
+            match identity with
+            | NativeIdentity.CoreLib (TabulatedNative.FCall (declaringType, method))
+            | NativeIdentity.CoreLib (TabulatedNative.InstanceFCall (declaringType, method)) ->
+                "InternalCall", $"%s{declaringType}::%s{method}"
+            | NativeIdentity.CoreLib (TabulatedNative.QCall entryPoint) -> "QCall", entryPoint
+            | NativeIdentity.StringConstructor -> "InternalCall", "System.String::.ctor"
+            | NativeIdentity.PInvoke (library, entryPoint) -> library, entryPoint
+
+        let pack (native : DeclaredNative) : string =
+            $"%O{native.Runtime}-%O{native.Flavour}"
+
+        let declared = declaredNatives.Force ()
+        let implemented, unimplemented = declared |> Set.partition isImplemented
+        let packs = declared |> Set.map pack
+
+        TestContext.Out.WriteLine "natives declared, by pack and kind: implemented / unimplemented"
+
+        for packName in packs do
+            for kind in declared |> Set.map (_.Identity >> describe >> fst) do
+                let count (natives : Set<DeclaredNative>) : int =
+                    natives
+                    |> Seq.filter (fun native -> pack native = packName && fst (describe native.Identity) = kind)
+                    |> Seq.distinctBy _.Identity
+                    |> Seq.length
+
+                if count implemented + count unimplemented > 0 then
+                    TestContext.Out.WriteLine $"%s{packName}\t%s{kind}\t%d{count implemented} / %d{count unimplemented}"
+
+        TestContext.Out.WriteLine "unimplemented: kind, name, packs, declaring assemblies"
+
+        for (kind, name), natives in
+            unimplemented
+            |> List.ofSeq
+            |> List.groupBy (_.Identity >> describe)
+            |> List.sortBy fst do
+            let declaringPacks =
+                let these = natives |> List.map pack |> Set.ofList
+
+                if these = packs then
+                    "every pack"
+                else
+                    String.concat "," these
+
+            let assemblies = natives |> List.map _.Assembly |> Set.ofList |> String.concat ","
+            TestContext.Out.WriteLine $"%s{kind}\t%s{name}\t%s{declaringPacks}\t%s{assemblies}"
 
     [<Test>]
     let ``every keyed handler's identity is a native some supported framework declares`` () : unit =
