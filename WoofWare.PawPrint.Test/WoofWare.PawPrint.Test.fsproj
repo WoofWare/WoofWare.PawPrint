@@ -337,6 +337,8 @@
     <Compile Include="TestGcHandleRegistry.fs" />
     <Compile Include="TestSha256.fs" />
     <Compile Include="TestCrc32.fs" />
+    <Compile Include="TestInflate.fs" />
+    <Compile Include="TestZLibNativeRefusals.fs" />
     <Compile Include="TestEvpDigestRegistry.fs" />
     <Compile Include="TestSocketCreation.fs" />
     <Compile Include="TestEmulatedKernelCurrentDirectory.fs" />

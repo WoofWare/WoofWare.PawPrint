@@ -2026,3 +2026,20 @@ kernel might say EFAULT. Darwin checks no range up front, so it is unaffected.
 **Where this lives in code**: `UserBufferCheck.faultsBeforeOperationFor` in the kernel's
 [`UserBuffer.fs`](https://github.com/Smaug123/WoofWare.PosixKernel/blob/main/WoofWare.PosixKernel/UserBuffer.fs); the probe is
 `docs/plans/2026-08-23-posix-kernel-extraction/transfer-counts.c`.
+
+## Inflating leaves the rest of the output buffer alone
+
+**CoreCLR**: `DeflateStream.Read`, `GZipStream.Read` and `ZLibStream.Read` may change bytes of the caller's buffer past
+the count they return. zlib-ng's fast loop (`inflate_fast`, `inffast_tpl.h`) copies a match in chunks as wide as the
+CPU's vectors, so it can write past the end of the match, though never past the end of the buffer. Measured on .NET 10,
+macOS arm64: inflating 3,000 bytes into a buffer of 4,000 returned 3,000 and changed the next 4 as well. With only one
+byte to spare it changed none. How many bytes change depends on the data, the room and the CPU.
+
+**PawPrint**: Writes the bytes it reports, and no others.
+
+**Spec status**: Compliant. `Stream.Read` promises the buffer's contents only up to the count it returns.
+
+**Why we chose this**: Which bytes change depends on the CPU, and a replay must not. So a guest that relies on them
+staying the same has a bug that PawPrint does not expose.
+
+**Where this lives in code**: `CompressionNative_Inflate` in `Native/NativeCompression.fs`.

@@ -1,6 +1,6 @@
 # Implement the compression primitives behind System.IO.Compression
 
-Status: stage 1 done. The decisions listed under "Open decisions" are Patrick's, and the stages that need them wait for
+Status: stages 1 and 2 done. The decisions listed under "Open decisions" are Patrick's, and the stages that need them wait for
 them.
 
 Written 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
