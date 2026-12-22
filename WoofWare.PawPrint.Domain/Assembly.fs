@@ -1110,8 +1110,16 @@ module Assembly =
 
     /// Process-lifetime cache for explicit file-backed reads. The parsed metadata is
     /// immutable, and the key includes simple file metadata so rebuilt files get a fresh parse.
+    /// Files holding one image share its parse, which `imageCache` holds.
     let private fileCache : ConcurrentDictionary<AssemblyFileCacheKey, Lazy<DumpedAssembly>> =
         ConcurrentDictionary<AssemblyFileCacheKey, Lazy<DumpedAssembly>> ()
+
+    /// The parse of each distinct image that `fileCache` has read, by the image's SHA-256. A parse is
+    /// many times the size of its image, and one image is often reached by several paths, through a
+    /// link or as a copy. The parse is a function of the image's bytes but for the symbols, which may be
+    /// in a PDB beside the file, so this leaves them out and `fileCache` adds them.
+    let private imageCache : ConcurrentDictionary<string, Lazy<DumpedAssembly>> =
+        ConcurrentDictionary<string, Lazy<DumpedAssembly>> ()
 
     /// <summary>
     /// The MethodDef the CLI header names as the image's managed entry point, or None when the
@@ -1163,9 +1171,12 @@ module Assembly =
             failwith
                 $"Entry-point token 0x%08x{field} has kind %A{kind}; ECMA-335 II.25.3.3 allows only a MethodDef or File token here"
 
-    let private readUncached
+    /// Everything `dllBytes` says but its symbols, which `withSymbols` adds. `contentHash` is the
+    /// SHA-256 of the whole image, from a caller that has it already.
+    let private parse
         (loggerFactory : ILoggerFactory)
         (originalPath : string option)
+        (contentHash : ImmutableArray<byte> option)
         (dllBytes : Stream)
         : DumpedAssembly
         =
@@ -1175,10 +1186,13 @@ module Assembly =
         // Must happen here, not on demand: PEReader reads lazily, and callers of `read` own the
         // stream they handed us and are free to close it the moment this returns.
         let contentHash =
-            let image = peReader.GetEntireImage ()
+            match contentHash with
+            | Some contentHash -> contentHash
+            | None ->
+                let image = peReader.GetEntireImage ()
 
-            System.Security.Cryptography.SHA256.HashData (image.GetContent().AsSpan ())
-            |> ImmutableArray.Create<byte>
+                System.Security.Cryptography.SHA256.HashData (image.GetContent().AsSpan ())
+                |> ImmutableArray.Create<byte>
 
         let assy =
             metadataReader.GetAssemblyDefinition ()
@@ -1389,11 +1403,6 @@ module Assembly =
 
         let logger = loggerFactory.CreateLogger assy.Name.Name
 
-        // Must happen here for the same reason `contentHash` does: callers own the stream they
-        // handed us. Parsing eagerly additionally decouples the result from `peReader`, which
-        // this record's `Dispose` may close while the parsed assembly lives on.
-        let sequencePoints = PortablePdb.readSequencePoints logger peReader originalPath
-
         // Scanned eagerly so visibility checks (e.g. CA filtering via
         // `IsCAVisibleFromDecoratedType`) do not re-walk the assembly-level attribute list
         // per call. The outcome is stored rather than unwrapped: see the `Friends` docstring
@@ -1430,7 +1439,7 @@ module Assembly =
             PeReader = peReader
             OwnsPeReader = true
             ContentHash = contentHash
-            SequencePoints = sequencePoints
+            SequencePoints = ImmutableDictionary.Empty
             Attributes = attrs
             CustomAttributesByParentToken = customAttributesByParentToken
             NestedTypeDefsByEnclosing = nestedTypeDefsByEnclosing
@@ -1442,6 +1451,13 @@ module Assembly =
             _NestedExportedTypesLookup =
                 DumpedAssembly.BuildNestedExportedTypesLookup logger assy.Name exportedTypes.Values
             Friends = friends
+        }
+
+    /// `assembly` with its symbols: those in a PDB embedded in its image or, failing that, in one beside
+    /// the file it was read from.
+    let private withSymbols (assembly : DumpedAssembly) : DumpedAssembly =
+        { assembly with
+            SequencePoints = PortablePdb.readSequencePoints assembly.Logger assembly.PeReader assembly.OriginalPath
         }
 
     let private fileCacheKey (path : string) : AssemblyFileCacheKey =
@@ -1471,42 +1487,60 @@ module Assembly =
             OriginalPath = Some fullPath
         }
 
-    let private removeCachedFile (key : AssemblyFileCacheKey) (cached : Lazy<DumpedAssembly>) : unit =
-        let pair = KeyValuePair<AssemblyFileCacheKey, Lazy<DumpedAssembly>> (key, cached)
+    /// What `cache` holds for `key`, made by `make` if it holds nothing. A `make` that fails leaves
+    /// nothing behind, so the next request tries again.
+    let private getOrMake<'key when 'key : equality and 'key : not null>
+        (cache : ConcurrentDictionary<'key, Lazy<DumpedAssembly>>)
+        (key : 'key)
+        (make : unit -> DumpedAssembly)
+        : DumpedAssembly
+        =
+        let cached =
+            cache.GetOrAdd (key, Func<'key, Lazy<DumpedAssembly>> (fun _ -> lazy (make ())))
 
-        (fileCache :> ICollection<KeyValuePair<AssemblyFileCacheKey, Lazy<DumpedAssembly>>>).Remove pair
-        |> ignore<bool>
+        try
+            cached.Value
+        with _ ->
+            cache.TryRemove (KeyValuePair<'key, Lazy<DumpedAssembly>> (key, cached))
+            |> ignore<bool>
+
+            reraise ()
 
     let private readCachedFile (loggerFactory : ILoggerFactory) (path : string) : DumpedAssembly =
         let key = fileCacheKey path
 
-        let cached =
-            fileCache.GetOrAdd (
-                key,
-                Func<AssemblyFileCacheKey, Lazy<DumpedAssembly>> (fun key ->
-                    lazy
-                        (let bytes = File.ReadAllBytes key.FullPath
-                         let stream = new MemoryStream (bytes, false)
-                         let assembly = readUncached loggerFactory (Some key.FullPath) stream
+        let readImage (contentHash : byte[]) (bytes : byte[]) : DumpedAssembly =
+            let assembly =
+                parse
+                    loggerFactory
+                    (Some key.FullPath)
+                    (Some (ImmutableArray.Create<byte> contentHash))
+                    (new MemoryStream (bytes, false))
 
-                         { assembly with
-                             OwnsPeReader = false
-                         })
-                )
-            )
+            { assembly with
+                OwnsPeReader = false
+            }
 
-        try
-            cached.Value |> withLogger loggerFactory key.FullPath
-        with _ ->
-            removeCachedFile key cached
-            reraise ()
+        let readFile () : DumpedAssembly =
+            let bytes = File.ReadAllBytes key.FullPath
+            let contentHash = System.Security.Cryptography.SHA256.HashData bytes
 
-    /// Read an assembly from a file path using the process-lifetime parse cache.
+            getOrMake imageCache (Convert.ToHexString contentHash) (fun () -> readImage contentHash bytes)
+            |> withLogger loggerFactory key.FullPath
+            |> withSymbols
+
+        getOrMake fileCache key readFile |> withLogger loggerFactory key.FullPath
+
+    /// Read an assembly from a file path using the process-lifetime parse cache. Files that hold the
+    /// same image share its parse, each with its own path and symbols.
     let readFile (loggerFactory : ILoggerFactory) (path : string) : DumpedAssembly = readCachedFile loggerFactory path
 
     /// Read an assembly from the supplied stream without consulting the file cache.
     let read (loggerFactory : ILoggerFactory) (originalPath : string option) (dllBytes : Stream) : DumpedAssembly =
-        readUncached loggerFactory originalPath dllBytes
+        // The symbols are read here for the same reason the content hash is: callers own the stream they
+        // handed us. Reading them eagerly also decouples them from the assembly's PEReader, which its
+        // `Dispose` may close while the parsed assembly lives on.
+        parse loggerFactory originalPath None dllBytes |> withSymbols
 
     let private checkedManifestResourceOffset (resourceName : string) (offset : int64) : int =
         if offset < 0L || offset > int64 Int32.MaxValue then

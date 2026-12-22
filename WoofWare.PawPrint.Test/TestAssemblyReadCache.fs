@@ -2,6 +2,8 @@ namespace WoofWare.PawPrint.Test
 
 open System
 open System.IO
+open FsCheck
+open FsCheck.FSharp
 open FsUnitTyped
 open Microsoft.CodeAnalysis
 open Microsoft.Extensions.Logging
@@ -126,3 +128,150 @@ module TestAssemblyReadCache =
         finally
             if File.Exists tempPath then
                 File.Delete tempPath
+
+    /// How a file comes to hold an image that another file may hold too.
+    [<RequireQualifiedAccess>]
+    type private Placement =
+        /// The image's bytes, written out again.
+        | Copy
+        /// A symbolic link to a file that holds them.
+        | FileLink
+        /// A name beneath a symbolic link to the directory of a file that holds them.
+        | DirectoryLink
+
+    /// A file holding one of `images`, and whether a PDB is beside it.
+    type private Placed =
+        {
+            Image : int
+            Placement : Placement
+            HasPdb : bool
+        }
+
+    type private Image =
+        {
+            Bytes : byte[]
+            /// What a PDB beside it holds.
+            Pdb : byte[]
+            /// Whether it has its symbols embedded, which are preferred to those in a PDB beside it.
+            IsEmbedded : bool
+        }
+
+    /// Images that differ in the name of a type, one of them with its symbols embedded.
+    let private images : Image[] =
+        let source (name : string) : string =
+            $"public static class %s{name} {{ public static int Main () {{ return 1; }} }}"
+
+        [|
+            for name in [ "First" ; "Second" ] do
+                let bytes, pdb = Roslyn.compileWithSidecarSymbols [ source name ]
+
+                yield
+                    {
+                        Bytes = bytes
+                        Pdb = pdb
+                        IsEmbedded = false
+                    }
+
+            yield
+                {
+                    Bytes = Roslyn.compileWithSymbols [ source "Third" ]
+                    Pdb = "not a PDB"B
+                    IsEmbedded = true
+                }
+        |]
+
+    let private genPlaced : Gen<Placed> =
+        gen {
+            let! image = Gen.choose (0, images.Length - 1)
+            let! placement = Gen.elements [ Placement.Copy ; Placement.FileLink ; Placement.DirectoryLink ]
+            let! hasPdb = Gen.elements [ true ; false ]
+
+            return
+                {
+                    Image = image
+                    Placement = placement
+                    HasPdb = hasPdb
+                }
+        }
+
+    /// Puts `placed` somewhere of its own beneath `root`, and returns the path to read it by.
+    let private place (root : string) (index : int) (placed : Placed) : string =
+        let image = images.[placed.Image]
+        let directory = Path.Combine (root, $"%d{index}")
+        let target = Path.Combine (root, $"%d{index}-target")
+
+        let write (directory : string) (withImage : bool) : unit =
+            Directory.CreateDirectory directory |> ignore<DirectoryInfo>
+
+            if withImage then
+                File.WriteAllBytes (Path.Combine (directory, "Image.dll"), image.Bytes)
+
+            if placed.HasPdb then
+                File.WriteAllBytes (Path.Combine (directory, "Image.pdb"), image.Pdb)
+
+        let path = Path.Combine (directory, "Image.dll")
+
+        match placed.Placement with
+        | Placement.Copy -> write directory true
+        | Placement.FileLink ->
+            write directory false
+            File.WriteAllBytes (target, image.Bytes)
+            File.CreateSymbolicLink (path, target) |> ignore<FileSystemInfo>
+        | Placement.DirectoryLink ->
+            write target true
+            Directory.CreateSymbolicLink (directory, target) |> ignore<FileSystemInfo>
+
+        path
+
+    /// A parse is large, and one image is often reached by several paths, so files that hold the same
+    /// image share its parse. What is not a function of the image is still each file's own: the path
+    /// it was read from, and the symbols beside it.
+    [<Test>]
+    let ``files that hold one image share its parse, and keep their own paths and symbols`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let property (files : Placed list) : bool =
+            let root =
+                Path.Combine (Path.GetTempPath (), "PawPrintAssemblyCache", Guid.NewGuid().ToString "N")
+
+            Directory.CreateDirectory root |> ignore<DirectoryInfo>
+
+            try
+                let read =
+                    files
+                    |> List.mapi (fun index placed ->
+                        let path = place root index placed
+                        placed, path, readAssembly loggerFactory path
+                    )
+
+                for placed, path, assembly in read do
+                    assembly.OriginalPath |> shouldEqual (Some path)
+
+                    assembly.SequencePoints.IsEmpty
+                    |> shouldEqual (not (placed.HasPdb || images.[placed.Image].IsEmbedded))
+
+                    for other, _, otherAssembly in read do
+                        Object.ReferenceEquals (assembly.PeReader, otherAssembly.PeReader)
+                        |> shouldEqual (placed.Image = other.Image)
+
+                true
+            finally
+                Directory.Delete (root, true)
+
+        Check.One (
+            Config.QuickThrowOnFailure.WithMaxTest 50,
+            Prop.forAll (Arb.fromGen (Gen.listOfLength 6 genPlaced)) property
+        )
+
+    /// `HostImage` spells the path of the CoreLib the test host has loaded with its links resolved, as
+    /// the host reports it, and `FrameworkUnderTest` spells the same file through the devshell's links.
+    [<Test>]
+    let ``the test host's CoreLib is parsed once, by whichever of its paths it is read`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        let loaded = readAssembly loggerFactory HostImage.coreLibPath
+
+        let located =
+            FrameworkUnderTest.requireCoreLibPathOf FrameworkUnderTest.defaultRuntime
+            |> readAssembly loggerFactory
+
+        Object.ReferenceEquals (loaded.PeReader, located.PeReader) |> shouldEqual true

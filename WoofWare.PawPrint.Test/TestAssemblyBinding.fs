@@ -140,10 +140,7 @@ module TestAssemblyBinding =
         coverage.Count true |> shouldBeGreaterThan 200
         coverage.Count false |> shouldBeGreaterThan 200
 
-    /// The image the tests copy about: a small one, because `Assembly.readFile` keeps every parse
-    /// it makes, keyed by full path, for the life of the process, and each test here reads a
-    /// fresh copy. A copy of the ten-megabyte test assembly per read is more than the test host's
-    /// capped heap can keep.
+    /// The image the tests copy about: a small one, because each test here makes copies of its own.
     let private imagePath : string =
         typeof<WoofWare.PawPrint.Logging.LoggingConfig>.Assembly.Location
 
