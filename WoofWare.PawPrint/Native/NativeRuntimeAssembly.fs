@@ -843,59 +843,65 @@ module NativeRuntimeAssembly =
                 refuseIfPastFirstHop state export None reference.Name.Name
                 ofResolution (state, ExportedTypeResolution.AssemblyUnavailable reference)
 
-        let resolved =
-            match topLevel with
-            | None -> None
-            | Some (definingAssembly, top) ->
-                let rec walk
-                    (parent : TypeInfo<GenericParamFromMetadata, TypeDefn>)
-                    (rest : string list)
-                    : TypeInfo<GenericParamFromMetadata, TypeDefn> option
-                    =
-                    match rest with
-                    | [] -> Some parent
-                    | segment :: rest ->
-                        match nestedTypeDef definingAssembly parent.TypeDefHandle segment with
-                        | None -> None
-                        | Some child -> walk child rest
+        // Allocating a type's `RuntimeType` walks its base chain, and that walk cannot load, so
+        // whatever the lookup arrives at is primed here: the forwarder path primed the *forwarded*
+        // type, but nothing has primed a `TypeDef` hit in the asking assembly or a nested type.
+        // Priming can itself need an assembly nobody supplies, which is reported the way the
+        // forwarder path reports it, because it is the same fact.
+        let prime
+            (state : IlMachineState)
+            (definingAssembly : DumpedAssembly)
+            (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+            : IlMachineState * ForwarderMiss option
+            =
+            let assemblies, failure =
+                TypeResolution.tryPrimeBaseChain
+                    ctx.LoggerFactory
+                    state.DotnetRuntimeDirs
+                    state.TypeSystem._LoadedAssemblies
+                    definingAssembly
+                    typeInfo
 
-                walk top nestedNames |> Option.map (fun typeInfo -> definingAssembly, typeInfo)
-
-        // Arriving at the type is not enough to hand it over: allocating its `RuntimeType`
-        // walks its base chain, and that walk cannot load. The forwarder path primed the
-        // *forwarded* type, but a `TypeDef` hit in the asking assembly and a nested type
-        // reached by the walk have not been primed by anything, and nothing guarantees that
-        // any other route touched them first. Priming can itself need an assembly nobody
-        // supplies, which is reported the way the forwarder path reports it, because it is
-        // the same fact.
-        let outcome, state =
-            match resolved with
-            | None -> Choice1Of2 miss, state
-            | Some (definingAssembly, typeInfo) ->
-                match
-                    TypeResolution.tryPrimeBaseChain
-                        ctx.LoggerFactory
-                        state.DotnetRuntimeDirs
-                        state.TypeSystem._LoadedAssemblies
-                        definingAssembly
-                        typeInfo
-                with
-                | assemblies, None ->
-                    Choice2Of2 typeInfo, state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
-                | assemblies, Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.NoSuchAssembly reference)) ->
-                    Choice1Of2 (ForwarderMiss.AssemblyUnavailable reference),
-                    state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
-                | assemblies, Some (BaseChainFailure.BaseTypeAbsent typeMiss) ->
-                    Choice1Of2 (ForwarderMiss.BaseTypeAbsent typeMiss),
-                    state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
-                | assemblies, Some (BaseChainFailure.Circular definition) ->
-                    Choice1Of2 (ForwarderMiss.BaseTypeCircular definition),
-                    state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
-                | _, Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.LoadingNotPermitted _) as failure) ->
+            let miss =
+                match failure with
+                | None -> None
+                | Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.NoSuchAssembly reference)) ->
+                    Some (ForwarderMiss.AssemblyUnavailable reference)
+                | Some (BaseChainFailure.BaseTypeAbsent typeMiss) -> Some (ForwarderMiss.BaseTypeAbsent typeMiss)
+                | Some (BaseChainFailure.Circular definition) -> Some (ForwarderMiss.BaseTypeCircular definition)
+                | Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.LoadingNotPermitted _) as failure) ->
                     // Unreachable: the loader used here reads files.
                     failwith $"%s{operation}: %s{string<BaseChainFailure> failure}"
-                | _, Some (BaseChainFailure.Unmodelled unmodelled) ->
-                    failwith $"%s{operation}: %s{unmodelled.Diagnostic}"
+                | Some (BaseChainFailure.Unmodelled unmodelled) -> failwith $"%s{operation}: %s{unmodelled.Diagnostic}"
+
+            state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies), miss
+
+        // `AssemblyNative_GetTypeCore` loads the type each segment names before it looks the next
+        // segment up inside it, so an enclosing type that cannot be loaded is what is reported,
+        // whatever the nested type is like and whether or not there is one.
+        let rec walk
+            (state : IlMachineState)
+            (definingAssembly : DumpedAssembly)
+            (current : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+            (rest : string list)
+            : Choice<ForwarderMiss, TypeInfo<GenericParamFromMetadata, TypeDefn>> * IlMachineState
+            =
+            match prime state definingAssembly current with
+            | state, Some miss -> Choice1Of2 miss, state
+            | state, None ->
+
+            match rest with
+            | [] -> Choice2Of2 current, state
+            | segment :: rest ->
+
+            match nestedTypeDef definingAssembly current.TypeDefHandle segment with
+            | None -> Choice1Of2 ForwarderMiss.AnswerNull, state
+            | Some child -> walk state definingAssembly child rest
+
+        let outcome, state =
+            match topLevel with
+            | None -> Choice1Of2 miss, state
+            | Some (definingAssembly, top) -> walk state definingAssembly top nestedNames
 
         match outcome with
         | Choice1Of2 miss ->

@@ -488,7 +488,9 @@ module TestCircularBaseType =
 
     /// The exception reaches the guest whether or not it asked `GetType` to throw, naming the class as
     /// CoreCLR does: with the classes enclosing it, reserved characters escaped, and a generic
-    /// definition without its parameters.
+    /// definition without its parameters. An enclosing class is loaded before the nested name is looked
+    /// up in it, so a cycle through it is reported there, whether the nested class is part of the cycle
+    /// (`Outer+Inner`), has a base chain that ends (`K+Leaf`), or does not exist.
     [<Test>]
     let ``Assembly.GetType of a class with a circular base throws in the guest`` () : unit =
         let name = "CircularBases"
@@ -506,6 +508,13 @@ module TestCircularBaseType =
                     Arity = 1
                 }
                 topLevel name "" "A+B" (Some 6)
+                topLevel name "N" "Outer" (Some 8)
+                { topLevel name "" "Inner" (Some 7) with
+                    Enclosing = Some 7
+                }
+                { topLevel name "" "Leaf" None with
+                    Enclosing = Some 1
+                }
             ]
 
         let driver =
@@ -533,8 +542,8 @@ public static class Program
     public static int Main()
     {
         Assembly assembly = typeof(N.Fine).Assembly;
-        string[] names = { "N.K", "N.K2", "N.D", "N.Fine+Inner", "N.G`1", "A\\+B" };
-        string[] refused = { "N.K", "N.K2", "N.K", "N.Fine+Inner", "N.G`1", "A\\+B" };
+        string[] names = { "N.K", "N.K2", "N.D", "N.Fine+Inner", "N.G`1", "A\\+B", "N.Outer", "N.Outer+Inner", "N.K+Leaf", "N.K+Missing" };
+        string[] refused = { "N.K", "N.K2", "N.K", "N.Fine+Inner", "N.G`1", "A\\+B", "N.Outer", "N.Outer", "N.K", "N.K" };
 
         for (int i = 0; i < names.Length; i++)
         {
