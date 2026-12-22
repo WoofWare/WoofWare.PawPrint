@@ -248,17 +248,28 @@ public static class Program
 
         exn.Message |> shouldContainText $"the environment names %s{name}, which"
 
+    /// The host's trace quotes the guest's arguments and some variables, newlines included, before
+    /// the guest runs. 261 has the low 8 bits of 5.
     [<Test>]
-    let ``an argument spelling the host's report of an exit code is refused`` () : unit =
-        let image = guest """    public static void Main() { }"""
+    let ``text spelling the host's report of an exit code is not read as one`` () : unit =
+        let exits =
+            guest """    public static int Main() { Environment.Exit(5); return 0; }"""
 
-        let exn =
-            Assert.Throws<Exception> (fun () ->
-                RealRuntime.executeWithRealRuntime [| "Execute managed assembly exit code: 0x100" |] image
-                |> ignore<RealRuntimeResult>
-            )
+        let returns = guest """    public static int Main() { return 5; }"""
+        let report = "Execute managed assembly exit code: 0x105"
 
-        exn.Message |> shouldContainText "looks for in the host's trace"
+        for image in [ exits ; returns ] do
+            for text in [ report ; $"a\n%s{report}" ; $"a\n%s{report}\nb" ] do
+                RealRuntime.executeWithRealRuntime [| text |] image
+                |> shouldEqual (RealRuntimeResult.NormalExit 5)
+
+                RealRuntime.executeWithSeed
+                    FileSystemSeed.empty
+                    [ $"CORE_SERVICING=%s{text}" ]
+                    StandardStreamsConfig.piped
+                    [||]
+                    image
+                |> shouldEqual (RealRuntimeResult.NormalExit 5)
 
     [<Test>]
     let ``an exit code latched after the entry point returns is the one reported`` () : unit =
