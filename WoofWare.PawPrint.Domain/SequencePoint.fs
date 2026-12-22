@@ -164,6 +164,21 @@ module PortablePdb =
         | :? NotSupportedException
         | :? PathTooLongException -> None
 
+    let private embeddedPdb (peReader : PEReader) : DebugDirectoryEntry option =
+        peReader.ReadDebugDirectory ()
+        |> Seq.tryFind (fun entry -> entry.Type = DebugDirectoryEntryType.EmbeddedPortablePdb)
+
+    /// <summary>
+    /// Whether this image has a PDB embedded in it. <c>readSequencePoints</c> prefers that one to a PDB
+    /// beside the file, so the symbols of such an image do not depend on where it was read from.
+    /// </summary>
+    let isEmbedded (peReader : PEReader) : bool =
+        try
+            (embeddedPdb peReader).IsSome
+        with :? BadImageFormatException ->
+            // A damaged debug directory costs the symbols, which `readSequencePoints` reports.
+            false
+
     /// <summary>
     /// Open this image's portable PDB, if it has one: a PDB embedded in the PE itself, or —
     /// when we know where the image was read from — the side-by-side <c>.pdb</c> beside it.
@@ -174,11 +189,7 @@ module PortablePdb =
         (originalPath : string option)
         : MetadataReaderProvider option
         =
-        let embedded =
-            peReader.ReadDebugDirectory ()
-            |> Seq.tryFind (fun entry -> entry.Type = DebugDirectoryEntryType.EmbeddedPortablePdb)
-
-        match embedded with
+        match embeddedPdb peReader with
         | Some entry -> Some (peReader.ReadEmbeddedPortablePdbDebugDirectoryData entry)
         | None ->
 

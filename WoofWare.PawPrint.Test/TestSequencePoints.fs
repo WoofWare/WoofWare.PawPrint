@@ -357,6 +357,37 @@ module TestSequencePoints =
         assy.Methods.Count |> shouldBeGreaterThan 0
         shouldHaveReportedUnusableSymbols logs
 
+    /// An embedded PDB is part of the image, so a cached read takes it with the parse. The damage here
+    /// is to the signature at the front of the embedded blob, so that it fails as it is opened.
+    [<Test>]
+    let ``a damaged embedded pdb is reported once, for the file it is in`` () : unit =
+        let image = Roslyn.compileWithSymbols [ source ]
+
+        // ECMA-335's Portable PDB extension: the debug directory's entry begins with these four bytes.
+        let signature = Encoding.ASCII.GetBytes "MPDB"
+
+        let occurrences =
+            [ 0 .. image.Length - signature.Length ]
+            |> List.filter (fun i -> image.AsSpan(i, signature.Length).SequenceEqual (signature.AsSpan ()))
+
+        for i in occurrences do
+            image.[i] <- 0uy
+
+        occurrences.Length |> shouldBeGreaterThan 0
+
+        let path = writeTempAssembly image None
+        let logs, assy = readFileLogging path
+
+        assy.SequencePoints.Count |> shouldEqual 0
+        assy.Methods.Count |> shouldBeGreaterThan 0
+
+        match
+            logs ()
+            |> List.filter (fun line -> line.Message.Contains "malformed debug information")
+        with
+        | [ report ] -> report.Message |> shouldContainText path
+        | reports -> failwith $"expected one report of the damage, got %A{reports}"
+
     /// The parse cache is keyed on the assembly file, but a cached entry carries the *symbols*
     /// that were beside it at the time. Adding a PDB to an already-cached assembly must
     /// therefore miss the cache, or the first caller's lack of symbols is served forever.
