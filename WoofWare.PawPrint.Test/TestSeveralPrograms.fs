@@ -105,9 +105,9 @@ static class Out
     type private Run =
         {
             Ticks : Tick list
-            /// Each program's end, in launch order, as `MultiStepOutcome.Finished` gave them; or
-            /// where each program was stuck, if the run deadlocked.
-            Result : Result<(ProcessId * RunEnd) list, (ProcessId * string) list>
+            /// How each program's process ended, in launch order, as `MultiStepOutcome.Finished`
+            /// gave them; or each program that was stuck, if the run deadlocked.
+            Result : Result<(ProcessId * RunOutcome) list, (ProcessId * IlMachineState * GuestThreadLocation list) list>
             /// The order programs ended in, by `ProgramEvent.Ended`, the last program's end
             /// excluded.
             EndedInOrder : ProcessId list
@@ -169,29 +169,28 @@ static class Out
 
         go driver 0 [] []
 
-    let private finished (run : Run) : (ProcessId * RunEnd) list =
+    let private finished (run : Run) : (ProcessId * RunOutcome) list =
         match run.Result with
         | Ok ends -> ends
-        | Error stuck -> failwith $"expected the programs to finish, but they deadlocked: %A{stuck}"
+        | Error stuck ->
+            failwith $"expected the programs to finish, but they deadlocked:\n%s{ExpectRun.describeStuck stuck}"
 
-    let private outcomeOf (runEnd : RunEnd) : RunOutcome =
-        match runEnd with
-        | RunEnd.Ended outcome -> outcome
-
-    let private stdoutOf (runEnd : RunEnd) : byte[] =
-        (RunOutcome.state (outcomeOf runEnd)).Kernel.OutputLog
+    let private stdoutIn (state : IlMachineState) : byte[] =
+        state.Kernel.OutputLog
         |> OutputLogEntry.bytesFor FileDescriptorRole.StandardOutput
         |> Seq.toArray
 
-    let private exitCodeOf (runEnd : RunEnd) : int =
-        match outcomeOf runEnd with
+    let private stdoutOf (outcome : RunOutcome) : byte[] = stdoutIn (RunOutcome.state outcome)
+
+    let private exitCodeOf (outcome : RunOutcome) : int =
+        match outcome with
         | RunOutcome.NormalExit (state, _, _)
         | RunOutcome.ProcessExit (state, _, _) -> state.LatchedExitCode
         | other -> failwith $"expected the program to exit, got %O{other}"
 
     /// The `long`s a program wrote with `Out.Write`, in order.
-    let private longsOf (runEnd : RunEnd) : int64 list =
-        let bytes = stdoutOf runEnd
+    let private longsOf (outcome : RunOutcome) : int64 list =
+        let bytes = stdoutOf outcome
 
         if bytes.Length % 8 <> 0 then
             failwith $"expected whole longs on standard output, got %d{bytes.Length} bytes"
@@ -351,42 +350,19 @@ public static class Program
             |> shouldEqual true
         | other -> failwith $"expected two programs' ends, got %A{other}"
 
-    let private sleepsForeverSource : string =
-        """
+    /// Writes `label`, and then sleeps for ever.
+    let private sleepsForeverSource (label : string) : string =
+        $$"""
 public static class Program
 {
     public static int Main()
     {
+        Out.Text("{{label}}");
         System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);
         return 0;
     }
 }
 """
-
-    [<Test>]
-    let ``both programs blocked forever is one deadlock naming both`` () : unit =
-        let _messages, loggerFactory = LoggerFactory.makeTest ()
-        use _loggerFactoryResource = loggerFactory
-
-        let driver =
-            MultiProgram.start
-                loggerFactory
-                (machineConfig ProgramChoice.RoundRobin)
-                [
-                    launch "SleepsForeverA.cs" (compile sleepsForeverSource)
-                    launch "SleepsForeverB.cs" (compile sleepsForeverSource)
-                ]
-
-        let launched = driver.Launched
-        let run, _ = drive loggerFactory Int32.MaxValue driver
-
-        match run.Result with
-        | Ok ends -> failwith $"expected a deadlock, but the programs finished: %A{ends}"
-        | Error stuck ->
-            stuck |> List.map fst |> shouldEqual launched
-
-            for _, threads in stuck do
-                threads |> shouldContainText (SleepAndJoinStatus.sleeping ())
 
     let private exitsThreeSource : string =
         """
@@ -410,6 +386,101 @@ public static class Program
     }
 }
 """
+
+    /// The programs `choice` runs `launches` as, which must deadlock: how those that ended did, and
+    /// those that are stuck.
+    let private deadlock
+        (choice : ProgramChoice)
+        (launches : ProgramLaunch list)
+        : (ProcessId * RunOutcome) list * (ProcessId * IlMachineState * GuestThreadLocation list) list
+        =
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        match MultiProgram.run loggerFactory (machineConfig choice) launches with
+        | MultiRunEnd.Deadlocked (ended, stuck) -> ended, stuck
+        | MultiRunEnd.Finished ends ->
+            failwith $"expected a deadlock, but the programs finished: %A{ends |> List.map fst}"
+
+    [<Test>]
+    let ``programs that are all blocked for ever are one deadlock, beside how the others ended`` () : unit =
+        for choice in [ ProgramChoice.RoundRobin ; ProgramChoice.Seeded 7UL ] do
+            let ended, stuck =
+                deadlock
+                    choice
+                    [
+                        launch "ExitsThree.cs" (compile exitsThreeSource)
+                        launch "SleepsForeverA.cs" (compile (sleepsForeverSource "second"))
+                        launch "Throws.cs" (compile throwsSource)
+                        launch "SleepsForeverB.cs" (compile (sleepsForeverSource "fourth"))
+                    ]
+
+            // In launch order, whichever of the two ended first.
+            match ended with
+            | [ (firstPid, RunOutcome.ProcessExit (state, _, _)) ; (_, RunOutcome.GuestUnhandledException _) ] ->
+                firstPid |> shouldEqual (machineConfig choice).ProcessId
+                state.LatchedExitCode |> shouldEqual 3
+            | other ->
+                let endings =
+                    other
+                    |> List.map (fun (pid, outcome) -> $"process %O{pid} by %O{RunOutcome.termination outcome}")
+
+                failwith $"expected the first and third programs' ends, got %A{endings}"
+
+            // Each stuck program is itself: its own output, and its own threads.
+            stuck
+            |> List.map (fun (_, state, _) -> stdoutIn state |> Text.Encoding.ASCII.GetString)
+            |> shouldEqual [ "second" ; "fourth" ]
+
+            for pid, state, threads in stuck do
+                state.Kernel.ProcessId |> shouldEqual pid
+                threads |> shouldEqual (GuestLocation.ofState state)
+
+                GuestLocation.renderThreads threads
+                |> shouldContainText (SleepAndJoinStatus.sleeping ())
+
+            // Both states hold the one machine they are stuck on, as it stood at the deadlock: the
+            // stuck processes alone, at one tick and one time.
+            stuck
+            |> List.map (fun (_, state, _) ->
+                UnixSystem.processIds state.Kernel.System, state.Kernel.StepCounter, state.Kernel.VirtualClockTicks
+            )
+            |> List.distinct
+            |> List.map (fun (processes, _, _) -> processes)
+            |> shouldEqual [ stuck |> List.map (fun (pid, _, _) -> pid) |> Set.ofList ]
+
+    [<Test>]
+    let ``one launch that deadlocks through MultiProgram is Program.run's deadlock`` () : unit =
+        let image = compile (sleepsForeverSource "hi")
+        let _messages, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        let expectedState, expectedStuck =
+            use stream = new MemoryStream (image)
+
+            Program.run
+                loggerFactory
+                (Some "SleepsForever.cs")
+                stream
+                (HostConfig.Default (
+                    FrameworkUnderTest.assembliesFor
+                        (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                        GuestApplication.InMemory
+                ))
+            |> ExpectRun.deadlocked
+
+        match deadlock ProgramChoice.RoundRobin [ launch "SleepsForever.cs" image ] with
+        | [], [ pid, state, stuck ] ->
+            pid |> shouldEqual expectedState.Kernel.ProcessId
+            stuck |> shouldEqual expectedStuck
+            stdoutIn state |> shouldEqual (stdoutIn expectedState)
+            state.Kernel.StepCounter |> shouldEqual expectedState.Kernel.StepCounter
+
+            state.Kernel.VirtualClockTicks
+            |> shouldEqual expectedState.Kernel.VirtualClockTicks
+        | ended, stuck ->
+            failwith
+                $"expected the one program to be stuck, got %d{ended.Length} ended and:\n%s{ExpectRun.describeStuck stuck}"
 
     /// Outlives the other two: it sleeps long enough for them to end, and then reports that it
     /// is still running.
@@ -449,17 +520,17 @@ public static class Program
             |> Set.ofList
             |> shouldEqual (Set.ofList [ exiterPid ; throwerPid ])
 
-            match outcomeOf exiter with
+            match exiter with
             | RunOutcome.ProcessExit (state, _, ProcessTermination.Exited status) ->
                 state.LatchedExitCode |> shouldEqual 3
                 ExitStatus.waitpidExitCode status |> shouldEqual 3
             | other -> failwith $"expected Environment.Exit, got %O{other}"
 
-            match outcomeOf thrower with
+            match thrower with
             | RunOutcome.GuestUnhandledException _ -> ()
             | other -> failwith $"expected an unhandled exception, got %O{other}"
 
-            match outcomeOf survivor with
+            match survivor with
             | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode |> shouldEqual 0
             | other -> failwith $"expected a normal exit, got %O{other}"
 
@@ -496,7 +567,7 @@ public static class Program
                         (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
                         GuestApplication.InMemory
                 ))
-            |> outcomeOf
+            |> ExpectRun.ended
 
         let actual =
             match
@@ -504,11 +575,12 @@ public static class Program
                     loggerFactory
                     (fst (KernelConfig.split KernelConfig.Default))
                     [ launch "Trivial.cs" image ]
+                |> ExpectRun.allEnded
             with
-            | [ pid, runEnd ] ->
+            | [ pid, outcome ] ->
                 pid |> shouldEqual KernelConfig.Default.ProcessId
-                outcomeOf runEnd
-            | other -> failwith $"expected one program's end, got %A{other}"
+                outcome
+            | other -> failwith $"expected one program's end, got %A{other |> List.map fst}"
 
         match expected, actual with
         | RunOutcome.NormalExit (expected, _, expectedTermination), RunOutcome.NormalExit (actual, _, actualTermination) ->
@@ -665,13 +737,14 @@ public static class Program
                     launchOn runtimeDirs "Listener.cs" (compile listenerSource)
                     launchOn runtimeDirs "Connector.cs" (compile connectorSource)
                 ]
+            |> ExpectRun.allEnded
 
-        for _, runEnd in ends do
-            FrameworkUnderTest.assertOutcomeServes runEnd
+        for _, outcome in ends do
+            FrameworkUnderTest.assertOutcomeServes (RunEnd.Ended outcome)
 
         match ends with
         | [ (_, listener) ; (_, connector) ] ->
-            match outcomeOf listener, outcomeOf connector with
+            match listener, connector with
             | RunOutcome.NormalExit (listener, _, _), RunOutcome.NormalExit (connector, _, _) ->
                 (listener.LatchedExitCode, connector.LatchedExitCode) |> shouldEqual (0, 0)
             | listener, connector ->

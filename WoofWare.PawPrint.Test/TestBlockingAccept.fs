@@ -87,7 +87,7 @@ static class Sys
 }
 """
 
-    let private run (fileName : string) (source : string) : RunOutcome =
+    let private runEndOf (fileName : string) (source : string) : RunEnd =
         let image = Roslyn.compile [ prelude ; source ]
 
         let _messages, loggerFactory =
@@ -108,7 +108,9 @@ static class Sys
                     (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
                     GuestApplication.InMemory
             ))
-        |> ExpectRun.ended
+
+    let private run (fileName : string) (source : string) : RunOutcome =
+        runEndOf fileName source |> ExpectRun.ended
 
     let private exitCodeOf (outcome : RunOutcome) : int =
         match outcome with
@@ -144,48 +146,10 @@ class NeverConnected
 }
 """
 
-    /// Steps the guest until it deadlocks, returning the state then and the driver's description
-    /// of it. Fails on any other outcome: `return 3` is unreachable unless the accept returned.
-    let private runToDeadlock () : Program.PreparedProgram * string =
-        let image = Roslyn.compile [ prelude ; neverConnectedSource ]
-
-        let _messages, loggerFactory =
-            LoggerFactory.makeTestWithProperties [ "source_file", "NeverConnected.cs" ]
-
-        use _loggerFactoryResource = loggerFactory
-        let logger = loggerFactory.CreateLogger "TestBlockingAccept"
-
-        use peImage = new MemoryStream (image)
-
-        match
-            Program.prepare
-                loggerFactory
-                (Some "NeverConnected.cs")
-                peImage
-                (HostConfig.Default (
-                    FrameworkUnderTest.assembliesFor
-                        (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
-                        GuestApplication.InMemory
-                ))
-        with
-        | Program.ProgramStartResult.Ready prepared ->
-
-        let maxSteps = 20_000_000L
-
-        let rec loop (prepared : Program.PreparedProgram) (steps : int64) : Program.PreparedProgram * string =
-            if steps > maxSteps then
-                failwith $"guest did not deadlock within %d{maxSteps} steps"
-
-            match Program.stepPrepared loggerFactory logger prepared with
-            | Program.ProgramStepOutcome.Deadlocked (prepared, stuck) -> prepared, stuck
-            | Program.ProgramStepOutcome.Completed outcome ->
-                failwith $"guest exited instead of parking in Accept, so this test covered nothing: %O{outcome}"
-            | Program.ProgramStepOutcome.WorkerTerminated (prepared, _) -> loop prepared (steps + 1L)
-            | Program.ProgramStepOutcome.InstructionStepped (prepared, _, _, _) -> loop prepared (steps + 1L)
-
-        loop prepared 0L
-
-    let private deadlock = lazy (runToDeadlock ())
+    /// The state `neverConnectedSource` is stuck in, and where its threads are. It fails unless the
+    /// guest deadlocks: `return 3` is unreachable unless the accept returned.
+    let private deadlock : Lazy<IlMachineState * GuestThreadLocation list> =
+        lazy (runEndOf "NeverConnected.cs" neverConnectedSource |> ExpectRun.deadlocked)
 
     /// The park names the listener's open file description and the descriptor the call was made
     /// through, the destination the call was entered
@@ -195,8 +159,7 @@ class NeverConnected
     /// wake re-enters the handler.
     [<Test>]
     let ``an accept with nothing queued parks the caller on the listener's description`` () : unit =
-        let prepared, _ = deadlock.Force ()
-        let state = prepared.State
+        let state, _ = deadlock.Force ()
 
         let thread, threadState =
             state.ThreadState
@@ -248,7 +211,7 @@ class NeverConnected
     let ``the deadlock report names the accept and the listener`` () : unit =
         let _, stuck = deadlock.Force ()
 
-        stuck
+        GuestLocation.renderThreads stuck
         |> shouldContainText "BlockedInSyscall for a connection on the listener of open file description 3"
 
     /// Two threads accept on one listener, the first parking 100ms before the second, and one

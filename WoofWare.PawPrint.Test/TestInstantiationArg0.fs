@@ -111,7 +111,8 @@ public static class Program
 
                     state
                 | Program.ProgramStepOutcome.Completed other -> failwith $"guest did not exit normally: %O{other}"
-                | Program.ProgramStepOutcome.Deadlocked (_, stuck) -> failwith $"guest deadlocked: %s{stuck}"
+                | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
+                    failwith $"guest deadlocked: %s{GuestLocation.renderThreads stuck}"
                 | Program.ProgramStepOutcome.InstructionStepped (prepared, _, _, _)
                 | Program.ProgramStepOutcome.WorkerTerminated (prepared, _) -> go (steps + 1) prepared
 

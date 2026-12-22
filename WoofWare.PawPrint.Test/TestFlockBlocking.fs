@@ -9,8 +9,8 @@ open WoofWare.PosixKernel
 
 /// `SystemNative_FLock` on a *blocking* request that cannot be granted parks the calling thread,
 /// and the guests here are single-threaded and hold the conflicting lock themselves — so the park
-/// is permanent and the run ends `Deadlocked`. On a real Linux kernel they would hang for ever,
-/// which is what that outcome models; it is also why these cannot be differential cases, since the
+/// is permanent and the run ends `RunEnd.Deadlocked`. On a real Linux kernel they would hang for
+/// ever, which is what that end models; it is also why these cannot be differential cases, since the
 /// oracle would never terminate.
 ///
 /// The distinction being pinned is *narrow* and easy to get wrong in the permissive direction: a
@@ -80,7 +80,7 @@ class Program
         | RunOutcome.ProcessExit (state, _, _) -> state.LatchedExitCode
         | other -> failwith $"expected the guest to terminate cleanly, got %O{other}"
 
-    let private runOn (kernel : KernelConfig) (name : string) (source : string) : RunOutcome =
+    let private runEndOn (kernel : KernelConfig) (name : string) (source : string) : RunEnd =
         let image = Roslyn.compile [ source ]
 
         let _messages, loggerFactory =
@@ -104,9 +104,18 @@ class Program
                         Kernel = kernel
                     }
             }
-        |> ExpectRun.ended
+
+    let private runOn (kernel : KernelConfig) (name : string) (source : string) : RunOutcome =
+        runEndOn kernel name source |> ExpectRun.ended
 
     let private run (name : string) (source : string) : RunOutcome = runOn seed name source
+
+    /// Where the threads of a guest that deadlocks are, in words.
+    let private stuckReport (name : string) (source : string) : string =
+        runEndOn seed name source
+        |> ExpectRun.deadlocked
+        |> snd
+        |> GuestLocation.renderThreads
 
     /// The same seed under a Darwin-flavoured kernel, which is what the refusals below need.
     let private darwin : KernelConfig =
@@ -128,17 +137,14 @@ class Program
         return FLock(b, LOCK_EX);
 """
 
-        let exn = Assert.Catch (fun () -> run "FlockBlocks.cs" source |> ignore<RunOutcome>)
+        let stuck = stuckReport "FlockBlocks.cs" source
 
-        // Named precisely enough that a failing run says which fd wanted what, rather than merely
-        // that flock was unhappy.
-        // Deadlock rather than a crash, and named precisely enough that a stuck run says which
-        // thread is waiting for which lock rather than merely that flock was unhappy.
-        exn.Message |> shouldContainText "deadlocked"
-        exn.Message |> shouldContainText "BlockedInSyscall"
-        exn.Message |> shouldContainText "for a lock on"
-        exn.Message |> shouldContainText "open file description"
-        exn.Message |> shouldContainText "Exclusive"
+        // The report says which thread is waiting for which lock, rather than merely that flock was
+        // unhappy.
+        stuck |> shouldContainText "BlockedInSyscall"
+        stuck |> shouldContainText "for a lock on"
+        stuck |> shouldContainText "open file description"
+        stuck |> shouldContainText "Exclusive"
 
     /// The other half, and the reason the park is conditional rather than "no `LOCK_NB` is
     /// unsupported": an uncontended blocking request is an ordinary success. Without this, the
@@ -159,7 +165,7 @@ class Program
 
         run "FlockBlockingGranted.cs" source |> exitCodeOf |> shouldEqual 0
 
-    /// A blocking *shared* request parks for the same reason, so the message is not
+    /// A blocking *shared* request parks for the same reason, so the report is not
     /// exclusive-only, and a compatible shared/shared pair is still granted.
     [<Test>]
     let ``a blocking shared request conflicts only with an exclusive holder`` () : unit =
@@ -172,13 +178,11 @@ class Program
         return FLock(b, LOCK_SH);
 """
 
-        let exn =
-            Assert.Catch (fun () -> run "FlockBlocksShared.cs" conflicting |> ignore<RunOutcome>)
+        let stuck = stuckReport "FlockBlocksShared.cs" conflicting
 
-        exn.Message |> shouldContainText "deadlocked"
-        exn.Message |> shouldContainText "BlockedInSyscall"
-        exn.Message |> shouldContainText "for a lock on"
-        exn.Message |> shouldContainText "Shared"
+        stuck |> shouldContainText "BlockedInSyscall"
+        stuck |> shouldContainText "for a lock on"
+        stuck |> shouldContainText "Shared"
 
         let compatible =
             guest

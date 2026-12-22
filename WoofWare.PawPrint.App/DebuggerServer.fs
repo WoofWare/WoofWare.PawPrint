@@ -640,7 +640,7 @@ module DebuggerServer =
     type private SessionState =
         | Running of Program.PreparedProgram * stepsExecuted : int64
         | Finished of RunOutcome * stepsExecuted : int64
-        | Deadlocked of Program.PreparedProgram * stuckThreads : string * stepsExecuted : int64
+        | Deadlocked of Program.PreparedProgram * stuck : GuestThreadLocation list * stepsExecuted : int64
 
     type private DebugEvent =
         {
@@ -756,7 +756,7 @@ module DebuggerServer =
                 StepNumber = stepNumber
                 Kind = "deadlocked"
                 Thread = None
-                Detail = stuck
+                Detail = GuestLocation.renderThreads stuck
                 BlockedOnClassInitThread = None
                 Effect = StepEffect.NoEffect
             }
@@ -798,7 +798,7 @@ module DebuggerServer =
                 StepNumber = steps
                 Kind = "alreadyDeadlocked"
                 Thread = None
-                Detail = stuck
+                Detail = GuestLocation.renderThreads stuck
                 BlockedOnClassInitThread = None
                 Effect = StepEffect.NoEffect
             },
@@ -868,7 +868,7 @@ module DebuggerServer =
             writer.WriteNumber ("stepsExecuted", steps)
             writer.WriteNumber ("entryThread", threadIdValue prepared.EntryThread)
             writer.WriteNumber ("lastRan", threadIdValue prepared.LastRan)
-            writer.WriteString ("stuckThreads", stuck)
+            writer.WriteString ("stuckThreads", GuestLocation.renderThreads stuck)
 
         writer.WritePropertyName "heap"
         writer.WriteStartObject ()

@@ -12,8 +12,8 @@ type internal ProgramRoster =
         /// Every program's process ID, in the order the programs were launched, ended ones
         /// included.
         Launched : ProcessId list
-        /// How each program that has ended ended.
-        Ended : Map<ProcessId, RunEnd>
+        /// How the process of each program that has ended ended.
+        Ended : Map<ProcessId, RunOutcome>
         /// How the driver chooses which program runs at each tick.
         Choice : ProgramChoice
         /// The program chosen at the last tick, from which `ProgramChoice.RoundRobin`
@@ -70,8 +70,8 @@ type ProgramEvent =
     /// A call startup pumped on the entry thread returned, and startup moved to its next
     /// phase, or installed `Main`. No guest instruction retired.
     | PhaseAdvanced
-    /// The program's process ended, as `runEnd` says, and the other programs run on.
-    | Ended of runEnd : RunEnd
+    /// The program's process ended, as `outcome` says, and the other programs run on.
+    | Ended of outcome : RunOutcome
 
 /// What one tick of `MultiProgram.step` did.
 [<Struct>]
@@ -79,13 +79,36 @@ type ProgramEvent =
 type MultiStepOutcome =
     /// The program whose process ID is `program` did what `event` says, and `driver` runs on.
     | Stepped of driver : MultiProgram * program : ProcessId * event : ProgramEvent
-    /// The last program's process ended. `ends` is how each program's run ended, in launch
+    /// The last program's process ended. `ends` is how each program's process ended, in launch
     /// order, and `machine` the machine with no process left on it.
-    | Finished of ends : (ProcessId * RunEnd) list * machine : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
+    | Finished of
+        ends : (ProcessId * RunOutcome) list *
+        machine : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>
     /// No program has a thread that can run, and no deadline is left on the machine to jump
-    /// the clock to: `stuck` says, for each live program in launch order, where each of its
-    /// threads is. Real processes would hang here.
-    | Deadlocked of stuckDriver : MultiProgram * stuck : (ProcessId * string) list
+    /// the clock to. Real processes would hang here.
+    ///
+    /// `stuck` holds each live program in launch order: its state, and where each of its threads
+    /// that has not terminated is and what it waits for. A program whose process had already ended
+    /// is not in it; the `ProgramEvent.Ended` of that tick said how.
+    | Deadlocked of stuckDriver : MultiProgram * stuck : (ProcessId * IlMachineState * GuestThreadLocation list) list
+
+/// How `MultiProgram.run` finished.
+[<RequireQualifiedAccess>]
+type MultiRunEnd =
+    /// Every program's process ended, as `ends` says, in launch order.
+    | Finished of ends : (ProcessId * RunOutcome) list
+    /// The machine deadlocked: no thread of any program can run, and none is in a wait that will
+    /// time out. Real processes would hang here.
+    ///
+    /// This is about the machine as a whole. A program all of whose threads are stuck for good is
+    /// not reported while another program can still run.
+    ///
+    /// `ended` is how each process that had already ended did so, and `stuck` each program that is
+    /// left: its state, and where each of its threads that has not terminated is and what it waits
+    /// for (`GuestLocation.renderThreads` puts that in words). Both are in launch order.
+    | Deadlocked of
+        ended : (ProcessId * RunOutcome) list *
+        stuck : (ProcessId * IlMachineState * GuestThreadLocation list) list
 
 /// Where the driver's preamble to a tick leaves it.
 [<Struct>]
@@ -262,24 +285,30 @@ module MultiProgram =
         }
         |> withIdle (driver.Idle |> Map.remove pid |> Map.add (processIdOf current) current)
 
-    /// The checked-out program's process has ended, as `ended`, the kernel's account of the end
-    /// and the machine the end left, says. The program's run ended as `outcome` says
-    /// (`RunningProgram.runEnd`), and the first live program left in launch order is checked
-    /// out onto the machine the end left, if any is.
+    /// How the process of each program in `ended` ended, in launch order.
+    let private inLaunchOrder
+        (driver : MultiProgram)
+        (ended : Map<ProcessId, RunOutcome>)
+        : (ProcessId * RunOutcome) list
+        =
+        driver.Launched
+        |> List.choose (fun pid -> Map.tryFind pid ended |> Option.map (fun outcome -> pid, outcome))
+
+    /// The checked-out program's process has ended, as `outcome` says, and as `ended`, the kernel's
+    /// account of the end and the machine the end left, says. The first live program left in
+    /// launch order is checked out onto the machine the end left, if any is.
+    ///
+    /// Fails loudly if the program was still starting up (`RunningProgram.guestOutcome`).
     ///
     /// What the process delivered to its standard streams stays readable from `outcome`'s
     /// state, which is the machine as the process left it.
     let private endCurrent (driver : MultiProgram) (outcome : RunOutcome) (ended : ProcessEnd) : MultiStepOutcome =
         let pid = processIdOf driver.Current
-        let runEnd = RunningProgram.runEnd driver.Current outcome
-        let endedRuns = Map.add pid runEnd driver.Roster.Ended
+        let outcome = RunningProgram.guestOutcome driver.Current outcome
+        let endedRuns = Map.add pid outcome driver.Roster.Ended
 
         match driver.Launched |> List.tryFind (fun pid -> Map.containsKey pid driver.Idle) with
-        | None ->
-            MultiStepOutcome.Finished (
-                driver.Launched |> List.map (fun pid -> pid, Map.find pid endedRuns),
-                ended.Remaining
-            )
+        | None -> MultiStepOutcome.Finished (inLaunchOrder driver endedRuns, ended.Remaining)
         | Some next ->
             let stepCounter = (RunOutcome.state outcome).Kernel.StepCounter
 
@@ -293,7 +322,7 @@ module MultiProgram =
                         }
                 }
 
-            MultiStepOutcome.Stepped (driver, pid, ProgramEvent.Ended runEnd)
+            MultiStepOutcome.Stepped (driver, pid, ProgramEvent.Ended outcome)
 
     /// Fails loudly unless every program's kept syscall sleepers are those its thread states and
     /// parks show (`Scheduler.checkSyscallSleepers`).
@@ -515,20 +544,24 @@ module MultiProgram =
 
                 jumpToDeadlines (wakeSyscalls [] driver)
 
-    /// Where each live program's threads are, in launch order, each read in the machine as it
-    /// stands, so that what another process's calls did to an idle program shows.
-    let private describeEvery (driver : MultiProgram) : (ProcessId * string) list =
+    /// Each live program in launch order, with its state and where its threads are stuck, given
+    /// that no program can run. Each state holds the machine as it stands, so that what another
+    /// process's calls did to an idle program shows.
+    ///
+    /// Fails loudly if a program is still starting up (`RunningProgram.stuckThreads`).
+    let private stuckPrograms (driver : MultiProgram) : (ProcessId * IlMachineState * GuestThreadLocation list) list =
         let currentPid = processIdOf driver.Current
         let machine = driver.Current.State.Kernel.System
 
         live driver
         |> List.map (fun (pid, program) ->
-            if pid = currentPid then
-                pid, GuestLocation.describe program.State
-            else
-                let handed = handOver driver.Current.State.Kernel.StepCounter machine program
+            let program =
+                if pid = currentPid then
+                    program
+                else
+                    handOver driver.Current.State.Kernel.StepCounter machine program
 
-                pid, GuestLocation.describe handed.State
+            pid, program.State, RunningProgram.stuckThreads program
         )
 
     /// The signal poll of every idle program, in launch order, whose poll may act
@@ -722,7 +755,7 @@ module MultiProgram =
             // locate a guest — every thread blocked on a monitor looks alike — so the report
             // names the frame each live thread of each program is in and, where the guest was
             // built with debug information, the source line it is on.
-            Advanced.Settled (MultiStepOutcome.Deadlocked (driver, describeEvery driver))
+            Advanced.Settled (MultiStepOutcome.Deadlocked (driver, stuckPrograms driver))
 
     /// The second half of a scheduler tick: choose a program among those with a Runnable thread
     /// (`ProgramChoice.choose`, keyed on `tick`), check it out if it is idle, and step it
@@ -911,29 +944,21 @@ module MultiProgram =
         launchAll loggerFactory "MachineConfig" (fun index -> $"launches[%d{index}].Process") machineConfig programs
 
     /// Run the programs `launches` describes on the machine `machineConfig` describes, as
-    /// `start` launches them, until the last ends: how each program's run ended, in launch
-    /// order.
-    ///
-    /// Fails loudly if every program is stuck, naming where each one's threads are.
+    /// `start` launches them, until the last ends or the machine deadlocks, and return which. A
+    /// failure of PawPrint's own, such as reaching a feature it does not support, is raised.
     let run
         (loggerFactory : ILoggerFactory)
         (machineConfig : MachineConfig)
         (launches : ProgramLaunch list)
-        : (ProcessId * RunEnd) list
+        : MultiRunEnd
         =
         let logger = loggerFactory.CreateLogger "Program"
 
-        let rec go (driver : MultiProgram) : (ProcessId * RunEnd) list =
+        let rec go (driver : MultiProgram) : MultiRunEnd =
             match step loggerFactory logger driver with
             | MultiStepOutcome.Stepped (driver, _, _) -> go driver
-            | MultiStepOutcome.Finished (ends, _) -> ends
-            | MultiStepOutcome.Deadlocked (_, stuck) ->
-                let described =
-                    stuck
-                    |> List.map (fun (pid, threads) -> $"process %O{pid}: %s{threads}")
-                    |> String.concat "\n"
-
-                failwith
-                    $"Deadlock: no program has a runnable thread and some process has not exited. Stuck:\n%s{described}"
+            | MultiStepOutcome.Finished (ends, _) -> MultiRunEnd.Finished ends
+            | MultiStepOutcome.Deadlocked (driver, stuck) ->
+                MultiRunEnd.Deadlocked (inLaunchOrder driver driver.Roster.Ended, stuck)
 
         go (start loggerFactory machineConfig launches)

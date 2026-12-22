@@ -69,6 +69,9 @@ module DifferentialOracle =
         let pawPrintResult =
             match pawPrintResult with
             | RunEnd.Ended outcome -> outcome
+            | RunEnd.Deadlocked (_, stuck) ->
+                failwith
+                    $"%s{fileName} deadlocked under PawPrint, but its process ended under the real runtime. Stuck: %s{GuestLocation.renderThreads stuck}"
 
         // NormalExit and ProcessExit both represent a clean process termination with
         // the latched exit code; the only difference is whether the guest returned from
