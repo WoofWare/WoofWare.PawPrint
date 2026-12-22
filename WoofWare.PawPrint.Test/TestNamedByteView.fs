@@ -312,6 +312,69 @@ module TestNamedByteView =
             |> fun st -> IlMachineState.readManagedByref baseClassTypes st field
             |> shouldEqual seven
 
+    /// A store over the whole of a location puts the value there as it is, so a named byte over an
+    /// `sbyte` would leave a `byte`. However the byte is dressed, and however the field is named, it
+    /// goes only where a `byte` already is.
+    [<Test>]
+    let ``a named byte is stored whole only over a byte`` () : unit =
+        let fieldId = FieldId.named "B"
+
+        let holding (declared : ConcreteTypeHandle) (fieldType : ConcreteTypeHandle) (contents : CliType) =
+            [
+                {
+                    Id = fieldId
+                    Name = "B"
+                    Contents = contents
+                    Offset = None
+                    Type = fieldType
+                    MarshallingDescriptor = None
+                }
+            ]
+            |> SynthesisedLayoutKind.ofFields baseClassTypes concreteTypes declared Layout.Default CharSet.Ansi
+
+        let sbyteHandle =
+            AllConcreteTypes.getRequiredNonGenericHandle concreteTypes baseClassTypes.SByte
+
+        for named, _ in namedBytes do
+            let bare = CliType.Numeric (CliNumericType.UInt8 named)
+            let wrapped = CliType.ValueType (holding intPtrHandle byteHandle bare)
+
+            for value in [ bare ; wrapped ] do
+                for projected in [ false ; true ] do
+                    let store (fieldType : ConcreteTypeHandle) (contents : CliType) : unit =
+                        let addr, st =
+                            IlMachineState.allocateManagedObject
+                                intPtrHandle
+                                (holding intPtrHandle fieldType contents)
+                                (state ())
+
+                        let field =
+                            if projected then
+                                {
+                                    Root = ByrefRoot.HeapValue addr
+                                    Projections = [ ByrefProjection.Field fieldId ]
+                                }
+                            else
+                                {
+                                    Root = ByrefRoot.HeapObjectField (addr, fieldId)
+                                    Projections = []
+                                }
+
+                        IlMachineState.writeManagedByrefWithBase baseClassTypes st field value
+                        |> fun st -> IlMachineState.readManagedByref baseClassTypes st field
+                        |> shouldEqual value
+
+                    let ex =
+                        Assert.Throws<System.Exception> (fun () ->
+                            store sbyteHandle (CliType.Numeric (CliNumericType.Int8 0y))
+                        )
+
+                    ex.Message |> shouldContainText "which is not a byte"
+
+                    match value with
+                    | CliType.Numeric _ -> store byteHandle byteTemplate
+                    | _ -> store intPtrHandle (CliType.ValueType (holding intPtrHandle byteHandle byteTemplate))
+
     [<Test>]
     let ``a named byte stored in a byte array reads back through the array byte view`` () : unit =
         // `m_signature[m_currSig++] = phandle[i]` puts the byte here, and PawPrint's QCall

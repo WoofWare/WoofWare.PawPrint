@@ -2543,6 +2543,23 @@ module IlMachineManagedByref =
             | ValueSome declaringType -> readFieldThroughDeclaringType baseClassTypes state src declaringType field
             | ValueNone -> CliType.getFieldById field addressed
 
+    /// Refuse to put `newValue` in place of the whole of `existing`, a cell of a typed location, if
+    /// it is a byte that has only a name and the cell holds something other than a `byte`. The cell
+    /// would become a `byte`, and a location that is an `sbyte` would read back unsigned the next
+    /// number stored in it.
+    let private refuseNamedByteOverAnotherType (existing : CliType) (newValue : CliType) : unit =
+        if CliType.sizeOf newValue = 1 then
+            match CliType.ByteAddressability newValue with
+            | CliByteAddressability.ByteAddressable -> ()
+            | CliByteAddressability.SymbolicallyAddressable _
+            | CliByteAddressability.Rejected _ ->
+                if
+                    not (haveSameCliShape existing newValue)
+                    && not (isCellIdentityCompatible existing newValue)
+                then
+                    failwith
+                        $"TODO: storing %O{newValue} over a location holding %O{existing}, which is not a byte; PawPrint cannot keep the location's type while it holds a byte that has no number"
+
     let private applyProjectionsForWriteIfChanged
         (state : IlMachineState)
         (rootValue : CliType)
@@ -2552,8 +2569,14 @@ module IlMachineManagedByref =
         =
         let rec go (rootValue : CliType) (projs : ByrefProjection list) (newValue : CliType) : CliType option =
             match projs with
-            | [] -> Some newValue
-            | [ ByrefProjection.Field field ] -> Some (CliType.withFieldSetById field newValue rootValue)
+            | [] ->
+                refuseNamedByteOverAnotherType rootValue newValue
+                Some newValue
+            | [ ByrefProjection.Field field ] ->
+                // The cell itself, rather than the field's value: an overlapping field may have
+                // written over it since, and nothing here depends on what.
+                refuseNamedByteOverAnotherType (CliType.getFieldLayoutTemplateById field rootValue) newValue
+                Some (CliType.withFieldSetById field newValue rootValue)
             | ByrefProjection.Field field :: rest ->
                 let fieldValue = CliType.getFieldById field rootValue
 
@@ -4206,7 +4229,10 @@ module IlMachineManagedByref =
                 // the end of the slot, and there is no honest thing to do with the excess bytes.
                 failwith
                     $"storing %d{CliType.sizeOf newValue} bytes through a byref to a %d{CliType.sizeOf existing}-byte slot would overrun it: %O{src}"
-            | _ -> writeRootValue state root newValue
+            | Some existing ->
+                refuseNamedByteOverAnotherType existing newValue
+                writeRootValue state root newValue
+            | None -> writeRootValue state root newValue
         | {
               Root = root
               Projections = projs
