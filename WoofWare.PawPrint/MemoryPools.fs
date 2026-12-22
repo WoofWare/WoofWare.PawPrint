@@ -35,8 +35,9 @@ type MemoryCells =
             let (MemoryCells this) = this
             let (MemoryCells other) = other
 
-            System.Object.ReferenceEquals (this, other)
-            || (this.Count = other.Count && Seq.forall2 (=) this other)
+            // No shortcut for one list compared with itself: a cell holding a NaN does not equal
+            // itself.
+            this.Count = other.Count && Seq.forall2 (=) this other
         | _ -> false
 
     override this.GetHashCode () : int =

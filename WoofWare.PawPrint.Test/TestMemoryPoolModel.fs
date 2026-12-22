@@ -352,6 +352,25 @@ module TestMemoryPoolModel =
             if count < 50 then
                 failwith $"The generator reached %A{shape} only %d{count} times: %A{shapes}"
 
+    [<Test>]
+    let ``Pools holding a NaN are unequal however they came to hold it`` () : unit =
+        // `=` answers `false` for two NaNs, so it must for two pools holding one, whether or not
+        // they share the cell.
+        let block, empty =
+            StackMemoryPool.allocate MemoryBlockInitialization.ZeroInitialized 9 StackMemoryPool.empty
+
+        let withNaN () : StackMemoryPool =
+            StackMemoryPool.writeCell block 0 (CliType.Numeric (CliNumericType.Float64 nan)) empty
+
+        let withOverlayByte (pool : StackMemoryPool) : StackMemoryPool =
+            StackMemoryPool.writeBytes block 8 [| 1uy |] pool
+
+        let shared = withNaN ()
+
+        (withOverlayByte shared = withOverlayByte shared) |> shouldEqual false
+
+        (withOverlayByte shared = withOverlayByte (withNaN ())) |> shouldEqual false
+
     /// A block of `groups` groups of four bytes, each a two-byte cell and then two overlay bytes.
     let private blockOf (groups : int) : StackMemoryBlockId * StackMemoryPool =
         let block, pool =
