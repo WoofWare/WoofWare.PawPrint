@@ -1110,8 +1110,16 @@ module Assembly =
 
     /// Process-lifetime cache for explicit file-backed reads. The parsed metadata is
     /// immutable, and the key includes simple file metadata so rebuilt files get a fresh parse.
+    /// Files holding one image share its parse, which `imageCache` holds.
     let private fileCache : ConcurrentDictionary<AssemblyFileCacheKey, Lazy<DumpedAssembly>> =
         ConcurrentDictionary<AssemblyFileCacheKey, Lazy<DumpedAssembly>> ()
+
+    /// The parse of each distinct image that `fileCache` has read, by the image's SHA-256. A parse is
+    /// many times the size of its image, and one image is often reached by several paths, through a
+    /// link or as a copy. It is a function of the image's bytes but for the symbols in a PDB beside the
+    /// file, which this leaves out and `fileCache` adds.
+    let private imageCache : ConcurrentDictionary<string, Lazy<DumpedAssembly>> =
+        ConcurrentDictionary<string, Lazy<DumpedAssembly>> ()
 
     /// <summary>
     /// The MethodDef the CLI header names as the image's managed entry point, or None when the
@@ -1471,37 +1479,61 @@ module Assembly =
             OriginalPath = Some fullPath
         }
 
-    let private removeCachedFile (key : AssemblyFileCacheKey) (cached : Lazy<DumpedAssembly>) : unit =
-        let pair = KeyValuePair<AssemblyFileCacheKey, Lazy<DumpedAssembly>> (key, cached)
+    /// What `cache` holds for `key`, made by `make` if it holds nothing. A `make` that fails leaves
+    /// nothing behind, so the next request tries again.
+    let private getOrMake<'key when 'key : equality and 'key : not null>
+        (cache : ConcurrentDictionary<'key, Lazy<DumpedAssembly>>)
+        (key : 'key)
+        (make : unit -> DumpedAssembly)
+        : DumpedAssembly
+        =
+        let cached =
+            cache.GetOrAdd (key, Func<'key, Lazy<DumpedAssembly>> (fun _ -> lazy (make ())))
 
-        (fileCache :> ICollection<KeyValuePair<AssemblyFileCacheKey, Lazy<DumpedAssembly>>>).Remove pair
-        |> ignore<bool>
+        try
+            cached.Value
+        with _ ->
+            cache.TryRemove (KeyValuePair<'key, Lazy<DumpedAssembly>> (key, cached))
+            |> ignore<bool>
+
+            reraise ()
 
     let private readCachedFile (loggerFactory : ILoggerFactory) (path : string) : DumpedAssembly =
         let key = fileCacheKey path
 
-        let cached =
-            fileCache.GetOrAdd (
-                key,
-                Func<AssemblyFileCacheKey, Lazy<DumpedAssembly>> (fun key ->
-                    lazy
-                        (let bytes = File.ReadAllBytes key.FullPath
-                         let stream = new MemoryStream (bytes, false)
-                         let assembly = readUncached loggerFactory (Some key.FullPath) stream
+        let readImage (bytes : byte[]) : DumpedAssembly =
+            let assembly = readUncached loggerFactory None (new MemoryStream (bytes, false))
 
-                         { assembly with
-                             OwnsPeReader = false
-                         })
-                )
-            )
+            { assembly with
+                OwnsPeReader = false
+            }
 
-        try
-            cached.Value |> withLogger loggerFactory key.FullPath
-        with _ ->
-            removeCachedFile key cached
-            reraise ()
+        let readFile () : DumpedAssembly =
+            let bytes = File.ReadAllBytes key.FullPath
 
-    /// Read an assembly from a file path using the process-lifetime parse cache.
+            let image =
+                getOrMake
+                    imageCache
+                    (Convert.ToHexString (System.Security.Cryptography.SHA256.HashData bytes))
+                    (fun () -> readImage bytes)
+
+            // A PDB embedded in the image is preferred to one beside the file, so there is nothing to
+            // look for there if the image brought its own.
+            if image.SequencePoints.IsEmpty then
+                { image with
+                    SequencePoints =
+                        PortablePdb.readSequencePoints
+                            (loggerFactory.CreateLogger image.Name.Name)
+                            image.PeReader
+                            (Some key.FullPath)
+                }
+            else
+                image
+
+        getOrMake fileCache key readFile |> withLogger loggerFactory key.FullPath
+
+    /// Read an assembly from a file path using the process-lifetime parse cache. Files that hold the
+    /// same image share its parse, each with its own path and the symbols beside it.
     let readFile (loggerFactory : ILoggerFactory) (path : string) : DumpedAssembly = readCachedFile loggerFactory path
 
     /// Read an assembly from the supplied stream without consulting the file cache.
