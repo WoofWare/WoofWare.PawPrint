@@ -278,9 +278,9 @@ module PointerHashSynthesis =
             |> Option.map (fun bits -> Operators.int64 (bits ||| tagBits))
 
     /// Synthesise deterministic 64-bit hash bits for a `NativeIntSource`.
-    /// This is the single named site at which synthesised bits come into
-    /// existence; every bit-mixing or arithmetic op that lifts a pointer
-    /// shape into the numeric domain routes through here.
+    /// Every bit-mixing or arithmetic op that lifts a pointer shape into the
+    /// numeric domain routes through here, except `mul` of a stack slot's
+    /// truncated address, which `StackSlotAddress` answers.
     ///
     /// `reason` is woven into the diagnostic if a non-canonicalisable
     /// source (non-null managed pointer, cross-array offset) reaches this

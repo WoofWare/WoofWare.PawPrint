@@ -523,6 +523,17 @@ module NullaryIlOp =
                 |> Ok
         | _ -> failwith $"TODO: Div_un for {v1} and {v2}"
 
+    /// What `mul` takes an operand for: the operand itself, unless it is the truncated address of a
+    /// stack slot, which a guest multiplies to hash it. `BinaryArithmetic.execute` refuses one of
+    /// those, so it becomes a number here.
+    let private multiplicand (state : IlMachineState) (value : EvalStackValue) : EvalStackValue =
+        match value with
+        | EvalStackValue.Int32 (Int32Source.NarrowedManagedPointer ptr) ->
+            match StackSlotAddress.tryLow32 state.ThreadState ptr with
+            | ValueSome bits -> EvalStackValue.Int32 (Int32Source.Verbatim bits)
+            | ValueNone -> value
+        | _ -> value
+
     /// Finish one arithmetic instruction that can fault on its operands: push its result, or hand
     /// the guest the exception the CLR would have thrown.
     ///
@@ -1920,6 +1931,8 @@ module NullaryIlOp =
         | Mul ->
             let val2, state = IlMachineState.popEvalStack currentThread state
             let val1, state = IlMachineState.popEvalStack currentThread state
+            let val1 = multiplicand state val1
+            let val2 = multiplicand state val2
 
             let result, state =
                 BinaryArithmetic.execute corelib ArithmeticOperation.mul state val1 val2
