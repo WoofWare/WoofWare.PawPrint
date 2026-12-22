@@ -191,6 +191,7 @@
     <Compile Include="Native\PipeFlagsPal.fs" />
     <Compile Include="Native\NotifyEventsPal.fs" />
     <Compile Include="Native\OpenFlagsPal.fs" />
+    <Compile Include="Native\UnlinkAtFlagsPal.fs" />
     <Compile Include="Native\FileSystemTypePal.fs" />
     <Compile Include="Native\FileLockingPal.fs" />
     <Compile Include="Native\FileStatusPal.fs" />
