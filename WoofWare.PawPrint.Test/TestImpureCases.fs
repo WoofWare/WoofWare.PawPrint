@@ -4241,6 +4241,36 @@ module TestImpureCases =
             AssertTerminalState = None
         }
 
+    /// `ChflagsDarwin.cs`, over files `f` and `g`, a link `l` to `f`, and a directory `d` of files `a` and
+    /// `b`. The user is not root, whose changes of a file's flags the emulated kernel refuses.
+    let private chflagsDarwinCase : EndToEndTestCase =
+        let name (s : string) : DirectoryEntryName =
+            DirectoryEntryName.parseOrFail "test seed" s
+
+        let file = SeedEntry.file (ImmutableArray.CreateRange "hello"B)
+
+        {
+            FileName = "ChflagsDarwin.cs"
+            ExpectedReturnCode = 0
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = SimulatedUnixPlatform.macOsArm64
+                    UserId = Some 1000u
+                    FileSystem =
+                        Map.ofList
+                            [
+                                name "f", file
+                                name "g", file
+                                name "l", SeedEntry.Symlink (SymlinkTarget.parseOrFail "test seed" "f", None)
+                                name "d", SeedEntry.directory (Map.ofList [ name "a", file ; name "b", file ])
+                            ]
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
     /// `InotifyRaw.cs` under `platform`, over a directory `d` and a file `f`:
     /// 0 for Linux, where the shim passes each call to the kernel, and 100 for
     /// Darwin, where the shim is built without inotify and answers ENOTSUP
@@ -4496,6 +4526,7 @@ module TestImpureCases =
             }
             pipeRawCase SimulatedUnixPlatform.linuxX64
             pipeRawCase SimulatedUnixPlatform.macOsArm64
+            chflagsDarwinCase
             inotifyRawCase SimulatedUnixPlatform.linuxX64
             inotifyRawCase SimulatedUnixPlatform.macOsArm64
             fileTimesRawCase "FileTimesLinuxRaw.cs" SimulatedUnixPlatform.linuxX64
