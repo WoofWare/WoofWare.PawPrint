@@ -14,6 +14,8 @@ module TestNativeEnumDeclarations =
     /// Somewhere that a native's declaration names such an enum.
     type private Site =
         {
+            /// The namespace and name of the enum that the BCL's own declaration uses.
+            Namespace : string
             EnumName : string
             Declaration : string
             /// Calls the native with `default` for the enum, and is true if it answered as it should.
@@ -25,32 +27,60 @@ module TestNativeEnumDeclarations =
     let private sites : Site list =
         [
             {
+                Namespace = ""
                 EnumName = "Error"
                 Declaration =
                     "[DllImport(Lib, EntryPoint = \"SystemNative_ConvertErrorPlatformToPal\")] static extern Error Native(int raw);"
                 Call = "Native(0).Equals(default(Error))"
-                Implemented = "Error (int), where Error is an enum over int"
+                Implemented = "int (int platformErrno), which may return an enum over int"
             }
             {
+                Namespace = ""
                 EnumName = "Error"
                 Declaration =
                     "[DllImport(Lib, EntryPoint = \"SystemNative_ConvertErrorPalToPlatform\")] static extern int Native(Error pal);"
                 Call = "Native(default) == 0"
-                Implemented = "int (Error), where Error is an enum over int"
+                Implemented = "int (int error), where error may be an enum over int"
             }
             {
+                Namespace = ""
                 EnumName = "SysLogPriority"
                 Declaration =
                     "[DllImport(Lib, EntryPoint = \"SystemNative_SysLog\")] static extern void Native(SysLogPriority priority, byte* message, byte* argument);"
                 Call = "Log()"
-                Implemented = "void (SysLogPriority, byte*, byte*), where SysLogPriority is an enum over int"
+                Implemented = "void (int priority, byte* message, byte* arg1), where priority may be an enum over int"
             }
             {
+                Namespace = ""
                 EnumName = "Signals"
                 Declaration =
                     "[DllImport(Lib, EntryPoint = \"SystemNative_Kill\")] static extern int Native(int pid, Signals signal);"
                 Call = "Native(Environment.ProcessId, default) == 0"
-                Implemented = "int (int, Signals) or int (int, int), where Signals is an enum over int"
+                Implemented = "int (int pid, int signal), where signal may be an enum over int"
+            }
+            {
+                Namespace = ""
+                EnumName = "SysConfName"
+                Declaration =
+                    "[DllImport(Lib, EntryPoint = \"SystemNative_SysConf\")] static extern long Native(SysConfName name);"
+                Call = "Native(default) == -1"
+                Implemented = "long (int name), where name may be an enum over int"
+            }
+            {
+                Namespace = "System.Runtime.InteropServices"
+                EnumName = "PosixSignal"
+                Declaration =
+                    "[DllImport(Lib, EntryPoint = \"SystemNative_GetPlatformSignalNumber\")] static extern int Native(PosixSignal signal);"
+                Call = "Native(default) == 0"
+                Implemented = "int (int signal), where signal may be an enum over int"
+            }
+            {
+                Namespace = "System.Net.NetworkInformation"
+                EnumName = "TcpState"
+                Declaration =
+                    "[DllImport(Lib, EntryPoint = \"SystemNative_MapTcpState\")] static extern TcpState Native(int tcpState);"
+                Call = "Native(0).Equals(default(TcpState))"
+                Implemented = "int (int tcpState), which may return an enum over int"
             }
         ]
 
@@ -112,15 +142,24 @@ public static unsafe class Program
         |> List.filter (fun site -> site.Implemented = implemented)
         |> List.exactlyOne
 
+    /// A definition of the guest's own `kind`, with the name and namespace of the BCL's enum.
+    let private sameName (site : Site) (kind : string) (rest : string) : string =
+        let definition = $"public %s{kind} %s{site.EnumName} %s{rest}"
+
+        if site.Namespace = "" then
+            definition
+        else
+            $"using %s{site.EnumName} = %s{site.Namespace}.%s{site.EnumName}; namespace %s{site.Namespace} {{ %s{definition} }}"
+
     let otherTypes : TestCaseData list =
         [
             for site in sites do
-                yield case site $"public struct %s{site.EnumName} {{ public object Field; }}"
+                yield case site (sameName site "struct" "{ public object Field; }")
                 // Shaped as an enum is, and not one.
-                yield case site $"public struct %s{site.EnumName} {{ public int value__; }}"
+                yield case site (sameName site "struct" "{ public int value__; }")
 
                 for underlying in [ "long" ; "ulong" ; "uint" ; "short" ; "ushort" ; "sbyte" ; "byte" ] do
-                    yield case site $"public enum %s{site.EnumName} : %s{underlying} {{ }}"
+                    yield case site (sameName site "enum" $": %s{underlying} {{ }}")
         ]
 
     [<TestCaseSource(nameof otherTypes)>]
@@ -133,11 +172,16 @@ public static unsafe class Program
         exc.Message
         |> shouldContainText $"has a keyed handler, which implements only %s{implemented};"
 
-    let int32Enums : TestCaseData list =
-        sites |> List.map (fun site -> case site $"public enum %s{site.EnumName} {{ }}")
+    let int32Types : TestCaseData list =
+        [
+            for site in sites do
+                yield case site $"using %s{site.EnumName} = int;"
+                yield case site (sameName site "enum" "{ }")
+                yield case site $"using %s{site.EnumName} = Guest.Flags; namespace Guest {{ public enum Flags {{ }} }}"
+        ]
 
-    [<TestCaseSource(nameof int32Enums)>]
-    let ``an enum over int of the enum's name is accepted`` (implemented : string, definition : string) : unit =
+    [<TestCaseSource(nameof int32Types)>]
+    let ``an int is accepted, or an enum over it of any name`` (implemented : string, definition : string) : unit =
         source (siteOf implemented) definition |> run |> shouldExitWithZero
 
     /// What a native's C takes for a parameter.
