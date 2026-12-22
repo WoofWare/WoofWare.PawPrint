@@ -282,61 +282,46 @@ type RuntimeTypeHandleTarget =
             | 0 -> failwith $"logic error: two targets of one case were not compared by its fields: %O{left}, %O{right}"
             | order -> order
 
-    /// `equal` holds the pairs of objects this comparison has already found equal. It lives no longer
-    /// than the comparison, so object identity saves work and never reaches an answer.
-    ///
-    /// Pairs, and not each left object's last partner: one left object can stand opposite two right
-    /// objects that are equal, at every level, and remembering either alone would forget the other.
-    static member private CompareSharing
-        (
-            equal : HashSet<struct (RuntimeTypeHandleTarget * RuntimeTypeHandleTarget)>,
-            left : RuntimeTypeHandleTarget,
-            right : RuntimeTypeHandleTarget
-        )
-        : int
-        =
-        // Asked before either side is read, since reading a function pointer costs its width and one can
-        // stand in every position of another.
-        if obj.ReferenceEquals (left, right) || equal.Contains (struct (left, right)) then
-            0
-        else
-
-        let rec compareParts
-            (leftParts : RuntimeTypeHandleTarget list)
-            (rightParts : RuntimeTypeHandleTarget list)
-            : int
-            =
-            match leftParts, rightParts with
-            | [], [] -> 0
-            | [], _ :: _ -> -1
-            | _ :: _, [] -> 1
-            | left :: leftRest, right :: rightRest ->
-                match RuntimeTypeHandleTarget.CompareSharing (equal, left, right) with
-                | 0 -> compareParts leftRest rightRest
-                | order -> order
-
-        match RuntimeTypeHandleTarget.CompareHeads (left, right) with
-        | 0 ->
-            match compareParts left.Parts right.Parts with
-            | 0 ->
-                equal.Add (struct (left, right)) |> ignore<bool>
-                0
-            | order -> order
-        | order -> order
-
     static member private Compare (left : RuntimeTypeHandleTarget, right : RuntimeTypeHandleTarget) : int =
         match left, right with
         // The commonest pair by far, and one with no parts to remember.
         | RuntimeTypeHandleTarget.Closed left, RuntimeTypeHandleTarget.Closed right -> compare left right
         | _ ->
-            let byReference =
-                HashIdentity.FromFunctions
-                    (fun (struct (left, right) : struct (RuntimeTypeHandleTarget * RuntimeTypeHandleTarget)) ->
-                        HashCode.Combine (LanguagePrimitives.PhysicalHash left, LanguagePrimitives.PhysicalHash right)
-                    )
-                    (fun (struct (a, b)) (struct (c, d)) -> obj.ReferenceEquals (a, c) && obj.ReferenceEquals (b, d))
 
-            RuntimeTypeHandleTarget.CompareSharing (HashSet byReference, left, right)
+        // The pairs of objects this comparison has met. It lives no longer than the comparison, so object
+        // identity saves work and never reaches an answer. Pairs, and not each left object's last partner:
+        // one left object can stand opposite two right objects that are equal, at every level, and
+        // remembering either alone would forget the other.
+        let met =
+            HashIdentity.FromFunctions
+                (fun (struct (left, right) : struct (RuntimeTypeHandleTarget * RuntimeTypeHandleTarget)) ->
+                    HashCode.Combine (LanguagePrimitives.PhysicalHash left, LanguagePrimitives.PhysicalHash right)
+                )
+                (fun (struct (a, b)) (struct (c, d)) -> obj.ReferenceEquals (a, c) && obj.ReferenceEquals (b, d))
+            |> HashSet
+
+        // Depth first, and in order, so everything beneath a pair is compared before the pair can be met
+        // again: a pair met before has been found equal, or the first difference would have ended this.
+        // A worklist rather than recursion, so that a deep target does not exhaust the stack.
+        let rec go (pending : struct (RuntimeTypeHandleTarget list * RuntimeTypeHandleTarget list) list) : int =
+            match pending with
+            | [] -> 0
+            | struct ([], []) :: pending -> go pending
+            | struct ([], _ :: _) :: _ -> -1
+            | struct (_ :: _, []) :: _ -> 1
+            | struct (left :: leftRest, right :: rightRest) :: pending ->
+                let pending = struct (leftRest, rightRest) :: pending
+
+                // Asked before either side is read, since reading a function pointer costs its width and
+                // one can stand in every position of another.
+                if obj.ReferenceEquals (left, right) || not (met.Add (struct (left, right))) then
+                    go pending
+                else
+                    match RuntimeTypeHandleTarget.CompareHeads (left, right) with
+                    | 0 -> go (struct (left.Parts, right.Parts) :: pending)
+                    | order -> order
+
+        go [ struct ([ left ], [ right ]) ]
 
     override this.Equals (other : obj) : bool =
         match other with
@@ -401,10 +386,16 @@ module RuntimeTypeHandleTarget =
     let private forallNodes (predicate : RuntimeTypeHandleTarget -> bool) (target : RuntimeTypeHandleTarget) : bool =
         let asked = HashSet<RuntimeTypeHandleTarget> HashIdentity.Reference
 
-        let rec go (target : RuntimeTypeHandleTarget) : bool =
-            not (asked.Add target) || (predicate target && List.forall go target.Parts)
+        // A worklist rather than recursion, so that a deep target does not exhaust the stack.
+        let rec go (pending : RuntimeTypeHandleTarget list) : bool =
+            match pending with
+            | [] -> true
+            | target :: pending ->
+                if not (asked.Add target) then go pending
+                elif predicate target then go (target.Parts @ pending)
+                else false
 
-        go target
+        go [ target ]
 
     /// The target for <paramref name="shape"/> over <paramref name="element"/>, canonicalised. Use
     /// this rather than the `Composite` case directly: `TypeHandleRegistry` keys guest `Type`

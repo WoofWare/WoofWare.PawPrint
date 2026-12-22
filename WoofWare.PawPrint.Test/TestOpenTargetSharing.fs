@@ -471,6 +471,25 @@ module TestOpenTargetSharing =
         second |> shouldEqual first
         first |> List.distinct |> List.length |> shouldEqual (unwalkableDepth + 1)
 
+    /// A stack overflow ends the test host, so a failure of this test reads as a crash of the run.
+    [<Test>]
+    let ``A target hundreds of thousands of shapes deep does not exhaust the stack`` () : unit =
+        let pointers () =
+            (listVariable, [ 1..300_000 ])
+            ||> List.fold (fun below _ -> RuntimeTypeHandleTarget.composite CompositeShape.Pointer below)
+
+        let target, again = pointers (), pointers ()
+        RuntimeTypeHandleTarget.assertWellFormed target
+        compare target again |> shouldEqual 0
+        (target = again) |> shouldEqual true
+        hash target |> shouldEqual (hash again)
+
+        RuntimeTypeHandleTarget.isExternallyVisible
+            coreState.TypeSystem._LoadedAssemblies
+            coreState.TypeSystem.ConcreteTypes
+            target
+        |> shouldEqual true
+
     /// A function pointer with `width` parameters, every one of them the same function pointer with `width`
     /// parameters: two signatures, each as large as it is wide.
     let private wide (width : int) : RuntimeTypeHandleTarget =
