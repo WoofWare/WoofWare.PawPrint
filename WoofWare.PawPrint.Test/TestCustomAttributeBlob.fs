@@ -200,7 +200,7 @@ module TestCustomAttributeBlob =
     /// Encode a single CustomAttribFixedArg per ECMA-335 II.23.3.
     let rec private encodeFixedArg (arg : CustomAttribFixedArg) : byte array =
         match arg with
-        | CustomAttribFixedArg.Bool b -> [| (if b then 1uy else 0uy) |]
+        | CustomAttribFixedArg.Bool b -> [| b |]
         | CustomAttribFixedArg.Char c ->
             let v = uint16 c
             [| byte (v &&& 0xFFus) ; byte ((v >>> 8) &&& 0xFFus) |]
@@ -288,7 +288,7 @@ module TestCustomAttributeBlob =
 
     [<Test>]
     let ``readFixedArgs decodes single bool true`` () : unit =
-        let args = [ CustomAttribFixedArg.Bool true ]
+        let args = [ CustomAttribFixedArg.Bool 1uy ]
         let blob = buildFixedArgsBlob args [||]
 
         match CustomAttribute.readFixedArgs (args |> List.map shapeOfArg) blob with
@@ -318,8 +318,8 @@ module TestCustomAttributeBlob =
     let ``readFixedArgs decodes each primitive`` () : unit =
         let cases : CustomAttribFixedArg list =
             [
-                CustomAttribFixedArg.Bool false
-                CustomAttribFixedArg.Bool true
+                CustomAttribFixedArg.Bool 0uy
+                CustomAttribFixedArg.Bool 1uy
                 CustomAttribFixedArg.Char 'A'
                 CustomAttribFixedArg.Char '中'
                 CustomAttribFixedArg.I1 -1y
@@ -389,7 +389,7 @@ module TestCustomAttributeBlob =
 
         Gen.oneof
             [
-                ArbMap.defaults |> ArbMap.generate<bool> |> Gen.map CustomAttribFixedArg.Bool
+                ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.Bool
                 ArbMap.defaults |> ArbMap.generate<char> |> Gen.map CustomAttribFixedArg.Char
                 ArbMap.defaults |> ArbMap.generate<sbyte> |> Gen.map CustomAttribFixedArg.I1
                 ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.U1
@@ -622,7 +622,7 @@ module TestCustomAttributeBlob =
     /// A value of exactly the variant `readElem` decodes `pt` to.
     let private genPrimitiveValue (pt : PrimitiveType) : Gen<CustomAttribFixedArg> =
         match pt with
-        | PrimitiveType.Boolean -> ArbMap.defaults |> ArbMap.generate<bool> |> Gen.map CustomAttribFixedArg.Bool
+        | PrimitiveType.Boolean -> ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.Bool
         | PrimitiveType.Char -> ArbMap.defaults |> ArbMap.generate<char> |> Gen.map CustomAttribFixedArg.Char
         | PrimitiveType.SByte -> ArbMap.defaults |> ArbMap.generate<sbyte> |> Gen.map CustomAttribFixedArg.I1
         | PrimitiveType.Byte -> ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.U1
@@ -1092,7 +1092,7 @@ module TestCustomAttributeBlob =
                 ]
 
         [
-            prim PrimitiveType.Boolean (ArbMap.defaults |> ArbMap.generate<bool> |> Gen.map CustomAttribFixedArg.Bool)
+            prim PrimitiveType.Boolean (ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.Bool)
             prim PrimitiveType.Char (ArbMap.defaults |> ArbMap.generate<char> |> Gen.map CustomAttribFixedArg.Char)
             prim PrimitiveType.SByte (ArbMap.defaults |> ArbMap.generate<sbyte> |> Gen.map CustomAttribFixedArg.I1)
             prim PrimitiveType.Byte (ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.U1)
@@ -1161,7 +1161,7 @@ module TestCustomAttributeBlob =
     /// counterpart's range.
     let private underlyingCases : (EnumUnderlyingType * CustomAttribFixedArg * int) list =
         [
-            EnumUnderlyingType.Boolean, CustomAttribFixedArg.Bool true, 1
+            EnumUnderlyingType.Boolean, CustomAttribFixedArg.Bool 1uy, 1
             EnumUnderlyingType.Char, CustomAttribFixedArg.Char 'ሴ', 2
             EnumUnderlyingType.SByte, CustomAttribFixedArg.I1 -37y, 1
             EnumUnderlyingType.Byte, CustomAttribFixedArg.U1 200uy, 1
@@ -1605,7 +1605,7 @@ module TestCustomAttributeBlob =
         let genValue : Gen<CustomAttribFixedArg> =
             Gen.oneof
                 [
-                    Gen.elements [ true ; false ] |> Gen.map CustomAttribFixedArg.Bool
+                    ArbMap.defaults |> ArbMap.generate<byte> |> Gen.map CustomAttribFixedArg.Bool
                     Gen.choose (0, 0xFFFF) |> Gen.map (fun c -> CustomAttribFixedArg.Char (char c))
                     Gen.choose (-128, 127) |> Gen.map (sbyte >> CustomAttribFixedArg.I1)
                     Gen.choose (0, 255) |> Gen.map (byte >> CustomAttribFixedArg.U1)
@@ -1672,6 +1672,256 @@ module TestCustomAttributeBlob =
 
         Prop.forAll arb (fun (kind, name, value) -> property kind name value)
         |> Check.QuickThrowOnFailure
+
+    /// The type a named argument is declared with when its value is of type `tag`.
+    let private namedArgTypeOf (tag : CustomAttribTaggedType) : CustomAttribFieldOrPropType =
+        let element (element : CustomAttribTaggedElementType) : CustomAttribSerializationType =
+            match element with
+            | CustomAttribTaggedElementType.Primitive pt -> CustomAttribSerializationType.Primitive pt
+            | CustomAttribTaggedElementType.Type -> CustomAttribSerializationType.Type
+            | CustomAttribTaggedElementType.Object -> CustomAttribSerializationType.TaggedObject
+            | CustomAttribTaggedElementType.Enum name -> CustomAttribSerializationType.Enum (Some name)
+
+        match tag with
+        | CustomAttribTaggedType.Primitive pt ->
+            CustomAttribFieldOrPropType.Scalar (CustomAttribSerializationType.Primitive pt)
+        | CustomAttribTaggedType.Type -> CustomAttribFieldOrPropType.Scalar CustomAttribSerializationType.Type
+        | CustomAttribTaggedType.Enum name ->
+            CustomAttribFieldOrPropType.Scalar (CustomAttribSerializationType.Enum (Some name))
+        | CustomAttribTaggedType.SzArray elt ->
+            CustomAttribFieldOrPropType.SzArray (CustomAttribArrayElement.Element (element elt))
+
+    /// A named argument's type, the bytes of its value, and the value `readNamedArgValue` decodes:
+    /// of a member declared as the value's own type, or of one declared as `object`.
+    let private genNamedArgValue : Gen<CustomAttribFieldOrPropType * byte array * CustomAttribFixedArg> =
+        Gen.zip (genTagged 2) (Gen.elements [ true ; false ])
+        |> Gen.map (fun (tagged, asObject) ->
+            match tagged with
+            | CustomAttribFixedArg.Tagged (tag, value) ->
+                if asObject then
+                    CustomAttribFieldOrPropType.Scalar CustomAttribSerializationType.TaggedObject,
+                    encodeFixedArg tagged,
+                    tagged
+                else
+                    namedArgTypeOf tag, encodeFixedArg value, tagged
+            | other -> failwithf "genTagged produced the untagged value %A" other
+        )
+
+    /// Named arguments laid end to end, as a blob holds them, with each one's type and value.
+    let private genNamedArgs =
+        let genHeader =
+            Gen.zip (Gen.elements [ CustomAttribNamedArgKind.Field ; CustomAttribNamedArgKind.Property ]) genSerString
+
+        Gen.zip genHeader genNamedArgValue
+        |> Gen.map (fun ((kind, name), (elemType, valueBytes, value)) ->
+            let header =
+                {
+                    Kind = kind
+                    ElemType = elemType
+                    Name = name
+                }
+
+            // `encodeNamedArg` with a value that encodes to no bytes is the header alone.
+            let headerBytes =
+                encodeNamedArg header (CustomAttribFixedArg.Array (Some []))
+                |> fun bytes -> Array.sub bytes 0 (bytes.Length - 4)
+
+            header, value, Array.append headerBytes valueBytes
+        )
+        |> Gen.listOf
+
+    [<Test>]
+    let ``readNamedArgValue round-trips every kind of named argument, one after another`` () : unit =
+        let property (args : (CustomAttribNamedArgHeader * CustomAttribFixedArg * byte array) list) : unit =
+            let blob =
+                args |> List.map (fun (_, _, bytes) -> bytes) |> Array.concat |> immutable
+
+            let finish =
+                (0, args)
+                ||> List.fold (fun cursor (header, value, bytes) ->
+                    match CustomAttribute.readNamedArgHeader blob cursor with
+                    | Error e -> failwithf "header decode failed: %s" e
+                    | Ok (decodedHeader, valueOffset) ->
+
+                    decodedHeader |> shouldEqual header
+
+                    let answers = CustomAttribute.typeNamesToResolve [ value ] |> List.map answerFor
+
+                    CustomAttribute.readNamedArgValue header.ElemType answers blob valueOffset
+                    |> shouldEqual (Ok (CustomAttribNamedArgValueParse.Parsed (value, cursor + bytes.Length)))
+
+                    cursor + bytes.Length
+                )
+
+            finish |> shouldEqual blob.Length
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNamedArgs) property)
+
+    [<Test>]
+    let ``readNamedArgValue asks for names in the order of an object argument with the same tag and value`` () : unit =
+        // The member's name sits between the tag and the value, and holds no type name, so however
+        // many answers there are, a named argument asks for just what the `object` argument whose
+        // tag and value are contiguous asks for.
+        let property (elemType : CustomAttribFieldOrPropType, valueBytes : byte array, value : CustomAttribFixedArg) =
+            let answers = CustomAttribute.typeNamesToResolve [ value ] |> List.map answerFor
+            let contiguous = buildFixedArgsBlob [ value ] [||]
+
+            [ 0 .. answers.Length ]
+            |> List.forall (fun k ->
+                let answers = List.take k answers
+
+                match
+                    CustomAttribute.readNamedArgValue elemType answers (immutable valueBytes) 0,
+                    CustomAttribute.readFixedArgsResolving [ CustomAttribArgShape.TaggedObject ] answers contiguous
+                with
+                | Ok (CustomAttribNamedArgValueParse.Parsed (named, _)),
+                  Ok (CustomAttribFixedArgsParse.Parsed (fixedArgs, _)) -> [ named ] = fixedArgs
+                | Ok (CustomAttribNamedArgValueParse.AwaitingResolution named),
+                  Ok (CustomAttribFixedArgsParse.AwaitingResolution fixedArg) -> named = fixedArg
+                | _ -> false
+            )
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNamedArgValue) property)
+
+    [<Test>]
+    let ``readNamedArgValue rejects every truncation`` () : unit =
+        let property (elemType : CustomAttribFieldOrPropType, valueBytes : byte array, value : CustomAttribFixedArg) =
+            let answers = CustomAttribute.typeNamesToResolve [ value ] |> List.map answerFor
+
+            [ 0 .. valueBytes.Length - 1 ]
+            |> List.forall (fun length ->
+                CustomAttribute.readNamedArgValue elemType answers (immutable (Array.sub valueBytes 0 length)) 0
+                |> Result.isError
+            )
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genNamedArgValue) property)
+
+    [<Test>]
+    let ``readNamedArgValue refuses the types it cannot name`` () : unit =
+        let nullEnum = CustomAttribSerializationType.Enum None
+
+        let cases =
+            [
+                CustomAttribFieldOrPropType.Scalar nullEnum, "null sentinel"
+                CustomAttribFieldOrPropType.SzArray (CustomAttribArrayElement.Element nullEnum), "null sentinel"
+                CustomAttribFieldOrPropType.SzArray (CustomAttribArrayElement.Unrecognised 0x1Duy), "0x1D"
+            ]
+
+        for elemType, expected in cases do
+            match CustomAttribute.readNamedArgValue elemType [] (immutable (Array.replicate 8 0xFFuy)) 0 with
+            | Error msg -> msg |> shouldContainText expected
+            | Ok other -> failwithf "%A: expected Error, got %A" elemType other
+
+    /// Bytes behind a length, as a SerString holds them, whatever they are.
+    let private rawSerString (bytes : byte array) : byte array =
+        Array.append [| byte bytes.Length |] bytes
+
+    let private illFormedUtf8 : byte array list =
+        [
+            [| 0xEDuy ; 0xA0uy ; 0x80uy |] // a surrogate
+            [| 0xF0uy ; 0x90uy ; 0x80uy |] // cut short
+            [| 0x61uy ; 0xFFuy ; 0x62uy |] // no lead byte
+            [| 0xC0uy ; 0x80uy |] // overlong
+        ]
+
+    [<Test>]
+    let ``a string is read exactly where its bytes are well-formed UTF-8`` () : unit =
+        // Short strings over the bytes that decide well-formedness, so that both outcomes are common.
+        let bytes =
+            Gen.elements
+                [
+                    0x00uy
+                    0x61uy
+                    0x80uy
+                    0xA0uy
+                    0xC3uy
+                    0xE2uy
+                    0xEDuy
+                    0xF0uy
+                    0x9Fuy
+                    0xFFuy
+                ]
+            |> Gen.listOf
+            |> Gen.resize 5
+            |> Gen.map List.toArray
+
+        let property (bytes : byte array) : unit =
+            // Replacement text encodes to other bytes than the ones it replaced.
+            let decoded = System.Text.Encoding.UTF8.GetString bytes
+            let wellFormed = System.Text.Encoding.UTF8.GetBytes decoded = bytes
+
+            match CustomAttribute.readSerString (immutable (rawSerString bytes)) 0 with
+            | Ok (actual, next) ->
+                wellFormed |> shouldEqual true
+                actual |> shouldEqual (Some decoded)
+                next |> shouldEqual (bytes.Length + 1)
+            | Error msg ->
+                wellFormed |> shouldEqual false
+                msg |> shouldContainText "not well-formed UTF-8"
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen bytes) property)
+
+    [<Test>]
+    let ``every kind of string argument refuses ill-formed UTF-8`` () : unit =
+        let isRefused (result : Result<'a, string>) : unit =
+            match result with
+            | Error msg -> msg |> shouldContainText "not well-formed UTF-8"
+            | Ok other -> failwithf "expected a refusal, got %A" other
+
+        for bytes in illFormedUtf8 do
+            let raw = rawSerString bytes
+            let element = Array.append [| 1uy ; 0uy ; 0uy ; 0uy |] raw
+            let string = CustomAttribSerializationType.Primitive PrimitiveType.String
+
+            for elemType, value in
+                [
+                    CustomAttribFieldOrPropType.Scalar string, raw
+                    CustomAttribFieldOrPropType.Scalar CustomAttribSerializationType.Type, raw
+                    CustomAttribFieldOrPropType.Scalar CustomAttribSerializationType.TaggedObject,
+                    Array.append [| 0x0Euy |] raw
+                    CustomAttribFieldOrPropType.SzArray (CustomAttribArrayElement.Element string), element
+                    CustomAttribFieldOrPropType.SzArray (
+                        CustomAttribArrayElement.Element CustomAttribSerializationType.Type
+                    ),
+                    element
+                ] do
+                CustomAttribute.readNamedArgValue elemType [] (immutable value) 0 |> isRefused
+
+            // The member's name, then an enum type's.
+            CustomAttribute.readNamedArgHeader (immutable (Array.append [| 0x53uy ; 0x0Euy |] raw)) 0
+            |> isRefused
+
+            CustomAttribute.readNamedArgHeader (immutable (Array.append [| 0x53uy ; 0x55uy |] raw)) 0
+            |> isRefused
+
+    /// CoreCLR compares the names `CallConvs` lists with the ones it knows, and does not read the
+    /// text of `EntryPoint`, so neither has to decode.
+    [<Test>]
+    let ``UnmanagedCallersOnly's arguments need not be well-formed UTF-8`` () : unit =
+        let swift = "System.Runtime.CompilerServices.CallConvSwift"
+
+        for bytes in illFormedUtf8 do
+            let blob =
+                Array.concat
+                    [
+                        [| 1uy ; 0uy ; 2uy ; 0uy |]
+                        [| 0x53uy ; 0x0Euy |]
+                        encodeSerString (Some "EntryPoint")
+                        rawSerString bytes
+                        [| 0x53uy ; 0x1Duy ; 0x50uy |]
+                        encodeSerString (Some "CallConvs")
+                        [| 3uy ; 0uy ; 0uy ; 0uy |]
+                        rawSerString bytes
+                        encodeSerString (Some swift)
+                        encodeSerString None
+                    ]
+
+            match CustomAttribute.parseUnmanagedCallersOnly (immutable blob) with
+            | UnmanagedCallersOnlyApplication.Parsed (CallConvsArgument.Types names, false) ->
+                names.Length |> shouldEqual 3
+                names |> List.skip 1 |> shouldEqual [ Some swift ; None ]
+                names.[0] |> shouldNotEqual (Some swift)
+            | other -> failwithf "expected the arguments to parse, got %A" other
 
     /// Minimal `ICustomAttributeTypeProvider` for the oracle test below. The corpus is primitives
     /// and strings only, so the type-name-resolving members are unreachable and say so.
@@ -1806,7 +2056,7 @@ public static class Program { public static int Main() => 0; }
             // SRM hands back the value boxed as its CLR type; compare against ours unwrapped.
             let ours : obj =
                 match decoded with
-                | CustomAttribFixedArg.Bool b -> box b
+                | CustomAttribFixedArg.Bool b -> box (b <> 0uy)
                 | CustomAttribFixedArg.Char c -> box c
                 | CustomAttribFixedArg.I1 v -> box v
                 | CustomAttribFixedArg.U1 v -> box v

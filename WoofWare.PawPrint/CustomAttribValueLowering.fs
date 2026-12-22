@@ -97,7 +97,7 @@ module CustomAttribValueLowering =
     /// </remarks>
     let rec tryToPureCliType (arg : CustomAttribFixedArg) : Result<CliType, string> =
         match arg with
-        | CustomAttribFixedArg.Bool b -> CliType.Bool (if b then 1uy else 0uy) |> Ok
+        | CustomAttribFixedArg.Bool b -> CliType.Bool b |> Ok
         | CustomAttribFixedArg.Char c ->
             let v = uint16 c
             CliType.Char (byte (v >>> 8), byte (v &&& 0xFFus)) |> Ok
@@ -142,7 +142,7 @@ module CustomAttribValueLowering =
 
     /// The handle of the corelib type a primitive serialization type names, as CoreCLR's
     /// `CoreLibBinder::GetElementType` answers it.
-    let private primitiveHandle
+    let primitiveHandle
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (pt : PrimitiveType)
@@ -160,7 +160,7 @@ module CustomAttribValueLowering =
 
     /// `System.Type`, the element type CoreCLR allocates for a `TYPE` array (`CLASS__TYPE` in
     /// `GetTypeHandleFromBlob`).
-    let private systemTypeHandle
+    let systemTypeHandle
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)

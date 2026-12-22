@@ -239,50 +239,91 @@ module NativeCustomAttribute =
         | RuntimeTypeHandleTarget.Composite _
         | RuntimeTypeHandleTarget.FunctionPointer _ -> state, notEnum
 
+    /// What each `RuntimeType` in `answers` is, in the same order.
+    let private resolvedTypesOf
+        (operation : string)
+        (ctx : NativeCallContext)
+        (state : IlMachineState)
+        (answers : ManagedHeapAddress list)
+        : IlMachineState * CustomAttribResolvedType list
+        =
+        ((state, []), answers)
+        ||> List.fold (fun (state, acc) runtimeType ->
+            let state, resolved = resolvedTypeOf operation ctx state runtimeType
+            state, resolved :: acc
+        )
+        |> fun (state, acc) -> state, List.rev acc
+
+    /// The `RuntimeType`s that `callTypeNameResolver` left on a native frame's eval stack, given
+    /// top first, in the order they were asked for.
+    let private answersOnStack (operation : string) (topFirst : EvalStackValue list) : ManagedHeapAddress list =
+        topFirst
+        |> List.rev
+        |> List.map (fun value ->
+            match value with
+            | EvalStackValue.ObjectRef addr -> addr
+            | other ->
+                failwith
+                    $"%s{operation}: expected a resolved RuntimeType on the eval stack, got %O{other}; TypeNameResolver.GetTypeHelper throws rather than answering null"
+        )
+
     /// <summary>
-    /// Resolve a named argument's blob-declared <c>FieldOrPropType</c> to the primitive its value
-    /// is read and boxed as. Throws for every serialization type outside the supported set
-    /// (<c>SzArray</c>, <c>Enum</c>, <c>Type</c>, <c>TaggedObject</c>), with a message naming the
-    /// construct and the capability it needs.
+    /// Call CoreLib's <c>TypeNameResolver.GetTypeHelper</c> on one type name
+    /// from a blob. The handler must then return <c>pushedManagedCallee</c>; it is entered again with
+    /// the <c>RuntimeType</c> on top of its frame's eval stack.
     /// </summary>
-    /// <remarks>
-    /// <c>resolveArgPlan</c> above is the fixed-arg counterpart, resolving a ctor parameter's
-    /// type. Both exist because an enum's value width lives in the enum's metadata
-    /// rather than in the blob.
-    /// </remarks>
-    let private resolveNamedArgPrimitive (operation : string) (elemType : CustomAttribFieldOrPropType) : PrimitiveType =
-        let describe (elem : CustomAttribSerializationType) : string =
-            match elem with
-            | CustomAttribSerializationType.Primitive pt -> $"%O{pt}"
-            | CustomAttribSerializationType.Type -> "TYPE (0x50)"
-            | CustomAttribSerializationType.TaggedObject -> "TAGGED_OBJECT (0x51)"
-            | CustomAttribSerializationType.Enum (Some name) -> $"ENUM (0x55) named \"%s{name}\""
-            | CustomAttribSerializationType.Enum None -> "ENUM (0x55) named by the SerString null sentinel"
+    /// <param name="operation">The native, for messages.</param>
+    /// <param name="ctx">The call being handled.</param>
+    /// <param name="decoratedModule">
+    /// The <c>QCallModule</c> argument. An unqualified name means a type of this module's assembly.
+    /// </param>
+    /// <param name="name">The name to resolve, as the blob has it.</param>
+    /// <param name="state">The state to call from.</param>
+    let private callTypeNameResolver
+        (operation : string)
+        (ctx : NativeCallContext)
+        (decoratedModule : CliType)
+        (name : string)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        // `GetTypeHandleFromBlob` rejects the empty name before any resolution
+        // (customattribute.cpp:443, `size + 1 <= 1`), an enum's included, and these handlers
+        // report malformed blobs as failures rather than raising into the guest.
+        if name = "" then
+            failwith
+                $"TODO: %s{operation}: a type name in the blob is the empty string, which CoreCLR rejects with CustomAttributeFormatException; only hand-crafted metadata can produce it"
 
-        let describeElem (elem : CustomAttribArrayElement) : string =
-            match elem with
-            | CustomAttribArrayElement.Element inner -> describe inner
-            | CustomAttribArrayElement.Unrecognised tag -> $"the tag 0x%02X{tag}, which names no serialization type"
+        // CoreCLR hands the name on as a NUL-terminated string (customattribute.cpp:452,
+        // `GetTypeReferencedByCustomAttribute (LPCUTF8, ...)`), so an embedded NUL ends it. What
+        // is left may be empty, for which the resolver throws.
+        let name =
+            match name.IndexOf '\000' with
+            | -1 -> name
+            | nul -> name.Substring (0, nul)
 
-        match elemType with
-        | CustomAttribFieldOrPropType.Scalar (CustomAttribSerializationType.Primitive pt) -> pt
-        | CustomAttribFieldOrPropType.SzArray elt ->
-            // The fixed-arg path serves SZARRAY, but a named arg needs two things it does not:
-            // the element type comes from the blob's serialization-type byte rather than from a
-            // signature (`customattribute.cpp:1128`), and when the value is null CoreCLR writes
-            // the *array* type into `pType` so the managed caller picks the type-filtered
-            // `GetProperty` overload (`customattribute.cpp:1136`).
-            failwith
-                $"TODO: %s{operation}: named argument has SZARRAY type (element %s{describeElem elt}); resolving a named arg's element type from the blob, and reporting the array type for a null value, are not implemented"
-        | CustomAttribFieldOrPropType.Scalar (CustomAttribSerializationType.Enum _ as elem) ->
-            failwith
-                $"TODO: %s{operation}: named argument has %s{describe elem} type; CoreCLR resolves the name by calling into CoreLib's TypeNameResolver.GetTypeReferencedByCustomAttribute, which is a managed call this single-phase handler has no re-entry protocol for (CreateCustomAttributeInstance has one for its TYPE fixed args)"
-        | CustomAttribFieldOrPropType.Scalar CustomAttribSerializationType.Type ->
-            failwith
-                $"TODO: %s{operation}: named argument has TYPE (0x50) type; its value is a reflection type name, which needs the same managed TypeNameResolver call as the ENUM case"
-        | CustomAttribFieldOrPropType.Scalar CustomAttribSerializationType.TaggedObject ->
-            failwith
-                $"TODO: %s{operation}: named argument has TAGGED_OBJECT (0x51) type; its value carries its own FieldOrPropType in front of the value, so it depends on the SZARRAY and TYPE cases first"
+        let requestingAssembly, state =
+            NativeRuntimeTypeHelpers.getOrAllocateRuntimeAssembly
+                ctx.LoggerFactory
+                ctx.BaseClassTypes
+                (NativeCall.qCallModuleToAssemblyFullName operation state (EvalStackValue.ofCliType decoratedModule))
+                state
+
+        match
+            TypeNameResolverCall.getTypeHelper
+                operation
+                ctx.LoggerFactory
+                ctx.BaseClassTypes
+                ctx.Thread
+                name
+                requestingAssembly
+                (NativeIntSource.Verbatim 0L)
+                state
+        with
+        | state, IlMachineStateExecution.CallCommitment.Committed
+        | state, IlMachineStateExecution.CallCommitment.Raised -> state
+        | _, IlMachineStateExecution.CallCommitment.Aborted fatal ->
+            failwith $"BUG: %s{operation}: calling TypeNameResolver.GetTypeHelper aborted the process: %O{fatal}"
 
     let private createCustomAttributeInstance (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -358,17 +399,7 @@ module NativeCustomAttribute =
                     if stack.IsEmpty then
                         None
                     else
-                        stack
-                        |> List.take (stack.Length - 1)
-                        |> List.rev
-                        |> List.map (fun value ->
-                            match value with
-                            | EvalStackValue.ObjectRef addr -> addr
-                            | other ->
-                                failwith
-                                    $"%s{operation}: expected a resolved RuntimeType above the re-entry sentinel, got %O{other}; TypeNameResolver.GetTypeReferencedByCustomAttribute throws rather than answering null"
-                        )
-                        |> Some
+                        stack |> List.take (stack.Length - 1) |> answersOnStack operation |> Some
 
                 let attrTypeAddr =
                     dereferenceObjectHandle operation ctx.BaseClassTypes state "pCaType" instruction.Arguments.[1]
@@ -556,15 +587,7 @@ module NativeCustomAttribute =
                     |> fun (state, acc) -> state, List.rev acc
 
                 let state, resolved =
-                    ((state, []),
-                     (match answered with
-                      | None -> []
-                      | Some answers -> answers))
-                    ||> List.fold (fun (state, acc) runtimeType ->
-                        let state, resolved = resolvedTypeOf operation ctx state runtimeType
-                        state, resolved :: acc
-                    )
-                    |> fun (state, acc) -> state, List.rev acc
+                    answered |> Option.defaultValue [] |> resolvedTypesOf operation ctx state
 
                 // A System.Type argument is a name, and so is an enum inside a TAGGED_OBJECT, and
                 // CoreCLR resolves each by calling back into CoreLib (typeparse.cpp:10
@@ -595,93 +618,14 @@ module NativeCustomAttribute =
                 | _ when resolved.Length < namesToResolve.Length ->
                     let nextName = namesToResolve.[resolved.Length]
 
-                    // `GetTypeHandleFromBlob` rejects the empty name before any resolution
-                    // (customattribute.cpp:443, `size + 1 <= 1`), an enum's included, and this
-                    // handler reports malformed blobs as failures rather than raising into the guest.
-                    if nextName = "" then
-                        failwith
-                            $"TODO: %s{operation}: a type name in the blob is the empty string, which CoreCLR rejects with CustomAttributeFormatException; only hand-crafted metadata can produce it"
-
-                    let resolverType =
-                        ctx.BaseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Reflection" "TypeNameResolver"
-                        |> Option.defaultWith (fun () ->
-                            failwith $"%s{operation}: System.Reflection.TypeNameResolver not found in corelib"
-                        )
-
-                    let resolverMethod =
-                        resolverType.Methods
-                        |> List.filter (fun m ->
-                            m.Name = "GetTypeReferencedByCustomAttribute"
-                            && m.IsStatic
-                            && (
-                                match m.Signature.ParameterTypes with
-                                | [ TypeDefn.PrimitiveType PrimitiveType.String ; _ ] -> true
-                                | _ -> false
-                            )
-                        )
-                        |> function
-                            | [ m ] -> m
-                            | [] ->
-                                failwith
-                                    $"%s{operation}: TypeNameResolver.GetTypeReferencedByCustomAttribute(string, RuntimeModule) not found in corelib"
-                            | ms ->
-                                failwith
-                                    $"%s{operation}: TypeNameResolver.GetTypeReferencedByCustomAttribute(string, _) is ambiguous in corelib: %d{ms.Length} overloads"
-
-                    let state, concretizedResolverResult =
-                        ExecutionConcretization.concretizeMethodWithAllGenerics
-                            ctx.LoggerFactory
-                            ctx.BaseClassTypes
-                            ImmutableArray.Empty
-                            resolverMethod
-                            ImmutableArray.Empty
-                            state
-
-                    let concretizedResolver, _declaringType =
-                        BindingStop.bound concretizedResolverResult
-
-                    let moduleAddr =
-                        NativeCall.qCallModuleRuntimeModule operation ctx.BaseClassTypes state instruction.Arguments.[0]
-
-                    let nameAddr, state =
-                        IlMachineState.allocateManagedString ctx.LoggerFactory ctx.BaseClassTypes nextName state
-
-                    // The sentinel goes on first, once. `callMethod` pops exactly the two
-                    // arguments, so the answers accumulate above it.
+                    // The sentinel goes on first, once, so that the answers accumulate above it.
                     let state =
                         match answered with
                         | Some _ -> state
                         | None -> IlMachineState.pushToEvalStack (CliType.ObjectRef None) ctx.Thread state
 
-                    let state =
-                        state
-                        |> IlMachineState.pushToEvalStack (CliType.ObjectRef (Some nameAddr)) ctx.Thread
-                        |> IlMachineState.pushToEvalStack (CliType.ObjectRef (Some moduleAddr)) ctx.Thread
-
-                    let threadState = state.ThreadState.[ctx.Thread]
-
-                    // advanceProgramCounterOfCaller = false: the native QCall frame has no IL.
-                    // ReturnValueDisposition.PushToCaller: the RuntimeType lands on this frame's
-                    // eval stack, above the sentinel, for the next entry to count.
-                    let state =
-                        IlMachineStateExecution.callMethod
-                            ctx.LoggerFactory
-                            ctx.BaseClassTypes
-                            None
-                            ConstructionState.NotConstructing
-                            IlMachineStateExecution.CallDispatch.Direct
-                            false
-                            false
-                            concretizedResolver.Generics
-                            concretizedResolver
-                            ctx.Thread
-                            threadState
-                            None
-                            ReturnValueDisposition.PushToCaller
-                            ExceptionEscape.Propagate
-                            state
-
-                    NativeHandlerResult.pushedManagedCallee state
+                    callTypeNameResolver operation ctx instruction.Arguments.[0] nextName state
+                    |> NativeHandlerResult.pushedManagedCallee
                 | None ->
                     failwith
                         $"logic error: %s{operation}: the decoder awaits a resolution, but all %d{namesToResolve.Length} name(s) it listed are answered"
@@ -851,6 +795,79 @@ module NativeCustomAttribute =
                 ctx
                 "void (QCallModule, ObjectHandleOnStack, ObjectHandleOnStack, nint*, nint, int*, ObjectHandleOnStack)"
 
+    /// <summary>
+    /// What CoreCLR writes to <c>pType</c> for a named argument: the type its member has, where that
+    /// cannot be read off the value, and null otherwise.
+    /// </summary>
+    /// <remarks>
+    /// Given null, the managed caller takes the type from the value, and looks the property up by
+    /// name alone if the value is null too. So the difference is observable where an attribute hides
+    /// a property by one of another type.
+    /// </remarks>
+    /// <param name="ctx">The call being handled.</param>
+    /// <param name="elemType">The argument's type, as the blob gave it.</param>
+    /// <param name="isNull">Whether the argument's value is null.</param>
+    /// <param name="resolved">What the argument's type names resolved to, in blob order.</param>
+    /// <param name="state">The state to allocate the type object in.</param>
+    let private namedArgMemberType
+        (ctx : NativeCallContext)
+        (elemType : CustomAttribFieldOrPropType)
+        (isNull : bool)
+        (resolved : CustomAttribResolvedType list)
+        (state : IlMachineState)
+        : IlMachineState * CliType
+        =
+        let typeObject (state : IlMachineState, handle : ConcreteTypeHandle) : IlMachineState * CliType =
+            let addr, state =
+                IlMachineState.getOrAllocateType
+                    ctx.LoggerFactory
+                    ctx.BaseClassTypes
+                    (RuntimeTypeHandleTarget.Closed handle)
+                    state
+
+            state, CliType.ObjectRef (Some addr)
+
+        let primitive (pt : PrimitiveType) =
+            CustomAttribValueLowering.primitiveHandle ctx.LoggerFactory ctx.BaseClassTypes pt state
+
+        let systemType () =
+            CustomAttribValueLowering.systemTypeHandle ctx.LoggerFactory ctx.BaseClassTypes state
+
+        let arrayOf (state : IlMachineState, element : ConcreteTypeHandle) =
+            state, ConcreteTypeHandle.OneDimArrayZero element
+
+        let noType = state, CliType.ObjectRef None
+
+        match elemType with
+        | CustomAttribFieldOrPropType.Scalar elem ->
+            match elem with
+            // Reported whatever the value is: an enum's from the name in front of the member's, and
+            // `object`, which no value's own type is.
+            | CustomAttribSerializationType.Enum _ ->
+                match resolved with
+                | [ enum ] -> state, CliType.ObjectRef (Some enum.RuntimeType)
+                | _ ->
+                    failwith
+                        $"logic error: CustomAttribute.CreatePropertyOrFieldData: an enum-typed named arg has %d{resolved.Length} resolved types rather than the enum alone"
+            | CustomAttribSerializationType.TaggedObject -> primitive PrimitiveType.Object |> typeObject
+            | CustomAttribSerializationType.Type -> if isNull then systemType () |> typeObject else noType
+            // Only a string can be null.
+            | CustomAttribSerializationType.Primitive pt -> if isNull then primitive pt |> typeObject else noType
+        | CustomAttribFieldOrPropType.SzArray _ when not isNull -> noType
+        | CustomAttribFieldOrPropType.SzArray element ->
+            match element with
+            | CustomAttribArrayElement.Element elem ->
+                match elem with
+                | CustomAttribSerializationType.Primitive pt -> primitive pt |> arrayOf |> typeObject
+                | CustomAttribSerializationType.Type -> systemType () |> arrayOf |> typeObject
+                | CustomAttribSerializationType.TaggedObject -> primitive PrimitiveType.Object |> arrayOf |> typeObject
+                // CoreCLR's switch over the element type has no case for an enum
+                // (customattribute.cpp:1133), so a null array of them is reported without a type.
+                | CustomAttribSerializationType.Enum _ -> noType
+            | CustomAttribArrayElement.Unrecognised tag ->
+                failwith
+                    $"logic error: CustomAttribute.CreatePropertyOrFieldData: array element tag 0x%02X{tag} names no type, and CustomAttribute.readNamedArgValue refuses it"
+
     let private createPropertyOrFieldData (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -881,21 +898,15 @@ module NativeCustomAttribute =
             if instruction.Arguments.Length <> 7 then
                 failwith $"%s{operation}: expected seven native arguments, got %d{instruction.Arguments.Length}"
 
-            // Single-phase: nothing in the supported set runs guest code or triggers class
-            // initialisation. `boxValueType` allocates without running a cctor (matching CoreCLR's
-            // `MethodTable::Box`), `concretizeType` on a primitive is a pure lookup, and
-            // `getOrAllocateType` has no suspension path. So there is no re-entry marker, and
-            // `*ppBlobStart` is written last, as CoreCLR does.
-
-            // QCallModule is not consulted while only primitive named args are supported; CoreCLR
-            // threads it into `GetDataFromBlob` for the ENUM / TYPE / TAGGED_OBJECT cases, all of
-            // which `resolveNamedArgShape` refuses. Decode and ignore, so that wiring it up later
-            // doesn't reshuffle argument positions.
-            let _moduleAssemblyFullName =
-                NativeCall.qCallModuleToAssemblyFullName
-                    operation
-                    state
-                    (instruction.Arguments.[0] |> EvalStackValue.ofCliType)
+            // This native frame's eval stack is the state machine: it holds the answers to the first
+            // of the type names in the blob, in blob order from the bottom up, and so nothing on the
+            // first entry. Each entry decodes the argument afresh from `*ppBlobStart`, and asks for
+            // the next name if the answers do not yet cover them all, so no out-parameter is written
+            // until nothing can suspend any more. CoreCLR writes some of them before it resolves a
+            // name; its only caller passes fresh locals, which a resolution that throws abandons.
+            // Resolving a name is the only thing here that runs guest code: `boxValueType` runs no
+            // class constructor, matching CoreCLR's `MethodTable::Box`.
+            let answers = answersOnStack operation instruction.EvaluationStack.Values
 
             // `BYTE** ppBlobStart` is a managed byref to an IntPtr cell. The byref is what lets us
             // write the advanced cursor back; the cursor itself is the IntPtr stored in that cell,
@@ -948,15 +959,39 @@ module NativeCustomAttribute =
                 | Ok (header, next) -> header, next
                 | Error msg -> failwith $"%s{operation}: failed to parse named arg from CustomAttrib blob: %s{msg}"
 
-            let valuePrimitive = resolveNamedArgPrimitive operation header.ElemType
+            let state, resolved = resolvedTypesOf operation ctx state answers
 
-            let decoded, consumed =
+            let parsed, namesToResolve =
                 match
-                    CustomAttribute.readElem (CustomAttribArgShape.Primitive valuePrimitive) blobBytes valueOffset
+                    CustomAttribute.readNamedArgValue
+                        header.ElemType
+                        (resolved |> List.map CustomAttribResolvedType.name)
+                        blobBytes
+                        valueOffset
                 with
-                | Ok (value, next) -> value, next
+                | Ok (CustomAttribNamedArgValueParse.Parsed (value, next)) ->
+                    Some (value, next), CustomAttribute.typeNamesToResolve [ value ]
+                | Ok (CustomAttribNamedArgValueParse.AwaitingResolution names) -> None, names
                 | Error msg ->
                     failwith $"%s{operation}: failed to parse named arg value from CustomAttrib blob: %s{msg}"
+
+            if resolved.Length > namesToResolve.Length then
+                failwith
+                    $"%s{operation}: %d{resolved.Length} resolved type(s) on the eval stack but the named arg names only %d{namesToResolve.Length}"
+
+            match parsed with
+            | _ when resolved.Length < namesToResolve.Length ->
+                callTypeNameResolver operation ctx instruction.Arguments.[0] namesToResolve.[resolved.Length] state
+                |> NativeHandlerResult.pushedManagedCallee
+            | None ->
+                failwith
+                    $"logic error: %s{operation}: the decoder awaits a resolution, but all %d{namesToResolve.Length} name(s) it listed are answered"
+            | Some (decoded, consumed) ->
+
+            // Nothing below can suspend, so the answers have served their purpose as state.
+            let state =
+                (state, answers)
+                ||> List.fold (fun state _ -> IlMachineState.popEvalStack ctx.Thread state |> snd)
 
             let isProperty =
                 match header.Kind with
@@ -994,81 +1029,25 @@ module NativeCustomAttribute =
                     (ManagedPointerSource.requireAddressed nameHandle)
                     nameValue
 
-            // `pType` carries a real type only where CoreCLR writes one. For a non-null string or
-            // a boxed primitive it is null, and the managed caller then infers the member's type
-            // from `value.GetType()`; null picks `GetProperty(name)` over the type-filtered
-            // `GetProperty(name, type, Type.EmptyTypes)` overload, so the difference is observable.
-            // This handler always writes the slot, so its result does not depend on how the caller
-            // initialised it.
-            let state, valueCli, typeCli =
-                match decoded with
-                | CustomAttribFixedArg.String None ->
-                    // The one in-scope case where CoreCLR sets a real type: a null SerString value
-                    // leaves pValue null, so it hands back typeof(string) to disambiguate.
-                    let state, stringHandle =
-                        IlMachineTypeResolution.concretizeType
-                            ctx.LoggerFactory
-                            ctx.BaseClassTypes
-                            state
-                            ctx.BaseClassTypes.Corelib.DefinitionFullName
-                            ImmutableArray.Empty
-                            ImmutableArray.Empty
-                            (TypeDefn.PrimitiveType PrimitiveType.String)
+            let valueCli, unconsumed, state =
+                CustomAttribValueLowering.toCliType
+                    ctx.LoggerFactory
+                    ctx.BaseClassTypes
+                    CustomAttribArgPlan.TaggedObject
+                    decoded
+                    resolved
+                    state
 
-                    let typeAddr, state =
-                        IlMachineState.getOrAllocateType
-                            ctx.LoggerFactory
-                            ctx.BaseClassTypes
-                            (RuntimeTypeHandleTarget.Closed stringHandle)
-                            state
+            if not unconsumed.IsEmpty then
+                failwith
+                    $"logic error: %s{operation}: %d{unconsumed.Length} resolved type(s) were not consumed by lowering; typeNamesToResolve and toCliType must walk the argument in the same order"
 
-                    state, CliType.ObjectRef None, CliType.ObjectRef (Some typeAddr)
-                | CustomAttribFixedArg.String (Some _) ->
-                    // No resolved types: `resolveNamedArgPrimitive` admits no plan that reads one.
-                    let value, _, state =
-                        CustomAttribValueLowering.toCliType
-                            ctx.LoggerFactory
-                            ctx.BaseClassTypes
-                            (CustomAttribArgPlan.Primitive valuePrimitive)
-                            decoded
-                            []
-                            state
+            let isNull =
+                match valueCli with
+                | CliType.ObjectRef None -> true
+                | _ -> false
 
-                    state, value, CliType.ObjectRef None
-                | _ ->
-
-                // A primitive boxes as the corelib type named by the *blob's* type byte, not by the
-                // decoded value's F# shape: `U4` boxes as System.UInt32 even though CLI eval-stack
-                // rules normalise its value to Int32. Mirrors CoreCLR's
-                // `CoreLibBinder::GetElementType((CorElementType)fieldType)`.
-                let state, boxHandle =
-                    IlMachineTypeResolution.concretizeType
-                        ctx.LoggerFactory
-                        ctx.BaseClassTypes
-                        state
-                        ctx.BaseClassTypes.Corelib.DefinitionFullName
-                        ImmutableArray.Empty
-                        ImmutableArray.Empty
-                        (TypeDefn.PrimitiveType valuePrimitive)
-
-                let payload, _, state =
-                    CustomAttribValueLowering.toCliType
-                        ctx.LoggerFactory
-                        ctx.BaseClassTypes
-                        (CustomAttribArgPlan.Primitive valuePrimitive)
-                        decoded
-                        []
-                        state
-
-                let boxAddr, state =
-                    Boxing.boxValueType
-                        ctx.LoggerFactory
-                        ctx.BaseClassTypes
-                        boxHandle
-                        (EvalStackValue.ofCliType payload)
-                        state
-
-                state, CliType.ObjectRef (Some boxAddr), CliType.ObjectRef None
+            let state, typeCli = namedArgMemberType ctx header.ElemType isNull resolved state
 
             let state =
                 IlMachineState.writeManagedByrefWithBase

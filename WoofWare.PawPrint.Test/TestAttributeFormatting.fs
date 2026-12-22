@@ -21,10 +21,10 @@ module TestAttributeFormatting =
 
     [<Test>]
     let ``formatFixedArg Bool true / false`` () : unit =
-        AttributeFormatting.formatFixedArg (CustomAttribFixedArg.Bool true)
+        AttributeFormatting.formatFixedArg (CustomAttribFixedArg.Bool 1uy)
         |> shouldEqual "true"
 
-        AttributeFormatting.formatFixedArg (CustomAttribFixedArg.Bool false)
+        AttributeFormatting.formatFixedArg (CustomAttribFixedArg.Bool 0uy)
         |> shouldEqual "false"
 
     [<Test>]
