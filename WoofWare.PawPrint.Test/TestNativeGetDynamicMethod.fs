@@ -355,15 +355,9 @@ public abstract class Shape
         | Some result -> failwith $"unexpected %s{entryPoint} execution result: %O{result}"
         | None -> failwith $"%s{entryPoint} QCall did not match, or is not registered in NativeDispatch"
 
-    /// Runs the `RuntimeMethodHandle.IsDynamicMethod` FCall over a `RuntimeMethodHandleInternal`.
-    ///
-    /// This is PawPrint's model of `MethodDesc::IsNoMetadata()` — the bit
-    /// `RuntimeType.GetMethodBase` branches on first, because such a method has no token to look
-    /// up — so asserting through it pins that the QCall handler and that FCall handler agree. It
-    /// is a cross-component consistency check, not an outside oracle; the opposite polarity is
-    /// pinned by `IsDynamicMethod is false for a registry-minted handle` in
-    /// `TestMethodHandleRegistry.fs`.
-    let private invokeIsDynamicMethod
+    /// Runs a `RuntimeMethodHandle` FCall that takes one `RuntimeMethodHandleInternal`.
+    let private invokeRuntimeMethodHandleFCall
+        (methodName : string)
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
         (prepared : Program.PreparedProgram)
         (internalHandle : CliType)
@@ -373,7 +367,7 @@ public abstract class Shape
         let baseClassTypes = prepared.BaseClassTypes
 
         let state, declaringTypeInfo, method =
-            fcallMethod loggerFactory baseClassTypes runtimeMethodHandle "IsDynamicMethod" state
+            fcallMethod loggerFactory baseClassTypes runtimeMethodHandle methodName state
 
         let instruction =
             { state.ThreadState.[prepared.EntryThread].MethodState with
@@ -395,8 +389,18 @@ public abstract class Shape
         match NativeDispatch.tryExecute ctx with
         | Some (NativeHandlerResult.Completed (state, _)) ->
             IlMachineState.popEvalStack prepared.EntryThread state |> fst
-        | Some result -> failwith $"unexpected IsDynamicMethod execution result: %O{result}"
-        | None -> failwith "IsDynamicMethod did not match any native handler"
+        | Some result -> failwith $"unexpected %s{methodName} execution result: %O{result}"
+        | None -> failwith $"%s{methodName} did not match any native handler"
+
+    /// Runs the `RuntimeMethodHandle.IsDynamicMethod` FCall over a `RuntimeMethodHandleInternal`.
+    ///
+    /// This is PawPrint's model of `MethodDesc::IsNoMetadata()` — the bit
+    /// `RuntimeType.GetMethodBase` branches on first, because such a method has no token to look
+    /// up — so asserting through it pins that the QCall handler and that FCall handler agree. It
+    /// is a cross-component consistency check, not an outside oracle; the opposite polarity is
+    /// pinned by `IsDynamicMethod is false for a registry-minted handle` in
+    /// `TestMethodHandleRegistry.fs`.
+    let private invokeIsDynamicMethod = invokeRuntimeMethodHandleFCall "IsDynamicMethod"
 
     /// Drives the `RuntimeMethodHandle.GetMethodTable` FCall and hands back what it pushed.
     let private invokeGetMethodTable
@@ -1235,6 +1239,23 @@ public abstract class Shape
 
         invokeIsDynamicMethod loggerFactory prepared (internalHandleOfStub state stubAddress) state
         |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 1))
+
+    /// A `DynamicMethodDesc` is classified `mcDynamic`, and `MethodDesc::GetNumGenericMethodArgs`
+    /// answers 0 for every method not classified `mcInstantiated`.
+    [<Test>]
+    let ``the minted handle has no generic parameters`` () : unit =
+        let loggerFactory, prepared, state = loadFixture ()
+
+        let stubAddress, _, state =
+            mintOne loggerFactory prepared "Probe" signatureWithInteriorNuls doublingBody state
+
+        invokeRuntimeMethodHandleFCall
+            "GetGenericParameterCount"
+            loggerFactory
+            prepared
+            (internalHandleOfStub state stubAddress)
+            state
+        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
 
     [<Test>]
     let ``the name and signature round-trip`` () : unit =
