@@ -178,7 +178,7 @@ module SocketOptionPal =
     let maxLingerSeconds (platform : SimulatedUnixPlatform) : int =
         match SimulatedUnixPlatform.flavour platform with
         | SimulatedUnixFlavour.Linux -> 65535
-        | SimulatedUnixFlavour.Darwin -> 32767 / 100
+        | SimulatedUnixFlavour.Darwin -> 32767 / SysConfPal.clockTicksPerSecond
 
     /// Whether `SystemNative_SetLingerOption` answers a failed `setsockopt`'s
     /// EINVAL with success: on Darwin, which answers EINVAL for a socket whose

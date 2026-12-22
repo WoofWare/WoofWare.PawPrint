@@ -195,9 +195,11 @@
     <Compile Include="Native\DirectoryEntryPal.fs" />
     <Compile Include="Native\DirectoryStream.fs" />
     <Compile Include="Native\SocketShimPal.fs" />
+    <Compile Include="Native\SysConfPal.fs" />
     <Compile Include="Native\SocketOptionPal.fs" />
     <Compile Include="Native\OsThreadIdPal.fs" />
     <Compile Include="Native\SysLogPriorityPal.fs" />
+    <Compile Include="Native\TcpStatePal.fs" />
     <Compile Include="Native\LinuxGetRandom.fs" />
     <Compile Include="Native\MinipalRandom.fs" />
     <Compile Include="Native\NativeCall.fs" />
