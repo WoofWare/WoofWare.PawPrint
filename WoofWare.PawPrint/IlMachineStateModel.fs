@@ -73,6 +73,8 @@ type RuntimeSetup =
 type RuntimeHandles =
     {
         TypeHandles : TypeHandleRegistry
+        /// Every live `z_stream` the compression natives have handed out to the guest.
+        ZLibStreams : ZLibStreamRegistry
         GcHandles : GcHandleRegistry
         /// Every live `EVP_MD_CTX` the OpenSSL digest natives have handed out to the guest.
         EvpDigests : EvpDigestRegistry
@@ -288,6 +290,7 @@ type IlMachineState =
     member this.Debugger : DebuggerState = this.Setup.Debugger
 
     member this.TypeHandles : TypeHandleRegistry = this.Handles.TypeHandles
+    member this.ZLibStreams : ZLibStreamRegistry = this.Handles.ZLibStreams
     member this.GcHandles : GcHandleRegistry = this.Handles.GcHandles
     member this.EvpDigests : EvpDigestRegistry = this.Handles.EvpDigests
     member this.Hmacs : HmacRegistry = this.Handles.Hmacs
