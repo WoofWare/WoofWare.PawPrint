@@ -800,7 +800,7 @@ public sealed class TypeAttribute : System.Attribute
         |> snd
 
     [<Test>]
-    let ``TYPE fixed arg: first entry calls TypeNameResolver with the name and the decorated module, writing nothing``
+    let ``TYPE fixed arg: first entry calls TypeNameResolver with the name and the decorated assembly, writing nothing``
         ()
         : unit
         =
@@ -819,12 +819,11 @@ public sealed class TypeAttribute : System.Attribute
 
         let threadState = state.ThreadState.[prep.Thread]
 
-        // The callee is CoreLib's own resolver -- the method CoreCLR's `GetTypeHelper` calls
-        // into -- given the name as a managed string and the decorated module as its scope.
+        // The callee is the resolver CoreCLR's own `GetTypeHelper` calls, given the name as a span
+        // and the decorated module's assembly to look an unqualified name up in.
         let activeFrame = threadState.MethodState
 
-        activeFrame.ExecutingMethod.Name
-        |> shouldEqual "GetTypeReferencedByCustomAttribute"
+        activeFrame.ExecutingMethod.Name |> shouldEqual "GetTypeHelper"
 
         activeFrame.ExecutingMethod.RequiredDeclaringType.Namespace
         |> shouldEqual "System.Reflection"
@@ -832,17 +831,48 @@ public sealed class TypeAttribute : System.Attribute
         activeFrame.ExecutingMethod.RequiredDeclaringType.Name
         |> shouldEqual "TypeNameResolver"
 
-        activeFrame.Arguments.Length |> shouldEqual 2
+        activeFrame.Arguments.Length |> shouldEqual 5
 
         match activeFrame.Arguments.[0] with
-        | CliType.ObjectRef (Some nameAddr) ->
-            ManagedHeap.getStringContents nameAddr state.ManagedHeap
-            |> shouldEqual (Some "System.Int32")
-        | other -> failwithf "Expected resolver arg 0 to be the type name, got %A" other
+        | CliType.ValueType span ->
+            let field (name : string) : CliType =
+                CliValueType.DereferenceFieldById
+                    (IlMachineState.requiredOwnInstanceFieldId state span.Declared name)
+                    span
 
-        match activeFrame.Arguments.[1] with
-        | CliType.ObjectRef (Some moduleAddr) -> moduleAddr |> shouldEqual prep.ModuleAddr
-        | other -> failwithf "Expected resolver arg 1 to be the decorated RuntimeModule, got %A" other
+            field "_length"
+            |> shouldEqual (CliType.Numeric (CliNumericType.Int32 "System.Int32".Length))
+
+            match field "_reference" with
+            | CliType.RuntimePointer (CliRuntimePointer.Managed (ManagedPointerSource.Byref {
+                                                                                                Root = ByrefRoot.StringCharAt (nameAddr,
+                                                                                                                               0)
+                                                                                                Projections = []
+                                                                                            })) ->
+                ManagedHeap.getStringContents nameAddr state.ManagedHeap
+                |> shouldEqual (Some "System.Int32")
+            | other -> failwithf "Expected the span to start at a string's first character, got %A" other
+        | other -> failwithf "Expected resolver arg 0 to be the type name's span, got %A" other
+
+        let assemblyAddr, _ =
+            NativeRuntimeTypeHelpers.getOrAllocateRuntimeAssembly
+                fixture.LoggerFactory
+                fixture.BaseClassTypes
+                fixture.GuestAssembly.Name.FullName
+                state
+
+        // The assembly; throwOnError; not requireAssemblyQualifiedName; no unsafe accessor.
+        activeFrame.Arguments
+        |> Seq.skip 1
+        |> Seq.map CliType.unwrapPrimitiveLike
+        |> Seq.toList
+        |> shouldEqual
+            [
+                CliType.ObjectRef (Some assemblyAddr)
+                CliType.ofBool true
+                CliType.ofBool false
+                CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
+            ]
 
         // Beneath it, this frame holds only the sentinel: the answer lands above it on return.
         (qCallFrame fixture threadState).EvaluationStack.Values
@@ -1436,7 +1466,7 @@ public sealed class TypeAttribute : System.Attribute
         match executeNamedArgHandler fixture prep.Thread prep.State with
         | NativeHandlerResult.PushedManagedCallee (state, _) ->
             state.ThreadState.[prep.Thread].MethodState.ExecutingMethod.Name
-            |> shouldEqual "GetTypeReferencedByCustomAttribute"
+            |> shouldEqual "GetTypeHelper"
 
             for slot in [ prep.NameArr ; prep.TypeArr ; prep.ValueArr ] do
                 IlMachineState.getArrayValue slot 0 state

@@ -628,13 +628,13 @@ module CustomAttribute =
             else
                 Error (sprintf "CustomAttrib blob: invalid PackedLen leading byte 0x%02X" first)
 
-    /// <summary>
-    /// Read a <c>SerString</c> (ECMA-335 II.23.3) starting at the given offset.
-    /// Returns <c>None</c> for the null sentinel (a single <c>0xFF</c> byte) and
-    /// <c>Some s</c> for an empty or non-empty UTF-8 string, paired with the
-    /// offset of the first byte after the SerString.
-    /// </summary>
-    let internal readSerString (blob : ImmutableArray<byte>) (offset : int) : Result<string option * int, string> =
+    /// The bytes of the <c>SerString</c> (ECMA-335 II.23.3) at `offset`, undecoded, and the offset of
+    /// the first byte after it. `None` for the null sentinel, a single `0xFF` byte.
+    let private readSerStringBytes
+        (blob : ImmutableArray<byte>)
+        (offset : int)
+        : Result<byte array option * int, string>
+        =
         let len = blob.Length
 
         if offset >= len then
@@ -655,8 +655,35 @@ module CustomAttribute =
                 else
                     let bytes = Array.zeroCreate<byte> length
                     blob.CopyTo (bodyStart, bytes, 0, length)
-                    let s = System.Text.Encoding.UTF8.GetString bytes
-                    Ok (Some s, bodyStart + length)
+                    Ok (Some bytes, bodyStart + length)
+
+    let private strictUtf8 : System.Text.UTF8Encoding =
+        System.Text.UTF8Encoding (false, true)
+
+    /// <summary>
+    /// Read a <c>SerString</c> (ECMA-335 II.23.3) starting at the given offset.
+    /// Returns <c>None</c> for the null sentinel (a single <c>0xFF</c> byte) and
+    /// <c>Some s</c> for an empty or non-empty UTF-8 string, paired with the
+    /// offset of the first byte after the SerString. An error if the bytes are not
+    /// well-formed UTF-8.
+    /// </summary>
+    let internal readSerString (blob : ImmutableArray<byte>) (offset : int) : Result<string option * int, string> =
+        match readSerStringBytes blob offset with
+        | Error e -> Error e
+        | Ok (None, next) -> Ok (None, next)
+        | Ok (Some bytes, next) ->
+            // CoreCLR's own decoder agrees with .NET's on well-formed text only. Measured on .NET 10
+            // and 11: it reads ED A0 80 as two U+FFFD, where .NET's replacement gives three, and
+            // throws ArgumentException for F0 90 80.
+            try
+                Ok (Some (strictUtf8.GetString bytes), next)
+            with :? System.Text.DecoderFallbackException ->
+                Error (
+                    sprintf
+                        "TODO: CustomAttrib blob: the SerString at offset %d (%s) is not well-formed UTF-8, and what CoreCLR's decoder makes of that is not modelled"
+                        offset
+                        (System.Convert.ToHexString bytes)
+                )
 
     /// <summary>
     /// The part of shape resolution that needs no type resolution at all: primitives, <c>object</c>,
@@ -1524,6 +1551,32 @@ module CustomAttribute =
 
         loop (int namedCount) afterCount None None
 
+    /// The serialised names in the value of a <c>CallConvs</c> argument, an array of types, at
+    /// `offset`, and the offset of the first byte after it. `None` for the null array.
+    let private readConventionNames
+        (blob : ImmutableArray<byte>)
+        (offset : int)
+        : Result<string option list option * int, string>
+        =
+        match readPrimitiveValue blob PrimitiveType.UInt32 offset with
+        | Error e -> Error e
+        | Ok (CustomAttribFixedArg.U4 0xFFFFFFFFu, next) -> Ok (None, next)
+        | Ok (CustomAttribFixedArg.U4 count, next) ->
+            let rec go (remaining : uint32) (cursor : int) (acc : string option list) =
+                if remaining = 0u then
+                    Ok (Some (List.rev acc), cursor)
+                else
+                    match readSerStringBytes blob cursor with
+                    | Error e -> Error e
+                    | Ok (name, next) ->
+                        // Replacing what is ill-formed cannot make a name match: each that CoreCLR
+                        // compares these with is ASCII.
+                        let name = name |> Option.map System.Text.Encoding.UTF8.GetString
+                        go (remaining - 1u) next (name :: acc)
+
+            go count next []
+        | Ok (other, _) -> failwith $"logic error: reading a UInt32 produced %A{other}"
+
     /// <summary>
     /// Decode a <c>CustomAttrib</c> blob as CoreCLR's VM does an application of a calling-convention
     /// attribute: no constructor arguments, then the named arguments, each as a field or as a
@@ -1563,7 +1616,7 @@ module CustomAttribute =
         let rec loop
             (remaining : int)
             (cursor : int)
-            (callConvs : CustomAttribFixedArg list option option)
+            (callConvs : string option list option option)
             (entryPointSeen : bool)
             (associatedSourceTypeSeen : bool)
             : Result<CallConvsArgument * bool, string>
@@ -1574,16 +1627,7 @@ module CustomAttribute =
                     match callConvs with
                     | None -> CallConvsArgument.Unnamed
                     | Some None -> CallConvsArgument.NullArray
-                    | Some (Some elements) ->
-                        elements
-                        |> List.map (fun element ->
-                            match element with
-                            | CustomAttribFixedArg.Type name -> name
-                            | other ->
-                                failwith
-                                    $"logic error: reading an array of types produced the element %A{other}, which is not a type"
-                        )
-                        |> CallConvsArgument.Types
+                    | Some (Some names) -> CallConvsArgument.Types names
 
                 Ok (callConvs, associatedSourceTypeSeen)
             else
@@ -1609,18 +1653,15 @@ module CustomAttribute =
                 if callConvs.IsSome then
                     repeated name cursor
                 else
-                    match readElem (CustomAttribArgShape.SzArray CustomAttribArgShape.Type) blob valueOffset with
+                    match readConventionNames blob valueOffset with
                     | Error e -> Error e
-                    | Ok (CustomAttribFixedArg.Array elements, next) ->
-                        loop (remaining - 1) next (Some elements) entryPointSeen associatedSourceTypeSeen
-                    | Ok (other, _) ->
-                        failwith $"logic error: reading an array of types produced %A{other}, which is not an array"
+                    | Ok (names, next) -> loop (remaining - 1) next (Some names) entryPointSeen associatedSourceTypeSeen
             | CustomAttribFieldOrPropType.Scalar (CustomAttribSerializationType.Primitive PrimitiveType.String),
               "EntryPoint" when declaresEntryPoint ->
                 if entryPointSeen then
                     repeated name cursor
                 else
-                    match readSerString blob valueOffset with
+                    match readSerStringBytes blob valueOffset with
                     | Error e -> Error e
                     | Ok (_, next) -> loop (remaining - 1) next callConvs true associatedSourceTypeSeen
             // .NET 10's `[UnmanagedCallersOnly]` refuses this argument before reading its value,
@@ -1631,7 +1672,7 @@ module CustomAttribute =
                 if associatedSourceTypeSeen then
                     repeated name cursor
                 else
-                    match readSerString blob valueOffset with
+                    match readSerStringBytes blob valueOffset with
                     | Error e -> Error e
                     | Ok (_, next) -> loop (remaining - 1) next callConvs entryPointSeen true
             | elemType, name ->
