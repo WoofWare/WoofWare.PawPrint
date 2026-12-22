@@ -702,6 +702,84 @@ module TestSubstitutionComparisonSharing =
         TypeConcretization.substitutionsEquivalent ctx IAssemblyLoad.alreadyLoadedOnly left right
         |> fst
 
+    /// One argument, `spelling`, read in CoreLib over the variables of a definition.
+    let private oneArgument (spelling : TypeDefn) : TypeConcretization.SubstitutionContext =
+        TypeConcretization.SubstitutionContext.forDefinition keyValuePair 1
+        |> TypeConcretization.SubstitutionContext.forBase corelibName (ImmutableArray.Create spelling)
+
+    let private definitionNamed (name : string) : TypeDefn =
+        corelib.TryGetTopLevelTypeDef "System" name
+        |> Option.defaultWith (fun () -> failwith $"expected System.%s{name} in corelib")
+        |> fun ty -> TypeDefn.FromDefinition (ty.Identity, SignatureTypeKind.Class)
+
+    /// CoreCLR compares two definitions of one module by their tokens. A type that implements `n`
+    /// instantiations of one interface makes `n(n-1)/2` such comparisons, so the constant matters.
+    [<Test>]
+    let ``comparing two definitions of one assembly costs little`` () : unit =
+        let version = definitionNamed "Version"
+        let random = definitionNamed "Random"
+
+        for left, right, expected in [ version, random, false ; version, version, true ] do
+            let left = oneArgument left
+            let right = oneArgument right
+
+            // One untimed call first, so that one-off work is not charged to the measurement.
+            measure left right |> ignore<bool * int64>
+            let answer, allocated = measure left right
+            TestContext.Out.WriteLine $"equal=%b{expected}: %d{allocated} bytes"
+            answer |> shouldEqual expected
+
+            // 560 at most in Release and 920 in Debug. Building a failure's description for each
+            // comparison, with two assembly names in it, would add over 460.
+            allocated |> shouldBeSmallerThan 1000L
+
+    /// A comparison that cannot be answered says which two assemblies' signatures it was comparing.
+    [<Test>]
+    let ``a comparison that meets malformed metadata names both assemblies`` () : unit =
+        let image =
+            Roslyn.compileAssembly
+                "SubstitutionComparisonDiagnostic"
+                Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
+                []
+                [ "public class Holder { public System.Version Field; }" ]
+
+        let assembly =
+            use stream = new IO.MemoryStream (image)
+            let _, loggerFactory = LoggerFactory.makeTest ()
+            AssemblyApi.read loggerFactory None stream
+
+        // `System.Version` as a nested type whose enclosing TypeRef row the module does not have.
+        let danglingReference : TypeDefn =
+            assembly.TypeRefs.Values
+            |> Seq.find (fun typeRef -> typeRef.Namespace = "System" && typeRef.Name = "Version")
+            |> fun typeRef ->
+                { typeRef with
+                    ResolutionScope =
+                        TypeRefResolutionScope.TypeRef (
+                            Ecma335.MetadataTokens.TypeReferenceHandle (assembly.TypeRefs.Count + 1)
+                        )
+                }
+            |> fun typeRef -> TypeDefn.FromReference (typeRef, SignatureTypeKind.Class)
+
+        let ctx =
+            { concretizationContext with
+                LoadedAssemblies =
+                    LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ; assembly ]
+            }
+
+        let left =
+            TypeConcretization.SubstitutionContext.forDefinition keyValuePair 1
+            |> TypeConcretization.SubstitutionContext.forBase
+                assembly.DefinitionFullName
+                (ImmutableArray.Create danglingReference)
+
+        match compareIn ctx left (oneArgument (definitionNamed "Version")) with
+        | Error (TypeBindingFailure.Unmodelled unmodelled) ->
+            unmodelled.Diagnostic
+            |> shouldContainText
+                $"comparing a signature of %s{assembly.DefinitionFullName} with one of %s{corelibName}: type reference Version"
+        | other -> failwith $"expected the comparison to be refused, got %A{other}"
+
     /// Being the same object is not being equal: comparing an element with itself can refuse, so a
     /// context compared with itself must refuse wherever comparing it with an equal copy does. Both
     /// at the root, and through a type variable, where the comparison keys pairs by identity.
