@@ -62,6 +62,11 @@ module BaseChainLoading =
                     }
             )
 
+    /// <summary>
+    /// Load the assemblies the base-type chain of <paramref name="handle"/>, a definition of
+    /// <paramref name="assy"/>, runs through. <paramref name="visited"/> holds the definitions the
+    /// walk has passed through on its way here.
+    /// </summary>
     /// <remarks>
     /// This threads the <c>DumpedAssembly</c> itself rather than its <c>AssemblyName</c>, and
     /// deliberately so: <c>LoadedAssemblies</c> is keyed by definition <em>full name</em>, and
@@ -73,37 +78,45 @@ module BaseChainLoading =
     let rec private ensureBaseTypeAssembliesLoaded
         (loadAssembly : IAssemblyLoad)
         (assemblies : LoadedAssemblies)
+        (visited : ResolvedTypeIdentity list)
         (assy : DumpedAssembly)
-        (baseTypeInfo : BaseTypeInfo option)
+        (handle : TypeDefinitionHandle)
         : LoadedAssemblies * BaseChainFailure option
         =
-        match baseTypeInfo with
+        let typeDef = assy.TypeDefs.[handle]
+        let identity = typeDef.Identity
+
+        // CoreCLR loads a generic parent's definition before the instantiation, so its recursion check
+        // meets a definition again whatever arguments the chain spells: identities of definitions are
+        // the right thing to compare. A list, because a chain is a handful of types long.
+        if List.contains identity visited then
+            assemblies, Some (BaseChainFailure.Circular identity)
+        else
+
+        let visited = identity :: visited
+
+        match typeDef.BaseType with
         | None -> assemblies, None
-        | Some (BaseTypeInfo.TypeDef handle) ->
-            let baseType = assy.TypeDefs.[handle]
-            ensureBaseTypeAssembliesLoaded loadAssembly assemblies assy baseType.BaseType
-        | Some (BaseTypeInfo.TypeRef handle) ->
-            let typeRef = assy.TypeRefs.[handle]
+        | Some (BaseTypeInfo.TypeDef baseHandle) ->
+            ensureBaseTypeAssembliesLoaded loadAssembly assemblies visited assy baseHandle
+        | Some (BaseTypeInfo.TypeRef baseHandle) ->
+            let typeRef = assy.TypeRefs.[baseHandle]
 
             match ensureTypeRefResolved loadAssembly assemblies assy typeRef with
             | newAssemblies, Error failure -> newAssemblies, Some failure
             | newAssemblies, Ok (resolvedAssembly, resolvedHandle) ->
-
-            let resolvedType = resolvedAssembly.TypeDefs.[resolvedHandle]
-            ensureBaseTypeAssembliesLoaded loadAssembly newAssemblies resolvedAssembly resolvedType.BaseType
-        | Some (BaseTypeInfo.TypeSpec handle) ->
-            let typeSpec = assy.TypeSpecs.[handle].Signature
+                ensureBaseTypeAssembliesLoaded loadAssembly newAssemblies visited resolvedAssembly resolvedHandle
+        | Some (BaseTypeInfo.TypeSpec baseHandle) ->
+            let typeSpec = assy.TypeSpecs.[baseHandle].Signature
 
             match ensureTypeDefnResolved loadAssembly assemblies assy typeSpec with
             | newAssemblies, Error failure -> newAssemblies, Some failure
             | newAssemblies, Ok (resolvedAssembly, resolvedHandle) ->
-
-            let resolvedType = resolvedAssembly.TypeDefs.[resolvedHandle]
-            ensureBaseTypeAssembliesLoaded loadAssembly newAssemblies resolvedAssembly resolvedType.BaseType
+                ensureBaseTypeAssembliesLoaded loadAssembly newAssemblies visited resolvedAssembly resolvedHandle
 
     /// <summary>
     /// Load every assembly reachable from the base-type chain of the given type definition, or
-    /// report the first reference that would not bind.
+    /// report the first reference that would not bind, or that the chain is circular.
     /// </summary>
     /// <remarks>
     /// <para><paramref name="assy"/> must be the canonical instance for the assembly which defines
@@ -119,5 +132,4 @@ module BaseChainLoading =
         (typeDefinitionHandle : TypeDefinitionHandle)
         : LoadedAssemblies * BaseChainFailure option
         =
-        let typeDef = assy.TypeDefs.[typeDefinitionHandle]
-        ensureBaseTypeAssembliesLoaded loadAssembly assemblies assy typeDef.BaseType
+        ensureBaseTypeAssembliesLoaded loadAssembly assemblies [] assy typeDefinitionHandle

@@ -1,0 +1,591 @@
+namespace WoofWare.PawPrint.Test
+
+open System
+open System.Collections.Immutable
+open System.IO
+open System.Reflection
+open System.Reflection.Metadata
+open System.Reflection.Metadata.Ecma335
+open System.Reflection.PortableExecutable
+open System.Runtime.ExceptionServices
+open System.Runtime.Loader
+open System.Threading
+open FsCheck
+open FsCheck.FSharp
+open FsUnitTyped
+open NUnit.Framework
+open WoofWare.PawPrint
+
+/// Classes whose base type chain never ends, which C# refuses to compile and CoreCLR refuses to load:
+/// a `TypeLoadException` naming the first definition that following the chain reaches twice.
+/// PawPrint must give that answer, and above all must give one rather than follow the chain for ever,
+/// on every route to the chain: a type definition's own token, a forwarder, a guest's
+/// `Assembly.GetType`, and the class declaring the entry point.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+module TestCircularBaseType =
+
+    let private loggerFactory = snd (LoggerFactory.makeTest ())
+    let private corelib = Assembly.readFile loggerFactory HostImage.coreLibPath
+    let private bct = BaseClassTypes.ofCorelib corelib
+
+    /// `f`'s answer, failing instead if there is none after several minutes: what this fixture
+    /// guards against is a walk that never ends, which would otherwise hang the test run.
+    let private terminates (f : unit -> 'a) : 'a =
+        let mutable result : Result<'a, ExceptionDispatchInfo> option = None
+
+        let run () : unit =
+            try
+                result <- Some (Ok (f ()))
+            with e ->
+                result <- Some (Error (ExceptionDispatchInfo.Capture e))
+
+        let thread = Thread (run, IsBackground = true)
+        thread.Start ()
+
+        if not (thread.Join (TimeSpan.FromMinutes 5.0)) then
+            failwith "still running after the time allowed: a base type chain is being followed without end"
+
+        match result with
+        | None -> failwith "BUG: the thread ended with no result"
+        | Some (Ok result) -> result
+        | Some (Error e) ->
+            e.Throw ()
+            failwith "unreachable"
+
+    /// A class of a hand-made set of assemblies.
+    type private Class =
+        {
+            /// The simple name of the assembly that declares it.
+            Assembly : string
+            Namespace : string
+            /// Its name in metadata, with any arity suffix.
+            Name : string
+            /// How many type parameters it declares: none or one.
+            Arity : int
+            /// The class enclosing it, by its index in the set, which must be in the same assembly.
+            Enclosing : int option
+            /// Its base class, by its index in the set; `None` for `System.Object`.
+            Base : int option
+        }
+
+    let private topLevel (assembly : string) (ns : string) (name : string) (baseClass : int option) : Class =
+        {
+            Assembly = assembly
+            Namespace = ns
+            Name = name
+            Arity = 0
+            Enclosing = None
+            Base = baseClass
+        }
+
+    /// The TypeDef row of the class at `index`: `<Module>` is row 1, and an assembly's classes follow
+    /// it in the set's order.
+    let private rowOf (classes : Class list) (index : int) : int =
+        let assembly = classes.[index].Assembly
+
+        2
+        + (classes
+           |> List.take index
+           |> List.filter (fun c -> c.Assembly = assembly)
+           |> List.length)
+
+    /// The image of the assembly `name`, declaring those of `classes` that are its own, and
+    /// forwarding to their own assemblies the classes at the indices `forwards`. A class extends a
+    /// generic one at its own type variable if it has one, and otherwise at `int`. With `entryPoint`,
+    /// the image is an executable whose first class declares `static int Main()`, returning 0.
+    let private emit (name : string) (classes : Class list) (forwards : int list) (entryPoint : bool) : byte[] =
+        let md = MetadataBuilder ()
+        let text (s : string) : StringHandle = md.GetOrAddString s
+
+        md.AddModule (0, text $"%s{name}.dll", md.GetOrAddGuid (Guid.NewGuid ()), GuidHandle (), GuidHandle ())
+        |> ignore<ModuleDefinitionHandle>
+
+        md.AddAssembly (
+            text name,
+            Version (1, 0, 0, 0),
+            StringHandle (),
+            BlobHandle (),
+            enum<AssemblyFlags> 0,
+            AssemblyHashAlgorithm.None
+        )
+        |> ignore<AssemblyDefinitionHandle>
+
+        let assemblyRef (name : string) (version : Version) (publicKeyToken : BlobHandle) : EntityHandle =
+            md.AddAssemblyReference (
+                text name,
+                version,
+                StringHandle (),
+                publicKeyToken,
+                enum<AssemblyFlags> 0,
+                BlobHandle ()
+            )
+            |> AssemblyReferenceHandle.op_Implicit
+
+        let objectRef : EntityHandle =
+            let coreLib = typeof<obj>.Assembly.GetName ()
+
+            let coreLibRef =
+                assemblyRef coreLib.Name coreLib.Version (md.GetOrAddBlob (coreLib.GetPublicKeyToken ()))
+
+            md.AddTypeReference (coreLibRef, text "System", text "Object")
+            |> TypeReferenceHandle.op_Implicit
+
+        let others =
+            classes
+            |> List.map (fun c -> c.Assembly)
+            |> List.distinct
+            |> List.filter (fun assembly -> assembly <> name)
+            |> List.map (fun assembly -> assembly, assemblyRef assembly (Version (1, 0, 0, 0)) (BlobHandle ()))
+            |> Map.ofList
+
+        let definition (index : int) : EntityHandle =
+            let c = classes.[index]
+
+            if c.Assembly = name then
+                MetadataTokens.TypeDefinitionHandle (rowOf classes index)
+                |> TypeDefinitionHandle.op_Implicit
+            elif c.Enclosing.IsSome then
+                failwith "test bug: a base in another assembly must be a top-level class"
+            else
+                md.AddTypeReference (others.[c.Assembly], text c.Namespace, text c.Name)
+                |> TypeReferenceHandle.op_Implicit
+
+        let baseToken (c : Class) : EntityHandle =
+            match c.Base with
+            | None -> objectRef
+            | Some index when classes.[index].Arity = 0 -> definition index
+            | Some index ->
+                let blob = BlobBuilder ()
+                blob.WriteByte 0x15uy // GENERICINST
+                blob.WriteByte 0x12uy // CLASS
+                blob.WriteCompressedInteger (CodedIndex.TypeDefOrRef (definition index))
+                blob.WriteCompressedInteger 1
+
+                if c.Arity = 0 then
+                    blob.WriteByte 0x08uy // I4
+                else
+                    blob.WriteByte 0x13uy // VAR
+                    blob.WriteCompressedInteger 0
+
+                md.AddTypeSpecification (md.GetOrAddBlob blob)
+                |> TypeSpecificationHandle.op_Implicit
+
+        let mutable nextMethod = 1
+
+        let addType (attributes : TypeAttributes) (ns : string) (typeName : string) (baseType : EntityHandle) =
+            md.AddTypeDefinition (
+                attributes,
+                (if ns = "" then StringHandle () else text ns),
+                text typeName,
+                baseType,
+                MetadataTokens.FieldDefinitionHandle 1,
+                MetadataTokens.MethodDefinitionHandle nextMethod
+            )
+
+        addType TypeAttributes.NotPublic "" "<Module>" (EntityHandle ())
+        |> ignore<TypeDefinitionHandle>
+
+        let bodies = BlobBuilder ()
+
+        // Built when the first class is reached, so that the class owns the row.
+        let mutable main = MethodDefinitionHandle ()
+
+        for index, c in List.indexed classes do
+            if c.Assembly = name then
+                let visibility =
+                    if c.Enclosing.IsSome then
+                        TypeAttributes.NestedPublic
+                    else
+                        TypeAttributes.Public
+
+                let handle = addType visibility c.Namespace c.Name (baseToken c)
+
+                MetadataTokens.GetRowNumber (TypeDefinitionHandle.op_Implicit handle : EntityHandle)
+                |> shouldEqual (rowOf classes index)
+
+                match c.Enclosing with
+                | None -> ()
+                | Some enclosing ->
+                    md.AddNestedType (handle, MetadataTokens.TypeDefinitionHandle (rowOf classes enclosing))
+
+                if c.Arity = 1 then
+                    md.AddGenericParameter (
+                        TypeDefinitionHandle.op_Implicit handle,
+                        GenericParameterAttributes.None,
+                        text "T",
+                        0
+                    )
+                    |> ignore<GenericParameterHandle>
+
+                if entryPoint && main.IsNil then
+                    let il = InstructionEncoder (BlobBuilder ())
+                    il.LoadConstantI4 0
+                    il.OpCode ILOpCode.Ret
+
+                    main <-
+                        md.AddMethodDefinition (
+                            MethodAttributes.Public ||| MethodAttributes.Static,
+                            MethodImplAttributes.IL,
+                            text "Main",
+                            md.GetOrAddBlob [| 0x00uy ; 0x00uy ; 0x08uy |],
+                            MethodBodyStreamEncoder(bodies).AddMethodBody il,
+                            MetadataTokens.ParameterHandle 1
+                        )
+
+                    nextMethod <- 2
+
+        for index in forwards do
+            let c = classes.[index]
+
+            md.AddExportedType (
+                enum<TypeAttributes> 0x00200000, // tdForwarder
+                text c.Namespace,
+                text c.Name,
+                others.[c.Assembly],
+                0
+            )
+            |> ignore<ExportedTypeHandle>
+
+        let header =
+            if entryPoint then
+                PEHeaderBuilder.CreateExecutableHeader ()
+            else
+                PEHeaderBuilder.CreateLibraryHeader ()
+
+        let image = BlobBuilder ()
+
+        ManagedPEBuilder(header, MetadataRootBuilder md, bodies, entryPoint = main).Serialize image
+        |> ignore<BlobContentId>
+
+        image.ToArray ()
+
+    /// Each assembly of the set, by simple name, with its image.
+    let private emitAll (classes : Class list) : (string * byte[]) list =
+        classes
+        |> List.map (fun c -> c.Assembly)
+        |> List.distinct
+        |> List.map (fun name -> name, emit name classes [] false)
+
+    let private read (images : (string * byte[]) list) : Map<string, DumpedAssembly> =
+        images
+        |> List.map (fun (name, image) ->
+            use stream = new MemoryStream (image)
+            name, Assembly.read loggerFactory (Some $"%s{name}.dll") stream
+        )
+        |> Map.ofList
+
+    /// `IDS_CLASSLOAD_GENERAL`'s message.
+    let private couldNotLoad (typeName : string) (assemblyFullName : string) : string =
+        $"Could not load type '%s{typeName}' from assembly '%s{assemblyFullName}'."
+
+    /// What loading each class does on the host: `None` if it loads, and otherwise the message of the
+    /// `TypeLoadException`.
+    let private hostOutcomes (classes : Class list) (images : (string * byte[]) list) : string option list =
+        let context = AssemblyLoadContext ("CircularBaseType", isCollectible = true)
+
+        try
+            let loaded =
+                images
+                |> List.map (fun (name, image) ->
+                    use stream = new MemoryStream (image)
+                    name, context.LoadFromStream stream
+                )
+                |> Map.ofList
+
+            context.add_Resolving (fun _ name -> Map.tryFind name.Name loaded |> Option.toObj)
+
+            classes
+            |> List.mapi (fun index c ->
+                try
+                    loaded.[c.Assembly].ManifestModule.ResolveType (0x02000000 + rowOf classes index)
+                    |> ignore<Type>
+
+                    None
+                with :? TypeLoadException as e ->
+                    Some e.Message
+            )
+        finally
+            context.Unload ()
+
+    /// The message of the `TypeLoadException` that refusing to load `definition` stands for.
+    let private refusalMessage (assemblies : LoadedAssemblies) (definition : ResolvedTypeIdentity) : string =
+        let assembly = assemblies.ByDefinitionName definition.AssemblyFullName
+        couldNotLoad (AssemblyApi.fullName assembly definition) assembly.DefinitionFullName
+
+    /// What a class's base chain is like.
+    [<RequireQualifiedAccess>]
+    type private Chain =
+        /// It ends at `System.Object`.
+        | Ends
+        /// The class is its own base.
+        | OwnBase
+        /// The class is in a cycle of several.
+        | InCycle
+        /// The class is outside the cycle its chain enters.
+        | EntersCycle
+        /// The chain's cycle passes through more than one assembly.
+        | CycleAcrossAssemblies
+        /// The chain's cycle passes through both a generic class and one that is not.
+        | CycleThroughGeneric
+
+    let private chainOf (classes : Class list) (start : int) : Chain list =
+        let rec follow (seen : int list) (current : int) : Chain list =
+            match List.tryFindIndex ((=) current) seen with
+            | Some position ->
+                let cycle = List.take (position + 1) seen
+
+                [
+                    if List.contains start cycle then
+                        if cycle.Length = 1 then Chain.OwnBase else Chain.InCycle
+                    else
+                        Chain.EntersCycle
+
+                    if (cycle |> List.distinctBy (fun i -> classes.[i].Assembly)).Length > 1 then
+                        Chain.CycleAcrossAssemblies
+
+                    if (cycle |> List.distinctBy (fun i -> classes.[i].Arity)).Length > 1 then
+                        Chain.CycleThroughGeneric
+                ]
+            | None ->
+                match classes.[current].Base with
+                | None -> [ Chain.Ends ]
+                | Some next -> follow (current :: seen) next
+
+        follow [] start
+
+    let private genClasses : Gen<Class list> =
+        gen {
+            let! count = Gen.choose (1, 7)
+
+            return!
+                [ 0 .. count - 1 ]
+                |> List.map (fun index ->
+                    gen {
+                        let! assembly = Gen.elements [ "Left" ; "Right" ]
+                        let! arity = Gen.frequency [ 2, Gen.constant 0 ; 1, Gen.constant 1 ]
+
+                        let! baseClass =
+                            Gen.frequency [ 1, Gen.constant None ; 4, Gen.choose (0, count - 1) |> Gen.map Some ]
+
+                        let suffix = if arity = 0 then "" else "`1"
+
+                        return
+                            { topLevel assembly "N" $"C%d{index}%s{suffix}" baseClass with
+                                Arity = arity
+                            }
+                    }
+                )
+                |> Gen.sequenceToList
+        }
+
+    /// Every class of a generated set loads, or is refused naming the same class, as on the host.
+    [<Test>]
+    let ``Loading a base chain agrees with the host, circular or not`` () : unit =
+        let property (cover : Chain -> unit) (classes : Class list) : unit =
+            let images = emitAll classes
+            let host = hostOutcomes classes images
+            let dumped = read images
+
+            let assemblies =
+                LoadedAssemblies.ofAssemblies HostImage.nativeRuntime (corelib :: List.ofSeq dumped.Values)
+
+            let outcome (index : int) (c : Class) : string option =
+                let handle = MetadataTokens.TypeDefinitionHandle (rowOf classes index)
+
+                let assemblies, failure =
+                    BaseChainLoading.tryEnsureTypeDefinitionBaseAssembliesLoaded
+                        (TypeResolution.directoryLoader loggerFactory HostImage.runtimeDirs)
+                        assemblies
+                        dumped.[c.Assembly]
+                        handle
+
+                match failure with
+                | None -> None
+                | Some (BaseChainFailure.Circular definition) -> Some (refusalMessage assemblies definition)
+                | Some other -> failwith $"unexpected failure: %O{other}"
+
+            classes |> List.mapi outcome |> shouldEqual host
+
+            for index in 0 .. classes.Length - 1 do
+                chainOf classes index |> List.iter cover
+
+        let coverage =
+            terminates (fun () -> CoverageSample.check Config.QuickThrowOnFailure (Arb.fromGen genClasses) property)
+
+        for chain in
+            [
+                Chain.Ends
+                Chain.OwnBase
+                Chain.InCycle
+                Chain.EntersCycle
+                Chain.CycleAcrossAssemblies
+                Chain.CycleThroughGeneric
+            ] do
+            Assert.That (coverage.Count chain, Is.GreaterThanOrEqualTo 20, $"%A{chain}")
+
+    /// `D` is outside the cycle of `K` and `K2`.
+    let private entered : Class list =
+        [
+            topLevel "Left" "N" "K" (Some 1)
+            topLevel "Left" "N" "K2" (Some 0)
+            topLevel "Left" "N" "D" (Some 0)
+        ]
+
+    /// A type definition's token, which is read by loading its base chain.
+    [<Test>]
+    let ``A type definition token of a class with a circular base is refused`` () : unit =
+        let left = (read (emitAll entered)).["Left"]
+
+        let state =
+            (TypeSystemState.Empty HostImage.nativeRuntime).WithLoadedAssembly(corelib).WithLoadedAssembly left
+
+        let _, outcome =
+            terminates (fun () ->
+                TypeSystemState.lookupTypeDefn
+                    loggerFactory
+                    HostImage.runtimeDirs
+                    bct
+                    state
+                    left
+                    (MetadataTokens.TypeDefinitionHandle (rowOf entered 2))
+            )
+
+        let k = left.TypeDefs.[MetadataTokens.TypeDefinitionHandle (rowOf entered 0)]
+
+        match outcome with
+        | Error (TypeBindingFailure.Refused (TypeLoadRefusal.CircularBaseType definition)) ->
+            definition |> shouldEqual k.Identity
+        | other -> failwith $"expected a circular base, got %A{other}"
+
+    [<Test>]
+    let ``A forwarder arriving at a class with a circular base reports the cycle`` () : unit =
+        let dumped = read (("Facade", emit "Facade" entered [ 2 ] false) :: emitAll entered)
+
+        let facade = dumped.["Facade"]
+
+        let exported =
+            facade.TryGetTopLevelExportedType (Some "N") "D"
+            |> Option.defaultWith (fun () -> failwith "test bug: the facade forwards no N.D")
+
+        let _, outcome =
+            terminates (fun () ->
+                TypeResolution.tryResolveTypeFromExport
+                    loggerFactory
+                    HostImage.runtimeDirs
+                    facade
+                    exported
+                    ImmutableArray.Empty
+                    (LoadedAssemblies.ofAssemblies HostImage.nativeRuntime (corelib :: List.ofSeq dumped.Values))
+            )
+
+        let k =
+            dumped.["Left"].TypeDefs.[MetadataTokens.TypeDefinitionHandle (rowOf entered 0)]
+
+        match outcome with
+        | ExportedTypeResolution.BaseTypeCircular definition -> definition |> shouldEqual k.Identity
+        | other -> failwith $"expected a circular base, got %A{other}"
+
+    /// The exception reaches the guest whether or not it asked `GetType` to throw, naming the class as
+    /// CoreCLR does: with the classes enclosing it, reserved characters escaped, and a generic
+    /// definition without its parameters.
+    [<Test>]
+    let ``Assembly.GetType of a class with a circular base throws in the guest`` () : unit =
+        let name = "CircularBases"
+
+        let classes =
+            [
+                topLevel name "N" "Fine" None
+                topLevel name "N" "K" (Some 2)
+                topLevel name "N" "K2" (Some 1)
+                topLevel name "N" "D" (Some 1)
+                { topLevel name "" "Inner" (Some 4) with
+                    Enclosing = Some 0
+                }
+                { topLevel name "N" "G`1" (Some 5) with
+                    Arity = 1
+                }
+                topLevel name "" "A+B" (Some 6)
+            ]
+
+        let driver =
+            """
+using System;
+using System.Reflection;
+
+public static class Program
+{
+    static int Check(Assembly assembly, string name, string expected, bool throwOnError)
+    {
+        try
+        {
+            assembly.GetType(name, throwOnError);
+            return 1;
+        }
+        catch (TypeLoadException e)
+        {
+            if (e.TypeName != expected) return 2;
+            if (e.Message != "Could not load type '" + expected + "' from assembly '" + assembly.FullName + "'.") return 3;
+            return 0;
+        }
+    }
+
+    public static int Main()
+    {
+        Assembly assembly = typeof(N.Fine).Assembly;
+        string[] names = { "N.K", "N.K2", "N.D", "N.Fine+Inner", "N.G`1", "A\\+B" };
+        string[] refused = { "N.K", "N.K2", "N.K", "N.Fine+Inner", "N.G`1", "A\\+B" };
+
+        for (int i = 0; i < names.Length; i++)
+        {
+            int silent = Check(assembly, names[i], refused[i], false);
+            if (silent != 0) return 10 * (i + 1) + silent;
+
+            int throwing = Check(assembly, names[i], refused[i], true);
+            if (throwing != 0) return 10 * (i + 1) + 5 + throwing;
+        }
+
+        return assembly.GetType("N.Fine", true) == typeof(N.Fine) ? 0 : 1;
+    }
+}
+"""
+
+        let onHost, onPawPrint =
+            terminates (fun () -> FabricatedGuest.runOnBoth name (emit name classes [] false) "Driver" driver)
+
+        onHost |> shouldEqual (RealRuntimeResult.NormalExit 0)
+        onPawPrint |> shouldEqual (FabricatedOutcome.Exited 0)
+
+    /// PawPrint finds CoreLib by following the base chain of the class declaring `Main`, before any
+    /// guest code runs.
+    [<Test>]
+    let ``An entry point declared by a class with a circular base is refused`` () : unit =
+        let name = "CircularEntry"
+
+        let image =
+            emit name [ topLevel name "" "Program" (Some 1) ; topLevel name "" "Other" (Some 0) ] [] true
+
+        match RealRuntime.executeWithRealRuntime [||] image with
+        | RealRuntimeResult.UnhandledException report ->
+            report |> shouldContainText "TypeLoadException"
+            report |> shouldContainText "'Program'"
+        | other -> failwith $"the real runtime did not throw: %O{other}"
+
+        let dotnetRuntimes =
+            FrameworkUnderTest.assembliesFor
+                (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
+                GuestApplication.InMemory
+
+        let failure =
+            terminates (fun () ->
+                use peImage = new MemoryStream (image)
+
+                Assert.Catch (fun () ->
+                    BoundedRun.run loggerFactory name (Some name) peImage (HostConfig.Default dotnetRuntimes)
+                    |> ignore<RunEnd>
+                )
+            )
+
+        failure.Message
+        |> shouldContainText
+            $"the type definition 0x02000002 of %s{name}, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null with TypeLoadException: its base type chain is circular"

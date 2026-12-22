@@ -9,7 +9,7 @@ module NativeRuntimeAssembly =
     /// forwarder led nowhere, or the type it found depends on one that cannot be loaded.
     /// </summary>
     /// <remarks>
-    /// Three cases because .NET 10 does three different things, measured at both
+    /// Separate cases because .NET 10 answers each differently, measured at both
     /// <c>throwOnError</c> settings. They are not interchangeable: collapsing any two makes one of
     /// the two answers wrong.
     /// </remarks>
@@ -26,6 +26,10 @@ module NativeRuntimeAssembly =
         /// Raise <c>TypeLoadException</c>. Nothing on the way out catches it, so the guest sees it
         /// whichever way it asked.
         | BaseTypeAbsent of TypeResolutionMiss
+
+        /// Raise <c>TypeLoadException</c>, as for <c>BaseTypeAbsent</c>, naming this definition, at
+        /// which the base chain of the type found is circular.
+        | BaseTypeCircular of ResolvedTypeIdentity
 
     let private splitAtLastDot (name : string) : string * string =
         // CoreCLR's ns::FindSep walks back from the end and splits at the
@@ -711,6 +715,8 @@ module NativeRuntimeAssembly =
                 // catch in `RuntimeAssembly.GetTypeCore` does not apply and the guest sees it
                 // either way.
                 ForwarderMiss.BaseTypeAbsent typeMiss, state, None
+            | ExportedTypeResolution.BaseTypeCircular definition ->
+                ForwarderMiss.BaseTypeCircular definition, state, None
 
         // The walk asks the far side for the forwarder row's own spelling, exactly. Under
         // `ignoreCase` that is not the question CoreCLR asked: it carries the fold across the hop,
@@ -882,6 +888,9 @@ module NativeRuntimeAssembly =
                 | assemblies, Some (BaseChainFailure.BaseTypeAbsent typeMiss) ->
                     Choice1Of2 (ForwarderMiss.BaseTypeAbsent typeMiss),
                     state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
+                | assemblies, Some (BaseChainFailure.Circular definition) ->
+                    Choice1Of2 (ForwarderMiss.BaseTypeCircular definition),
+                    state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
                 | _, Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.LoadingNotPermitted _) as failure) ->
                     // Unreachable: the loader used here reads files.
                     failwith $"%s{operation}: %s{string<BaseChainFailure> failure}"
@@ -931,6 +940,22 @@ module NativeRuntimeAssembly =
                         $"Could not load type '%s{declaringType}+%s{spelled}' from assembly '%s{searchedIn}'."
 
                 NativeHandlerResult.raiseExceptionWithMessage ctx.BaseClassTypes.TypeLoadException (Some message) state
+            | ForwarderMiss.BaseTypeCircular definition ->
+                let definedIn =
+                    state.TypeSystem._LoadedAssemblies.ByDefinitionName definition.AssemblyFullName
+
+                // `ClassLoader::ThrowTypeLoadException` renders the name with
+                // `TypeString::AppendTypeKey`: the nesting chain, with reserved characters escaped,
+                // and no instantiation even for a generic definition.
+                let typeName =
+                    TypeInfo.escapedFullName
+                        (fun h -> definedIn.TypeDefs.[h])
+                        definedIn.TypeDefs.[definition.TypeDefinition.Get]
+
+                NativeHandlerResult.raiseExceptionWithFields
+                    ctx.BaseClassTypes.TypeLoadException
+                    (IlMachineMemberResolution.classLoadGeneralFields typeName definedIn.DefinitionFullName)
+                    state
         | Choice2Of2 typeInfo ->
             let runtimeTypeAddr, state =
                 if typeInfo.Generics.IsEmpty then

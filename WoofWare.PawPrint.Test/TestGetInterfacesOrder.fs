@@ -2547,11 +2547,12 @@ public struct S2<T> : IC<T[]> { }
             failwith $"the host answered [%s{render hostInterfaces}] and PawPrint [%s{render interfaces}]"
         | other -> failwith $"the host and PawPrint answered %A{other}"
 
-    /// The refusal of an interface hierarchy that reaches a definition whose load is already in
-    /// progress.
+    /// The refusal of an interface hierarchy, or a base chain, that reaches a definition whose load is
+    /// already in progress.
     let private isCycleRefusal (failure : TypeBindingFailure) : bool =
         match failure with
         | TypeBindingFailure.Unmodelled unmodelled -> unmodelled.Diagnostic.Contains "IDS_CLASSLOAD_GENERAL"
+        | TypeBindingFailure.Refused (TypeLoadRefusal.CircularBaseType _) -> true
         | _ -> false
 
     /// `N0<A, B> : I<A>, I<B>`, and `Nk<A, B> : N(k-1)<Pair<A, A>, Pair<A, B>>` up to `depth`, under
@@ -2797,9 +2798,7 @@ public struct S2<T> : IC<T[]> { }
         | other -> failwith $"PawPrint answered %A{other}"
 
     /// Shapes whose interface hierarchy reaches a definition already being loaded, which CoreCLR
-    /// refuses as a recursive load (`IDS_CLASSLOAD_GENERAL`). A row naming a class whose base chain
-    /// is a cycle (`K : K2`, `K2 : K`) is not here: the Loader's base-chain loading, which reading the
-    /// row's token runs before the walk sees the row, follows that chain without end (#2330).
+    /// refuses as a recursive load (`IDS_CLASSLOAD_GENERAL`).
     let private cycles : (string * Sketch list) list =
         [
             "I<T> : I<T*>",
@@ -2827,6 +2826,17 @@ public struct S2<T> : IC<T[]> { }
                 sketch "I`1" SketchKind.Interface 1 [ Spelling.Named ("J`1", [ Spelling.Var 0 ]) ]
                 sketch "J`1" SketchKind.Interface 1 [ Spelling.Named ("I`1", [ Spelling.Var 0 ]) ]
                 sketch "C" SketchKind.Class 0 [ Spelling.Named ("I`1", [ Spelling.Int32 ]) ]
+            ]
+            // Reading the row's token loads `K`'s base chain before the walk sees the row.
+            "a row naming a class K : K2, K2 : K",
+            [
+                { sketch "K" SketchKind.Class 0 [] with
+                    Base = Some (Spelling.Named ("K2", []))
+                }
+                { sketch "K2" SketchKind.Class 0 [] with
+                    Base = Some (Spelling.Named ("K", []))
+                }
+                sketch "C" SketchKind.Class 0 [ Spelling.Named ("K", []) ]
             ]
         ]
 

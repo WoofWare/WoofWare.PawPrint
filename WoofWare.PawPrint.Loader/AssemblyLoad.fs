@@ -32,12 +32,14 @@ type AssemblyLoadFailure =
 /// Why a type's base-type chain could not be walked to its end.
 /// </summary>
 /// <remarks>
-/// The two are different facts and the real runtime reports them differently, so a caller that
+/// These are different facts and the real runtime reports them differently, so a caller that
 /// surfaces them to a guest must not collapse them: an unbindable assembly is a
 /// <c>FileNotFoundException</c> that <c>RuntimeAssembly.GetTypeCore</c> catches when it was told
 /// not to throw, whereas a base type absent from an assembly that did bind is a
 /// <c>TypeLoadException</c> that escapes that catch and reaches the guest either way (measured
-/// against .NET 10, at both <c>throwOnError</c> values).
+/// against .NET 10, at both <c>throwOnError</c> values). A circular chain is a
+/// <c>TypeLoadException</c> which escapes it too, but naming a type that is declared (measured
+/// against .NET 10 and 11, likewise).
 /// </remarks>
 type BaseChainFailure =
     /// A reference in the chain names an assembly the loader would not bind.
@@ -47,6 +49,12 @@ type BaseChainFailure =
     /// metadata says it does.
     | BaseTypeAbsent of TypeResolutionMiss
 
+    /// The chain never ends, because a type in it derives from itself. The definition is the first
+    /// one the walk reaches twice, which is the one CoreCLR's `TypeLoadException` names: for a type
+    /// that is outside the cycle and derives from a type in it, that is where the chain enters the
+    /// cycle.
+    | Circular of ResolvedTypeIdentity
+
     /// The chain reaches a shape PawPrint does not implement walking.
     | Unmodelled of UnmodelledBinding
 
@@ -54,6 +62,7 @@ type BaseChainFailure =
         match this with
         | BaseChainFailure.LoadFailed failure -> string<AssemblyLoadFailure> failure
         | BaseChainFailure.BaseTypeAbsent miss -> $"base type is not declared where the metadata says: %O{miss}"
+        | BaseChainFailure.Circular definition -> TypeLoadRefusal.describe (TypeLoadRefusal.CircularBaseType definition)
         | BaseChainFailure.Unmodelled unmodelled -> unmodelled.Diagnostic
 
 type IAssemblyLoad =
