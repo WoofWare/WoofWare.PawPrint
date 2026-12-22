@@ -19,9 +19,9 @@ using System.Reflection;
 //
 // Returns 0 on success, or the number of the first check that failed.
 // Reference-free on purpose: the managed layer copies a boxed value-type argument with
-// `RuntimeHelpers.Box` over the box's raw data, and a struct holding a reference stops there on a
-// pre-existing gap (see the parked `RuntimeHelpersBoxReferenceContainingStruct.cs`, and
-// `ReflectionInvokeByRefReferenceStruct.cs` for this file's counterpart).
+// `RuntimeHelpers.Box` over the box's raw data, and copying a struct that holds a reference is a
+// different matter, which `ReflectionInvokeByRefReferenceStruct.cs` and
+// `ReflectionInvokeByRefNonNullReferenceStruct.cs` cover.
 public struct Pair
 {
     public int A;

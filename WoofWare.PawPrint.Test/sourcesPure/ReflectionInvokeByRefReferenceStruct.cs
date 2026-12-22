@@ -3,9 +3,11 @@ using System.Reflection;
 
 // `MethodBase.Invoke` with a `ref` parameter whose element is a struct holding a reference.
 // Before the byref is formed, `MethodBaseInvoker.CheckArguments` copies the boxed argument with
-// `RuntimeHelpers.Box(ref GetRawData(box), handle)` (`TryByRefFastPath`, MethodBaseInvoker.cs:391),
-// which is where a reference-holding struct stops today. The pass-through of the byref itself,
-// and a reference-free struct through it, are covered by `ReflectionInvokeByRefParameter.cs`.
+// `RuntimeHelpers.Box(ref GetRawData(box), handle)` (`TryByRefFastPath`), so this pins that copy for
+// a struct with a reference in it. The reference is null on the way in;
+// `ReflectionInvokeByRefNonNullReferenceStruct.cs` passes a non-null one. The pass-through of the
+// byref itself, and a reference-free struct through it, are covered by
+// `ReflectionInvokeByRefParameter.cs`.
 //
 // Returns 0 on success, or the number of the first check that failed.
 public struct WithRef
