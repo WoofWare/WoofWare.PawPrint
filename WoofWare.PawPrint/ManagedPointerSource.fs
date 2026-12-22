@@ -1128,23 +1128,20 @@ module ManagedPointerSource =
     /// Whether a projection chain keeps a byref inside the cell its array root names, so that
     /// the byref's address is the cell's start plus a displacement in `[0, cellSize)`.
     ///
-    /// A `Field` selected under the cell's own type lies inside the cell, because a field lies
-    /// inside its container; a `ReinterpretAs` moves nothing; and a byte cursor that no `Field`
-    /// precedes has had every whole stride folded into the index by
-    /// `normaliseTrailingByteOffset`, leaving a residual below the stride. Two shapes escape
-    /// that bound: a `Field` selected under a `ReinterpretAs`, whose offset is measured in a
-    /// type the cell need not contain; and a cursor after a `Field`, which is bounded relative
-    /// to the field rather than the cell — `&a[0].Y` viewed as bytes and advanced 4 is `&a[1]`
-    /// for `struct Pair { int X; int Y; }`.
+    /// A `ReinterpretAs` moves nothing, and a byte cursor that no `Field` precedes has had every
+    /// whole stride folded into the index by `normaliseTrailingByteOffset`, leaving a residual
+    /// below the stride. A `Field` escapes that bound. Its offset is measured in the type that
+    /// declares it, which the cell need not contain: a C# pointer cast emits no IL, so for
+    /// `int[] a`, `&((Pair*) &a[0])->Y` is a `Field` straight off `a[0]`, and is `&a[1]`. So does a
+    /// cursor after a `Field`, which is bounded relative to the field rather than the cell.
     let private staysWithinCell (projs : ByrefProjection list) : bool =
-        let rec walk (reinterpreted : bool) (throughField : bool) (rest : ByrefProjection list) : bool =
-            match rest with
-            | [] -> true
-            | ByrefProjection.Field _ :: rest -> not reinterpreted && walk reinterpreted true rest
-            | ByrefProjection.ReinterpretAs _ :: rest -> walk true throughField rest
-            | ByrefProjection.ByteOffset _ :: rest -> not throughField && walk reinterpreted throughField rest
-
-        walk false false projs
+        projs
+        |> List.forall (fun proj ->
+            match proj with
+            | ByrefProjection.Field _ -> false
+            | ByrefProjection.ReinterpretAs _
+            | ByrefProjection.ByteOffset _ -> true
+        )
 
     /// The sign of `addr(src2) - addr(src1)` — negative when `src2` sits at a lower byte
     /// address than `src1`, positive when higher, zero when equal — where the structure of
@@ -1155,7 +1152,7 @@ module ManagedPointerSource =
     /// only the sign. Use this for pointer comparisons (`cgt.un`, `clt.un`) where only order
     /// matters; use `tryByteOffsetWithinSameRoot` whenever the actual byte delta is required.
     ///
-    /// Precondition: byrefs reaching the array-index fallback path must be in canonical
+    /// Precondition: byte cursors into two elements of one array must be in canonical
     /// projection-list form — `ByteOffset` only as the trailing element under `ReinterpretAs`,
     /// and non-negative. Throws on violation rather than silently returning a wrong sign. The
     /// `< cellSize` half of the canonical bound (which we cannot verify here without heap
@@ -1189,11 +1186,12 @@ module ManagedPointerSource =
             // Same array. Element size is strictly positive, so when each pointer's byte
             // effect relative to its cell start lies in `[0, cellSize)` — which is what
             // `staysWithinCell` establishes — `compare idx2 idx1` agrees with the sign of the
-            // byte address delta `addr(src2) - addr(src1)` whenever the indices differ.
-            // Otherwise the order turns on field offsets within the element type, which this
-            // comparison does not carry: a chain that may have left its cell, or two chains
-            // into one cell that differ by more than a byte cursor (equal indices reach here
-            // only for those, `tryByteOffsetWithinSameRoot` having answered for the rest).
+            // byte address delta `addr(src2) - addr(src1)` whenever the indices differ. So it
+            // does when the chains are equal, since they then displace both by one amount.
+            // Otherwise the order turns on field offsets, which this comparison does not carry: a
+            // chain that may have left its cell, or two chains into one cell that differ by more
+            // than a byte cursor (equal indices reach here only for those,
+            // `tryByteOffsetWithinSameRoot` having answered for the rest).
             | ManagedPointerSource.Byref {
                                              Root = ByrefRoot.ArrayElement (arr1, idx1)
                                              Projections = projs1
@@ -1202,16 +1200,18 @@ module ManagedPointerSource =
                                              Root = ByrefRoot.ArrayElement (arr2, idx2)
                                              Projections = projs2
                                          } when arr1 = arr2 ->
-                validateByrefProjectionsAreCanonical src1 projs1
-                validateByrefProjectionsAreCanonical src2 projs2
-
-                if idx1 <> idx2 && staysWithinCell projs1 && staysWithinCell projs2 then
+                if idx1 <> idx2 && projs1 = projs2 then
+                    ByteAddressDeltaSign.Decided (compare idx2 idx1)
+                elif idx1 <> idx2 && staysWithinCell projs1 && staysWithinCell projs2 then
+                    // Only this answer relies on the bound that canonical form puts on a cursor.
+                    validateByrefProjectionsAreCanonical src1 projs1
+                    validateByrefProjectionsAreCanonical src2 projs2
                     ByteAddressDeltaSign.Decided (compare idx2 idx1)
                 else
                     ByteAddressDeltaSign.NeedsByteLocation (
                         src1,
                         src2,
-                        $"no structural order between byrefs %O{src1} and %O{src2}: both are into one array, but their order turns on field offsets within the element type, which structural comparison does not carry — a byte cursor after a field, a field under a reinterpret, or two chains into one element that differ by more than a byte cursor; only their byte coordinates within the array can place them"
+                        $"no structural order between byrefs %O{src1} and %O{src2}: both are into one array, but their order turns on field offsets, which structural comparison does not carry — the two chains differ, and at least one selects a field; only their byte coordinates within the array can place them"
                     )
             // Same string, different character index, same projections. Writing
             // the address of a char byref as `base + 2*index + d`, where `d` is
@@ -1831,10 +1831,12 @@ module ManagedPointerSource =
     /// Could this run of projections have moved the byref outside the extent of the root it
     /// names?
     ///
-    /// Only a byte cursor can. Selecting a `Field` navigates *into* the current value and so
-    /// stays within the root however the type is laid out — that a field's offset is unknown
-    /// makes two chains under **one** root hard to compare, but it cannot carry either of
-    /// them out of the root. A `ReinterpretAs` changes the type view without moving at all.
+    /// This answers for a byte cursor. A `ReinterpretAs` changes the type view without moving at
+    /// all. A `Field` moves the byref by an offset measured in its declaring type, which a pointer
+    /// cast lets be larger than what the root names. Where the root is one of many in a larger
+    /// container, that legally reaches another of them, and `ceqNormalisedDeferred` defers such
+    /// pairs separately (`rootsIndexOneContainer`). A root that is all of its container has nothing
+    /// beyond it that a program may address, so a `Field` is taken to stay within it.
     ///
     /// A cursor applied *after* a `Field`, though, starts from an offset this comparison
     /// cannot see, so it cannot be placed within the root whatever the root is: that is how
@@ -1857,10 +1859,8 @@ module ManagedPointerSource =
     /// This is what makes root disjointness insufficient on its own: two byrefs on different
     /// roots are different addresses only while each stays within the root it started from.
     ///
-    /// A localloc or native-heap root names one byte of its block, and a `Field` step off it
-    /// moves the byref to another byte of the same block, so for such a root the extent this
-    /// answers about is the block. Two roots on one block are therefore not disjoint storage at
-    /// all, and `ceqNormalisedDeferred` defers them separately.
+    /// A localloc or native-heap root names one byte of its block, so for such a root the extent
+    /// this answers about is the block.
     let private mayLeaveRootExtent (root : ByrefRoot) (projs : ByrefProjection list) : bool =
         // Canonically there is at most one `ByteOffset` and it is last — `appendProjection`
         // coalesces adjacent offsets, so a second one cannot arrive without an intervening
@@ -1889,12 +1889,15 @@ module ManagedPointerSource =
                 not (cursor > 0L && cursor < int64<int> size)
             | RootCursorBound.Unbounded -> true
 
-    /// Do these two roots index bytes of one localloc or native-heap block?
-    let private rootsIndexOneRawBlock (root1 : ByrefRoot) (root2 : ByrefRoot) : bool =
+    /// Do these two roots index one container: bytes of one localloc or native-heap block, elements
+    /// of one array, or characters of one string?
+    let private rootsIndexOneContainer (root1 : ByrefRoot) (root2 : ByrefRoot) : bool =
         match root1, root2 with
         | ByrefRoot.StackMemoryByte (thread1, frame1, block1, _), ByrefRoot.StackMemoryByte (thread2, frame2, block2, _) ->
             thread1 = thread2 && frame1 = frame2 && block1 = block2
         | ByrefRoot.NativeMemoryByte (block1, _), ByrefRoot.NativeMemoryByte (block2, _) -> block1 = block2
+        | ByrefRoot.ArrayElement (arr1, _), ByrefRoot.ArrayElement (arr2, _) -> arr1 = arr2
+        | ByrefRoot.StringCharAt (str1, _), ByrefRoot.StringCharAt (str2, _) -> str1 = str2
         | _ -> false
 
     /// Whether two byrefs sharing a root name the same address, or `None` when saying
@@ -2013,20 +2016,21 @@ module ManagedPointerSource =
                                          Root = root2
                                          Projections = projs2
                                      } when
-            rootsIndexOneRawBlock root1 root2
+            rootsIndexOneContainer root1 root2
             && projs1 <> projs2
             && (containsField projs1 || containsField projs2)
             ->
-            // Two bytes of one localloc or native-heap block are different roots, but not
-            // different storage: a `Field` step off such a root is address arithmetic, moving the
-            // byref forward from its byte by the field's offset in its declaring type, so
-            // `ref p->B` off byte 0 is `ref *(int*)((byte*)p + 4)` off byte 4. Equal chains move
-            // both byrefs by the same amount, because a field's offset is a fact about its
-            // declaring type, so those stay as far apart as their roots and fall to the arm below.
+            // Two places in one container are different roots, but not different storage: a
+            // `Field` step off such a root is address arithmetic, moving the byref forward by the
+            // field's offset in its declaring type, whatever the root's own type. In a localloc
+            // block, `ref p->B` off byte 0 is `ref *(int*)((byte*)p + 4)` off byte 4; for
+            // `int[] a`, `&((Pair*) &a[0])->Y` is `&a[1]`. Equal chains move both byrefs by the
+            // same amount, because a field's offset is a fact about its declaring type, so those
+            // stay as far apart as their roots and fall to the arm below.
             CeqOutcome.NeedsByteLocation (
                 raw1,
                 raw2,
-                $"TODO (CEQ): %s{context} compares byrefs off two bytes of one localloc or native-heap block, at least one through a `Field` step, which moves it from its byte by the field's offset in its declaring type — layout that byref comparison does not carry. Got %O{raw1} vs %O{raw2}"
+                $"TODO (CEQ): %s{context} compares byrefs off two places in one memory block, array or string, at least one through a `Field` step, which moves it by the field's offset in its declaring type — layout that byref comparison does not carry. Got %O{raw1} vs %O{raw2}"
             )
         | ManagedPointerSource.Byref {
                                          Root = ByrefRoot.HeapObjectField (obj1, field1)
@@ -2047,9 +2051,8 @@ module ManagedPointerSource =
                 $"TODO (CEQ): %s{context} compares byrefs to two fields of one heap object, which alias iff those fields share an offset — layout that byref comparison does not carry. Got %O{raw1} vs %O{raw2}"
             )
         | _, _ ->
-            // Distinct roots, neither byref displaced from the root it names, and not two
-            // fields of one object. Each byref is then exactly its root's base address, and
-            // those roots are distinct storage: separate locals and arguments are separate
+            // Distinct roots, neither byref displaced from the root it names, or both displaced
+            // equally, and not two fields of one object. Those roots are distinct storage: separate locals and arguments are separate
             // slots, distinct array elements and string characters are disjoint, statics get
             // a slot each, and a heap allocation has a single object kind so a boxed value
             // and a class-field byref never name one address. The non-byref sources (`Null`,
