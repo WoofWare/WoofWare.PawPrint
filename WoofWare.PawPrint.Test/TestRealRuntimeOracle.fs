@@ -184,6 +184,36 @@ public static class Program
         RealRuntime.executeWithRealRuntime [||] image
         |> shouldEqual (RealRuntimeResult.NormalExit 134)
 
+    /// Codes a wait status cannot carry, which keeps the low 8 bits: a multiple of 256 reads there
+    /// as success, and the rest as some other code.
+    [<TestCase 256>]
+    [<TestCase 1024>]
+    [<TestCase 301>]
+    [<TestCase -1>]
+    [<TestCase -256>]
+    [<TestCase 2147483647>]
+    [<TestCase -2147483648>]
+    let ``a returned exit code wider than the wait status is reported whole`` (code : int) : unit =
+        let image =
+            guest """    public static int Main(string[] args) { return int.Parse(args[0]); }"""
+
+        let result = RealRuntime.executeWithRealRuntime [| string<int> code |] image
+        result |> shouldEqual (RealRuntimeResult.NormalExit code)
+
+        // So a guest which fails with it does not pass for one which exits 0.
+        match GuestEnding.checkReal "Guest.cs" (GuestEnding.ExitCode 0) result with
+        | Ok () -> failwith $"a guest returning %d{code} was reported as having succeeded"
+        | Error _ -> ()
+
+    [<Test>]
+    let ``an exit code latched after the entry point returns is the one reported`` () : unit =
+        let image =
+            guest
+                """    public static int Main() { AppDomain.CurrentDomain.ProcessExit += (_, _) => Environment.ExitCode = 7; return 3; }"""
+
+        RealRuntime.executeWithRealRuntime [||] image
+        |> shouldEqual (RealRuntimeResult.NormalExit 7)
+
     [<Test>]
     let ``Environment Exit reports the requested code`` () : unit =
         let image =

@@ -46,9 +46,16 @@ type ObservedFatalError =
 /// These cases mirror the terminal `WoofWare.PawPrint.RunOutcome` cases that a real process can
 /// actually reach, so that the oracle is comparable against PawPrint.
 type RealRuntimeResult =
-    /// The program exited with this status: by returning from `Main`, by falling off the end of a
+    /// The program exited with this code: by returning from `Main`, by falling off the end of a
     /// `void` entry point, or by calling `Environment.Exit`. Never a death by signal, even one
     /// whose `128 + signo` a shell would report as the same number.
+    ///
+    /// Where an entry point returning an integer decided the code, it is that whole integer, so 256
+    /// is not reported as 0. Where the program chose the code any other way, it is only the low 8
+    /// bits, which are all a wait status keeps: by `Environment.Exit`, or by an
+    /// `Environment.ExitCode` which a `void` entry point left standing or which was assigned after
+    /// the entry point returned. An assignment that late which leaves the low 8 bits as they were
+    /// is not noticed.
     | NormalExit of exitCode : int
     /// The runtime terminated the program because an exception escaped: the process died of
     /// SIGABRT after the runtime's report. The payload is that report, from stderr, which names the
@@ -128,6 +135,34 @@ module RealRuntime =
     /// the process then dies by SIGABRT or SIGSEGV.
     [<Literal>]
     let private StackOverflowBanner = "Stack overflow."
+
+    /// What hostpolicy's trace says before the integer the entry point returned, all 32 bits of it in
+    /// hexadecimal, or 0 for a `void` entry point whatever `Environment.ExitCode` holds
+    /// (`run_app_for_context`, native/corehost/hostpolicy/hostpolicy.cpp). It is written once the
+    /// entry point has returned and before the runtime shuts down, so a program which ends in
+    /// `Environment.Exit`, or of an unhandled exception, never writes it.
+    [<Literal>]
+    let private HostTraceExitCode = "Execute managed assembly exit code: 0x"
+
+    /// The code `HostTraceExitCode` reports in the host's trace of a run which has ended, if any.
+    let private entryPointExitCode (description : string) (tracePath : string) : int option =
+        // The host creates the file as it starts, so a run without one was not traced, and would
+        // otherwise pass off the wait status as the whole code.
+        if not (File.Exists tracePath) then
+            failwith $"The host wrote no trace of guest %s{description}, so its exit code cannot be read whole."
+
+        let codes =
+            File.ReadAllLines tracePath
+            |> Array.filter (fun line -> line.StartsWith (HostTraceExitCode, StringComparison.Ordinal))
+            |> Array.map (fun line -> int (Convert.ToUInt32 (line.Substring HostTraceExitCode.Length, 16)))
+
+        match codes with
+        | [||] -> None
+        | [| code |] -> Some code
+        | _ ->
+            // A .NET process the guest started inherits the variables that name the trace file.
+            failwith
+                $"The host's trace of guest %s{description} reports %d{codes.Length} exit codes, so the guest's own is not known."
 
     /// The numbering of this host's signals, in which `waitpid` reports the one that killed a
     /// child.
@@ -347,7 +382,11 @@ module RealRuntime =
     ///
     /// `environment` is overlaid on the test host's own environment, which the
     /// child otherwise inherits whole: a name here replaces the host's value of
-    /// it, and every other host variable comes through untouched.
+    /// it, and every other host variable comes through untouched. The
+    /// `DOTNET_HOST_TRACE*` variables are the exception: the oracle sets them, to
+    /// have the whole exit code from the host.
+    ///
+    /// `exePath` must be the `dotnet` muxer, or something which execs it.
     ///
     /// `standardStreams` is PawPrint's `KernelConfig.StandardStreams`: its
     /// `Input` is written into the child's standard input, a pipe, and the pipe
@@ -369,6 +408,21 @@ module RealRuntime =
         (description : string)
         : CapturedRun
         =
+        // Outside the guest's working directory, which the guest may look at. Absolute, since the
+        // host opens it relative to that directory.
+        let tracePath =
+            Path.Combine (Path.GetFullPath (Path.GetTempPath ()), "pawprint-host-trace-" + Path.GetRandomFileName ())
+
+        use _ =
+            { new IDisposable with
+                member _.Dispose () : unit =
+                    try
+                        File.Delete tracePath
+                    with
+                    | :? IOException
+                    | :? UnauthorizedAccessException -> ()
+            }
+
         let childEnvironment =
             let inherited =
                 Environment.GetEnvironmentVariables ()
@@ -377,6 +431,9 @@ module RealRuntime =
                 |> Map.ofSeq
 
             Map.fold (fun acc name value -> Map.add name value acc) inherited environment
+            |> Map.add "DOTNET_HOST_TRACE" "1"
+            |> Map.add "DOTNET_HOST_TRACE_VERBOSITY" "3"
+            |> Map.add "DOTNET_HOST_TRACEFILE" tracePath
             |> Map.toList
 
         // A published app runs from its own directory; match that rather than leaking the test
@@ -513,7 +570,13 @@ module RealRuntime =
         // a method named in hand-written IL could spell a banner there.
         let result =
             match status with
-            | ChildWaitStatus.Exited exitCode -> RealRuntimeResult.NormalExit exitCode
+            | ChildWaitStatus.Exited status ->
+                match entryPointExitCode description tracePath with
+                | Some exitCode when (exitCode &&& 0xFF) = status -> RealRuntimeResult.NormalExit exitCode
+                // The entry point did not decide the status: it is `void`, or another code was latched
+                // after it returned, or it never returned.
+                | Some _
+                | None -> RealRuntimeResult.NormalExit status
             | ChildWaitStatus.Signaled signo ->
                 let signal = signalOf signo
                 let aborted = signal = Signal.SIGABRT
