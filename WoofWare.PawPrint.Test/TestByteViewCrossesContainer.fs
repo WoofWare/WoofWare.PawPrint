@@ -257,8 +257,8 @@ module TestByteViewCrossesContainer =
         state, ptr
 
     /// Stepping out of `A` reaches the whole object — but the object holds a managed
-    /// reference, and a reference has no byte image by design: rendering one would have to
-    /// invent an address, which a deterministic replay cannot do. The refusal is
+    /// reference, whose bytes have names but no numbers by design: giving them numbers would have
+    /// to invent an address, which a deterministic replay cannot do. The refusal is
     /// `readHeapValueBytesAs`'s, of a range that reaches the reference's bytes: the step-out
     /// hands the access to the container reader's own rule rather than around it.
     ///

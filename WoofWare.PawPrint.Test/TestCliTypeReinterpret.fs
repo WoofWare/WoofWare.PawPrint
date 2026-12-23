@@ -274,6 +274,9 @@ module TestCliTypeReinterpret =
         | Word.Reference (Some _), Word.Reference _ -> true
         | Word.Reference (Some _), (Word.Bytes _ | Word.Handle _ | Word.Pointer _) -> false
         | Word.Pointer _, Word.Pointer _ -> true
+        // A null pointer's bits are zero too. It is still no reference: a reference is only ever
+        // moved from a reference.
+        | Word.Pointer (_, ManagedPointerSource.Null), (Word.Bytes _ | Word.Handle _) -> true
         | Word.Pointer _, (Word.Bytes _ | Word.Handle _ | Word.Reference _) -> false
         | Word.Handle _, Word.Handle _ -> true
         | Word.Handle _, (Word.Bytes _ | Word.Reference _ | Word.Pointer _) -> false
@@ -345,7 +348,7 @@ module TestCliTypeReinterpret =
         | Word.Handle _, Word.Handle handle ->
             fieldOf index result
             |> shouldEqual (CliType.Numeric (CliNumericType.NativeInt handle))
-        | Word.Handle _, (Word.Bytes _ | Word.Reference None) ->
+        | Word.Handle _, (Word.Bytes _ | Word.Reference None | Word.Pointer (_, ManagedPointerSource.Null)) ->
             let bits =
                 match CliType.TryBytesAt offset 8 source with
                 | Ok bytes -> GuestBytes.ToInt64 (bytes, 0)

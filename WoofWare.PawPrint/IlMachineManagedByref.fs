@@ -1123,17 +1123,31 @@ module IlMachineManagedByref =
                 $"refusing byte view over %s{rejection.Description} in %s{context}. Value layout:\n%s{CliType.DescribeByteLayout None value}"
 
     /// The bytes of `[offset, offset + count)` of `value`, for a byte view that can serve *named*
-    /// bytes: a byte that only names a native int comes back as that name.
+    /// bytes: a byte with no numeric value comes back as its name.
     ///
-    /// Refused only when the range reaches a byte with neither a value nor a name, such as one of
-    /// a pointer or of a non-null reference. A value holding one is read wherever the range
-    /// misses it.
+    /// Refused only when the range reaches a byte with neither a value nor a name, such as one of a
+    /// synthesised hash. A value holding one is read wherever the range misses it.
     let private namedCellBytesAt (context : string) (offset : int) (count : int) (value : CliType) : UInt8Source[] =
         match CliType.TryNamedBytesAt offset count value with
         | Ok bytes -> bytes
         | Error obstruction ->
             failwith
                 $"refusing byte view over %s{CliType.DescribeWithoutByteImage obstruction value} in %s{context}: bytes [%d{offset}, %d{offset + count}) of it have no byte image (%s{obstruction.Description}). Value layout:\n%s{CliType.DescribeByteLayout None value}"
+
+    /// The value of `template`'s shape that `bytes`, read out of some storage, spell. Where they
+    /// spell none, because PawPrint can only name some of them, the refusal says what the storage
+    /// is, as `describeStorage` puts it.
+    let private ofNamedBytes (describeStorage : unit -> string) (template : CliType) (bytes : UInt8Source[]) : CliType =
+        match CliType.TryOfSymbolicBytesLike template bytes with
+        | Ok value -> value
+        | Error refusal -> failwith $"refusing byte view over %s{describeStorage ()}: %s{refusal}"
+
+    /// Why `value` is not a `byte[]`, for a message about bytes of it that are only named.
+    let private describeNamedStorage (value : CliType) : string =
+        match CliType.ByteAddressability value with
+        | CliByteAddressability.SymbolicallyAddressable obstruction
+        | CliByteAddressability.Rejected obstruction -> obstruction.Description
+        | CliByteAddressability.ByteAddressable -> "byte-addressable storage"
 
     let private byteAddressableCellSize (context : string) (value : CliType) : int =
         validateByteAddressableCell context value
@@ -1315,7 +1329,12 @@ module IlMachineManagedByref =
                 cell <- cell + 1
                 inCellOffset <- 0
 
-            CliType.ofSymbolicBytesLike targetTemplate buf
+            let describeStorage () : string =
+                let first = index + cellAdvance
+
+                $"%s{describeNamedStorage (ManagedHeap.getArrayValue arr first state.ManagedHeap)} in array %O{arr} from byte %d{inCellStart} of element %d{first}"
+
+            ofNamedBytes describeStorage targetTemplate buf
 
     /// Read `byteOffset ..` out of a PE byte range and rebuild a value of `targetTemplate`'s
     /// shape from those bytes. The read is bounds-checked against the range's own declared
@@ -1427,10 +1446,9 @@ module IlMachineManagedByref =
         let obj = ManagedHeap.get addr state.ManagedHeap
 
         match CliValueType.ByteAddressability obj.Contents with
-        // Only a payload with no byte image at all is refused here. One whose bytes only *name* a
-        // native int is left to the caller's byte writer.
-        | CliByteAddressability.ByteAddressable
-        | CliByteAddressability.SymbolicallyAddressable _ -> obj
+        | CliByteAddressability.ByteAddressable -> obj
+        // The caller writes a `byte[]`, which cannot spell the bytes a payload holds only by name.
+        | CliByteAddressability.SymbolicallyAddressable rejection
         | CliByteAddressability.Rejected rejection ->
             let typeDescription = describeConcreteType state obj.ConcreteType
 
@@ -1503,8 +1521,8 @@ module IlMachineManagedByref =
 
         // `tryReadHeapValueFieldPrecise` preserves provenance for a top-level field when a byte
         // route also exists; this serves the case where none does. A reference or a pointer in a
-        // boxed value type has no bytes, so naming the cell the range picks out is the only way
-        // to read one, and unlike the precise reader it descends to any depth. Byte-addressable
+        // boxed value type cannot be put together from its bytes, so naming the cell the range
+        // picks out is the only way to read one whole, and unlike the precise reader it descends to any depth. Byte-addressable
         // payloads get `None` here, so the byte rendering below stays the route for everything
         // that already works, and it reads any range that reaches no such cell.
         let namedCell =
@@ -1549,7 +1567,10 @@ module IlMachineManagedByref =
             failwith
                 $"boxed value byte-view read at offset %d{byteOffset} for %d{targetSize} bytes is outside %d{payloadSize}-byte boxed payload at %O{addr}"
 
-        CliType.ofSymbolicBytesLike targetTemplate bytes
+        let describeStorage () : string =
+            $"boxed %s{describeNamedStorage payload} of %s{describeConcreteType state existing.ConcreteType} at %O{addr} from byte %d{byteOffset}"
+
+        ofNamedBytes describeStorage targetTemplate bytes
 
     /// A read of `targetTemplate` at `byteOffset` of a raw memory block, answered by naming a cell
     /// of the typed value `covering` — the block's `tryFindCellCovering` at `byteOffset` — when
@@ -1633,8 +1654,8 @@ module IlMachineManagedByref =
         | Some cell -> cell
         | None ->
 
-        let buf = StackMemoryPool.readNamedBytes block byteOffset targetSize pool
-        CliType.ofSymbolicBytesLike targetTemplate buf
+        StackMemoryPool.readNamedBytes block byteOffset targetSize pool
+        |> ofNamedBytes (fun () -> $"%O{block} from byte %d{byteOffset}") targetTemplate
 
     /// `true` iff `cell` holds a function pointer and `target` is a pointer: the read `ldfld void*`
     /// makes of a slot into which a function pointer was stored. `EvalStackValue.toCliTypeCoerced`
@@ -1691,8 +1712,8 @@ module IlMachineManagedByref =
         | Some cell -> cell
         | None ->
 
-        let buf = NativeMemoryPool.readNamedBytes block byteOffset targetSize pool
-        CliType.ofSymbolicBytesLike targetTemplate buf
+        NativeMemoryPool.readNamedBytes block byteOffset targetSize pool
+        |> ofNamedBytes (fun () -> $"%O{block} from byte %d{byteOffset}") targetTemplate
 
     /// Forward walk through a `ByrefProjection` chain, accumulating a byte
     /// offset. A `Field` is laid out by the type that declares it, whatever
@@ -2271,7 +2292,8 @@ module IlMachineManagedByref =
                 // A range that is no cell's extent may still miss every reference and pointer in
                 // such storage: `*(short*)&s.A`, where `s` holds two bytes and then an `object`,
                 // reaches the two bytes and nothing else. Those bytes have values, and the read
-                // is of them; only a range that reaches a byte with no value is refused.
+                // is of them; a range that reaches a byte with no value is refused, unless it is
+                // of that byte alone and so can be answered with its name.
                 //
                 // `Error (offset, cellSize)` when the lift runs out at the root — the read
                 // does not fit in the root's own storage, `offset` is where it starts
@@ -2290,7 +2312,11 @@ module IlMachineManagedByref =
                         | Some path -> Ok (readCellNamedForByteRead path cell targetTemplate)
                         | None ->
                             namedCellBytesAt $"single-cell byref %O{src}" offset targetSize cell
-                            |> CliType.ofSymbolicBytesLike targetTemplate
+                            |> ofNamedBytes
+                                (fun () ->
+                                    $"%s{describeNamedStorage cell} in single-cell byref %O{src} from byte %d{offset}"
+                                )
+                                targetTemplate
                             |> Ok
                     else
                         match List.tryLast projs with
@@ -2648,6 +2674,32 @@ module IlMachineManagedByref =
             readProjectedValue state (readRootValueFor state root projs) projs
             |> CliType.getFieldById field
 
+    /// Refuse to put `newValue` in place of the whole of `existing`, a cell of a typed location, if
+    /// that would change the cell's type and either of them is a byte that has only a name.
+    ///
+    /// Replacing a cell with one of another type is how the location comes to be read as something
+    /// it is not: an `sbyte` over which a `byte` was stored reads back unsigned the next number
+    /// stored in it, and a `byte` over which an `sbyte` was stored reads back signed. An
+    /// enum over which its underlying type was stored is an enum no longer. A cell with a
+    /// number could take the other's bytes in its own type instead. A named byte has none to give,
+    /// and is always held as a `byte`.
+    let private refuseTypeChangeOfNamedByte (existing : CliType) (newValue : CliType) : unit =
+        let isNamedByte (value : CliType) : bool =
+            CliType.sizeOf value = 1
+            && (
+                match CliType.ByteAddressability value with
+                | CliByteAddressability.ByteAddressable -> false
+                | CliByteAddressability.SymbolicallyAddressable _
+                | CliByteAddressability.Rejected _ -> true
+            )
+
+        if
+            (isNamedByte newValue || isNamedByte existing)
+            && not (isCellIdentityCompatible existing newValue)
+        then
+            failwith
+                $"TODO: storing %O{newValue} over a location holding %O{existing}: one of these is a byte that has no number, and PawPrint cannot keep the location's type when the other is of another type"
+
     let private applyProjectionsForWriteIfChanged
         (state : IlMachineState)
         (rootValue : CliType)
@@ -2657,8 +2709,14 @@ module IlMachineManagedByref =
         =
         let rec go (rootValue : CliType) (projs : ByrefProjection list) (newValue : CliType) : CliType option =
             match projs with
-            | [] -> Some newValue
-            | [ ByrefProjection.Field field ] -> Some (CliType.withFieldSetById field newValue rootValue)
+            | [] ->
+                refuseTypeChangeOfNamedByte rootValue newValue
+                Some newValue
+            | [ ByrefProjection.Field field ] ->
+                // The cell itself, rather than the field's value: an overlapping field may have
+                // written over it since, and nothing here depends on what.
+                refuseTypeChangeOfNamedByte (CliType.getFieldLayoutTemplateById field rootValue) newValue
+                Some (CliType.withFieldSetById field newValue rootValue)
             | ByrefProjection.Field field :: rest ->
                 let fieldValue = CliType.getFieldById field rootValue
 
@@ -4312,7 +4370,10 @@ module IlMachineManagedByref =
                 // the end of the slot, and there is no honest thing to do with the excess bytes.
                 failwith
                     $"storing %d{CliType.sizeOf newValue} bytes through a byref to a %d{CliType.sizeOf existing}-byte slot would overrun it: %O{src}"
-            | _ -> writeRootValue state root newValue
+            | Some existing ->
+                refuseTypeChangeOfNamedByte existing newValue
+                writeRootValue state root newValue
+            | None -> writeRootValue state root newValue
         | {
               Root = root
               Projections = projs
@@ -4517,6 +4578,8 @@ module IlMachineManagedByref =
         | CliByteAddressabilityRejection.Int64SourceNotByteAddressable _
         // The destination cell is one byte wide and holds a named byte, so a byte-wide payload
         // covers it exactly and replacing the cell is the same range as scattering into it.
+        // `asElementOver` says what replaces it in an array, and `refuseTypeChangeOfNamedByte` when
+        // nothing may elsewhere.
         | CliByteAddressabilityRejection.UInt8SourceNotByteAddressable _ -> true
         | CliByteAddressabilityRejection.RuntimePointer ->
             match CliType.unwrapPrimitiveLike newValue with
@@ -4575,6 +4638,20 @@ module IlMachineManagedByref =
                 | None -> ValueSome state
                 | Some updatedRoot -> ValueSome (writeRootValue state src.Root updatedRoot)
         | _ -> ValueNone
+
+    /// `newValue`, to be stored over the whole of an array element which holds `existing`, in the
+    /// shape the element should have.
+    ///
+    /// `stind.i1` brings every number as an `sbyte`. Over a named byte, which is always held as a
+    /// `byte`, that would change the element's type, and `element`, the zero of the array's element
+    /// type, says what it should be. Any other cell takes the value as it comes.
+    let private asElementOver (element : CliType) (existing : CliType) (newValue : CliType) : CliType =
+        match existing, CliType.ByteAddressability newValue with
+        | CliType.Numeric (CliNumericType.UInt8 named), CliByteAddressability.ByteAddressable when
+            (UInt8Source.tryValue named).IsNone
+            ->
+            CliType.ofBytesLike element (CliType.ToBytes newValue)
+        | _ -> newValue
 
     let private writeExactWidthPrimitiveTypedStore
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -4861,7 +4938,7 @@ module IlMachineManagedByref =
                             baseClassTypes
                             state
                             src
-                            newValue
+                            (asElementOver shape.ElementZero existing newValue)
                             $"destination cell's existing %s{rejection.Description}"
                             (Some existing)
                     | ValueNone -> writeManagedByrefBytesOrTypedCell baseClassTypes state src newValue
@@ -4877,11 +4954,23 @@ module IlMachineManagedByref =
 
                     match byteAddressabilityRejection existing with
                     | Some rejection when destinationNeedsWholeCellStore newValue rejection ->
+                        let replacement =
+                            match src with
+                            | {
+                                  Root = ByrefRoot.ArrayElement (arr, _)
+                                  Projections = []
+                              } ->
+                                asElementOver
+                                    (ManagedHeap.getArrayShape arr state.ManagedHeap).ElementZero
+                                    existing
+                                    newValue
+                            | _ -> newValue
+
                         writeExactWidthPrimitiveTypedStore
                             baseClassTypes
                             state
                             src
-                            newValue
+                            replacement
                             $"destination's existing %s{rejection.Description}"
                             (Some existing)
                     | _ -> writeManagedByrefBytesOrTypedCell baseClassTypes state src newValue
