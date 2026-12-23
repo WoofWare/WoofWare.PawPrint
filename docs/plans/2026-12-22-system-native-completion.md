@@ -43,9 +43,9 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
    `WriteToNonblocking`. The first two are done, over the kernel's `preadv` and `pwritev`: one `preadv` is not several
    `pread`s, since another thread could run between them. `ReadV` and `WriteV` need the kernel to gain `readv` and
    `writev`, which unlike the first two can sleep. The other two are the shim's loops over `read` or `write` and `poll`.
-5. **libc compositions over system calls the kernel has.** `RealPath`, `MkdTemp`, `MksTemps`, `GetSocketType`,
-   `GetRawSockOpt`, `SetRawSockOpt`, `GetBootTimeTicks`, `SetEUid`. `mkdtemp`'s and `mkstemps`' names are random on a
-   real system, so they must come from the emulated entropy. Those two and `RealPath` are done.
+5. **libc compositions over system calls the kernel has.** `RealPath`, `MkdTemp`, `MksTemps`, `GetRawSockOpt`,
+   `SetRawSockOpt`, `GetBootTimeTicks`, `SetEUid`. Done, but for `SetEUid` on Darwin, for which the kernel has no
+   `seteuid`.
 6. **Output and formatting.** `Log`, `LogError`, `SNPrintF_1I`, `SNPrintF_1S`. The last two take a `printf` format,
    which the BCL gives only the conversions terminfo strings use. Implement those and refuse the rest.
 7. **The console with no terminal.** `GetWindowSize`, `GetControlCharacters`, `StdinReady`, `ReadStdin`,
@@ -64,8 +64,9 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
 10. **Identity of the machine and process.** `GetUnixVersion` (`utsname.version`), `GetDomainName`, `GetSid`,
     `GetPriority`, `SetPriority`, `SchedGetAffinity`, `SchedSetAffinity`, `GetRLimit`, `SetRLimit`, `GetPeerID`.
 11. **Mounts.** `GetAllMountPoints`, `GetSpaceInfoForMountPoint`, `GetFileSystemTypeNameForMountPoint`.
-12. **Sockets.** `ReceiveMessage`, `TryGetIPPacketInformation`, `ReceiveSocketError`, `Select`, `SetSendTimeout`,
-    `SetReceiveTimeout`, `GetAtOutOfBandMark`, the four multicast options, `Connectx`.
+12. **Sockets.** `GetSocketType` (Linux's shim asks for `SO_DOMAIN`, `SO_TYPE`, `SO_PROTOCOL` and `SO_ACCEPTCONN`, and
+    Darwin's makes one `proc_pidfdinfo`), `ReceiveMessage`, `TryGetIPPacketInformation`, `ReceiveSocketError`,
+    `Select`, `SetSendTimeout`, `SetReceiveTimeout`, `GetAtOutOfBandMark`, the four multicast options, `Connectx`.
 13. **Children.** `WaitIdAnyExitedNoHangNoWait`, `WaitPidExitedNoHang`. These wait for the kernel's `fork` and `wait`,
     which are already being worked on there.
 
