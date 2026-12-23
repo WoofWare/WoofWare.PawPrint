@@ -6459,6 +6459,64 @@ module NativeSystemNative =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "void (int)"
 
+    let private realPath (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `char* SystemNative_RealPath(const char* path)` (pal_io.c): `realpath(path, NULL)`, whose
+        // answer the caller frees. CoreLib declares it as `string RealPath(string)`, and its stub
+        // passes and frees the C strings.
+        | [ ConcretePointer _ ], MethodReturnType.Returns (ConcretePointer _) ->
+            let operation = "SystemNative_RealPath"
+
+            let complete (returned : ManagedPointerSource) (state : IlMachineState) : NativeHandlerResult =
+                state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer returned) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            match bufferPointerArgument operation "path" ctx.Instruction.Arguments.[0] with
+            // The shim asserts otherwise only in a checked build, and both libraries screen it.
+            | BufferPointer.RawAddress 0UL ->
+                withErrnoOnly ctx UnixError.EINVAL state |> complete ManagedPointerSource.Null
+            | pointer ->
+
+            let path =
+                requireStorage operation "path" pointer
+                |> NativeCall.readNullTerminatedBytes operation ctx.BaseClassTypes state
+                |> ImmutableArray.CreateRange
+
+            match
+                RealPath.resolve operation (darwinRowAdvice state.Kernel.UnixPlatform) ctx.Thread path state.Kernel
+            with
+            | RealPathAnswer.Failed error -> withErrnoOnly ctx error state |> complete ManagedPointerSource.Null
+            | RealPathAnswer.Resolved (resolved, errno) ->
+
+            let terminated = resolved.Add 0uy
+
+            // glibc copies the answer into a block of its size, and Darwin's writes it straight into
+            // one of PATH_MAX bytes.
+            let size =
+                match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+                | SimulatedUnixFlavour.Linux -> terminated.Length
+                | SimulatedUnixFlavour.Darwin ->
+                    PathLimits.pathMaxBytes (SimulatedUnixPlatform.pathLimits state.Kernel.UnixPlatform)
+
+            let block, state =
+                IlMachineState.allocateNativeMemory
+                    MemoryBlockInitialization.Uninitialized
+                    NativeBlockAlignment.malloc
+                    size
+                    state
+
+            let state = writeBytesThrough ctx operation block terminated state
+
+            match errno with
+            | None -> state
+            | Some error -> withErrnoOnly ctx error state
+            |> complete block
+        | _ -> NativeCall.refuseDeclaration ctx "byte* (byte* path)"
+
     let private malloc (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -11479,6 +11537,7 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Read"), read
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_LSeek"), lSeek
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ReadLink"), readLink
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_RealPath"), realPath
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetErrNo"), setErrNo
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Malloc"), malloc
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Calloc"), calloc
