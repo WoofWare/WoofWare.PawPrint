@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 //
 // PawPrint-only: the oracle materialises a seed as whoever runs the tests and
 // cannot give it another owner, and the answers here depend on the configured
-// user and groups (see TestImpureCases).
+// user and groups (see ForeignOwnedSeed.fs).
 //
 // Errnos come from the raw shim rather than from a caught exception: CoreLib
 // reports EACCES and EPERM alike as UnauthorizedAccessException, and the raw
@@ -21,7 +21,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases.foreignOwnedSeed): / is 0:0 and 0755; etc/ is 0:0
+// Seed (see `foreignOwnedSeed` in ForeignOwnedSeed.fs): / is 0:0 and 0755; etc/ is 0:0
 // and 0755, holding
 //   passwd       0:0     0644
 //   egid-group   0:1500  0464   the process's effective group

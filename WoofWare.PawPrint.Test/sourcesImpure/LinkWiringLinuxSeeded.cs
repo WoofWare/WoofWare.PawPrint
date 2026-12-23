@@ -16,7 +16,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): f, g (the caller's), lf -> f, dang -> nx, and
+// Seed (see LinkWiringSeeded.fs): f, g (the caller's), lf -> f, dang -> nx, and
 // root's ro (0644), rw (0666) and su (04666). "nx" deliberately does not exist.
 class Program
 {

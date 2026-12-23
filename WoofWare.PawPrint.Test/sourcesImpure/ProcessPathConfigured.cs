@@ -16,7 +16,7 @@ using System.Runtime.InteropServices;
 // KernelConfig.ProcessPath was set to, and this program echoes it to stdout so
 // that the F# registration (which chose it in the first place) can assert the
 // exact bytes. That keeps one source of truth per case and lets one guest source
-// cover every configuration TestImpureCases registers it under.
+// cover every configuration ProcessPathConfigured.fs registers it under.
 public class TestProcessPathConfigured
 {
     // Deliberately raw and *unflagged*. Raw, because the allocation contract

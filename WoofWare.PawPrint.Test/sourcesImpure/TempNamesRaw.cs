@@ -12,7 +12,7 @@ using System.Runtime.InteropServices;
 // Exits with 0 if every check passed with glibc's answers, with 100 if every check passed with
 // Darwin's, and otherwise with the index of the first that failed.
 //
-// Seed (see TestImpureCases): f, a file; d, a directory; l, a link to d; dl, a link to nothing.
+// Seed (see TempNamesRaw.fs): f, a file; d, a directory; l, a link to d; dl, a link to nothing.
 unsafe class Program
 {
     [DllImport("libSystem.Native", SetLastError = true)]

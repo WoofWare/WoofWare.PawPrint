@@ -31,7 +31,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all passed.
 // Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): f = "hello", d/ a directory.
+// Seed (see GetFileSystemType.fs): f = "hello", d/ a directory.
 class Program
 {
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetFileSystemType", SetLastError = true)]

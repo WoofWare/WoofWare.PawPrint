@@ -15,7 +15,7 @@ using System.Text;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): f (0o640), suid (0o4755), g, ro/ (0o555),
+// Seed (see CopyFileWiringSeeded.fs): f (0o640), suid (0o4755), g, ro/ (0o555),
 // dang -> nowhere.
 class Program
 {

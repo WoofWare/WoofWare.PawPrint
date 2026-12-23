@@ -6,7 +6,7 @@ using System.Text;
 // stdout as four little-endian bytes, so that the F# registration (which
 // configured it in the first place) can assert the exact value. That keeps a
 // single source of truth per case and lets one guest source cover every
-// identity TestImpureCases registers it under.
+// identity EffectiveUserIdConfigured.fs registers it under.
 //
 // The value deliberately does *not* travel in the exit code, which is only
 // eight bits: a uid is a uint32, and real systems use large ones (4294967294

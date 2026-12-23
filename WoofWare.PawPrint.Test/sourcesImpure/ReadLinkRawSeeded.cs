@@ -28,7 +28,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): f (a regular file), lf -> f, and mb, whose target
+// Seed (see ReadLinkRawSeeded.fs): f (a regular file), lf -> f, and mb, whose target
 // is U+00DF followed by 'x' -- three bytes, C3 9F 78, so that a truncation at
 // one or two bytes lands inside the first character.
 class Program

@@ -24,7 +24,7 @@ using System.Threading;
 //
 // The exit code is the index of the first check that failed; 0 means all passed.
 //
-// Seed (see TestImpureCases): d/ (an empty directory) and f (a regular file).
+// Seed (see InotifyRaw.fs): d/ (an empty directory) and f (a regular file).
 class Program
 {
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_INotifyInit", SetLastError = true)]

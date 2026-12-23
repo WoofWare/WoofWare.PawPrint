@@ -15,7 +15,7 @@ using System.Runtime.InteropServices;
 // check passed with Darwin's, and otherwise with the index of the first that
 // failed.
 //
-// Seed (see TestImpureCases): g, a file, and dang, a link to nothing.
+// Seed (see MkFifo.fs): g, a file, and dang, a link to nothing.
 unsafe class Program
 {
     [DllImport("libSystem.Native", SetLastError = true)]

@@ -19,7 +19,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): d/ holding f, and ro/ (0o555) — run as uid 1000,
+// Seed (see BindNonUtf8WiringSeeded.fs): d/ holding f, and ro/ (0o555) — run as uid 1000,
 // so ro/ really is unwritable.
 class Program
 {

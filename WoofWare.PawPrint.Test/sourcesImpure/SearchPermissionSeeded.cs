@@ -22,7 +22,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): ns/ (0o666, holding kid/ and f), open/ (0o755,
+// Seed (see SearchPermissionSeeded.fs): ns/ (0o666, holding kid/ and f), open/ (0o755,
 // holding kid/), lns -> ns.
 class Program
 {

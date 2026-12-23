@@ -16,7 +16,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): f and g (5 bytes each), d/ (a directory),
+// Seed (see ChModWiringSeeded.fs): f and g (5 bytes each), d/ (a directory),
 // dang -> nx, theirs (0o644, owned by root), and outside (0o644, owned by this
 // process's user in a group it is not in).
 class Program

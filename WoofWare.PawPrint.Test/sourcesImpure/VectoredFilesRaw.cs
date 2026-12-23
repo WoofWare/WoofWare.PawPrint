@@ -12,7 +12,7 @@ using System.Runtime.InteropServices;
 // Exits with 0 if every check passed with Linux's answers, with 100 if every check passed with
 // Darwin's, and otherwise with the index of the first that failed.
 //
-// Seed (see TestImpureCases): f holding "hello", and a directory d.
+// Seed (see VectoredFilesRaw.fs): f holding "hello", and a directory d.
 unsafe class Program
 {
     struct IOVector

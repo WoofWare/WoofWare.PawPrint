@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 // `SystemNative_LChflags` and `SystemNative_FChflags` in a Linux shim, which is
 // built without `lchflags(2)`: each answers -1 with ENOTSUP and makes no system
 // call, so nothing about its arguments matters. Run against the Linux flavour
-// alone (TestImpureCases), and compared with real .NET on a Linux host.
+// alone (ChflagsLinuxRaw.fs), and compared with real .NET on a Linux host.
 //
 // The exit code is the index of the first check that failed; 0 means all
 // passed.

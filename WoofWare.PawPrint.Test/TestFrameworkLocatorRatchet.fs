@@ -197,7 +197,7 @@ module TestFrameworkLocatorRatchet =
                 Reason = "locates each of PawPrint's non-test assemblies, whose IL it scans"
             }
             {
-                File = "TestImpureCases.fs"
+                File = "AssemblyLocationEmpty.fs"
                 Locator = "Location"
                 Count = 1
                 Reason = "a comment on what a guest's Assembly.Location reports"
