@@ -626,6 +626,7 @@
     <Compile Include="TestPbkdf2Natives.fs" />
     <Compile Include="TestEvpCipherNatives.fs" />
     <Compile Include="TestEvpGcmNatives.fs" />
+    <Compile Include="TestEvpChaCha20Natives.fs" />
     <Compile Include="TestOpenSslVersion.fs" />
     <Compile Include="TestOpenSslInitialisation.fs" />
     <Compile Include="TestSha3.fs" />
