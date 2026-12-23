@@ -1502,22 +1502,22 @@ module TestStoreWidthThroughFieldByref =
         failures |> shouldEqual []
 
     /// The retyped cell is a field that overlaps the struct the store lands in. Explicit layout puts
-    /// a `double` over the first eight bytes of a `Decimal`; the store is of eight bytes through a
-    /// byref to the `Decimal`'s first field, an `int`, and lands in the `Decimal`, whose fields hold
-    /// what they declare. The `double` covers the same bytes, and holds a `long`.
+    /// a `double` over the first eight bytes of a `Decimal`; the store is through a byref to the
+    /// `Decimal`'s first field, an `int`, and is of eight bytes, which lands in the `Decimal`, or
+    /// of two, which lands in the `int`. Both hold what they declare. The `double` covers the same
+    /// bytes, and holds a `long`.
     [<Test>]
     let ``a store wider than a struct's field over bytes an overlapping field holds as another type is exact or refused``
         ()
         : unit
         =
         let decimalType = structTypes |> List.find (fun ty -> ty.Name = "Decimal")
-        let bytes = Array.init 8 (fun i -> byte<int> (0x11 * (i + 1)))
 
         let failures : string list =
             [
                 for inAnObject in [ false ; true ] do
                     for retyped in [ false ; true ] do
-                        for wideKind in [ Kind.Int64 ; Kind.Double ] do
+                        for wideKind in [ Kind.Int64 ; Kind.Double ; Kind.Int16 ] do
                             for writer in everyWriter do
                                 let overlaid : CliValueType =
                                     [
@@ -1573,11 +1573,14 @@ module TestStoreWidthThroughFieldByref =
                                             : AddressedByref)
                                         )
 
+                                let bytes = Array.init (width wideKind) (fun i -> byte<int> (0x11 * (i + 1)))
+                                // The first eight bytes of the storage, all zero before the store.
+                                let image = Array.append bytes (Array.zeroCreate (8 - bytes.Length))
                                 let flags = through "P" [ ByrefProjection.Field (FieldId.named "_flags") ]
                                 let hi32 = through "P" [ ByrefProjection.Field (FieldId.named "_hi32") ]
 
                                 let what =
-                                    $"%O{wideKind} through %O{writer} over the first two fields of a Decimal a double overlaps, in an object %b{inAnObject}, the double holding a long %b{retyped}"
+                                    $"%O{wideKind} through %O{writer} at the first field of a Decimal a double overlaps, in an object %b{inAnObject}, the double holding a long %b{retyped}"
 
                                 match
                                     servedOrRefused (fun () -> storeThrough writer state flags (cellOf wideKind bytes))
@@ -1588,9 +1591,9 @@ module TestStoreWidthThroughFieldByref =
                                 | Some state ->
                                     for cell, kind, expected in
                                         [
-                                            flags, Kind.Int32, bytes.[0..3]
-                                            hi32, Kind.Int32, bytes.[4..7]
-                                            through "D" [], Kind.Double, bytes
+                                            flags, Kind.Int32, image.[0..3]
+                                            hi32, Kind.Int32, image.[4..7]
+                                            through "D" [], Kind.Double, image
                                         ] do
                                         let now = IlMachineState.readManagedByref bct state cell
 
@@ -1835,6 +1838,60 @@ module TestStoreWidthThroughFieldByref =
                                                     yield $"%s{what}: left cell %d{index} as %O{now}"
                             | Some _
                             | None -> ()
+            ]
+
+        failures |> shouldEqual []
+
+    /// The same for a store narrower than the field it is made through, which writes into that
+    /// field's cell alone: it is refused only when that cell holds another type than declared, and
+    /// otherwise leaves the cell of its declared type, the store's bytes in its first bytes. A
+    /// store through a bare byref to an object's field is not held to this: it is a byte view of
+    /// the field, which takes the cell for what it holds.
+    [<Test>]
+    let ``a narrow store is refused for a cell of another type only where it writes`` () : unit =
+        let failures : string list =
+            [
+                for placed in [ Placed.InAnArgument ; Placed.InAnObject ; Placed.InAnArray ] do
+                    let kinds : Kind list = placedCells placed None |> snd |> List.map snd
+
+                    for start in 0 .. kinds.Length - 1 do
+                        let isBareByref : bool =
+                            (placedCells placed None |> snd).[start]
+                            |> fst
+                            |> fun cell -> cell.Projections.IsEmpty
+
+                        for narrowKind in [ Kind.Byte ; Kind.Int16 ] do
+                            let storeWidth = width narrowKind
+
+                            if storeWidth < width kinds.[start] && not isBareByref then
+                                let neighbours : int list =
+                                    [ start - 1 ; start + 1 ]
+                                    |> List.filter (fun index -> index >= 0 && index < kinds.Length)
+
+                                for retyped in None :: (start :: neighbours |> List.map Some) do
+                                    for writer in everyWriter do
+                                        let state, cells = placedCells placed retyped
+                                        let bytes = Array.init storeWidth (fun i -> byte<int> (0x11 * (i + 1)))
+
+                                        let what =
+                                            $"%O{narrowKind} through %O{writer} at cell %d{start} of %O{placed}, cell %O{retyped} retyped"
+
+                                        match
+                                            servedOrRefused (fun () ->
+                                                storeThrough writer state (fst cells.[start]) (cellOf narrowKind bytes)
+                                            )
+                                        with
+                                        | None ->
+                                            if retyped <> Some start then
+                                                yield $"%s{what}: refused"
+                                        | Some state ->
+                                            let now = IlMachineState.readManagedByref bct state (fst cells.[start])
+
+                                            let expected =
+                                                Array.append bytes (Array.zeroCreate (width kinds.[start] - storeWidth))
+
+                                            if bytesOfKind kinds.[start] now <> Some expected then
+                                                yield $"%s{what}: left cell %d{start} as %O{now}"
             ]
 
         failures |> shouldEqual []
