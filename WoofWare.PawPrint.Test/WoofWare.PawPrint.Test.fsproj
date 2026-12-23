@@ -344,7 +344,9 @@
     <Compile Include="InterfaceCorpusGenerator.fs" />
     <Compile Include="TestCrc32.fs" />
     <Compile Include="TestInflate.fs" />
+    <Compile Include="TestBrotliDecoder.fs" />
     <Compile Include="TestZLibNativeRefusals.fs" />
+    <Compile Include="TestBrotliNativeRefusals.fs" />
     <Compile Include="TestNumVirtualsAndStaticVirtuals.fs" />
     <Compile Include="TestInterfaceMethodImplementation.fs" />
     <Compile Include="TestGetInterfaceMethodImplementation.fs" />

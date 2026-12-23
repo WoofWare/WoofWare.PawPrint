@@ -50,6 +50,10 @@
     <Compile Include="Crc32.fs" />
     <Compile Include="Adler32.fs" />
     <Compile Include="Inflate.fs" />
+    <EmbeddedResource Include="BrotliDictionary.bin" LogicalName="WoofWare.PawPrint.BrotliDictionary.bin" />
+    <Compile Include="BrotliDictionary.fs" />
+    <Compile Include="BrotliTables.fs" />
+    <Compile Include="BrotliDecoder.fs" />
     <Compile Include="GcHandleRegistry.fs" />
     <Compile Include="MerkleDamgard.fs" />
     <Compile Include="Md5.fs" />
