@@ -237,11 +237,15 @@ module TestRealPath =
         let limitOf (flavour : SimulatedUnixFlavour) : int =
             PathLimits.pathMaxBytes (SimulatedUnixPlatform.pathLimits (HostPlatform.platformOf flavour))
 
-        // `File.CreateSymbolicLink` needs a target shorter than the limit.
+        // Near the limit only on Darwin, which bounds what a link's target and the rest of the path
+        // come to. glibc does not, and XFS, for one, holds no target longer than 1024 bytes.
         let targets =
             match HostPlatform.flavour () with
             | None -> []
-            | Some flavour -> [ 300 ; 700 ; limitOf flavour - 2 ; limitOf flavour - 1 ]
+            | Some SimulatedUnixFlavour.Linux -> [ 300 ; 700 ; 1022 ; 1023 ]
+            | Some SimulatedUnixFlavour.Darwin ->
+                let limit = limitOf SimulatedUnixFlavour.Darwin
+                [ 300 ; 700 ; limit - 2 ; limit - 1 ]
 
         withTree
             (fun _ ->
