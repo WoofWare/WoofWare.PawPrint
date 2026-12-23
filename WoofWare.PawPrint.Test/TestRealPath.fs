@@ -129,9 +129,11 @@ module TestRealPath =
             failwith
                 $"realpath \"%s{path}\" (%d{path.Length} characters): this host answers %A{expected}, the model %A{actual}"
 
-    // Few enough names that a path often finds something, and none that this host holds elsewhere,
-    // since a path can climb out of the tree.
-    let private names : string list = [ "pawA" ; "pawB" ; "pawC" ]
+    // Few enough names that a path often finds something. A path can climb out of the tree, and the
+    // model holds nothing beside it, so none of them may be a name that this host holds elsewhere.
+    let private names : string list =
+        let unique = Guid.NewGuid().ToString "N"
+        [ $"pawA%s{unique}" ; $"pawB%s{unique}" ; $"pawC%s{unique}" ]
 
     /// A path of a few components, from the tree's root if it is absolute.
     let private genPath (root : string) (absolute : Gen<bool>) : Gen<string> =
