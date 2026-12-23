@@ -15,11 +15,8 @@ namespace HelloWorldApp
             // same behaviour (the thread isn't terminated, so the wait
             // expires and returns false).
             //
-            // Infinite self-join (`Thread.CurrentThread.Join()` or
-            // `Thread.CurrentThread.Join(-1)`) is a different case: it
-            // deadlocks under both CoreCLR and PawPrint. PawPrint rejects
-            // that at the call site because there is no deadline that can
-            // ever resolve it.
+            // With no timeout there is no deadline, and the join never
+            // returns: that is ThreadJoinSelfForever.cs.
             if (Thread.CurrentThread.Join(50))
             {
                 // Self is never Terminated while running, so the only way

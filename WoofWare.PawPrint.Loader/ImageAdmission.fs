@@ -166,6 +166,17 @@ module ImageAdmission =
         else
             Architecture.Invalid
 
+    /// <summary>
+    /// Whether <paramref name="assembly"/>'s image is platform-neutral in a process whose native
+    /// runtime is <paramref name="native"/>: its <c>PEKIND</c> is <c>peMSIL</c>, so that a request
+    /// for the MSIL architecture matches it, and one for any machine's does not.
+    /// </summary>
+    let isPlatformNeutral (native : NativeRuntimeMachine) (assembly : DumpedAssembly) : bool =
+        match architecture native assembly.PEImageHeaders with
+        | Architecture.Neutral -> true
+        | Architecture.Specific _
+        | Architecture.Invalid -> false
+
     /// `IsValidArchitecture`: whether a process whose native runtime is `native` loads an image of
     /// `architecture`.
     let private isProcessArchitecture (native : NativeRuntimeMachine) (architecture : ImageArchitecture) : bool =

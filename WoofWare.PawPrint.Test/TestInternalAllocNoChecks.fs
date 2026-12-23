@@ -504,17 +504,14 @@ public static class Program
                 ImmutableArray.Empty
                 nullableDefn
 
-        // PawPrint boxes a `Nullable<T>` as its underlying value or as null; a heap object
-        // carrying a Nullable MethodTable is a shape no reader here can interpret, so the QCall
-        // refuses rather than creating one. This is a guard, not an unreachable arm: it is
-        // provokeable, and this provokes it.
+        // This is a guard, not an unreachable arm: it is provokeable, and this provokes it.
         //
-        // This pins a deliberate divergence. CoreCLR *does* allocate such
-        // an object, for `AsyncHelpers.AllocContinuationResultBox`, which preserves a nullable's
-        // layout on purpose. No guest can reach that today — it is called from JIT-generated
-        // runtime-async code, which PawPrint does not model — so crashing loudly is the right
-        // answer until PawPrint has a layout-preserving boxed-Nullable representation. When it
-        // does, this test is the one to revisit.
+        // This pins a deliberate divergence. CoreCLR *does* allocate such an object here, for
+        // `AsyncHelpers.AllocContinuationResultBox`, which preserves a nullable's layout on
+        // purpose. No guest can reach that today — it is called from JIT-generated runtime-async
+        // code, which PawPrint does not model — so nothing that would read the object has been
+        // checked against it. `RuntimeTypeHandle_InternalAlloc` does make one, for reflection; see
+        // `TestInternalAlloc`. When runtime-async is modelled, this test is the one to revisit.
         let exn =
             Assert.Throws (fun () ->
                 allocate loggerFactory prepared handle state

@@ -626,7 +626,7 @@ public unsafe struct Nest
 
     /// How a store through a field chain is served when the block already holds a value of the
     /// chain's declaring type at the root, so that the chain is resolved in that value by identity
-    /// rather than read from the type's layout (see `tryAnchorRawRootFieldPrefix`). The address is
+    /// rather than read from the type's layout (see `tryAnchorFieldSteps`). The address is
     /// the same either way; this is the rule `TestPointerStructByteViewCells` states for a typed
     /// root, applied along the chain.
     [<RequireQualifiedAccess>]
@@ -719,21 +719,35 @@ public unsafe struct Nest
         pointers model
         |> List.filter (fun (start, _) -> start < address + size && address < start + accessSize Access.Pointer)
 
-    /// What the model says a load of `access` at `address` does: `None` when it is refused. A
-    /// pointer's bytes have no values, so a load is of the model's bytes exactly when it reaches
-    /// none of them, and the only load that reaches any is a load of the pointer itself.
+    /// What the model says a load of `access` at `address` does: `None` when it is refused. A load
+    /// of a whole pointer hands over the pointer, and any other is of the bytes it reaches, which
+    /// for a pointer are as `PointerByteModel` says.
     let private expectedLoad
         (model : Model)
         (address : int)
         (access : Access)
-        : Choice<byte[], CliRuntimePointer> option
+        : Choice<UInt8Source[], CliRuntimePointer> option
         =
         let size = accessSize access
 
         match pointersReached model address size, access with
-        | [], _ -> Some (Choice1Of2 model.Image.[address .. address + size - 1])
         | [ start, pointer ], Access.Pointer when start = address -> Some (Choice2Of2 pointer)
-        | _ -> None
+        | reached, _ ->
+
+        let bytes =
+            model.Image.[address .. address + size - 1] |> Array.map UInt8Source.Verbatim
+
+        for start, pointer in reached do
+            PointerByteModel.bytesOf pointer
+            |> Array.iteri (fun i b ->
+                let at = start + i - address
+
+                if 0 <= at && at < size then
+                    bytes.[at] <- b
+            )
+
+        PointerByteModel.load (template access) bytes
+        |> Option.map (fun _ -> Choice1Of2 bytes)
 
     let private config : Config = Config.QuickThrowOnFailure.WithMaxTest 1500
 
@@ -833,17 +847,13 @@ public unsafe struct Nest
                 | None, None -> ()
                 | None, Some v -> failwith $"expected a refusal at %d{a} for %O{access}, got %O{v}"
                 | Some expected, None -> failwith $"expected %A{expected} at %d{a} for %O{access}, got a refusal"
-                | Some (Choice1Of2 bytes), Some v -> CliType.ToBytes v |> shouldEqual bytes
+                | Some (Choice1Of2 bytes), Some v ->
+                    CliType.sizeOf v |> shouldEqual bytes.Length
+                    CliType.TryNamedBytesAt 0 bytes.Length v |> shouldEqual (Ok bytes)
                 | Some (Choice2Of2 pointer), Some v -> v |> shouldEqual (CliType.RuntimePointer pointer)
 
-            // A pointer read from bytes that hold no pointer has no model answer.
-            let modelHasAnswer =
-                access <> Access.Pointer
-                || not (List.isEmpty (pointersReached model a (accessSize access)))
-
-            if modelHasAnswer then
-                actuals |> List.iter check
-                actualLdfld |> Option.iter check
+            actuals |> List.iter check
+            actualLdfld |> Option.iter check
 
         Check.One (config, Prop.forAll (Arb.fromGen loadCaseGen) property)
 

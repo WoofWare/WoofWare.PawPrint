@@ -16,7 +16,9 @@ type ConcreteTypeHandle =
     /// Rank is tracked so that int[,] and int[,,] are distinct types.
     | Array of element : ConcreteTypeHandle * rank : int
     /// A function pointer type (e.g. `delegate*<int, int>` in C#). Distinct fnptr types
-    /// have distinct signatures, so the signature is the type identity.
+    /// have distinct signatures, so the signature is the type identity. Its header is
+    /// `ComparableSignatureHeader.ForFunctionPointerType`, so it does not say which unmanaged calling
+    /// convention was spelled: read that from the signature, not from here.
     | FunctionPointer of TypeMethodSignature<ConcreteTypeHandle>
     /// A subclass of CoreLib's `System.Runtime.CompilerServices.Continuation` that the runtime
     /// makes, with no metadata, to hold a suspended runtime-async frame
@@ -217,10 +219,9 @@ module AllConcreteTypes =
             decorations.Reverse ()
             current, String.Concat decorations
 
-        // `TypeInfo.fullName` is the CLR's own nesting rule, but it recurses over `DeclaringType`
-        // and is shared with guest-visible reflection output, so it cannot be bounded in place.
-        // This walks the same chain iteratively, refusing to revisit a row, so corrupt metadata
-        // costs a marker rather than the process.
+        // `TypeInfo.fullName` is the CLR's own nesting rule, but it fails where a type's enclosing
+        // types form a cycle. This walks the same chain, refusing to revisit a row, so corrupt
+        // metadata costs a marker rather than the description.
         let nestedName (assembly : DumpedAssembly) (typeDef : TypeInfo<GenericParamFromMetadata, TypeDefn>) : string =
             // Each row of the chain is its own Namespace column and Name, as in `TypeInfo.fullName`.
             let own (row : TypeInfo<GenericParamFromMetadata, TypeDefn>) : string =
@@ -382,6 +383,81 @@ module AllConcreteTypes =
     let getRequiredNonGenericHandle (allConcreteTypes : AllConcreteTypes) (ty : TypeInfo<'a, 'b>) : ConcreteTypeHandle =
         findExistingNonGenericConcreteType allConcreteTypes ty.Identity |> Option.get
 
+    /// Whether `predicate` holds of `handle` and of every type it is built from, reading a nominal type's
+    /// arguments with `argumentsOf`. Each object is asked once, however many positions it stands in, and
+    /// nothing is asked after the first that fails.
+    let private forallParts
+        (argumentsOf : ConcreteTypeHandle -> ConcreteTypeHandle seq)
+        (predicate : ConcreteTypeHandle -> bool)
+        (handle : ConcreteTypeHandle)
+        : bool
+        =
+        // By object, because hashing a handle's structure would walk every occurrence of a shared part.
+        let asked = HashSet<ConcreteTypeHandle> HashIdentity.Reference
+
+        // A worklist rather than recursion, so that a deep type does not exhaust the stack.
+        let pending = Stack<ConcreteTypeHandle> ()
+        pending.Push handle
+
+        let mutable holds = true
+
+        while holds && pending.Count > 0 do
+            let handle = pending.Pop ()
+
+            if asked.Add handle then
+                if not (predicate handle) then
+                    holds <- false
+                else
+                    match handle with
+                    | ConcreteTypeHandle.Concrete _ -> argumentsOf handle |> Seq.iter pending.Push
+                    | ConcreteTypeHandle.Byref element
+                    | ConcreteTypeHandle.Pointer element
+                    | ConcreteTypeHandle.OneDimArrayZero element
+                    | ConcreteTypeHandle.Array (element, _) -> pending.Push element
+                    | ConcreteTypeHandle.Continuation layout -> layout.Result |> Option.iter pending.Push
+                    | ConcreteTypeHandle.FunctionPointer signature ->
+                        signature.ParameterTypes |> List.iter pending.Push
+
+                        match signature.ReturnType with
+                        | MethodReturnType.Void -> ()
+                        | MethodReturnType.Returns returned -> pending.Push returned
+
+        holds
+
+    /// Whether every function pointer type among the types `handle` is built from has the header that
+    /// identifies it (`ComparableSignatureHeader.ForFunctionPointerType`). A handle without that is a
+    /// second handle for one type. Every handle concretisation makes has it, and so do the arguments of
+    /// every interned type, so a nominal handle always does.
+    let hasCanonicalHeaders (handle : ConcreteTypeHandle) : bool =
+        handle
+        |> forallParts
+            // `intern` checked them.
+            (fun _ -> Seq.empty)
+            (fun part ->
+                match part with
+                | ConcreteTypeHandle.FunctionPointer signature ->
+                    signature.Header.ForFunctionPointerType = signature.Header
+                | _ -> true
+            )
+
+    /// Whether an unmanaged function pointer is among the types `handle` is built from. Every nominal
+    /// type among them must be interned in `this`.
+    let mentionsUnmanagedFunctionPointer (this : AllConcreteTypes) (handle : ConcreteTypeHandle) : bool =
+        handle
+        |> forallParts
+            (fun nominal ->
+                match lookup nominal this with
+                | Some concrete -> concrete.Generics
+                | None -> failwith $"BUG: a type is built from %O{nominal}, which is not interned"
+            )
+            (fun part ->
+                match part with
+                | ConcreteTypeHandle.FunctionPointer signature ->
+                    signature.Header.Get.CallingConvention <> SignatureCallingConvention.Unmanaged
+                | _ -> true
+            )
+        |> not
+
     let private intern
         (loaded : LoadedAssemblies)
         (ct : ConcreteType<ConcreteTypeHandle>)
@@ -392,6 +468,10 @@ module AllConcreteTypes =
 
         if this.ReverseIndex.ContainsKey key then
             failwith $"BUG: %O{ct} is already interned; a caller must look it up before adding it"
+
+        if not (Seq.forall hasCanonicalHeaders ct.Generics) then
+            failwith
+                $"BUG: an argument of an instantiation of %s{ct.Namespace}.%s{ct.Name} holds a function pointer type that names the unmanaged calling convention it was spelled with, so it is not the handle of that type"
 
         // `ClassLoader::LoadTypeDefThrowing` does not load a type of a dynamic module that is not
         // yet created: it raises the AppDomain's TypeResolve event, whose handler may name another
@@ -1361,10 +1441,19 @@ module TypeConcretization =
                 ctx
             else
 
-            // Function pointer types are structural: the signature is the type identity.
+            // Function pointer types are structural: the signature is the type identity, once the header is
+            // reduced to what identifies a type.
             // Concretize each parameter and the return type under the current generic context.
             concretizeMethodSignature ctx loadAssembly assemblyFullName typeGenerics methodGenerics signature
-            |> andThen (fun ctx concretized -> Ok (ConcreteTypeHandle.FunctionPointer concretized), ctx)
+            |> andThen (fun ctx concretized ->
+                Ok (
+                    ConcreteTypeHandle.FunctionPointer
+                        { concretized with
+                            Header = concretized.Header.ForFunctionPointerType
+                        }
+                ),
+                ctx
+            )
 
     and concretizeMethodSignature
         (ctx : ConcretizationContext<DumpedAssembly>)
@@ -2026,6 +2115,32 @@ module TypeConcretization =
 
         go ctx 0
 
+    /// Do two signature elements, at least one of which a substitution supplied as a runtime type,
+    /// compare equal? Distinct types are spelled differently. Equal ones are taken to be spelled alike,
+    /// except that `MetaSig::CompareElementType` separates function pointers by the unmanaged calling
+    /// convention each spells, which a runtime type does not record, so equality of types containing one
+    /// is refused.
+    let private equalAsRuntimeTypes
+        (ctx : ConcretizationContext<DumpedAssembly>)
+        (left : ConcreteTypeHandle)
+        (right : ConcreteTypeHandle)
+        : Result<bool, TypeBindingFailure>
+        =
+        if left <> right then
+            Ok false
+        elif AllConcreteTypes.mentionsUnmanagedFunctionPointer ctx.ConcreteTypes left then
+            // Only the head is named: an instantiation may name one argument many times over at every
+            // level, and writing the type out in full would write each occurrence out again.
+            let head =
+                match AllConcreteTypes.lookup left ctx.ConcreteTypes with
+                | Some concrete -> $"an instantiation of %s{concrete.Namespace}.%s{concrete.Name}"
+                | None -> "an array, byref, pointer or function pointer type"
+
+            unmodelled
+                $"TODO: comparing two signatures at a type argument supplied as a runtime type, %s{head}, which contains an unmanaged function pointer. CoreCLR compares the calling convention each signature spells, and the runtime type does not record which one that was"
+        else
+            Ok true
+
     /// `MetaSig::CompareElementType` (siginfo.cpp:3781), which is a comparison of *blobs*: two
     /// signature elements are the same only if they are spelled with the same element types, so
     /// `M(object)` and `M(class System.Object)` are different signatures, and a custom modifier is
@@ -2048,7 +2163,9 @@ module TypeConcretization =
         // holds instantiations as closed handles, so from here down the comparison is by runtime
         // type identity. What that gives up is the encoding distinction above, inside a substituted
         // argument only — a distinction PawPrint cannot represent anywhere, since a
-        // `ConcreteTypeHandle` records no spelling. Custom modifiers it does not give up, but that
+        // `ConcreteTypeHandle` records no spelling. The unmanaged calling convention of a function
+        // pointer is lost the same way, and there the comparison refuses rather than answer equal: see
+        // `equalAsRuntimeTypes`. Custom modifiers it does not give up, but that
         // takes an explicit answer rather than following from the substitution: see the
         // `carriesCustomModifier` arm below, which is what stops concretising the *other* side from
         // stripping its modifiers.
@@ -2057,7 +2174,8 @@ module TypeConcretization =
         | _, Element.Spelled (rightCtx, TypeDefn.GenericTypeParameter index) ->
             compareElements ctx loadAssembly proofs left (readTypeVariable rightCtx index)
 
-        | Element.Substituted leftHandle, Element.Substituted rightHandle -> Ok (leftHandle = rightHandle), ctx
+        | Element.Substituted leftHandle, Element.Substituted rightHandle ->
+            equalAsRuntimeTypes ctx leftHandle rightHandle, ctx
 
         // Two variables no substitution replaced. CoreCLR compares such a pair positionally
         // (`varNum1 == varNum2`, siginfo.cpp:4067-4076) and needs no owner, because the chain it builds
@@ -2130,7 +2248,7 @@ module TypeConcretization =
                 (requireClosedArguments spelledCtx.AssemblyFullName spelledCtx.TypeVariables)
                 ImmutableArray.Empty
                 ty
-            |> andThen (fun ctx spelledHandle -> Ok (spelledHandle = handle), ctx)
+            |> andThen (fun ctx spelledHandle -> equalAsRuntimeTypes ctx spelledHandle handle, ctx)
 
         | Element.Spelled (leftCtx, leftTy), Element.Spelled (rightCtx, rightTy) ->
             match sharedPair proofs leftCtx leftTy rightCtx rightTy with

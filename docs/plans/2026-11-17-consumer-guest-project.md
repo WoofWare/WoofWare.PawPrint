@@ -1481,3 +1481,6 @@ The decisions do not cover it, and the options differ in structure:
 * a lock between processes: exclusive while publishing, shared while running scenarios;
 * leave it, and say in `WoofWare.PawPrint.Test/AGENTS.md` that two hosts must not run these fixtures from one checkout
   at once.
+
+Decided in issue #2345: the first. Each host builds and publishes below `<project>/bin/pawprint-guest-publish/<id>/`,
+through `dotnet publish --artifacts-path`, and each fixture removes its own when its tests finish.

@@ -10,16 +10,16 @@ open NUnit.Framework
 open WoofWare.PawPrint
 open WoofWare.PosixKernel
 
-/// Whether a consumer guest's libraries must show, in a running scenario, that they generated a
-/// type at run time.
+/// Whether a library that a consumer guest exercises must show, in a running scenario, that it
+/// generated a type at run time.
 [<RequireQualifiedAccess>]
 type GeneratedTypeWitnessing =
-    /// Its libraries generate types: on every runtime, each library with a scenario running there
-    /// has a scenario running there that must print the line given for it here, which it prints
-    /// only when the library handed it an object of a type the library generated at run time. So
-    /// agreement with the real runtime cannot come from a path that never emits code.
+    /// The library generates types: on every runtime where it has a scenario running, it has a
+    /// scenario running there that must print the line given for it here, which it prints only when
+    /// the library handed it an object of a type the library generated at run time. So agreement
+    /// with the real runtime cannot come from a path that never emits code.
     | Required of witnesses : Map<string, string>
-    /// Its libraries generate no type, so there is nothing to witness.
+    /// The library generates no type, so there is nothing to witness.
     | NotApplicable
 
 /// A guest project of scenarios from the libraries that consumers run under PawPrint, which the
@@ -36,8 +36,7 @@ type ConsumerGuest =
         /// Every scenario the guest knows, in the order its `list` argument prints them.
         Scenarios : string list
         /// The libraries the scenarios exercise, each named as the prefix of its scenarios' names.
-        Libraries : string list
-        GeneratedTypes : GeneratedTypeWitnessing
+        Libraries : Map<string, GeneratedTypeWitnessing>
         /// Every entry of the publish directory, files and directories alike.
         ExpectedPublishEntries : Set<string>
         /// The packages the restore resolved, as the publish's `deps.json` names them.
@@ -69,11 +68,10 @@ type ConsumerGuest =
 /// lines, so the comparison claims the same lines, not the same bytes: it cannot see a missing
 /// final newline.
 ///
-/// Both sides run with the AppContext properties `appContext` and the environment entries
-/// `environment`. Of the two statements of invariant globalisation, the environment variable
-/// decides: CoreLib reads `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT` in preference to the
-/// `System.Globalization.Invariant` property. Every variable `environment` does not name reaches
-/// the real runtime from the test host (issue #2334).
+/// Both sides run with the AppContext properties `appContext` and the kernel's default
+/// environment. Of the two statements of invariant globalisation, the environment variable
+/// decides: CoreLib reads `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT`, which the kernel sets by
+/// default, in preference to the `System.Globalization.Invariant` property.
 ///
 /// A guest's exit codes: 0 when the scenario ran as expected; 1 when a value it computed was
 /// wrong; 2 for an argument that names no scenario; 3 when a scenario threw. The argument `list`
@@ -97,26 +95,8 @@ module ConsumerGuest =
         |> Map.ofList
         |> AppContextProperties.ofMap
 
-    /// The environment entries of both sides: `KernelConfig.Environment` under PawPrint, and the
-    /// entries laid over the test host's environment for the real runtime.
-    ///
-    /// PawPrint's kernel seeds `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` by default; it is stated
-    /// here so that a reader sees what both sides ran with, and a change to that default cannot
-    /// separate them. `DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY=1` is what invariant
-    /// mode already defaults to, so it changes nothing under PawPrint; it is stated so that a test
-    /// host which sets it to `0` cannot let the real runtime construct cultures that PawPrint's
-    /// guest cannot.
-    let environment : string list =
-        [
-            EnvironmentPal.nameValueEntry "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT" "1"
-            EnvironmentPal.nameValueEntry "DOTNET_SYSTEM_GLOBALIZATION_PREDEFINED_CULTURES_ONLY" "1"
-        ]
-
     /// The kernel PawPrint runs every scenario on, whose flavour decides which CoreLib pack it runs.
-    let private kernel : KernelConfig =
-        { KernelConfig.Default with
-            Environment = environment
-        }
+    let private kernel : KernelConfig = KernelConfig.Default
 
     /// Which of `guest`'s scenarios are parked on `runtime`, and how each is expected to end there.
     let onRuntime (guest : ConsumerGuest) (runtime : EmulatedRuntime) : GuestCasesOnRuntime<string> =
@@ -148,9 +128,10 @@ module ConsumerGuest =
     /// The line by which `scenario` shows that its library generated a type at run time, if it has
     /// one.
     let witness (guest : ConsumerGuest) (scenario : string) : string option =
-        match guest.GeneratedTypes with
-        | GeneratedTypeWitnessing.Required witnesses -> Map.tryFind scenario witnesses
-        | GeneratedTypeWitnessing.NotApplicable -> None
+        match Map.tryFind (libraryOf scenario) guest.Libraries with
+        | Some (GeneratedTypeWitnessing.Required witnesses) -> Map.tryFind scenario witnesses
+        | Some GeneratedTypeWitnessing.NotApplicable -> None
+        | None -> failwith $"consumer scenario %s{scenario} names no library of %s{guest.ProjectName}"
 
     /// Fails unless `guest`'s publish holds exactly the pinned packages, and its
     /// `runtimeconfig.json` gives each property of `appContext` the same value.
@@ -185,7 +166,14 @@ module ConsumerGuest =
             Path.Combine (published.Directory, $"%s{guest.ProjectName}.runtimeconfig.json")
 
         let declared =
-            match RuntimeConfig.parse (File.ReadAllBytes runtimeConfigPath) with
+            let sources : RuntimeConfigSources =
+                {
+                    Main = Some (File.ReadAllBytes runtimeConfigPath)
+                    Dev = None
+                    RollForwardVariable = None
+                }
+
+            match RuntimeConfig.parse sources with
             | Ok properties -> AppContextProperties.toMap properties
             | Error error -> failwith $"%s{runtimeConfigPath} does not parse: %A{error}"
 
@@ -207,10 +195,20 @@ module ConsumerGuest =
             |> List.ofSeq
 
         let published =
-            GuestPublish.publish guest.ProjectName guest.ProjectFile guest.ProjectName (shared :: packs)
+            GuestPublish.publish
+                GuestPublish.thisHost
+                guest.ProjectName
+                guest.ProjectFile
+                guest.ProjectName
+                (shared :: packs)
 
         checkPublish guest published
         published
+
+    /// Removes what `publish` wrote for `guest`, if it was called. Each fixture calls this once its
+    /// tests have finished.
+    let removePublish (guest : ConsumerGuest) : unit =
+        GuestPublish.remove GuestPublish.thisHost guest.ProjectName
 
     /// `text` as the oracle captures standard output: lines, each ended by `Environment.NewLine`,
     /// a last unterminated line included, with any of `\r`, `\n` and `\r\n` ending a line.
@@ -268,7 +266,7 @@ module ConsumerGuest =
         try
             let real, pawPrint =
                 DifferentialOracle.alongsideInterpreted
-                    (fun () -> RealRuntime.captureAssemblyInPlace appContext environment [| scenario |] published.Dll)
+                    (fun () -> RealRuntime.captureAssemblyInPlace appContext [] [| scenario |] published.Dll)
                     (fun () ->
                         BoundedRun.run
                             loggerFactory
@@ -329,7 +327,7 @@ module ConsumerGuest =
     /// scenario added to the guest and not to the fixture would never run.
     let checkListsScenarios (guest : ConsumerGuest) (published : PublishedGuest) : unit =
         let run =
-            RealRuntime.captureAssemblyInPlace appContext environment [| "list" |] published.Dll
+            RealRuntime.captureAssemblyInPlace appContext [] [| "list" |] published.Dll
 
         GuestEnding.assertReal "list" (GuestEnding.ExitCode 0) run.Result
 
@@ -345,7 +343,7 @@ module ConsumerGuest =
     /// code is what makes each scenario's expected ending catch it.
     let checkRefusesUnknownScenario (published : PublishedGuest) : unit =
         let run =
-            RealRuntime.captureAssemblyInPlace appContext environment [| "no-such-scenario" |] published.Dll
+            RealRuntime.captureAssemblyInPlace appContext [] [| "no-such-scenario" |] published.Dll
 
         GuestEnding.assertReal "no-such-scenario" (GuestEnding.ExitCode 2) run.Result
 
@@ -353,11 +351,11 @@ module ConsumerGuest =
     let checkParkedOnRealRuntime (guest : ConsumerGuest) (published : PublishedGuest) (scenario : string) : unit =
         let expected = (onRuntime guest (FrameworkUnderTest.runtime ())).Ending scenario
 
-        (RealRuntime.captureAssemblyInPlace appContext environment [| scenario |] published.Dll).Result
+        (RealRuntime.captureAssemblyInPlace appContext [] [| scenario |] published.Dll).Result
         |> GuestEnding.assertReal scenario expected
 
-/// Scenarios from the mocking libraries of issue #2092, from the C# guest project
-/// `WoofWare.PawPrint.Test.ConsumerCases`, run by the `ConsumerGuest` harness.
+/// Scenarios from the mocking libraries of issue #2092 and from Newtonsoft.Json (issue #958), from
+/// the C# guest project `WoofWare.PawPrint.Test.ConsumerCases`, run by the `ConsumerGuest` harness.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 // Runs guests under the interpreter; `Explicit` keeps it out of a bare `dotnet test`, and CI
@@ -387,17 +385,26 @@ module TestConsumerCases =
                     "fie-mhhfail"
                     "fie-generic"
                     "fie-wrap"
+                    "newtonsoft-poco"
+                    "newtonsoft-collections"
+                    "newtonsoft-linq"
+                    "newtonsoft-property-settings"
+                    "newtonsoft-required"
                 ]
-            Libraries = [ "castle" ; "moq" ; "nsub" ; "fie" ]
-            GeneratedTypes =
+            Libraries =
+                let witnessedBy (scenario : string) (generatedType : string) : GeneratedTypeWitnessing =
+                    Map.ofList [ scenario, $"generated type %s{generatedType} in a dynamic assembly: True" ]
+                    |> GeneratedTypeWitnessing.Required
+
                 [
-                    "castle-class", "generated type Castle.Proxies.ConcreteProxy in a dynamic assembly: True"
-                    "moq-basic", "generated type Castle.Proxies.IThingProxy in a dynamic assembly: True"
-                    "nsub-basic", "generated type Castle.Proxies.ObjectProxy in a dynamic assembly: True"
-                    "fie-generic", "generated type Castle.Proxies.ObjectProxy in a dynamic assembly: True"
+                    "castle", witnessedBy "castle-class" "Castle.Proxies.ConcreteProxy"
+                    "moq", witnessedBy "moq-basic" "Castle.Proxies.IThingProxy"
+                    "nsub", witnessedBy "nsub-basic" "Castle.Proxies.ObjectProxy"
+                    "fie", witnessedBy "fie-generic" "Castle.Proxies.ObjectProxy"
+                    // It compiles its accessors to dynamic methods, but defines no type.
+                    "newtonsoft", GeneratedTypeWitnessing.NotApplicable
                 ]
                 |> Map.ofList
-                |> GeneratedTypeWitnessing.Required
             ExpectedPublishEntries =
                 Set.ofList
                     [
@@ -405,6 +412,7 @@ module TestConsumerCases =
                         "FakeItEasy.dll"
                         "Moq.dll"
                         "NSubstitute.dll"
+                        "Newtonsoft.Json.dll"
                         "System.Diagnostics.EventLog.dll"
                         $"%s{projectName}.deps.json"
                         $"%s{projectName}.dll"
@@ -419,6 +427,7 @@ module TestConsumerCases =
                         "FakeItEasy/8.0.0"
                         "Moq/4.20.72"
                         "NSubstitute/5.1.0"
+                        "Newtonsoft.Json/13.0.4"
                         "System.Diagnostics.EventLog/6.0.0"
                     ]
             ExpectedFileVersions =
@@ -427,6 +436,7 @@ module TestConsumerCases =
                     "FakeItEasy.dll", Version (8, 0, 0, 0)
                     "Moq.dll", Version (4, 20, 72, 0)
                     "NSubstitute.dll", Version (5, 1, 0, 0)
+                    "Newtonsoft.Json.dll", Version (13, 0, 4, 30916)
                     "System.Diagnostics.EventLog.dll", Version (6, 0, 21, 52210)
                 ]
                 |> Map.ofList
@@ -436,6 +446,9 @@ module TestConsumerCases =
         }
 
     let private published : Lazy<PublishedGuest> = lazy (ConsumerGuest.publish guest)
+
+    [<OneTimeTearDown>]
+    let removePublish () : unit = ConsumerGuest.removePublish guest
 
     let running () : string list = ConsumerGuest.running guest
     let unimplemented () : string list = ConsumerGuest.unimplemented guest
@@ -496,9 +509,8 @@ module TestFSharpConsumerCases =
                     "fsjson-collections"
                     "fsjson-unknown-case"
                 ]
-            Libraries = [ "fsjson" ]
             // FSharp.SystemTextJson builds its converters from F# reflection and defines no type.
-            GeneratedTypes = GeneratedTypeWitnessing.NotApplicable
+            Libraries = Map.ofList [ "fsjson", GeneratedTypeWitnessing.NotApplicable ]
             ExpectedPublishEntries =
                 Set.ofList
                     [
@@ -523,6 +535,9 @@ module TestFSharpConsumerCases =
         }
 
     let private published : Lazy<PublishedGuest> = lazy (ConsumerGuest.publish guest)
+
+    [<OneTimeTearDown>]
+    let removePublish () : unit = ConsumerGuest.removePublish guest
 
     let running () : string list = ConsumerGuest.running guest
     let unimplemented () : string list = ConsumerGuest.unimplemented guest

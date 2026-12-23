@@ -1,6 +1,7 @@
 namespace WoofWare.PawPrint
 
 open System
+open System.Collections.Generic
 open Checked
 
 /// Identifies which PE image byte range a pointer describes.
@@ -117,7 +118,14 @@ module CompositeShape =
 /// closed concrete type, an open generic type definition (e.g. `Box<>`), a
 /// generic parameter (`T` / `U`) belonging to a type or method, or a shape built
 /// over one of those.
+///
+/// A target may hold one object in several positions, so the tree it denotes can be exponentially larger
+/// than what it holds: `Pair<X, X>` over `X = Pair<Y, Y>` and so on doubles at each level. Equality and
+/// ordering are those of the tree, at a cost bounded by the product of what the two targets hold. A
+/// function that descends into a target's <c>Parts</c> must likewise visit each object once, not each
+/// occurrence.
 [<RequireQualifiedAccess>]
+[<CustomEquality ; CustomComparison>]
 type RuntimeTypeHandleTarget =
     | Closed of ConcreteTypeHandle
     | OpenGenericTypeDefinition of ResolvedTypeIdentity
@@ -187,7 +195,9 @@ type RuntimeTypeHandleTarget =
     /// `delegate*&lt;T, void&gt;` in a generic method's signature. CoreCLR's `FnPtrTypeDesc`.
     ///
     /// Never every-type-closed: that is `Closed (ConcreteTypeHandle.FunctionPointer _)`.
-    /// Construct via <c>RuntimeTypeHandleTarget.functionPointer</c>, which performs that collapse.
+    /// Its header is <c>ComparableSignatureHeader.ForFunctionPointerType</c>, not the convention any
+    /// signature spelled.
+    /// Construct via <c>RuntimeTypeHandleTarget.functionPointer</c>, which performs both reductions.
     | FunctionPointer of signature : TypeMethodSignature<RuntimeTypeHandleTarget>
 
     override this.ToString () : string =
@@ -216,6 +226,147 @@ type RuntimeTypeHandleTarget =
 
             $"open function pointer (%s{args}) -> %s{ret}"
 
+    /// The targets this one is directly built over, in order: an open construction's arguments, a
+    /// shape's element, a function pointer's parameter types and then its return type if it has one.
+    /// Empty for everything else.
+    member internal this.Parts : RuntimeTypeHandleTarget list =
+        match this with
+        | RuntimeTypeHandleTarget.OpenConstructed (_, arguments) -> arguments
+        | RuntimeTypeHandleTarget.Composite (_, element) -> [ element ]
+        | RuntimeTypeHandleTarget.FunctionPointer signature ->
+            match signature.ReturnType with
+            | MethodReturnType.Void -> signature.ParameterTypes
+            | MethodReturnType.Returns ty -> signature.ParameterTypes @ [ ty ]
+        | RuntimeTypeHandleTarget.Closed _
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+        | RuntimeTypeHandleTarget.GenericParameter _
+        | RuntimeTypeHandleTarget.MethodGenericParameter _
+        | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> []
+
+    static member private Rank (target : RuntimeTypeHandleTarget) : int =
+        match target with
+        | RuntimeTypeHandleTarget.Closed _ -> 0
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _ -> 1
+        | RuntimeTypeHandleTarget.GenericParameter _ -> 2
+        | RuntimeTypeHandleTarget.MethodGenericParameter _ -> 3
+        | RuntimeTypeHandleTarget.OpenConstructed _ -> 4
+        | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> 5
+        | RuntimeTypeHandleTarget.Composite _ -> 6
+        | RuntimeTypeHandleTarget.FunctionPointer _ -> 7
+
+    /// Everything a signature says except which types its `Parts` are. Mapped rather than read field by
+    /// field, so that a field added to `TypeMethodSignature` is compared too.
+    static member private SignatureShape (signature : TypeMethodSignature<RuntimeTypeHandleTarget>) =
+        TypeMethodSignature.map () (fun () _ -> (), ()) signature |> snd
+
+    /// Orders two targets by everything but their `Parts`.
+    static member private CompareHeads (left : RuntimeTypeHandleTarget, right : RuntimeTypeHandleTarget) : int =
+        match left, right with
+        | RuntimeTypeHandleTarget.Closed left, RuntimeTypeHandleTarget.Closed right -> compare left right
+        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition left,
+          RuntimeTypeHandleTarget.OpenGenericTypeDefinition right -> compare left right
+        | RuntimeTypeHandleTarget.GenericParameter (leftOwner, leftPosition),
+          RuntimeTypeHandleTarget.GenericParameter (rightOwner, rightPosition) ->
+            compare struct (leftOwner, leftPosition) struct (rightOwner, rightPosition)
+        | RuntimeTypeHandleTarget.MethodGenericParameter (leftOwner, leftMethod, leftPosition),
+          RuntimeTypeHandleTarget.MethodGenericParameter (rightOwner, rightMethod, rightPosition) ->
+            compare struct (leftOwner, leftMethod, leftPosition) struct (rightOwner, rightMethod, rightPosition)
+        | RuntimeTypeHandleTarget.OpenConstructed (left, _), RuntimeTypeHandleTarget.OpenConstructed (right, _) ->
+            compare left right
+        | RuntimeTypeHandleTarget.DynamicMethodsClass left, RuntimeTypeHandleTarget.DynamicMethodsClass right ->
+            compare left right
+        | RuntimeTypeHandleTarget.Composite (left, _), RuntimeTypeHandleTarget.Composite (right, _) ->
+            compare left right
+        | RuntimeTypeHandleTarget.FunctionPointer left, RuntimeTypeHandleTarget.FunctionPointer right ->
+            compare (RuntimeTypeHandleTarget.SignatureShape left) (RuntimeTypeHandleTarget.SignatureShape right)
+        | _ ->
+            match compare (RuntimeTypeHandleTarget.Rank left) (RuntimeTypeHandleTarget.Rank right) with
+            | 0 -> failwith $"logic error: two targets of one case were not compared by its fields: %O{left}, %O{right}"
+            | order -> order
+
+    static member private Compare (left : RuntimeTypeHandleTarget, right : RuntimeTypeHandleTarget) : int =
+        match left, right with
+        // The commonest pair by far, and one with no parts to remember.
+        | RuntimeTypeHandleTarget.Closed left, RuntimeTypeHandleTarget.Closed right -> compare left right
+        | _ ->
+
+        // The pairs of objects this comparison has met. It lives no longer than the comparison, so object
+        // identity saves work and never reaches an answer. Pairs, and not each left object's last partner:
+        // one left object can stand opposite two right objects that are equal, at every level, and
+        // remembering either alone would forget the other.
+        let met =
+            HashIdentity.FromFunctions
+                (fun (struct (left, right) : struct (RuntimeTypeHandleTarget * RuntimeTypeHandleTarget)) ->
+                    HashCode.Combine (LanguagePrimitives.PhysicalHash left, LanguagePrimitives.PhysicalHash right)
+                )
+                (fun (struct (a, b)) (struct (c, d)) -> obj.ReferenceEquals (a, c) && obj.ReferenceEquals (b, d))
+            |> HashSet
+
+        // Depth first, and in order, so everything beneath a pair is compared before the pair can be met
+        // again: a pair met before has been found equal, or the first difference would have ended this.
+        // A worklist rather than recursion, so that a deep target does not exhaust the stack.
+        let rec go (pending : struct (RuntimeTypeHandleTarget list * RuntimeTypeHandleTarget list) list) : int =
+            match pending with
+            | [] -> 0
+            | struct ([], []) :: pending -> go pending
+            | struct ([], _ :: _) :: _ -> -1
+            | struct (_ :: _, []) :: _ -> 1
+            | struct (left :: leftRest, right :: rightRest) :: pending ->
+                let pending = struct (leftRest, rightRest) :: pending
+
+                // Asked before either side is read, since reading a function pointer costs its width and
+                // one can stand in every position of another.
+                if obj.ReferenceEquals (left, right) || not (met.Add (struct (left, right))) then
+                    go pending
+                else
+                    match RuntimeTypeHandleTarget.CompareHeads (left, right) with
+                    | 0 -> go (struct (left.Parts, right.Parts) :: pending)
+                    | order -> order
+
+        go [ struct ([ left ], [ right ]) ]
+
+    override this.Equals (other : obj) : bool =
+        match other with
+        | :? RuntimeTypeHandleTarget as other -> RuntimeTypeHandleTarget.Compare (this, other) = 0
+        | _ -> false
+
+    /// Reads this target and the cases and scalar fields of its `Parts`, and nothing deeper.
+    override this.GetHashCode () : int =
+        let head (target : RuntimeTypeHandleTarget) : int =
+            match target with
+            | RuntimeTypeHandleTarget.Closed handle -> hash handle
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity -> hash (1, identity)
+            | RuntimeTypeHandleTarget.GenericParameter (owner, position) -> hash (2, owner, position)
+            | RuntimeTypeHandleTarget.MethodGenericParameter (owner, method, position) ->
+                hash (3, owner, method, position)
+            | RuntimeTypeHandleTarget.OpenConstructed (definition, _) -> hash (4, definition)
+            | RuntimeTypeHandleTarget.DynamicMethodsClass scope -> hash (5, scope)
+            | RuntimeTypeHandleTarget.Composite (shape, _) -> hash (6, shape)
+            | RuntimeTypeHandleTarget.FunctionPointer signature ->
+                // Nothing that costs the signature's width, since one signature can be every part.
+                hash (7, signature.Header, signature.GenericParameterCount, signature.RequiredParameterCount)
+
+        (head this, this.Parts)
+        ||> List.fold (fun acc part -> HashCode.Combine (acc, head part))
+
+    interface IEquatable<RuntimeTypeHandleTarget> with
+        member this.Equals (other : RuntimeTypeHandleTarget) : bool = this.Equals (box other)
+
+    interface IComparable<RuntimeTypeHandleTarget> with
+        member this.CompareTo (other : RuntimeTypeHandleTarget) : int =
+            // A caller in another language can pass null, which sorts first.
+            if isNull (box other) then
+                1
+            else
+                RuntimeTypeHandleTarget.Compare (this, other)
+
+    interface IComparable with
+        member this.CompareTo (other : obj) : int =
+            match other with
+            | null -> 1
+            | :? RuntimeTypeHandleTarget as other -> RuntimeTypeHandleTarget.Compare (this, other)
+            | _ -> invalidArg (nameof other) "expected a RuntimeTypeHandleTarget"
+
 [<RequireQualifiedAccess>]
 module RuntimeTypeHandleTarget =
     /// Refuse a query about a byref, pointer, array or function pointer over a type variable that
@@ -231,6 +382,23 @@ module RuntimeTypeHandleTarget =
         | RuntimeTypeHandleTarget.Closed _ -> true
         | _ -> false
 
+    /// Whether `predicate` holds of `target` and of everything it is built over, asked of each object
+    /// once however many positions it stands in. A target is asked before its parts, and nothing is
+    /// asked after the first that fails.
+    let private forallNodes (predicate : RuntimeTypeHandleTarget -> bool) (target : RuntimeTypeHandleTarget) : bool =
+        let asked = HashSet<RuntimeTypeHandleTarget> HashIdentity.Reference
+
+        // A worklist rather than recursion, so that a deep target does not exhaust the stack.
+        let rec go (pending : RuntimeTypeHandleTarget list) : bool =
+            match pending with
+            | [] -> true
+            | target :: pending ->
+                if not (asked.Add target) then go pending
+                elif predicate target then go (target.Parts @ pending)
+                else false
+
+        go [ target ]
+
     /// The target for <paramref name="shape"/> over <paramref name="element"/>, canonicalised. Use
     /// this rather than the `Composite` case directly: `TypeHandleRegistry` keys guest `Type`
     /// object identity on the target, and a shape over a closed element is the closed type, so
@@ -243,8 +411,14 @@ module RuntimeTypeHandleTarget =
 
     /// The function-pointer target with <paramref name="signature"/>, canonicalised: every type
     /// closed means the whole thing is the closed `ConcreteTypeHandle.FunctionPointer`, for the same
-    /// identity reason as <c>composite</c>.
+    /// identity reason as <c>composite</c>, and the header is reduced to the one that identifies the type
+    /// (<c>ComparableSignatureHeader.ForFunctionPointerType</c>).
     let functionPointer (signature : TypeMethodSignature<RuntimeTypeHandleTarget>) : RuntimeTypeHandleTarget =
+        let signature =
+            { signature with
+                Header = signature.Header.ForFunctionPointerType
+            }
+
         let allClosed =
             List.forall isClosed signature.ParameterTypes
             && (
@@ -369,36 +543,31 @@ module RuntimeTypeHandleTarget =
     /// pointer its parameter and return types. The dynamic-methods class is visible: its MethodTable has no
     /// metadata, but `CreateMinimalMethodTable` (methodtable.cpp:663) sets its class attributes to
     /// `tdPublic | tdSealed`, and `IsTypeDefExternallyVisible` returns at `tdPublic`.
-    let rec isExternallyVisible
+    let isExternallyVisible
         (loadedAssemblies : LoadedAssemblies)
         (concreteTypes : AllConcreteTypes)
         (target : RuntimeTypeHandleTarget)
         : bool
         =
-        let recurse = isExternallyVisible loadedAssemblies concreteTypes
-
         let definitionVisible (identity : ResolvedTypeIdentity) : bool =
             let assembly = loadedAssemblies.ByDefinitionName identity.AssemblyFullName
 
             TypeVisibility.isTypeDefExternallyVisible assembly assembly.TypeDefs.[identity.TypeDefinition.Get]
 
-        match target with
-        | RuntimeTypeHandleTarget.Closed handle ->
-            ConcreteTypeVisibility.isExternallyVisible loadedAssemblies concreteTypes handle
-        | RuntimeTypeHandleTarget.GenericParameter _
-        | RuntimeTypeHandleTarget.MethodGenericParameter _ -> true
-        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity -> definitionVisible identity
-        | RuntimeTypeHandleTarget.OpenConstructed (identity, arguments) ->
-            definitionVisible identity && List.forall recurse arguments
-        | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> true
-        | RuntimeTypeHandleTarget.Composite (_, element) -> recurse element
-        | RuntimeTypeHandleTarget.FunctionPointer signature ->
-            List.forall recurse signature.ParameterTypes
-            && (
-                match signature.ReturnType with
-                | MethodReturnType.Void -> true
-                | MethodReturnType.Returns returnType -> recurse returnType
-            )
+        target
+        |> forallNodes (fun target ->
+            match target with
+            | RuntimeTypeHandleTarget.Closed handle ->
+                ConcreteTypeVisibility.isExternallyVisible loadedAssemblies concreteTypes handle
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition identity
+            | RuntimeTypeHandleTarget.OpenConstructed (identity, _) -> definitionVisible identity
+            | RuntimeTypeHandleTarget.GenericParameter _
+            | RuntimeTypeHandleTarget.MethodGenericParameter _
+            | RuntimeTypeHandleTarget.DynamicMethodsClass _
+            // Its parts decide.
+            | RuntimeTypeHandleTarget.Composite _
+            | RuntimeTypeHandleTarget.FunctionPointer _ -> true
+        )
 
     /// Is this target the definition <paramref name="definition"/> applied to exactly its own
     /// formal parameters, in declaration order? CoreCLR calls that the *typical instantiation*,
@@ -460,49 +629,50 @@ module RuntimeTypeHandleTarget =
 
         RuntimeTypeHandleTarget.OpenConstructed (definition, arguments)
 
-    /// Recursively check the canonicalisation rules `openConstructed` establishes. Called at
-    /// `TypeHandleRegistry.getOrAllocate`, the one choke point through which a target becomes a
-    /// guest-visible `Type`, so that anything constructing the DU case directly is caught before
-    /// it can hand the guest a duplicate identity.
-    let rec assertWellFormed (target : RuntimeTypeHandleTarget) : unit =
-        match target with
-        | RuntimeTypeHandleTarget.OpenConstructed (definition, arguments) ->
+    /// Check the canonicalisation rules `openConstructed`, `composite` and `functionPointer` establish,
+    /// of `target` and everything it is built over. Called at `TypeHandleRegistry.getOrAllocate`, the one
+    /// choke point through which a target becomes a guest-visible `Type`, so that anything constructing
+    /// a DU case directly is caught before it can hand the guest a duplicate identity.
+    let assertWellFormed (target : RuntimeTypeHandleTarget) : unit =
+        let refuse (target : RuntimeTypeHandleTarget) (collapsed : RuntimeTypeHandleTarget) : 'a =
+            failwith $"RuntimeTypeHandleTarget: %O{target} is not canonical; it should have been built as %O{collapsed}"
+
+        target
+        |> forallNodes (fun target ->
+            match target with
             // Re-running the constructor must be a no-op: anything it would have collapsed or
             // rejected is by definition not canonical.
-            match openConstructed definition arguments with
-            | RuntimeTypeHandleTarget.OpenConstructed _ -> ()
-            | collapsed ->
+            | RuntimeTypeHandleTarget.OpenConstructed (definition, arguments) ->
+                match openConstructed definition arguments with
+                | RuntimeTypeHandleTarget.OpenConstructed _ -> true
+                | collapsed -> refuse target collapsed
+            | RuntimeTypeHandleTarget.Composite (shape, element) ->
+                match composite shape element with
+                | RuntimeTypeHandleTarget.Composite _ -> true
+                | collapsed -> refuse target collapsed
+            // Neither refusal of a header writes the type out, which may name one part many times over at
+            // every level.
+            | RuntimeTypeHandleTarget.FunctionPointer signature when
+                signature.Header.ForFunctionPointerType <> signature.Header
+                ->
                 failwith
-                    $"RuntimeTypeHandleTarget: %O{target} is not canonical; it should have been built as %O{collapsed}"
-
-            arguments |> List.iter assertWellFormed
-        | RuntimeTypeHandleTarget.Composite (shape, element) ->
-            match composite shape element with
-            | RuntimeTypeHandleTarget.Composite _ -> ()
-            | collapsed ->
-                failwith
-                    $"RuntimeTypeHandleTarget: %O{target} is not canonical; it should have been built as %O{collapsed}"
-
-            assertWellFormed element
-        | RuntimeTypeHandleTarget.FunctionPointer signature ->
-            match functionPointer signature with
-            | RuntimeTypeHandleTarget.FunctionPointer _ -> ()
-            | collapsed ->
-                failwith
-                    $"RuntimeTypeHandleTarget: %O{target} is not canonical; it should have been built as %O{collapsed}"
-
-            signature.ParameterTypes |> List.iter assertWellFormed
-
-            match signature.ReturnType with
-            | MethodReturnType.Void -> ()
-            | MethodReturnType.Returns ty -> assertWellFormed ty
-        | RuntimeTypeHandleTarget.Closed _
-        | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
-        | RuntimeTypeHandleTarget.GenericParameter _
-        | RuntimeTypeHandleTarget.MethodGenericParameter _
-        // A leaf carrying one string, with no canonicalisation rules to check: there is exactly
-        // one dynamic-methods class per scope assembly and nothing it could collapse to.
-        | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> ()
+                    $"RuntimeTypeHandleTarget: an open function pointer type is not canonical; its header names the %O{signature.Header.Get.CallingConvention} calling convention it was spelled with, which is not part of the type"
+            | RuntimeTypeHandleTarget.FunctionPointer signature ->
+                match functionPointer signature with
+                | RuntimeTypeHandleTarget.FunctionPointer _ -> true
+                | collapsed -> refuse target collapsed
+            | RuntimeTypeHandleTarget.Closed handle ->
+                AllConcreteTypes.hasCanonicalHeaders handle
+                || failwith
+                    "RuntimeTypeHandleTarget: a closed type is not canonical; it holds a function pointer type whose header names the unmanaged calling convention it was spelled with, which is not part of the type"
+            | RuntimeTypeHandleTarget.OpenGenericTypeDefinition _
+            | RuntimeTypeHandleTarget.GenericParameter _
+            | RuntimeTypeHandleTarget.MethodGenericParameter _
+            // A leaf carrying one string, with no canonicalisation rules to check: there is exactly
+            // one dynamic-methods class per scope assembly and nothing it could collapse to.
+            | RuntimeTypeHandleTarget.DynamicMethodsClass _ -> true
+        )
+        |> ignore<bool>
 
 /// The root storage location that a managed pointer points into.
 [<NoComparison>]
@@ -976,23 +1146,20 @@ module ManagedPointerSource =
     /// Whether a projection chain keeps a byref inside the cell its array root names, so that
     /// the byref's address is the cell's start plus a displacement in `[0, cellSize)`.
     ///
-    /// A `Field` selected under the cell's own type lies inside the cell, because a field lies
-    /// inside its container; a `ReinterpretAs` moves nothing; and a byte cursor that no `Field`
-    /// precedes has had every whole stride folded into the index by
-    /// `normaliseTrailingByteOffset`, leaving a residual below the stride. Two shapes escape
-    /// that bound: a `Field` selected under a `ReinterpretAs`, whose offset is measured in a
-    /// type the cell need not contain; and a cursor after a `Field`, which is bounded relative
-    /// to the field rather than the cell — `&a[0].Y` viewed as bytes and advanced 4 is `&a[1]`
-    /// for `struct Pair { int X; int Y; }`.
+    /// A `ReinterpretAs` moves nothing, and a byte cursor that no `Field` precedes has had every
+    /// whole stride folded into the index by `normaliseTrailingByteOffset`, leaving a residual
+    /// below the stride. A `Field` escapes that bound. Its offset is measured in the type that
+    /// declares it, which the cell need not contain: a C# pointer cast emits no IL, so for
+    /// `int[] a`, `&((Pair*) &a[0])->Y` is a `Field` straight off `a[0]`, and is `&a[1]`. So does a
+    /// cursor after a `Field`, which is bounded relative to the field rather than the cell.
     let private staysWithinCell (projs : ByrefProjection list) : bool =
-        let rec walk (reinterpreted : bool) (throughField : bool) (rest : ByrefProjection list) : bool =
-            match rest with
-            | [] -> true
-            | ByrefProjection.Field _ :: rest -> not reinterpreted && walk reinterpreted true rest
-            | ByrefProjection.ReinterpretAs _ :: rest -> walk true throughField rest
-            | ByrefProjection.ByteOffset _ :: rest -> not throughField && walk reinterpreted throughField rest
-
-        walk false false projs
+        projs
+        |> List.forall (fun proj ->
+            match proj with
+            | ByrefProjection.Field _ -> false
+            | ByrefProjection.ReinterpretAs _
+            | ByrefProjection.ByteOffset _ -> true
+        )
 
     /// The sign of `addr(src2) - addr(src1)` — negative when `src2` sits at a lower byte
     /// address than `src1`, positive when higher, zero when equal — where the structure of
@@ -1003,7 +1170,7 @@ module ManagedPointerSource =
     /// only the sign. Use this for pointer comparisons (`cgt.un`, `clt.un`) where only order
     /// matters; use `tryByteOffsetWithinSameRoot` whenever the actual byte delta is required.
     ///
-    /// Precondition: byrefs reaching the array-index fallback path must be in canonical
+    /// Precondition: byte cursors into two elements of one array must be in canonical
     /// projection-list form — `ByteOffset` only as the trailing element under `ReinterpretAs`,
     /// and non-negative. Throws on violation rather than silently returning a wrong sign. The
     /// `< cellSize` half of the canonical bound (which we cannot verify here without heap
@@ -1037,11 +1204,12 @@ module ManagedPointerSource =
             // Same array. Element size is strictly positive, so when each pointer's byte
             // effect relative to its cell start lies in `[0, cellSize)` — which is what
             // `staysWithinCell` establishes — `compare idx2 idx1` agrees with the sign of the
-            // byte address delta `addr(src2) - addr(src1)` whenever the indices differ.
-            // Otherwise the order turns on field offsets within the element type, which this
-            // comparison does not carry: a chain that may have left its cell, or two chains
-            // into one cell that differ by more than a byte cursor (equal indices reach here
-            // only for those, `tryByteOffsetWithinSameRoot` having answered for the rest).
+            // byte address delta `addr(src2) - addr(src1)` whenever the indices differ. So it
+            // does when the chains are equal, since they then displace both by one amount.
+            // Otherwise the order turns on field offsets, which this comparison does not carry: a
+            // chain that may have left its cell, or two chains into one cell that differ by more
+            // than a byte cursor (equal indices reach here only for those,
+            // `tryByteOffsetWithinSameRoot` having answered for the rest).
             | ManagedPointerSource.Byref {
                                              Root = ByrefRoot.ArrayElement (arr1, idx1)
                                              Projections = projs1
@@ -1050,16 +1218,18 @@ module ManagedPointerSource =
                                              Root = ByrefRoot.ArrayElement (arr2, idx2)
                                              Projections = projs2
                                          } when arr1 = arr2 ->
-                validateByrefProjectionsAreCanonical src1 projs1
-                validateByrefProjectionsAreCanonical src2 projs2
-
-                if idx1 <> idx2 && staysWithinCell projs1 && staysWithinCell projs2 then
+                if idx1 <> idx2 && projs1 = projs2 then
+                    ByteAddressDeltaSign.Decided (compare idx2 idx1)
+                elif idx1 <> idx2 && staysWithinCell projs1 && staysWithinCell projs2 then
+                    // Only this answer relies on the bound that canonical form puts on a cursor.
+                    validateByrefProjectionsAreCanonical src1 projs1
+                    validateByrefProjectionsAreCanonical src2 projs2
                     ByteAddressDeltaSign.Decided (compare idx2 idx1)
                 else
                     ByteAddressDeltaSign.NeedsByteLocation (
                         src1,
                         src2,
-                        $"no structural order between byrefs %O{src1} and %O{src2}: both are into one array, but their order turns on field offsets within the element type, which structural comparison does not carry — a byte cursor after a field, a field under a reinterpret, or two chains into one element that differ by more than a byte cursor; only their byte coordinates within the array can place them"
+                        $"no structural order between byrefs %O{src1} and %O{src2}: both are into one array, but their order turns on field offsets, which structural comparison does not carry — the two chains differ, and at least one selects a field; only their byte coordinates within the array can place them"
                     )
             // Same string, different character index, same projections. Writing
             // the address of a char byref as `base + 2*index + d`, where `d` is
@@ -1679,10 +1849,12 @@ module ManagedPointerSource =
     /// Could this run of projections have moved the byref outside the extent of the root it
     /// names?
     ///
-    /// Only a byte cursor can. Selecting a `Field` navigates *into* the current value and so
-    /// stays within the root however the type is laid out — that a field's offset is unknown
-    /// makes two chains under **one** root hard to compare, but it cannot carry either of
-    /// them out of the root. A `ReinterpretAs` changes the type view without moving at all.
+    /// This answers for a byte cursor. A `ReinterpretAs` changes the type view without moving at
+    /// all. A `Field` moves the byref by an offset measured in its declaring type, which a pointer
+    /// cast lets be larger than what the root names. Where the root is one of many in a larger
+    /// container, that legally reaches another of them, and `ceqNormalisedDeferred` defers such
+    /// pairs separately (`rootsIndexOneContainer`). A root that is all of its container has nothing
+    /// beyond it that a program may address, so a `Field` is taken to stay within it.
     ///
     /// A cursor applied *after* a `Field`, though, starts from an offset this comparison
     /// cannot see, so it cannot be placed within the root whatever the root is: that is how
@@ -1705,10 +1877,8 @@ module ManagedPointerSource =
     /// This is what makes root disjointness insufficient on its own: two byrefs on different
     /// roots are different addresses only while each stays within the root it started from.
     ///
-    /// A localloc or native-heap root names one byte of its block, and a `Field` step off it
-    /// moves the byref to another byte of the same block, so for such a root the extent this
-    /// answers about is the block. Two roots on one block are therefore not disjoint storage at
-    /// all, and `ceqNormalisedDeferred` defers them separately.
+    /// A localloc or native-heap root names one byte of its block, so for such a root the extent
+    /// this answers about is the block.
     let private mayLeaveRootExtent (root : ByrefRoot) (projs : ByrefProjection list) : bool =
         // Canonically there is at most one `ByteOffset` and it is last — `appendProjection`
         // coalesces adjacent offsets, so a second one cannot arrive without an intervening
@@ -1737,12 +1907,15 @@ module ManagedPointerSource =
                 not (cursor > 0L && cursor < int64<int> size)
             | RootCursorBound.Unbounded -> true
 
-    /// Do these two roots index bytes of one localloc or native-heap block?
-    let private rootsIndexOneRawBlock (root1 : ByrefRoot) (root2 : ByrefRoot) : bool =
+    /// Do these two roots index one container: bytes of one localloc or native-heap block, elements
+    /// of one array, or characters of one string?
+    let private rootsIndexOneContainer (root1 : ByrefRoot) (root2 : ByrefRoot) : bool =
         match root1, root2 with
         | ByrefRoot.StackMemoryByte (thread1, frame1, block1, _), ByrefRoot.StackMemoryByte (thread2, frame2, block2, _) ->
             thread1 = thread2 && frame1 = frame2 && block1 = block2
         | ByrefRoot.NativeMemoryByte (block1, _), ByrefRoot.NativeMemoryByte (block2, _) -> block1 = block2
+        | ByrefRoot.ArrayElement (arr1, _), ByrefRoot.ArrayElement (arr2, _) -> arr1 = arr2
+        | ByrefRoot.StringCharAt (str1, _), ByrefRoot.StringCharAt (str2, _) -> str1 = str2
         | _ -> false
 
     /// Whether two byrefs sharing a root name the same address, or `None` when saying
@@ -1861,20 +2034,21 @@ module ManagedPointerSource =
                                          Root = root2
                                          Projections = projs2
                                      } when
-            rootsIndexOneRawBlock root1 root2
+            rootsIndexOneContainer root1 root2
             && projs1 <> projs2
             && (containsField projs1 || containsField projs2)
             ->
-            // Two bytes of one localloc or native-heap block are different roots, but not
-            // different storage: a `Field` step off such a root is address arithmetic, moving the
-            // byref forward from its byte by the field's offset in its declaring type, so
-            // `ref p->B` off byte 0 is `ref *(int*)((byte*)p + 4)` off byte 4. Equal chains move
-            // both byrefs by the same amount, because a field's offset is a fact about its
-            // declaring type, so those stay as far apart as their roots and fall to the arm below.
+            // Two places in one container are different roots, but not different storage: a
+            // `Field` step off such a root is address arithmetic, moving the byref forward by the
+            // field's offset in its declaring type, whatever the root's own type. In a localloc
+            // block, `ref p->B` off byte 0 is `ref *(int*)((byte*)p + 4)` off byte 4; for
+            // `int[] a`, `&((Pair*) &a[0])->Y` is `&a[1]`. Equal chains move both byrefs by the
+            // same amount, because a field's offset is a fact about its declaring type, so those
+            // stay as far apart as their roots and fall to the arm below.
             CeqOutcome.NeedsByteLocation (
                 raw1,
                 raw2,
-                $"TODO (CEQ): %s{context} compares byrefs off two bytes of one localloc or native-heap block, at least one through a `Field` step, which moves it from its byte by the field's offset in its declaring type — layout that byref comparison does not carry. Got %O{raw1} vs %O{raw2}"
+                $"TODO (CEQ): %s{context} compares byrefs off two places in one memory block, array or string, at least one through a `Field` step, which moves it by the field's offset in its declaring type — layout that byref comparison does not carry. Got %O{raw1} vs %O{raw2}"
             )
         | ManagedPointerSource.Byref {
                                          Root = ByrefRoot.HeapObjectField (obj1, field1)
@@ -1895,9 +2069,8 @@ module ManagedPointerSource =
                 $"TODO (CEQ): %s{context} compares byrefs to two fields of one heap object, which alias iff those fields share an offset — layout that byref comparison does not carry. Got %O{raw1} vs %O{raw2}"
             )
         | _, _ ->
-            // Distinct roots, neither byref displaced from the root it names, and not two
-            // fields of one object. Each byref is then exactly its root's base address, and
-            // those roots are distinct storage: separate locals and arguments are separate
+            // Distinct roots, neither byref displaced from the root it names, or both displaced
+            // equally, and not two fields of one object. Those roots are distinct storage: separate locals and arguments are separate
             // slots, distinct array elements and string characters are disjoint, statics get
             // a slot each, and a heap allocation has a single object kind so a boxed value
             // and a class-field byref never name one address. The non-byref sources (`Null`,

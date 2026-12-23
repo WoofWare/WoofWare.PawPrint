@@ -25,11 +25,12 @@ open WoofWare.PawPrint
 [<Parallelizable(ParallelScope.All)>]
 module TestMethodOwner =
 
-    let private assemblyName (name : string) : AssemblyName = AssemblyName name
+    let private assemblyDefinition (name : string) : AssemblyDefinition =
+        AssemblyDefinition.ofName (AssemblyName name)
 
     let private declaredOn (assembly : string) (rowId : int) : MethodOwner<GenericParamFromMetadata> =
         ConcreteType.make
-            (assemblyName assembly)
+            (assemblyDefinition assembly)
             (MetadataTokens.TypeDefinitionHandle rowId)
             "Some.Namespace"
             $"Type%d{rowId}"
@@ -43,10 +44,10 @@ module TestMethodOwner =
     [<Test>]
     let ``two dynamic owners of the same assembly are equal, though their AssemblyNames are not`` () : unit =
         let left : MethodOwner<GenericParamFromMetadata> =
-            MethodOwner.DynamicMethodsClass ((assemblyName "Guest, Version=1.0.0.0").FullName)
+            MethodOwner.DynamicMethodsClass ((assemblyDefinition "Guest, Version=1.0.0.0").FullName)
 
         let right : MethodOwner<GenericParamFromMetadata> =
-            MethodOwner.DynamicMethodsClass ((assemblyName "Guest, Version=1.0.0.0").FullName)
+            MethodOwner.DynamicMethodsClass ((assemblyDefinition "Guest, Version=1.0.0.0").FullName)
 
         // The premise: without this, the test would pass for the wrong reason.
         match left, right with
@@ -60,10 +61,10 @@ module TestMethodOwner =
     [<Test>]
     let ``dynamic owners of different assemblies are unequal`` () : unit =
         let left : MethodOwner<GenericParamFromMetadata> =
-            MethodOwner.DynamicMethodsClass ((assemblyName "Guest, Version=1.0.0.0").FullName)
+            MethodOwner.DynamicMethodsClass ((assemblyDefinition "Guest, Version=1.0.0.0").FullName)
 
         let right : MethodOwner<GenericParamFromMetadata> =
-            MethodOwner.DynamicMethodsClass ((assemblyName "Other, Version=1.0.0.0").FullName)
+            MethodOwner.DynamicMethodsClass ((assemblyDefinition "Other, Version=1.0.0.0").FullName)
 
         left |> shouldNotEqual right
 
@@ -75,7 +76,7 @@ module TestMethodOwner =
         let declared = declaredOn "Guest, Version=1.0.0.0" 1
 
         let dynamic : MethodOwner<GenericParamFromMetadata> =
-            MethodOwner.DynamicMethodsClass ((assemblyName "Guest, Version=1.0.0.0").FullName)
+            MethodOwner.DynamicMethodsClass ((assemblyDefinition "Guest, Version=1.0.0.0").FullName)
 
         declared |> shouldNotEqual dynamic
         dynamic |> shouldNotEqual declared
@@ -106,7 +107,7 @@ module TestMethodOwner =
     let ``equal generic owners hash equally`` () : unit =
         let identity =
             ResolvedTypeIdentity.ofTypeDefinition
-                (assemblyName "Guest, Version=1.0.0.0")
+                (assemblyDefinition "Guest, Version=1.0.0.0").Name
                 (MetadataTokens.TypeDefinitionHandle 1)
 
         let owner (generics : int list) : MethodOwner<int> =
@@ -135,11 +136,11 @@ module TestMethodOwner =
     [<Test>]
     let ``the total projections answer for a dynamic owner`` () : unit =
         let owner =
-            MethodOwner.DynamicMethodsClass ((assemblyName "Guest, Version=1.0.0.0").FullName)
+            MethodOwner.DynamicMethodsClass ((assemblyDefinition "Guest, Version=1.0.0.0").FullName)
             : MethodOwner<GenericParamFromMetadata>
 
         owner.AssemblyFullName
-        |> shouldEqual (assemblyName "Guest, Version=1.0.0.0").FullName
+        |> shouldEqual (assemblyDefinition "Guest, Version=1.0.0.0").FullName
 
         owner.Generics |> shouldEqual ImmutableArray.Empty
         owner.TryDeclaringType |> shouldEqual None
@@ -148,7 +149,7 @@ module TestMethodOwner =
     let ``the total projections agree with the declaring type when there is one`` () : unit =
         let declaringType =
             ConcreteType.make
-                (assemblyName "Guest, Version=1.0.0.0")
+                (assemblyDefinition "Guest, Version=1.0.0.0")
                 (MetadataTokens.TypeDefinitionHandle 1)
                 "Some.Namespace"
                 "Type1"
@@ -171,7 +172,7 @@ module TestMethodOwner =
 
         let dynamic =
             MethodOwner.describe (
-                MethodOwner.DynamicMethodsClass ((assemblyName "Guest, Version=1.0.0.0").FullName)
+                MethodOwner.DynamicMethodsClass ((assemblyDefinition "Guest, Version=1.0.0.0").FullName)
                 : MethodOwner<GenericParamFromMetadata>
             )
 
@@ -186,7 +187,7 @@ module TestMethodOwner =
     [<Test>]
     let ``requireDeclaringType fails for a dynamic owner, naming the assembly`` () : unit =
         let owner =
-            MethodOwner.DynamicMethodsClass ((assemblyName "Guest, Version=1.0.0.0").FullName)
+            MethodOwner.DynamicMethodsClass ((assemblyDefinition "Guest, Version=1.0.0.0").FullName)
             : MethodOwner<GenericParamFromMetadata>
 
         let exn =

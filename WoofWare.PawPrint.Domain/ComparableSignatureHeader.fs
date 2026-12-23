@@ -34,3 +34,24 @@ type ComparableSignatureHeader =
         {
             _Inner = x
         }
+
+    /// The header by which a function pointer spelled with this one is identified as a *type*.
+    ///
+    /// The C, STDCALL, THISCALL and FASTCALL conventions all become UNMANAGED, so
+    /// `delegate* unmanaged[Cdecl]<void>` and `delegate* unmanaged[Stdcall]<void>` are one type. Every
+    /// other convention, and every flag, is unchanged; a managed function pointer stays distinct. This
+    /// is CoreCLR's `NormalizeFnPtrCallingConvention` (vm/siginfo.cpp).
+    ///
+    /// Only for a type's identity: a signature compared as metadata, or a call site whose convention is
+    /// to be obeyed, needs the header as spelled.
+    member this.ForFunctionPointerType : ComparableSignatureHeader =
+        match this._Inner.CallingConvention with
+        | SignatureCallingConvention.CDecl
+        | SignatureCallingConvention.StdCall
+        | SignatureCallingConvention.ThisCall
+        | SignatureCallingConvention.FastCall ->
+            let flags = this._Inner.RawValue &&& ~~~SignatureHeader.CallingConventionOrKindMask
+
+            SignatureHeader (flags ||| byte SignatureCallingConvention.Unmanaged)
+            |> ComparableSignatureHeader.Make
+        | _ -> this

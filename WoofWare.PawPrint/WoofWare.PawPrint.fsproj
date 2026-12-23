@@ -50,7 +50,10 @@
     <Compile Include="GcHandleRegistry.fs" />
     <Compile Include="MerkleDamgard.fs" />
     <Compile Include="Md5.fs" />
+    <Compile Include="Sha1.fs" />
     <Compile Include="Sha256.fs" />
+    <Compile Include="Sha512.fs" />
+    <Compile Include="OpenSslObjectTable.fs" />
     <Compile Include="EvpDigestRegistry.fs" />
     <Compile Include="TypeHandleRegistry.fs" />
     <Compile Include="FieldHandleRegistry.fs" />
@@ -82,6 +85,7 @@
     <Compile Include="LiveFrames.fsi" />
     <Compile Include="LiveFrames.fs" />
     <Compile Include="ThreadState.fs" />
+    <Compile Include="StackSlotAddress.fs" />
     <Compile Include="StackFrameCapture.fs" />
     <Compile Include="StackCrawlMark.fs" />
     <Compile Include="DebuggerState.fs" />
@@ -103,6 +107,7 @@
     <Compile Include="NativeRuntimePlatform.fs" />
     <Compile Include="IlMachineStateModel.fs" />
     <Compile Include="GuestLocation.fs" />
+    <Compile Include="RunEnd.fs" />
     <Compile Include="UnhandledExceptionReport.fs" />
     <Compile Include="TokenBindingStop.fs" />
     <Compile Include="IlMachineTypeResolution.fs" />
@@ -129,6 +134,7 @@
     <Compile Include="MethodTokenBinding.fs" />
     <Compile Include="CallSiteBinding.fs" />
     <Compile Include="MethodHandleResolution.fs" />
+    <Compile Include="ReflectedMethodContext.fs" />
     <Compile Include="ExceptionDispatching.fs" />
     <Compile Include="ManagedPointerByteView.fs" />
     <Compile Include="StorageLocation.fs" />
@@ -190,15 +196,18 @@
     <Compile Include="Native\PipeFlagsPal.fs" />
     <Compile Include="Native\NotifyEventsPal.fs" />
     <Compile Include="Native\OpenFlagsPal.fs" />
+    <Compile Include="Native\UnlinkAtFlagsPal.fs" />
     <Compile Include="Native\FileSystemTypePal.fs" />
     <Compile Include="Native\FileLockingPal.fs" />
     <Compile Include="Native\FileStatusPal.fs" />
+    <Compile Include="Native\FileTimesPal.fs" />
     <Compile Include="Native\DirectoryEntryPal.fs" />
     <Compile Include="Native\DirectoryStream.fs" />
     <Compile Include="Native\SocketShimPal.fs" />
     <Compile Include="Native\SocketOptionPal.fs" />
     <Compile Include="Native\OsThreadIdPal.fs" />
     <Compile Include="Native\SysLogPriorityPal.fs" />
+    <Compile Include="Native\TcpStatePal.fs" />
     <Compile Include="Native\LinuxGetRandom.fs" />
     <Compile Include="Native\MinipalRandom.fs" />
     <Compile Include="Native\NativeCall.fs" />
@@ -248,8 +257,11 @@
     <Compile Include="Native\NativeThreading.fs" />
     <Compile Include="Native\NativeObjectHeader.fs" />
     <Compile Include="Native\NativeDebugger.fs" />
+    <Compile Include="Native\NativeObjc.fs" />
     <Compile Include="Native\NativeEventPipe.fs" />
     <Compile Include="Native\NativeEventSource.fs" />
+    <!-- After IlMachineStateExecution.fs, whose call primitive it uses. -->
+    <Compile Include="TypeNameResolverCall.fs" />
     <Compile Include="Native\NativeCustomAttribute.fs" />
     <Compile Include="Native\NativeMdUtf8String.fs" />
     <Compile Include="Native\NativeModuleHandle.fs" />
@@ -299,10 +311,15 @@
     <!-- The emulated POSIX kernel, developed at https://github.com/Smaug123/WoofWare.PosixKernel.
          A change to it lands there and arrives here by bumping this version. Projects that
          reference this one, such as WoofWare.PawPrint.Test, take it from here. -->
-    <PackageReference Include="WoofWare.PosixKernel" Version="0.1.451" />
+    <PackageReference Include="WoofWare.PosixKernel" Version="0.1.456" />
     <!-- The correctly rounded System.Math and System.MathF functions, developed at
          https://github.com/WoofWare/WoofWare.CorrectlyRoundedMath. -->
     <PackageReference Include="WoofWare.CorrectlyRoundedMath" Version="0.1.1" />
+    <!-- How a real .NET host reads runtimeconfig files, developed at
+         https://github.com/WoofWare/WoofWare.DotnetRuntimeLocator. The rest of that package reads
+         the machine it runs on, which the library must not: TestNoHostReads denies it. Projects that
+         reference this one, such as WoofWare.PawPrint.App, take it from here. -->
+    <PackageReference Include="WoofWare.DotnetRuntimeLocator" Version="0.11.1" />
   </ItemGroup>
 
   <ItemGroup>

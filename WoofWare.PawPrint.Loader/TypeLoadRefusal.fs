@@ -133,6 +133,11 @@ type TypeLoadRefusal =
     /// The generic `definition` named without an instantiation where a type is required.
     /// `TypeLoadException` (`IDS_CLASSLOAD_GENERAL`) naming the definition.
     | UninstantiatedDefinition of definition : ResolvedTypeIdentity
+    /// `definition` derives from itself, and is the first definition that following the base chain
+    /// of the type being loaded reaches twice. `TypeLoadException` (`IDS_CLASSLOAD_GENERAL`) naming
+    /// the definition, from CoreCLR's detection of a recursive load
+    /// (`ClassLoader::LoadTypeHandleForTypeKey_Body`, clsload.cpp).
+    | CircularBaseType of definition : ResolvedTypeIdentity
     /// `!index`, where the context instantiates `inScope` type parameters.
     /// `BadImageFormatException`.
     | TypeParameterOutOfScope of index : int * inScope : int
@@ -168,6 +173,14 @@ module TypeLoadRefusal =
             $"CoreCLR refuses to load an instantiation of %O{definition} with TypeLoadException: it declares %d{declared} generic parameter(s), and the instantiation names %d{supplied} argument(s)"
         | TypeLoadRefusal.UninstantiatedDefinition definition ->
             $"CoreCLR refuses to load %O{definition} with TypeLoadException: it is a generic definition, named without an instantiation where a type is required"
+        | TypeLoadRefusal.CircularBaseType definition ->
+            let token =
+                System.Reflection.Metadata.Ecma335.MetadataTokens.GetToken (
+                    System.Reflection.Metadata.TypeDefinitionHandle.op_Implicit definition.TypeDefinition.Get
+                    : System.Reflection.Metadata.EntityHandle
+                )
+
+            $"CoreCLR refuses to load the type definition 0x%08x{token} of %s{definition.AssemblyFullName} with TypeLoadException: its base type chain is circular, so it derives from itself"
         | TypeLoadRefusal.TypeParameterOutOfScope (index, inScope) ->
             $"CoreCLR refuses a signature with BadImageFormatException: it names the type parameter !%d{index}, and its context instantiates %d{inScope}"
         | TypeLoadRefusal.MethodParameterOutOfScope (index, inScope) ->

@@ -212,37 +212,34 @@ module TestByrefOrdering =
         | ByteAddressDeltaSign.Decided sign ->
             failwith $"expected a field under a reinterpret to be deferred, but it answered sign %d{sign}"
 
+    /// A field's offset is measured in the type that declares it, and nothing in the chain says that
+    /// the element is of that type: `&((Pair*) &ints[0])->Y` is the same chain over an `int[]`, and is
+    /// `&ints[1]`. So only the same field of two elements is ordered by index.
     [<Test>]
-    let ``field-only chains at different indices are still ordered by index`` () : unit =
-        // A field selected under the element's own type lies inside the element, so index
-        // order is address order whatever the field: `a[0].Y` is below `a[1].X`.
+    let ``field-only chains at different indices are ordered by index only when they are the same`` () : unit =
         let state, arr = stateWithPairArray 3
 
-        let element0Y =
+        let element (index : int) (field : string) : ManagedPointerSource =
             build
                 state
                 arr
                 {
-                    Index = 0
-                    Field = Some "Y"
+                    Index = index
+                    Field = Some field
                     Cursor = None
                 }
 
-        let element1X =
-            build
-                state
-                arr
-                {
-                    Index = 1
-                    Field = Some "X"
-                    Cursor = None
-                }
-
-        ManagedPointerSource.byteAddressDeltaSign element0Y element1X
+        ManagedPointerSource.byteAddressDeltaSign (element 0 "Y") (element 1 "Y")
         |> shouldEqual (ByteAddressDeltaSign.Decided 1)
 
-        ManagedPointerSource.byteAddressDeltaSign element1X element0Y
+        ManagedPointerSource.byteAddressDeltaSign (element 1 "Y") (element 0 "Y")
         |> shouldEqual (ByteAddressDeltaSign.Decided -1)
+
+        for left, right in [ element 0 "Y", element 1 "X" ; element 1 "X", element 0 "Y" ] do
+            match ManagedPointerSource.byteAddressDeltaSign left right with
+            | ByteAddressDeltaSign.NeedsByteLocation _ -> ()
+            | ByteAddressDeltaSign.Decided sign ->
+                failwith $"expected different fields of two elements to be deferred, but it answered sign %d{sign}"
 
     [<Test>]
     let ``the pure comparisons refuse the deferred pair`` () : unit =

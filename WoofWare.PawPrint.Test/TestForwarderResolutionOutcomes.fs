@@ -282,7 +282,9 @@ public class Stranger
         let assemblies, outcome = resolveUnder LibLayout.BaseTypeGone
 
         match outcome with
-        | ExportedTypeResolution.BaseTypeAbsent (TypeResolutionMiss.TopLevelTypeAbsent (searchedIn, _, name)) ->
+        | ExportedTypeResolution.BaseTypeAbsent {
+                                                    Miss = TypeResolutionMiss.TopLevelTypeAbsent (searchedIn, _, name)
+                                                } ->
             // The assembly searched for the base class is the base's own, and what is missing from
             // it is the base class itself.
             searchedIn |> shouldContainText baseName

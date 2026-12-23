@@ -86,11 +86,12 @@ module TestRaces =
 
         match Program.runToFirstFork prefixLoggerFactory (Some sourceName) peImage config with
         | Program.PrefixOutcome.ForkedAt snapshot -> snapshot
-        | Program.PrefixOutcome.NeverForked _ ->
+        | Program.PrefixOutcome.NeverForked (RunEnd.Ended _) ->
             failwith
                 $"%s{sourceName} ran to completion without ever having two threads Runnable at the same tick, so every seed produces the same execution and the sweep characterises nothing."
-        | Program.PrefixOutcome.DeadlockedBeforeFork stuck ->
-            failwith $"%s{sourceName} wedged before any scheduling choice arose; stuck threads: %s{stuck}"
+        | Program.PrefixOutcome.NeverForked (RunEnd.Deadlocked (_, stuck)) ->
+            failwith
+                $"%s{sourceName} wedged before any scheduling choice arose; stuck threads: %s{GuestLocation.renderThreads stuck}"
 
     /// Sweep `pctSeedSweep` over one guest under `config`, and return how each seed's run
     /// ended: its exit code, or what it failed with.
@@ -268,9 +269,12 @@ module TestRaces =
         && not (parkedInAccept after)
         && UnixSignal.owesReturn (after.Kernel.Caller leader) after.Kernel.System
 
-    /// As `sweepPctEndings`, stepping each seed's run so as to say, beside its exit code, whether
-    /// any of its steps `finishedAcceptOwingReturn`.
-    let private sweepPctAcceptsOwingReturn
+    /// As `sweepPctEndings` but over `seeds`, stepping each seed's run so as to say, beside its exit
+    /// code, whether `noticed before thread after` held of any step, which `thread` took from
+    /// `before` to `after`.
+    let private sweepPctNoticing
+        (noticed : IlMachineState -> ThreadId -> IlMachineState -> bool)
+        (seeds : uint64 list)
         (config : GuestConfig)
         (sourceName : string)
         (image : byte[])
@@ -283,7 +287,7 @@ module TestRaces =
 
         let snapshot = firstFork prefixLoggerFactory config sourceName image
 
-        pctSeedSweep
+        seeds
         |> List.map (fun seed ->
             let _messages, loggerFactory =
                 LoggerFactory.makeTestWithProperties [ "source_file", sourceName ; "pct_seed", string seed ]
@@ -291,20 +295,21 @@ module TestRaces =
             use _loggerFactoryResource = loggerFactory
             let logger = loggerFactory.CreateLogger "TestRaces"
 
-            let rec loop (prepared : Program.PreparedProgram) (owed : bool) : int * bool =
+            let rec loop (prepared : Program.PreparedProgram) (everNoticed : bool) : int * bool =
                 match Program.stepPrepared loggerFactory logger prepared with
                 | Program.ProgramStepOutcome.Completed outcome ->
-                    exitCodeOfOutcome sourceName (Some seed) outcome, owed
+                    exitCodeOfOutcome sourceName (Some seed) outcome, everNoticed
                 | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
-                    failwith $"%s{sourceName} (seed=%d{seed}) deadlocked; stuck threads: %s{stuck}"
-                | Program.ProgramStepOutcome.WorkerTerminated (next, _)
-                | Program.ProgramStepOutcome.InstructionStepped (next, _, _, _) ->
-                    loop next (owed || finishedAcceptOwingReturn prepared.State next.State)
+                    failwith
+                        $"%s{sourceName} (seed=%d{seed}) deadlocked; stuck threads: %s{GuestLocation.renderThreads stuck}"
+                | Program.ProgramStepOutcome.WorkerTerminated (next, thread)
+                | Program.ProgramStepOutcome.InstructionStepped (next, thread, _, _) ->
+                    loop next (everNoticed || noticed prepared.State thread next.State)
 
-            let exitCode, owed =
+            let exitCode, everNoticed =
                 loop (Program.resumeFork loggerFactory (Some seed) snapshot) false
 
-            seed, exitCode, owed
+            seed, exitCode, everNoticed
         )
 
     [<Test>]
@@ -317,12 +322,76 @@ module TestRaces =
         // Every schedule exits cleanly, and some schedule must finish the accept owing that
         // return, or this checks nothing.
         let image = compileImage acceptMeetsSigterm
-        let runs = sweepPctAcceptsOwingReturn guestConfig acceptMeetsSigterm image
+
+        let runs =
+            sweepPctNoticing
+                (fun before _ after -> finishedAcceptOwingReturn before after)
+                pctSeedSweep
+                guestConfig
+                acceptMeetsSigterm
+                image
 
         for seed, exitCode, _ in runs do
             (seed, exitCode) |> shouldEqual (seed, 0)
 
         runs |> List.exists (fun (_, _, owed) -> owed) |> shouldEqual true
+
+    /// Whether `thread`'s step from `before` was the multiplication by which CoreLib's
+    /// `System.Threading.Backoff.Exponential` turns the address of its argument into a number.
+    let private multipliedToBackOff (before : IlMachineState) (thread : ThreadId) : bool =
+        let frame = before.ThreadState.[thread].MethodState
+
+        match frame.ExecutingMethod.TryDeclaringType with
+        | Some ty when
+            ty.Namespace = "System.Threading"
+            && ty.Name = "Backoff"
+            && frame.ExecutingMethod.Name = "Exponential"
+            ->
+            match
+                MethodBody.tryIl frame.ExecutingMethod.Body
+                |> Option.bind (fun il -> Map.tryFind frame.IlOpIndex il.Locations)
+            with
+            | Some (IlOp.Nullary NullaryIlOp.Mul) -> true
+            | Some _
+            | None -> false
+        | Some _
+        | None -> false
+
+    /// Threads that contend for the BCL's own locks. A waiting thread spins before it parks only if
+    /// the machine has another processor, on which the thread it waits for might be running, and on
+    /// .NET 11 it backs off between tries. With one processor, the default, a thread backs off only
+    /// when it loses the same compare-and-swap twice running.
+    [<TestCase "ContendedMonitor.cs">]
+    [<TestCase "ContendedThreadPool.cs">]
+    let ``threads contending on several processors finish correctly`` (sourceName : string) : unit =
+        let image = compileImage sourceName
+        runRealRuntime sourceName image |> shouldEqual 0
+
+        let config =
+            { guestConfig with
+                Kernel =
+                    { guestConfig.Kernel with
+                        ProcessorCount = 4
+                    }
+            }
+
+        // Waiting threads spin for thousands of steps, so a seed costs far more here than in the other
+        // sweeps.
+        let seeds = List.take 4 pctSeedSweep
+
+        let runs =
+            sweepPctNoticing (fun before thread _ -> multipliedToBackOff before thread) seeds config sourceName image
+
+        for seed, exitCode, _ in runs do
+            (seed, exitCode) |> shouldEqual (seed, 0)
+
+        let backedOff = runs |> List.exists (fun (_, _, multiplied) -> multiplied)
+
+        match FrameworkUnderTest.runtime () with
+        // Its CoreLib has no `Backoff`: it spins for a number of iterations that no address decides.
+        | EmulatedRuntime.Net10 -> backedOff |> shouldEqual false
+        // Some schedule must back off, or this checks nothing.
+        | EmulatedRuntime.Net11 -> backedOff |> shouldEqual true
 
     /// Step `image` instruction by instruction under the given scheduler seed,
     /// returning the guest's exit code and how many steps reported
@@ -355,7 +424,8 @@ module TestRaces =
                 match Program.stepPrepared loggerFactory logger prepared with
                 | Program.ProgramStepOutcome.Completed outcome -> exitCodeOfOutcome sourceName seed outcome, blocked
                 | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
-                    failwith $"%s{sourceName} (seed=%A{seed}) deadlocked with threads stuck: %s{stuck}"
+                    failwith
+                        $"%s{sourceName} (seed=%A{seed}) deadlocked with threads stuck: %s{GuestLocation.renderThreads stuck}"
                 | Program.ProgramStepOutcome.InstructionStepped (p, _, whatWeDid, _) ->
                     match whatWeDid with
                     | WhatWeDid.BlockedOnClassInit _ -> loop p (blocked + 1)

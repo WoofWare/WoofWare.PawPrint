@@ -10,12 +10,10 @@
 // chosen to cover every step of that unrolled walk (the 4-char loop, the 2-char step, and the
 // 1-char tail), and to land a mismatch in each.
 //
-// Deliberately not covered here: non-ASCII OrdinalIgnoreCase comparison. Both scalar paths
-// bail out of the ASCII fast path into `Ordinal.CompareStringIgnoreCase`. PawPrint does answer
-// that path — under the guest's DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 it bottoms out in
-// `InvariantModeCasing`'s managed `CharUnicodeInfo` tables, which PawPrint runs — but the real
-// runtime this is differenced against collates with ICU, so agreement would be a fact about
-// those two casing tables rather than about StartsWith/EndsWith.
+// Not covered here: non-ASCII OrdinalIgnoreCase comparison. Both scalar paths bail out of the
+// ASCII fast path into `Ordinal.CompareStringIgnoreCase`, which under
+// DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 bottoms out in `InvariantModeCasing`'s managed
+// `CharUnicodeInfo` tables, so it would test those tables rather than StartsWith/EndsWith.
 
 using System;
 using System.Runtime.CompilerServices;
@@ -217,14 +215,8 @@ public class Program
     // The culture-sensitive arms route through `CompareInfo.IsPrefix`/`IsSuffix`, which is a
     // different (already working) boundary.
     //
-    // Only plain ASCII is asserted here: PawPrint's emulated environment sets
-    // DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1, so the guest collates with the invariant backend
-    // while the real runtime this is differenced against collates with ICU under the host's
-    // current culture. The two agree on ASCII prefix/suffix matching and on ASCII case folding
-    // (no letter below is one of the culture-sensitive ones, e.g. Turkish dotless i), but
-    // anything with real collation — an ignorable character, an expansion like 'æ', a
-    // locale-specific ordering — would be asserting the host's ICU data against PawPrint's
-    // invariant tables.
+    // Only plain ASCII is asserted here. Both runtimes run with
+    // DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1, so both collate with the invariant backend.
     private static int TestCultureSensitive()
     {
         string s = Id("Hello, world");

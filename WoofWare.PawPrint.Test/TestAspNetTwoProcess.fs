@@ -46,11 +46,10 @@ open WoofWare.PawPrint.Test.LinuxCoreLibFlavour
 ///   CoreLib, so on macOS the comparison is between flavours, of facts that hold on both.
 /// - **The same file watcher on both sides.** The server's configuration reloads on change, so
 ///   it watches its content root, which is its working directory. Under PawPrint that is a
-///   `FileSystemWatcher` over the kernel's inotify. Both sides set
-///   `DOTNET_USE_POLLING_FILE_WATCHER` empty, which overrides the Nix devshell's `1`, so the
-///   real server watches with the host's own mechanism: inotify on Linux, FSEvents on macOS.
-/// - **A proxy.** Both sides run with every proxy variable `HttpClient` reads set empty, so
-///   that the real client cannot inherit one from the host.
+///   `FileSystemWatcher` over the kernel's inotify. The real server watches with the host's own
+///   mechanism: inotify on Linux, FSEvents on macOS.
+/// - **A proxy.** Both sides run with none of the proxy variables `HttpClient` reads, whatever
+///   the test host was started with.
 /// - **One interleaving.** The two programs take turns round robin. The idle-close pair forces
 ///   the order of the server's close and the client's next request by waiting, not by the
 ///   schedule, but nothing else about the interleaving is explored.
@@ -81,30 +80,6 @@ module TestAspNetTwoProcess =
     /// watches with every directory below it, so it must not be `/`: the watcher would `lstat`
     /// `/dev`, which the kernel refuses.
     let private workingDirectory : string = "/app"
-
-    /// The environment of both processes, on both sides. The real processes otherwise inherit
-    /// the test host's environment, so every variable from which `HttpClient` reads a proxy is
-    /// set here, empty, which it reads as no proxy: a proxy the host configures must not carry
-    /// the real client's loopback requests away from the server.
-    /// `DOTNET_USE_POLLING_FILE_WATCHER` is set empty for the same reason, which the
-    /// configuration's file provider reads as "do not poll": the Nix devshell sets it to `1`.
-    let private environment : string list =
-        [
-            EnvironmentPal.nameValueEntry "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT" "1"
-            EnvironmentPal.nameValueEntry "DOTNET_USE_POLLING_FILE_WATCHER" ""
-            for name in
-                [
-                    "http_proxy"
-                    "HTTP_PROXY"
-                    "https_proxy"
-                    "HTTPS_PROXY"
-                    "all_proxy"
-                    "ALL_PROXY"
-                    "no_proxy"
-                    "NO_PROXY"
-                ] do
-                EnvironmentPal.nameValueEntry name ""
-        ]
 
     /// The AppContext properties of both processes, on both sides.
     let private appContext : AppContextProperties = AppContextProperties.runtimeBaseline
@@ -173,8 +148,8 @@ module TestAspNetTwoProcess =
             Stderr = run.Stderr
         }
 
-    let private ofRunEnd (runEnd : RunEnd) : Ending =
-        let state = RunEnd.state runEnd
+    let private ofRunOutcome (outcome : RunOutcome) : Ending =
+        let state = RunOutcome.state outcome
 
         let text (role : FileDescriptorRole) : string =
             state.Kernel.OutputLog
@@ -184,15 +159,15 @@ module TestAspNetTwoProcess =
 
         // Each case by what it says, never by `%O`, which would print the whole machine.
         let exit =
-            match runEnd with
-            | RunEnd.Ended (RunOutcome.NormalExit (state, _, _))
-            | RunEnd.Ended (RunOutcome.ProcessExit (state, _, _)) -> Ok state.LatchedExitCode
-            | RunEnd.Ended (RunOutcome.GuestUnhandledException (state, _, exn, _)) ->
+            match outcome with
+            | RunOutcome.NormalExit (state, _, _)
+            | RunOutcome.ProcessExit (state, _, _) -> Ok state.LatchedExitCode
+            | RunOutcome.GuestUnhandledException (state, _, exn, _) ->
                 Error $"ended by an unhandled exception:\n%s{UnhandledExceptionReport.describe state exn}"
-            | RunEnd.Ended (RunOutcome.Aborted (_, _, fatal, _)) ->
+            | RunOutcome.Aborted (_, _, fatal, _) ->
                 let message = fatal.Message |> Option.defaultValue "<no message>"
                 Error $"aborted (%O{fatal.Code}): %s{message}"
-            | RunEnd.Ended (RunOutcome.SignalTerminated (_, signal, coreDumped)) ->
+            | RunOutcome.SignalTerminated (_, signal, coreDumped) ->
                 Error $"was killed by %O{signal} (core dumped: %b{coreDumped})"
 
         {
@@ -213,7 +188,6 @@ module TestAspNetTwoProcess =
         let machineConfig, processConfig =
             KernelConfig.split
                 { KernelConfig.Default with
-                    Environment = environment
                     CurrentDirectory = AbsoluteUnixPath.parseOrFail "TestAspNetTwoProcess" workingDirectory
                     FileSystem =
                         Map.ofList
@@ -235,7 +209,7 @@ module TestAspNetTwoProcess =
                 PctSeed = None
             }
 
-        let rec go (driver : MultiProgram) : (ProcessId * RunEnd) list =
+        let rec go (driver : MultiProgram) : (ProcessId * RunOutcome) list =
             match MultiProgram.step loggerFactory logger driver with
             | MultiStepOutcome.Stepped (driver, _, _) -> go driver
             | MultiStepOutcome.Finished (ends, machine) ->
@@ -250,7 +224,7 @@ module TestAspNetTwoProcess =
 
                 ends
             | MultiStepOutcome.Deadlocked (_, stuck) ->
-                failwith $"PawPrint: the server and the client deadlocked. Where each program was: %A{stuck}"
+                failwith $"PawPrint: the server and the client deadlocked:\n%s{ExpectRun.describeStuck stuck}"
 
         let driver =
             MultiProgram.start
@@ -267,13 +241,13 @@ module TestAspNetTwoProcess =
         | [ (_, serverEnd) ; (_, clientEnd) ] ->
             // Not just that the runtime-dir list began with the pack: the server really bound its
             // CoreLib from it.
-            let corelib = loadedCorelibPath (RunEnd.state serverEnd)
+            let corelib = loadedCorelibPath (RunOutcome.state serverEnd)
 
             if not (corelib.StartsWith (linuxFramework, StringComparison.Ordinal)) then
                 failwith
                     $"PawPrint: the server ran on the CoreLib at %s{corelib}, not the Linux one in %s{linuxFramework}"
 
-            ofRunEnd serverEnd, ofRunEnd clientEnd
+            ofRunOutcome serverEnd, ofRunOutcome clientEnd
         | other -> failwith $"PawPrint: expected the server's and the client's ends, got %d{other.Length}"
 
     /// Both guests as two concurrent processes on the real runtime.
@@ -282,7 +256,7 @@ module TestAspNetTwoProcess =
             RealRuntime.executeConcurrently
                 OracleFrameworks.NetCoreAppAndAspNetCoreApp
                 appContext
-                environment
+                []
                 [
                     {
                         Image = guests.Server.Force ()

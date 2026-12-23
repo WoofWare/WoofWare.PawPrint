@@ -179,9 +179,8 @@ module OpcodeFault =
         | OpcodeFault.StackOverflow -> FaultKind.ResourceExhaustion
         // `TypeInitialization` is a logic fault despite being a wrapper around another method's
         // failure: whether it can arise at all is decided by whether the initializer's own code can
-        // fail, and that is a fact about the program. Note the consequence, which is measured in
-        // `docs/plans/2026-08-26-exception-escape-analysis.md`: an initializer that fails *only*
-        // because it allocates still contributes one of these, so filtering
+        // fail, and that is a fact about the program. Note the consequence: an initializer that
+        // fails *only* because it allocates still contributes one of these, so filtering
         // `ResourceExhaustion` does not remove every fault whose cause is resource exhaustion.
         | OpcodeFault.TypeInitialization
         | OpcodeFault.NullReference

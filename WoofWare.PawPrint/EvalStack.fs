@@ -154,11 +154,10 @@ module EvalStackValue =
             failwith $"%s{operation}: refusing to convert low-level monitor handle %O{id} to a float"
         | NativeIntSource.WaitHandlePtr id ->
             failwith $"%s{operation}: refusing to convert wait handle %O{id} to a float"
-        | NativeIntSource.EvpMdPtr algorithm ->
-            failwith $"%s{operation}: refusing to convert EVP_MD for %O{algorithm} to a float"
-        | NativeIntSource.EvpMdCtxPtr handle -> failwith $"%s{operation}: refusing to convert %O{handle} to a float"
+        | NativeIntSource.OpenSslPtr pointer -> failwith $"%s{operation}: refusing to convert %O{pointer} to a float"
         | NativeIntSource.AssemblyBinderPtr binder ->
             failwith $"%s{operation}: refusing to convert %O{binder} to a float"
+        | NativeIntSource.ObjcPtr handle -> failwith $"%s{operation}: refusing to convert %O{handle} to a float"
         | NativeIntSource.AssemblyHandle assemblyName ->
             failwith $"%s{operation}: refusing to convert assembly handle %s{assemblyName} to a float"
         | NativeIntSource.ModuleHandle moduleName ->
@@ -311,12 +310,12 @@ module EvalStackValue =
                 failwith $"Conv_U: refusing to convert low-level monitor handle %O{id} to unsigned native int"
             | NativeIntSource.WaitHandlePtr id ->
                 failwith $"Conv_U: refusing to convert wait handle %O{id} to unsigned native int"
-            | NativeIntSource.EvpMdPtr algorithm ->
-                failwith $"Conv_U: refusing to convert EVP_MD for %O{algorithm} to unsigned native int"
-            | NativeIntSource.EvpMdCtxPtr handle ->
-                failwith $"Conv_U: refusing to convert %O{handle} to unsigned native int"
+            | NativeIntSource.OpenSslPtr pointer ->
+                failwith $"Conv_U: refusing to convert %O{pointer} to unsigned native int"
             | NativeIntSource.AssemblyBinderPtr binder ->
                 failwith $"Conv_U: refusing to convert %O{binder} to unsigned native int"
+            | NativeIntSource.ObjcPtr handle ->
+                failwith $"Conv_U: refusing to convert %O{handle} to unsigned native int"
             | NativeIntSource.AssemblyHandle assemblyName ->
                 failwith $"Conv_U: refusing to convert assembly handle %s{assemblyName} to unsigned native int"
             | NativeIntSource.ModuleHandle moduleName ->
@@ -445,8 +444,8 @@ module EvalStackValue =
             convI4FromInt64 bits |> Int32Source.Verbatim |> EvalStackValue.Int32, counters
         // A byref keeps more than hash bits would: `NarrowedManagedPointer` still
         // answers a mask, which is what managed code narrowing an address is usually
-        // about, and `materialiseHashBits` refuses byrefs precisely so that a
-        // synthesised number can never stand in for an address PawPrint doesn't model.
+        // about, and `materialiseHashBits` refuses byrefs precisely so that no
+        // conversion makes up a number for an address PawPrint doesn't model.
         | EvalStackValue.Int64 (Int64Source.WidenedNativeInt (NativeIntSource.ManagedPointer ptr, _))
         | EvalStackValue.NativeInt (NativeIntSource.ManagedPointer ptr) ->
             narrowByrefTo32 convI4FromInt64 (ManagedPointerSource.Byref ptr), counters
@@ -564,7 +563,8 @@ module EvalStackValue =
         // unmodelled native int is the same: it arrived zero-extended, so reinterpreting the
         // same 32 bits as unsigned is the identity and there is no number to demand.
         | EvalStackValue.Int32 (Int32Source.NarrowedManagedPointer _ as i)
-        | EvalStackValue.Int32 (Int32Source.NativeIntByte _ as i) -> EvalStackValue.Int32 i, counters
+        | EvalStackValue.Int32 (Int32Source.NativeIntByte _ as i)
+        | EvalStackValue.Int32 (Int32Source.ReferenceByte _ as i) -> EvalStackValue.Int32 i, counters
         | EvalStackValue.Int32 (Int32Source.Verbatim i) ->
             convU4FromInt32 i |> Int32Source.Verbatim |> EvalStackValue.Int32, counters
         | EvalStackValue.Int64 (Int64Source.Verbatim i) ->
@@ -742,7 +742,8 @@ module EvalStackValue =
         | EvalStackValue.Int32 (Int32Source.NarrowedManagedPointer _)
         // The bits exist in the identity PawPrint carries, but not as a number: naming byte 3 of
         // a type handle says nothing about its value.
-        | EvalStackValue.Int32 (Int32Source.NativeIntByte _) -> ValueNone
+        | EvalStackValue.Int32 (Int32Source.NativeIntByte _)
+        | EvalStackValue.Int32 (Int32Source.ReferenceByte _) -> ValueNone
         | EvalStackValue.Int64 (Int64Source.Verbatim i) -> ValueSome i
         | EvalStackValue.Int64 (Int64Source.OpaqueHashBits bits) -> ValueSome bits
         | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset _) -> ValueNone
@@ -775,6 +776,8 @@ module EvalStackValue =
             // a number there is none of.
             | CliNumericType.UInt8 (UInt8Source.NativeIntByte (source, index)) ->
                 EvalStackValue.Int32 (Int32Source.NativeIntByte (source, index))
+            | CliNumericType.UInt8 (UInt8Source.ReferenceByte (target, index)) ->
+                EvalStackValue.Int32 (Int32Source.ReferenceByte (target, index))
             | CliNumericType.Int16 s -> int32<int16> s |> Int32Source.Verbatim |> EvalStackValue.Int32
             | CliNumericType.UInt16 s -> int32<uint16> s |> Int32Source.Verbatim |> EvalStackValue.Int32
             | CliNumericType.Float32 f -> EvalStackValue.Float (EvalStackFloat.Single f)
@@ -858,10 +861,9 @@ module EvalStackValue =
                     | NativeIntSource.LowLevelMonitorPtr id ->
                         failwith $"refusing to coerce low-level monitor handle %O{id} to int64"
                     | NativeIntSource.WaitHandlePtr id -> failwith $"refusing to coerce wait handle %O{id} to int64"
-                    | NativeIntSource.EvpMdPtr algorithm ->
-                        failwith $"refusing to coerce EVP_MD for %O{algorithm} to int64"
-                    | NativeIntSource.EvpMdCtxPtr handle -> failwith $"refusing to coerce %O{handle} to int64"
+                    | NativeIntSource.OpenSslPtr pointer -> failwith $"refusing to coerce %O{pointer} to int64"
                     | NativeIntSource.AssemblyBinderPtr binder -> failwith $"refusing to coerce %O{binder} to int64"
+                    | NativeIntSource.ObjcPtr handle -> failwith $"refusing to coerce %O{handle} to int64"
                     | NativeIntSource.AssemblyHandle f -> failwith $"TODO: {f}"
                     | NativeIntSource.ModuleHandle f -> failwith $"TODO: {f}"
                     | NativeIntSource.MetadataImportHandle f ->
@@ -913,31 +915,7 @@ module EvalStackValue =
                             failwith
                                 $"refusing to coerce synthesised pointer-hash bits 0x%x{bits} into a native int (would forge pointer provenance)"
                     | CliType.RuntimePointer ptr ->
-                        match ptr with
-                        | CliRuntimePointer.Verbatim i ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim i))
-                        | CliRuntimePointer.TypeHandlePtr typeHandle ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.TypeHandlePtr typeHandle))
-                        | CliRuntimePointer.TypeDescPtr typeHandle ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.TypeDescPtr typeHandle))
-                        | CliRuntimePointer.FieldRegistryHandle ptr ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.FieldHandlePtr ptr))
-                        | CliRuntimePointer.MethodRegistryHandle ptr ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.MethodHandlePtr ptr))
-                        | CliRuntimePointer.MethodTablePtr typeHandle ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.MethodTablePtr typeHandle))
-                        | CliRuntimePointer.MethodTableAuxiliaryDataPtr typeHandle ->
-                            CliType.Numeric (
-                                CliNumericType.NativeInt (NativeIntSource.MethodTableAuxiliaryDataPtr typeHandle)
-                            )
-                        | CliRuntimePointer.PerInstInfoPtr handle ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.PerInstInfoPtr handle))
-                        | CliRuntimePointer.PerInstDictPtr handle ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.PerInstDictPtr handle))
-                        | CliRuntimePointer.Managed src ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.ofManagedPointer src))
-                        | CliRuntimePointer.GcHandlePtr (addr, tag) ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.GcHandlePtr (addr, tag)))
+                        CliType.Numeric (CliNumericType.NativeInt (CliRuntimePointer.toNativeIntSource ptr))
                     // A value type nested at offset 0, such as the `System.IntPtr` that is the
                     // `value__` of an enum over `nint`: step into it, as `ofCliType` does when it
                     // flattens a primitive-like wrapper, so its native int keeps its provenance.
@@ -965,6 +943,8 @@ module EvalStackValue =
                 // byte of a native int, and it is landing in a byte-wide cell.
                 | EvalStackValue.Int32 (Int32Source.NativeIntByte (source, index)) ->
                     CliType.Numeric (CliNumericType.UInt8 (UInt8Source.NativeIntByte (source, index)))
+                | EvalStackValue.Int32 (Int32Source.ReferenceByte (target, index)) ->
+                    CliType.Numeric (CliNumericType.UInt8 (UInt8Source.ReferenceByte (target, index)))
                 | EvalStackValue.Int32 int32Source ->
                     let i = Int32Source.value "storing to a uint8 location" int32Source
                     CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim (i % 256 |> uint8)))
@@ -1019,10 +999,12 @@ module EvalStackValue =
                 | NativeIntSource.LowLevelMonitorPtr _ ->
                     failwith "refusing to interpret low-level monitor handle as an object ref"
                 | NativeIntSource.WaitHandlePtr _ -> failwith "refusing to interpret wait handle as an object ref"
-                | NativeIntSource.EvpMdPtr _ -> failwith "refusing to interpret EVP_MD as an object ref"
-                | NativeIntSource.EvpMdCtxPtr _ -> failwith "refusing to interpret EVP_MD_CTX handle as an object ref"
+                | NativeIntSource.OpenSslPtr pointer -> failwith $"refusing to interpret %O{pointer} as an object ref"
                 | NativeIntSource.AssemblyBinderPtr _ ->
                     failwith "refusing to interpret assembly binder as an object ref"
+                | NativeIntSource.ObjcPtr handle ->
+                    failwith
+                        $"refusing to interpret %O{handle} as an object ref: it is an Objective-C runtime value, not a managed object"
                 | NativeIntSource.AssemblyHandle _ -> failwith "refusing to interpret assembly handle as an object ref"
                 | NativeIntSource.ModuleHandle _ -> failwith "refusing to interpret module handle as an object ref"
                 | NativeIntSource.MetadataImportHandle _ ->
@@ -1095,15 +1077,15 @@ module EvalStackValue =
                 | NativeIntSource.WaitHandlePtr id ->
                     failwith
                         $"refusing to coerce wait handle %O{id} to runtime pointer: wait handles are opaque, not addresses"
-                | NativeIntSource.EvpMdPtr algorithm ->
+                | NativeIntSource.OpenSslPtr pointer ->
                     failwith
-                        $"refusing to coerce EVP_MD for %O{algorithm} to runtime pointer: an EVP_MD is opaque, not an address"
-                | NativeIntSource.EvpMdCtxPtr handle ->
-                    failwith
-                        $"refusing to coerce %O{handle} to runtime pointer: an EVP_MD_CTX is opaque, not an address"
+                        $"refusing to coerce %O{pointer} to runtime pointer: OpenSSL's pointers are opaque here, not addresses"
                 | NativeIntSource.AssemblyBinderPtr binder ->
                     failwith
                         $"refusing to coerce %O{binder} to runtime pointer: an assembly binder is opaque, not an address"
+                | NativeIntSource.ObjcPtr handle ->
+                    failwith
+                        $"refusing to coerce %O{handle} to runtime pointer: an Objective-C runtime value is opaque, not an address"
                 | NativeIntSource.AssemblyHandle _ -> failwith "todo: AssemblyHandle into CliType.RuntimePointer"
                 | NativeIntSource.ModuleHandle _ -> failwith "todo: ModuleHandle into CliType.RuntimePointer"
                 | NativeIntSource.MetadataImportHandle _ ->

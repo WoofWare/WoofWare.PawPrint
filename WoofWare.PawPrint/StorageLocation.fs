@@ -18,17 +18,13 @@ namespace WoofWare.PawPrint
 /// wrong answer; see `docs/plans/2026-08-14-storage-location-identity.md` §2.
 [<RequireQualifiedAccess>]
 module internal StorageLocation =
-    /// Lazy resolution of the root's `CliType` template. Consumed by
-    /// `byteLocation` (via `IlMachineManagedByref.walkProjectionByteOffset`)
-    /// only when the chain *begins* with a `Field` projection. Variants whose `Field`-projection
-    /// layout cannot be resolved (e.g. `PeByteRange`, `ExposedClassObject`) raise — the caller
-    /// wraps in try/with and degrades to the coarse `SharedStorageKey` path.
-    ///
-    /// A `StackMemoryByte` / `NativeMemoryByte` root reaches here only for a chain beginning with
-    /// a name-keyed `Field`, which has no declaring type to lay out: `byteLocation` anchors every
-    /// other `Field`-first chain over such a root to its declaring type's layout first
-    /// (`IlMachineManagedByref.tryAnchorRawRootFieldPrefixToLayout`). The name-keyed field is
-    /// resolved against the typed cell starting at the root offset, and raises when there is none.
+    /// Lazy resolution of the root's `CliType` template. Consumed by `byteLocation` (via
+    /// `IlMachineManagedByref.walkProjectionByteOffset`) only when the chain *begins* with a `Field`
+    /// projection that no declaring type lays out: a name-keyed field, or a primitive's own field
+    /// inside a box. Roots whose layout cannot be resolved (e.g. `PeByteRange`,
+    /// `ExposedClassObject`, or a `StackMemoryByte` / `NativeMemoryByte` at which no typed cell
+    /// starts) raise — the caller wraps in try/with and degrades to the coarse `SharedStorageKey`
+    /// path.
     let private rootTemplate (state : IlMachineState) (root : ByrefRoot) : CliType =
         match root with
         | ByrefRoot.LocalVariable (thread, frame, local) ->
@@ -100,8 +96,7 @@ module internal StorageLocation =
                     Root = root
                     Projections = projs
                 } =
-                IlMachineManagedByref.tryAnchorRawRootFieldPrefixToLayout state addressed
-                |> ValueOption.defaultValue addressed
+                addressed
 
             let rootTemplateThunk () = rootTemplate state root
 

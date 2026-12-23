@@ -508,21 +508,40 @@ module internal RunningProgram =
         | RunOutcome.GuestUnhandledException (finalState, thread, exn, _) ->
             $"threw an unhandled exception on %O{thread}:\n%s{UnhandledExceptionReport.describe finalState exn}"
 
-    /// How `program`'s run ended, given that its process ended as `outcome` says while
-    /// `program`'s entry thread was running what `program.EntryFrame` says.
+    /// Which of startup's calls `program` is still running, as the subject of a sentence saying how
+    /// it went wrong; `None` once `Main` is running.
+    let private startupCall (program : RunningProgram) : string option =
+        match program.EntryFrame with
+        | EntryFrameKind.StartupCall (StartupPhase.InitialisingCommandLine _) ->
+            Some "Installing the guest's command line"
+        | EntryFrameKind.StartupCall (StartupPhase.SeedingAppContext _) -> Some "Seeding AppContext"
+        | EntryFrameKind.Main _ -> None
+
+    /// `outcome`, how `program`'s process ended, as the guest's own ending.
     ///
     /// Fails loudly if the process ended while startup was seeding AppContext or installing the
     /// command line. Neither `AppContext.Setup` nor `InitializeCommandLineArgs` can legitimately
     /// exit, fail fast or throw: each allocates and copies strings out of buffers PawPrint
     /// itself just wrote. Anything else means a `.cctor` dragged in by that work misbehaved,
     /// and the run is not one a host should be handed as the guest's.
-    let runEnd (program : RunningProgram) (outcome : RunOutcome) : RunEnd =
-        match program.EntryFrame with
-        | EntryFrameKind.StartupCall (StartupPhase.InitialisingCommandLine _) ->
-            failwith $"Installing the guest's command line %s{describeStartupOutcome outcome}."
-        | EntryFrameKind.StartupCall (StartupPhase.SeedingAppContext _) ->
-            failwith $"Seeding AppContext %s{describeStartupOutcome outcome}."
-        | EntryFrameKind.Main _ -> RunEnd.Ended outcome
+    let guestOutcome (program : RunningProgram) (outcome : RunOutcome) : RunOutcome =
+        match startupCall program with
+        | Some call -> failwith $"%s{call} %s{describeStartupOutcome outcome}."
+        | None -> outcome
+
+    /// Where each of `program`'s threads that has not terminated is, and what it waits for, as the
+    /// guest's own deadlock: no thread on the machine can run.
+    ///
+    /// Fails loudly if `program` is still starting up. Startup runs none of the guest's code, on one
+    /// thread, and nothing it calls can legitimately block, for the reason `guestOutcome` gives.
+    let stuckThreads (program : RunningProgram) : GuestThreadLocation list =
+        let stuck = GuestLocation.ofState program.State
+
+        match startupCall program with
+        | Some call ->
+            failwith
+                $"%s{call} deadlocked process %O{program.State.Kernel.ProcessId}, before any of the guest's code ran (this is a bug in PawPrint). Stuck: %s{GuestLocation.renderThreads stuck}"
+        | None -> stuck
 
     /// True iff the process waits for `thread` before it can exit: what CoreCLR's
     /// `ThreadStore::OtherThreadsComplete` counts, a foreground thread that has been started and

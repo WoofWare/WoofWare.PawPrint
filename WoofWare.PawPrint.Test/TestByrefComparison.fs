@@ -190,6 +190,30 @@ module TestByrefComparison =
 
         exn.Message |> shouldContainText "root's extent"
 
+    /// Nor does element disjointness settle a comparison once a field is selected: its offset is
+    /// measured in the type that declares it, which a pointer cast lets be larger than the element.
+    /// For `int[] a`, `&((Pair*) &a[0])->Y` *is* `&a[1]`. The same field of two elements still decides.
+    [<Test>]
+    let ``a field of one element against another element is refused unless it is the same field`` () =
+        let element (index : int) (projs : ByrefProjection list) =
+            ManagedPointerSource.Byref
+                {
+                    Root = ByrefRoot.ArrayElement (ManagedHeapAddress 1, index)
+                    Projections = projs
+                }
+            |> ManagedPointerSource.unsafeAssumeNormalisedForComparison
+
+        ceq (element 0 [ fieldY ]) (element 1 [ fieldY ]) |> shouldEqual false
+
+        for left, right in
+            [
+                element 0 [ fieldY ], element 1 []
+                element 1 [], element 0 [ fieldY ]
+                element 0 [ fieldY ], element 1 [ fieldX ]
+            ] do
+            let exn = Assert.Throws (fun () -> ceq left right |> ignore)
+            exn.Message |> shouldContainText "memory block, array or string"
+
     /// Two field-free cursors on one root are pure arithmetic: the addresses differ exactly
     /// when the displacements do. Both of these pin that arm, and each kills a different
     /// wrong implementation of it that the rest of the suite tolerates.

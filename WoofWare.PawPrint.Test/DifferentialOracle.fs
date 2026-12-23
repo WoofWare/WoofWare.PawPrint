@@ -69,6 +69,9 @@ module DifferentialOracle =
         let pawPrintResult =
             match pawPrintResult with
             | RunEnd.Ended outcome -> outcome
+            | RunEnd.Deadlocked (_, stuck) ->
+                failwith
+                    $"%s{fileName} deadlocked under PawPrint, but its process ended under the real runtime. Stuck: %s{GuestLocation.renderThreads stuck}"
 
         // NormalExit and ProcessExit both represent a clean process termination with
         // the latched exit code; the only difference is whether the guest returned from
@@ -92,9 +95,9 @@ module DifferentialOracle =
                     $"PawPrint exited with code %d{pawPrintExitCode} for %s{fileName}, but the real runtime exited with %d{exitCode}."
 
             // The real process exited (`WIFEXITED`), so PawPrint's must have too, with the status a
-            // parent's `waitpid` reads.
+            // parent's `waitpid` reads, which is the code's low 8 bits.
             match termination with
-            | ProcessTermination.Exited status when ExitStatus.waitpidExitCode status = exitCode -> ()
+            | ProcessTermination.Exited status when ExitStatus.waitpidExitCode status = (exitCode &&& 0xFF) -> ()
             | other ->
                 failwith
                     $"PawPrint's kernel says %s{fileName} ended by %O{other}, but the real runtime's process exited with %d{exitCode}."

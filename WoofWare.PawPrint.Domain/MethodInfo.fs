@@ -1204,7 +1204,7 @@ module MethodInfo =
     let private readMethodBody
         (peReader : PEReader)
         (metadataReader : MetadataReader)
-        (assembly : AssemblyName)
+        (assembly : WoofWare.PawPrint.AssemblyDefinition)
         (methodDef : MethodDefinition)
         : RawMethodBody option
         =
@@ -1231,7 +1231,7 @@ module MethodInfo =
                     s.DecodeLocalSignature (TypeDefn.typeProvider assembly, ()) |> Some
 
             let instructions =
-                IlDecoding.decodeInstructions (IlTokenUniverse.Metadata assembly) (methodBody.GetILBytes ())
+                IlDecoding.decodeInstructions (IlTokenUniverse.Metadata assembly.Name) (methodBody.GetILBytes ())
 
             let er =
                 methodBody.ExceptionRegions
@@ -1257,7 +1257,7 @@ module MethodInfo =
     /// <c>Object</c>; both are correctly excluded by this check, and their <c>.ctor</c>/
     /// <c>Invoke</c> are never directly dispatched anyway.
     /// </summary>
-    let private declaringTypeIsDelegate (metadataReader : MetadataReader) (declaringDefn : TypeDefinition) : bool =
+    let declaringTypeIsDelegate (metadataReader : MetadataReader) (declaringDefn : TypeDefinition) : bool =
         if declaringDefn.BaseType.IsNil then
             false
         else
@@ -1502,19 +1502,19 @@ module MethodInfo =
             |> CustomAttribute.parseUnmanagedCallersOnly
         )
 
-    /// The method `methodHandle` of `metadataReader`; `genericParamOwners` must have been built from
-    /// `metadataReader`.
+    /// The method `methodHandle` of `metadataReader`, whose own definition is `assembly`;
+    /// `genericParamOwners` must have been built from `metadataReader`.
     let read
         (peReader : PEReader)
+        (assembly : WoofWare.PawPrint.AssemblyDefinition)
         (metadataReader : MetadataReader)
         (genericParamOwners : GenericParamOwnerIndex)
         (methodHandle : MethodDefinitionHandle)
         : MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>
         =
-        let assemblyName = metadataReader.GetAssemblyDefinition().GetAssemblyName ()
         let methodDef = metadataReader.GetMethodDefinition methodHandle
         let methodName = metadataReader.GetString methodDef.Name
-        let methodSig = methodDef.DecodeSignature (TypeDefn.typeProvider assemblyName, ())
+        let methodSig = methodDef.DecodeSignature (TypeDefn.typeProvider assembly, ())
         let implAttrs = methodDef.ImplAttributes
         let methodAttrs = methodDef.Attributes
 
@@ -1527,7 +1527,7 @@ module MethodInfo =
         let declaringTypeName = metadataReader.GetString declaringDefn.Name
 
         let describe () : string =
-            $"%s{assemblyName.Name}::%s{declaringTypeNamespace}.%s{declaringTypeName}::%s{methodName} (ImplAttributes=%O{implAttrs}, MethodAttributes=%O{methodAttrs}, RVA=%i{methodDef.RelativeVirtualAddress})"
+            $"%s{assembly.Name.Name}::%s{declaringTypeNamespace}.%s{declaringTypeName}::%s{methodName} (ImplAttributes=%O{implAttrs}, MethodAttributes=%O{methodAttrs}, RVA=%i{methodDef.RelativeVirtualAddress})"
 
         // CoreCLR's `MethodTableBuilder` (in `vm/methodtablebuilder.cpp`, "Determine the method's
         // type") decides between a P/Invoke, an FCall and everything else as follows. A method is
@@ -1593,7 +1593,7 @@ module MethodInfo =
             elif methodAttrs.HasFlag MethodAttributes.Abstract then
                 MethodBody.Abstract
             else
-                match readMethodBody peReader metadataReader assemblyName methodDef with
+                match readMethodBody peReader metadataReader assembly methodDef with
                 | Some raw ->
                     let instructions =
                         {
@@ -1649,7 +1649,7 @@ module MethodInfo =
 
         let declaringTypeGenericParams =
             GenericParameter.readAll
-                assemblyName
+                assembly
                 metadataReader
                 genericParamOwners
                 (GenericParamOwner.TypeDef declaringType)
@@ -1673,7 +1673,7 @@ module MethodInfo =
 
         let methodGenericParams =
             GenericParameter.readAll
-                assemblyName
+                assembly
                 metadataReader
                 genericParamOwners
                 (GenericParamOwner.MethodDef methodHandle)
@@ -1703,16 +1703,11 @@ module MethodInfo =
         let unmanagedCallersOnly =
             readUnmanagedCallersOnly
                 metadataReader
-                (fun () -> $"%s{assemblyName.Name}!%s{declaringTypeNamespace}.%s{declaringTypeName}::%s{methodName}")
+                (fun () -> $"%s{assembly.Name.Name}!%s{declaringTypeNamespace}.%s{declaringTypeName}::%s{methodName}")
                 methodHandle
 
         let declaringType =
-            ConcreteType.make
-                assemblyName
-                declaringType
-                declaringTypeNamespace
-                declaringTypeName
-                declaringTypeGenericParams
+            ConcreteType.make assembly declaringType declaringTypeNamespace declaringTypeName declaringTypeGenericParams
 
         // `IsStatic` lives in the core because a synthesised method needs an answer, but for a
         // metadata method it is also derivable from `MethodAttributes.Static`. Splitting the two

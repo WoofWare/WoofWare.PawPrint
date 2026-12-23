@@ -149,8 +149,9 @@ module TestFrameworkLocatorRatchet =
             {
                 File = "TestNoHostReads.fs"
                 Locator = "Location"
-                Count = 1
-                Reason = "locates each library assembly, to scan its IL for host reads"
+                Count = 2
+                Reason =
+                    "locates each library assembly, to scan its IL for host reads, and WoofWare.DotnetRuntimeLocator, for the scan's fixture to compile against"
             }
             {
                 File = "TestAssemblyBinding.fs"
@@ -218,7 +219,7 @@ module TestFrameworkLocatorRatchet =
                 File = "TestNestedClassifier.fs"
                 Locator = "Location"
                 Count = 1
-                Reason = "locates the test assembly, whose nesting it compares with host reflection"
+                Reason = "locates WoofWare.PawPrint.Domain, whose nesting it compares with host reflection"
             }
             {
                 File = "TestNoMissedInterpolation.fs"
@@ -257,13 +258,13 @@ module TestFrameworkLocatorRatchet =
                 File = "TestStackShape.fs"
                 Locator = "Location"
                 Count = 2
-                Reason = "locates the test assembly, whose method bodies it checks"
+                Reason = "locates WoofWare.PawPrint.Domain, whose references it reads"
             }
             {
                 File = "TestTypeDefnRendering.fs"
                 Locator = "Location"
                 Count = 1
-                Reason = "locates the test assembly, whose types it renders"
+                Reason = "locates WoofWare.PawPrint.Domain, whose types it renders"
             }
             {
                 File = "TestFrameworkUnderTest.fs"

@@ -17,6 +17,13 @@ The fixtures that run expensive guests under the interpreter are most of the sui
 * A category match is not an explicit match in NUnit's sense, so the method-level `[<Explicit>]` parked cases stay skipped under one. A filter that names a case directly *is* an explicit match, which is why a bare `FullyQualifiedName~` filter runs parked cases.
 * Guests still run in the default suite, in small fixtures without the category: every `TestFabricated*` fixture, for instance, runs a Roslyn-compiled driver over hand-emitted IL under both the interpreter and the real runtime.
 
+## What only a Debug build checks
+
+The interpreter checks some of its own invariants only in a Debug build: whatever is behind `isDebugBuild`, `#if DEBUG` or `Debug.Assert`. CI tests the Release build, which is what the packages hold, and one `test-guest` runner tests a Debug build as well, over `GuestPure` and the `TestFabricated*` fixtures.
+
+* CI runs no other test in Debug. Run a new one in both configurations before you commit it, above all if it executes emitted IL or checks what an intrinsic returns. `dotnet test` builds Debug unless it is given `--configuration Release`.
+* A refusal that a test expects must come from a check that Release makes too. If only Debug makes it, the test passes in Debug, while under the package the guest is not refused.
+
 ## Which framework a guest runs on
 
 * `FrameworkUnderTest.fs` decides which framework guests run on, under PawPrint and under the real-runtime oracle alike. `PAWPRINT_TEST_RUNTIME` names an `EmulatedRuntime` case; unset selects the test host's own. An unrecognised value, or a framework whose CoreLib is not the selected runtime's, fails the run rather than falling back to the host. Run a guest along `FrameworkUnderTest.assembliesFor framework application` (below): `framework` is the pinned pack of a platform's flavour or the framework as located, and `application` says where the guest's own assemblies are (in memory, a directory with no `deps.json`, or a publish). Read the pinned runtime source through `FrameworkUnderTest` too. `TestFrameworkLocatorRatchet` fails if test code locates a framework, or builds a guest's directory list from the framework's, any other way. Guests are still *compiled* against the test host's framework, which is the oldest supported runtime.
@@ -36,6 +43,8 @@ The real-runtime oracle runs on a framework installed on the host, so it cannot 
 
 A macOS host may have a socket content filter attached to its kernel (the built-in firewall is one), which changes the errnos of some failing connects. The guests that observe one, which `HostSocketFilter.fs` names, are then reported as skipped, after PawPrint's own run of them has passed; so they are where a sandbox forbids asking. `sysctl net.cfil.active_count` says whether one is attached; measure it beside any socket errno recorded from a Darwin host.
 
+A Unix wait status keeps only the low 8 bits of an exit code, so a guest that fails with 256 would look there like one that succeeded. The oracle therefore reads the whole code from the host's own trace, and a guest may fail by returning any non-zero integer from `Main`. The trace does not carry a code given to `Environment.Exit` or `Environment.ExitCode`, so keep those within 1 to 255.
+
 ## Reading the repository
 
 A test that reads a file from the repository at run time must name it in a `FootprintInput` item in `WoofWare.PawPrint.Test.fsproj`, so that it is in the test footprint (`scripts/footprint.py`). CI runs the suite in a checkout holding only that footprint, so an undeclared read fails there. Fail on a missing file rather than skipping it: a read that tolerates absence, such as listing a directory and checking each file in it, passes vacuously in that checkout instead.
@@ -43,3 +52,9 @@ A test that reads a file from the repository at run time must name it in a `Foot
 ## Memory
 
 The test host runs with its GC heap capped at 8 GiB (`System.GC.HeapHardLimit` in both test `.fsproj`s, asserted by each project's `TestGcHeapHardLimit.fs`). Unbounded, the suite's peak RSS exceeds what a 16 GB CI runner has, and the OOM killer reaps the test host mid-run, which reports only "Test host process crashed" with no stderr. The cap is absolute rather than a fraction of the machine so that several concurrent test runs on one machine stay bounded too.
+
+What fills that heap is mostly parsed images. `Assembly.readFile` keeps every parse it makes until the test host exits, and a parse is many times the size of its image: one of CoreLib takes hundreds of megabytes. So read an image through it only if other fixtures read the same one:
+
+* A test that sweeps many images reads each with `Assembly.read` and disposes it before the next.
+* A test that needs an image nobody else reads makes a small one. `StubCoreLib` is for a test that needs a CoreLib only for its name and version.
+* A test that needs just any real image, or any F# one, takes one that is small and already read, such as `WoofWare.PawPrint.Domain`. The test assembly itself is far larger than any assembly of the framework.

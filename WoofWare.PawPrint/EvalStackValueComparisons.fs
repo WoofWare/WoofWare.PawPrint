@@ -90,6 +90,13 @@ module EvalStackValueComparisons =
     let private signExtendInt32 (i : int32) : EvalStackValue =
         EvalStackValue.NativeInt (NativeIntSource.Verbatim (int64 i))
 
+    /// Refuse a comparison in which an operand is one byte of a pointer, handle or reference. Such a
+    /// byte names a position in an identity rather than holding a number, so nothing can be said of
+    /// how it compares, even with zero.
+    let private refuseNamedByte (opcode : string) (var1 : EvalStackValue) (var2 : EvalStackValue) : bool =
+        failwith
+            $"%s{opcode}: refusing to compare %O{var1} with %O{var2}: a byte of a pointer, handle or reference has no number, because PawPrint models what it belongs to as an identity rather than as an address"
+
     let clt (var1 : EvalStackValue) (var2 : EvalStackValue) : bool =
         let var1 = unwrapPlaceholderForBitComparison var1
         let var2 = unwrapPlaceholderForBitComparison var2
@@ -100,11 +107,10 @@ module EvalStackValueComparisons =
         | EvalStackValue.Int32 (Int32Source.NarrowedManagedPointer _), _
         | _, EvalStackValue.Int32 (Int32Source.NarrowedManagedPointer _) ->
             failwith $"Clt instruction invalid for ordering a truncated managed pointer, %O{var1} vs %O{var2}"
-        // Likewise a byte of a native int PawPrint models as an identity: it names a position in
-        // that identity rather than holding a number, so there is nothing to order.
         | EvalStackValue.Int32 (Int32Source.NativeIntByte _), _
-        | _, EvalStackValue.Int32 (Int32Source.NativeIntByte _) ->
-            failwith $"Clt instruction invalid for ordering a byte of an unmodelled native int, %O{var1} vs %O{var2}"
+        | EvalStackValue.Int32 (Int32Source.ReferenceByte _), _
+        | _, EvalStackValue.Int32 (Int32Source.NativeIntByte _)
+        | _, EvalStackValue.Int32 (Int32Source.ReferenceByte _) -> refuseNamedByte "clt" var1 var2
         | EvalStackValue.Int64 var1, EvalStackValue.Int64 var2 -> Int64Source.compareSigned var1 var2 < 0
         | EvalStackValue.Float var1, EvalStackValue.Float var2 ->
             EvalStackFloat.toDouble var1 < EvalStackFloat.toDouble var2
@@ -154,11 +160,10 @@ module EvalStackValueComparisons =
         | EvalStackValue.Int32 (Int32Source.NarrowedManagedPointer _), _
         | _, EvalStackValue.Int32 (Int32Source.NarrowedManagedPointer _) ->
             failwith $"Cgt instruction invalid for ordering a truncated managed pointer, %O{var1} vs %O{var2}"
-        // Likewise a byte of a native int PawPrint models as an identity: it names a position in
-        // that identity rather than holding a number, so there is nothing to order.
         | EvalStackValue.Int32 (Int32Source.NativeIntByte _), _
-        | _, EvalStackValue.Int32 (Int32Source.NativeIntByte _) ->
-            failwith $"Cgt instruction invalid for ordering a byte of an unmodelled native int, %O{var1} vs %O{var2}"
+        | EvalStackValue.Int32 (Int32Source.ReferenceByte _), _
+        | _, EvalStackValue.Int32 (Int32Source.NativeIntByte _)
+        | _, EvalStackValue.Int32 (Int32Source.ReferenceByte _) -> refuseNamedByte "cgt" var1 var2
         | EvalStackValue.Int64 var1, EvalStackValue.Int64 var2 -> Int64Source.compareSigned var1 var2 > 0
         | EvalStackValue.Float var1, EvalStackValue.Float var2 ->
             EvalStackFloat.toDouble var1 > EvalStackFloat.toDouble var2
@@ -231,6 +236,10 @@ module EvalStackValueComparisons =
         // mixed combination uniformly.
         | EvalStackValue.Int64 (Int64Source.WidenedNativeInt (src, _)), _ -> cgtUn (EvalStackValue.NativeInt src) var2
         | _, EvalStackValue.Int64 (Int64Source.WidenedNativeInt (src, _)) -> cgtUn var1 (EvalStackValue.NativeInt src)
+        | EvalStackValue.Int32 (Int32Source.NativeIntByte _), _
+        | EvalStackValue.Int32 (Int32Source.ReferenceByte _), _
+        | _, EvalStackValue.Int32 (Int32Source.NativeIntByte _)
+        | _, EvalStackValue.Int32 (Int32Source.ReferenceByte _) -> refuseNamedByte "cgt.un" var1 var2
         | EvalStackValue.Int32 (Int32Source.Verbatim var1), EvalStackValue.Int32 (Int32Source.Verbatim var2) ->
             uint32 var1 > uint32 var2
         | EvalStackValue.Int32 (Int32Source.Verbatim var1), EvalStackValue.NativeInt _ ->
@@ -268,20 +277,10 @@ module EvalStackValueComparisons =
                     ByrefOrderQuestion.LeftAbove
                     (ManagedPointerSource.Byref p1)
                     (ManagedPointerSource.Byref p2)
-            // GC handle addresses are minted from 1 upwards (see
-            // GcHandleRegistry.empty), so a GcHandlePtr is never zero. The
-            // common idiom emitting cgt.un against zero is a non-null check on
-            // the handle, which must report true; the symmetric direction is
-            // never strictly greater.
-            | NativeIntSource.GcHandlePtr _, NativeIntSource.Verbatim 0L -> true
-            | NativeIntSource.Verbatim 0L, NativeIntSource.GcHandlePtr _ -> false
-            // A non-null managed pointer is a live address. We don't know its
-            // numeric value, but it's strictly non-zero (cf. the GcHandlePtr
-            // arms above): the comparison against `Verbatim 0L` is well-defined
-            // even though the symmetric comparison against arbitrary non-zero
-            // Verbatims is not.
-            | NativeIntSource.ManagedPointer _, NativeIntSource.Verbatim 0L -> true
-            | NativeIntSource.Verbatim 0L, NativeIntSource.ManagedPointer _ -> false
+            // Zero is the least unsigned value, so a comparison with it needs only to know whether
+            // the other side is zero, and not its bits. This is the usual IL for a null check.
+            | source, NativeIntSource.Verbatim 0L -> not (NativeIntSource.isZero source)
+            | NativeIntSource.Verbatim 0L, _ -> false
             | _ -> failwith $"TODO: cgt.un on non-Verbatim nativeints: %O{var1} vs %O{var2}"
         | EvalStackValue.NativeInt _, EvalStackValue.ManagedPointer var2 ->
             cgtUn var1 (EvalStackValue.NativeInt (NativeIntSource.ofManagedPointer var2))
@@ -319,6 +318,10 @@ module EvalStackValueComparisons =
         // comparison under the 64-bit assumption.
         | EvalStackValue.Int64 (Int64Source.WidenedNativeInt (src, _)), _ -> cltUn (EvalStackValue.NativeInt src) var2
         | _, EvalStackValue.Int64 (Int64Source.WidenedNativeInt (src, _)) -> cltUn var1 (EvalStackValue.NativeInt src)
+        | EvalStackValue.Int32 (Int32Source.NativeIntByte _), _
+        | EvalStackValue.Int32 (Int32Source.ReferenceByte _), _
+        | _, EvalStackValue.Int32 (Int32Source.NativeIntByte _)
+        | _, EvalStackValue.Int32 (Int32Source.ReferenceByte _) -> refuseNamedByte "clt.un" var1 var2
         | EvalStackValue.Int32 (Int32Source.Verbatim var1), EvalStackValue.Int32 (Int32Source.Verbatim var2) ->
             uint32 var1 < uint32 var2
         | EvalStackValue.Int32 (Int32Source.Verbatim var1), EvalStackValue.NativeInt _ ->
@@ -353,15 +356,9 @@ module EvalStackValueComparisons =
                     ByrefOrderQuestion.LeftBelow
                     (ManagedPointerSource.Byref p1)
                     (ManagedPointerSource.Byref p2)
-            // Mirror of the cgt.un arms: GC handles are minted from 1 upwards,
-            // so they are never zero. This makes `bge.un handle, 0`
-            // (lowered through `cgeUn = not cltUn`) and direct `0 < handle`
-            // checks answer truthfully instead of crashing.
-            | NativeIntSource.GcHandlePtr _, NativeIntSource.Verbatim 0L -> false
-            | NativeIntSource.Verbatim 0L, NativeIntSource.GcHandlePtr _ -> true
-            // Mirror of the cgt.un arms: a managed pointer into storage is strictly greater than 0.
-            | NativeIntSource.ManagedPointer _, NativeIntSource.Verbatim 0L -> false
-            | NativeIntSource.Verbatim 0L, NativeIntSource.ManagedPointer _ -> true
+            // See cgt.un: zero is the least unsigned value.
+            | _, NativeIntSource.Verbatim 0L -> false
+            | NativeIntSource.Verbatim 0L, source -> not (NativeIntSource.isZero source)
             | _, _ -> failwith $"TODO: clt.un on non-Verbatim nativeints: %O{var1} vs %O{var2}"
         | EvalStackValue.NativeInt _, EvalStackValue.ManagedPointer var2 ->
             cltUn var1 (EvalStackValue.NativeInt (NativeIntSource.ofManagedPointer var2))
@@ -418,6 +415,10 @@ module EvalStackValueComparisons =
             failwith $"ceq is not specified for UserDefinedValueType: %O{var1} vs %O{v}"
         | u, EvalStackValue.UserDefinedValueType var2 ->
             failwith $"ceq is not specified for UserDefinedValueType: %O{u} vs %O{var2}"
+        | EvalStackValue.Int32 (Int32Source.NativeIntByte _), _
+        | EvalStackValue.Int32 (Int32Source.ReferenceByte _), _
+        | _, EvalStackValue.Int32 (Int32Source.NativeIntByte _)
+        | _, EvalStackValue.Int32 (Int32Source.ReferenceByte _) -> refuseNamedByte "ceq" var1 var2
         | EvalStackValue.Int32 (Int32Source.Verbatim var1), EvalStackValue.Int32 (Int32Source.Verbatim var2) ->
             var1 = var2
         | EvalStackValue.Int32 (Int32Source.Verbatim var1), EvalStackValue.NativeInt _ ->

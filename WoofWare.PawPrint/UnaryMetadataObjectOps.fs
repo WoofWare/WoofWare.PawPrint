@@ -11,12 +11,15 @@ module internal UnaryMetadataObjectOps =
     /// operand is a non-null object: is an object of runtime type `objConcreteType` an instance of
     /// `targetConcreteType`?
     ///
-    /// Both instructions read a `Nullable<T>` token as a boxed `T`, because a `Nullable<T>` boxes
-    /// as a `T` or as null and never as itself. So a boxed `T` passes a `Nullable<T>` test even
+    /// Both instructions read a `Nullable<T>` token as a boxed `T`, because `box` makes a `T` or
+    /// null of a `Nullable<T>` and never the `Nullable<T>` itself. So a boxed `T` passes a `Nullable<T>` test even
     /// though `T` is not assignable to `Nullable<T>` structurally, and the plain assignability
     /// walk cannot answer this on its own. CoreCLR's `ObjIsInstanceOfCore` (`jithelpers.cpp`),
     /// which `CastHelpers.ChkCastAny` and `CastHelpers.IsInstanceOfAny` reach for a value-type
     /// token, asks `Nullable::IsNullableForType` before its structural walk for the same reason.
+    ///
+    /// An object that is itself a `Nullable<T>`, tested against that same `Nullable<T>`, is
+    /// refused.
     let private isObjectInstanceOf
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
@@ -25,7 +28,28 @@ module internal UnaryMetadataObjectOps =
         (targetConcreteType : ConcreteTypeHandle)
         : IlMachineState * bool
         =
-        if IlMachineState.isNullableForType baseClassTypes state targetConcreteType objConcreteType then
+        let isNullable =
+            match targetConcreteType with
+            | ConcreteTypeHandle.Concrete _ ->
+                match AllConcreteTypes.lookup targetConcreteType state.TypeSystem.ConcreteTypes with
+                | Some target -> InternalTypeKind.kind baseClassTypes target = InternalTypeKind.Nullable
+                | None -> false
+            | ConcreteTypeHandle.Byref _
+            | ConcreteTypeHandle.Pointer _
+            | ConcreteTypeHandle.FunctionPointer _
+            | ConcreteTypeHandle.OneDimArrayZero _
+            | ConcreteTypeHandle.Continuation _
+            | ConcreteTypeHandle.Array _ -> false
+
+        if isNullable && objConcreteType = targetConcreteType then
+            // The JIT replaces the token with `T` when it knows the exact type
+            // (`impCastClassOrIsInstToTree`), so the test fails; in code shared between
+            // instantiations it calls `CastHelpers.IsInstanceOfAny`, which compares the
+            // MethodTables, and the test succeeds. Measured on .NET 10 and 11. So the answer
+            // depends on how the method was compiled.
+            failwith
+                $"TODO: isinst or castclass of an object whose type is the Nullable %O{targetConcreteType} itself, against that type; RuntimeMethodHandle.ReboxToNullable makes such an object. On real .NET the answer depends on whether the JIT shared the method's code between instantiations"
+        elif IlMachineState.isNullableForType baseClassTypes state targetConcreteType objConcreteType then
             state, true
         else
             IlMachineState.isConcreteTypeAssignableTo
@@ -1052,12 +1076,13 @@ module internal UnaryMetadataObjectOps =
 
         if isNullable then
             // ECMA-335 III.4.33 / CoreCLR `Nullable::UnBox` (src/coreclr/vm/object.cpp). `box` of a
-            // `Nullable<T>` never produces a boxed Nullable — it yields null, or a boxed `T` — so
-            // unboxing has to reconstruct the Nullable from those two forms:
+            // `Nullable<T>` yields null or a boxed `T`, so unboxing has to reconstruct the Nullable
+            // from those two forms:
             //   - a null operand yields a zeroed Nullable (`hasValue = false`). This is the one
             //     value-typed `unbox.any` target that accepts null instead of raising
             //     NullReferenceException;
             //   - a boxed `T` yields `hasValue = true` with that value;
+            //   - an object that is itself a `Nullable<T>`, which `box` never makes, is copied;
             //   - anything else is an InvalidCastException.
             // The match against `T` is exact equivalence, not assignability
             // (`Nullable::IsNullableForTypeHelper` compares against `GetInstantiation()[0]`).
@@ -1120,19 +1145,15 @@ module internal UnaryMetadataObjectOps =
                     |> IlMachineState.advanceProgramCounter thread
                     |> Tuple.withRight WhatWeDid.Executed
                 | Some boxed when boxed.ConcreteType = targetConcreteTypeHandle ->
-                    // CoreCLR has a "for safety's sake" arm here that copies a genuinely boxed
-                    // `Nullable<T>` straight through. Nothing in this interpreter can produce one:
-                    // every path that boxes — `box`, the `constrained.` callvirt fallback in
-                    // UnaryMetadataCallOps (reachable with a `Nullable<T>` receiver, since
-                    // `Object::GetType` is not virtual and so is inherited by every value type),
-                    // and the reflection-invocation QCall — goes through `Boxing.boxValue`, which
-                    // boxes a `Nullable<T>` as null or as its `T`, and `Boxing.boxValueType`
-                    // refuses a `Nullable<T>` handle outright.
-                    // So this is unreachable rather than merely untested; fail loudly if that
-                    // assumption ever stops holding, instead of silently answering
-                    // InvalidCastException like the arm below.
-                    failwith
-                        $"Unbox_Any: operand at %O{addr} is a boxed Nullable`1 (%O{targetConcreteTypeHandle}), which no PawPrint boxing path can create; CoreCLR's Nullable::UnBox copies it through, but that arm is deliberately unmodelled here"
+                    // An object whose type is `Nullable<T>` itself, which CoreCLR copies straight
+                    // through (`CastHelpers.Unbox_Nullable_NotIsNullableForType`). `box` never
+                    // makes one, but `RuntimeTypeHandle_InternalAlloc` does for reflection, and a
+                    // guest that invokes CoreLib's internal `RuntimeMethodHandle.ReboxToNullable`
+                    // is handed it.
+                    state
+                    |> IlMachineState.pushToEvalStack (CliType.ValueType boxed.Contents) thread
+                    |> IlMachineState.advanceProgramCounter thread
+                    |> Tuple.withRight WhatWeDid.Executed
                 | Some _
                 | None ->
                     IlMachineStateExecution.raiseRuntimeException

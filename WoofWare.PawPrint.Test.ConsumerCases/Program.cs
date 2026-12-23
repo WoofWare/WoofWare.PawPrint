@@ -1,6 +1,6 @@
-// Scenarios from the mocking libraries of issue #2092, one per argument, each run by
-// TestConsumerCases under PawPrint and under real .NET, which compares the two runs' endings and
-// standard output.
+// Scenarios from the mocking libraries of issue #2092 and from Newtonsoft.Json (issue #958), one per
+// argument, each run by TestConsumerCases under PawPrint and under real .NET, which compares the two
+// runs' endings and standard output.
 //
 // Exit codes: 0 when the scenario ran as expected; 1 when a value it computed was wrong, with what
 // differed on standard output; 2 for an argument that names no scenario; 3 when a scenario threw,
@@ -12,8 +12,11 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using FakeItEasy;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 public interface IThing
 {
@@ -75,6 +78,54 @@ public class RepoImpl : IRepo<string>
     public void Put(int id, string value) { _d[id] = value; }
 }
 
+public enum Shade { Light, Dark }
+
+public class Address
+{
+    public string Street { get; set; }
+    public int Number { get; set; }
+}
+
+public class Person
+{
+    public string Name { get; set; }
+    public int Age { get; set; }
+    public bool Active { get; set; }
+    public double Score { get; set; }
+    public decimal Balance { get; set; }
+    public DateTime Joined { get; set; }
+    public Shade Shade { get; set; }
+    public Address Home { get; set; }
+    public string Nickname;
+}
+
+public class Annotated
+{
+    [JsonProperty("identifier", Required = Required.Always, Order = 1)]
+    public int Id { get; set; }
+
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore, Order = 2)]
+    public string OmittedWhenNull { get; set; }
+
+    [JsonProperty(NullValueHandling = NullValueHandling.Include, Order = 3)]
+    public string WrittenWhenNull { get; set; }
+
+    [JsonProperty(DefaultValueHandling = DefaultValueHandling.Ignore, Order = 4)]
+    public int OmittedWhenZero { get; set; }
+
+    [JsonProperty(Required = Required.AllowNull, Order = 5)]
+    public string PresentButMaybeNull { get; set; }
+
+    [JsonIgnore]
+    public string Ignored { get; set; }
+}
+
+public class Keyed
+{
+    [JsonProperty(Required = Required.Always)]
+    public string Key { get; set; }
+}
+
 /// A value a scenario computed was not the one it expected.
 public sealed class CheckFailed : Exception
 {
@@ -98,6 +149,11 @@ public static class Program
         ("fie-mhhfail", FieMhhFail),
         ("fie-generic", FieGeneric),
         ("fie-wrap", FieWrap),
+        ("newtonsoft-poco", NewtonsoftPoco),
+        ("newtonsoft-collections", NewtonsoftCollections),
+        ("newtonsoft-linq", NewtonsoftLinq),
+        ("newtonsoft-property-settings", NewtonsoftPropertySettings),
+        ("newtonsoft-required", NewtonsoftRequired),
     };
 
     public static int Main(string[] args)
@@ -320,5 +376,160 @@ public static class Program
         Console.WriteLine("twice " + twice);
         Expect(twice, 20, "the base method over the configured abstract one");
         return 0;
+    }
+
+    static int NewtonsoftPoco()
+    {
+        var person = new Person
+        {
+            Name = "Ada \"the first\" \u00e9",
+            Age = 36,
+            Active = true,
+            Score = 1.5,
+            Balance = 12.30m,
+            Joined = new DateTime(2020, 2, 29, 13, 14, 15, DateTimeKind.Utc),
+            Shade = Shade.Dark,
+            Home = new Address { Street = "Main", Number = 7 },
+        };
+        var json = JsonConvert.SerializeObject(person);
+        Console.WriteLine(json);
+        Console.WriteLine(JsonConvert.SerializeObject(person, Formatting.Indented));
+        var back = JsonConvert.DeserializeObject<Person>(json);
+        Expect(back.Name, person.Name, "Name");
+        Expect(back.Age, person.Age, "Age");
+        Expect(back.Active, person.Active, "Active");
+        Expect(back.Score, person.Score, "Score");
+        Expect(back.Balance, person.Balance, "Balance");
+        Expect(back.Joined, person.Joined, "Joined");
+        Expect(back.Joined.Kind, DateTimeKind.Utc, "Joined.Kind");
+        Expect(back.Shade, person.Shade, "Shade");
+        Expect(back.Home.Street, person.Home.Street, "Home.Street");
+        Expect(back.Home.Number, person.Home.Number, "Home.Number");
+        Expect(back.Nickname, null, "Nickname");
+        Expect(JsonConvert.SerializeObject(back), json, "the second serialisation");
+        return 0;
+    }
+
+    static int NewtonsoftCollections()
+    {
+        var list = new List<Address>
+        {
+            new Address { Street = "A", Number = 1 },
+            null,
+            new Address { Street = "B", Number = 2 },
+        };
+        var listJson = JsonConvert.SerializeObject(list);
+        Console.WriteLine(listJson);
+        var listBack = JsonConvert.DeserializeObject<List<Address>>(listJson);
+        Expect(listBack.Count, 3, "the list's length");
+        Expect(listBack[1], null, "the list's null");
+        Expect(listBack[2].Street, "B", "the list's last street");
+
+        var array = new[] { new[] { 1, 2 }, new int[0], new[] { 3 } };
+        var arrayJson = JsonConvert.SerializeObject(array);
+        Console.WriteLine(arrayJson);
+        var arrayBack = JsonConvert.DeserializeObject<int[][]>(arrayJson);
+        Expect(string.Join(";", arrayBack.Select(row => string.Join(",", row))), "1,2;;3", "the jagged array");
+
+        // Sorted, so that the order written does not depend on string hashing.
+        var map = new SortedDictionary<string, List<int>>(StringComparer.Ordinal)
+        {
+            ["two"] = new List<int> { 2, 2 },
+            ["one"] = new List<int> { 1 },
+        };
+        var mapJson = JsonConvert.SerializeObject(map);
+        Console.WriteLine(mapJson);
+        var mapBack = JsonConvert.DeserializeObject<Dictionary<string, List<int>>>(mapJson);
+        Expect(mapBack.Count, 2, "the dictionary's size");
+        Expect(string.Join(",", mapBack["two"]), "2,2", "the dictionary's entry");
+
+        var byNumber = JsonConvert.DeserializeObject<Dictionary<int, string>>("{\"5\":\"five\"}");
+        Expect(byNumber[5], "five", "the entry under an integer key");
+        var set = JsonConvert.DeserializeObject<HashSet<string>>("[\"x\",\"y\",\"x\"]");
+        Expect(set.Count, 2, "the set's size");
+        return 0;
+    }
+
+    static int NewtonsoftLinq()
+    {
+        var o = JObject.Parse(
+            "{ \"name\": \"widget\", \"price\": 2.50, \"tags\": [\"a\", \"b\"], \"size\": { \"w\": 3, \"h\": null } }");
+        Console.WriteLine(o.ToString(Formatting.None));
+        foreach (var property in o.Properties()) Console.WriteLine(property.Name + " " + property.Value.Type);
+        Expect((string)o["name"], "widget", "name");
+        Expect((int)o["size"]["w"], 3, "size.w");
+        Expect(o["size"]["h"].Type, JTokenType.Null, "size.h");
+        Expect(o["missing"], null, "a property that is not there");
+        Expect((string)o.SelectToken("$.tags[1]"), "b", "the path $.tags[1]");
+
+        o["price"] = 3;
+        ((JArray)o["tags"]).Add("c");
+        o.Remove("size");
+        o.Add("extra", new JObject(new JProperty("k", new JArray(1, "two", true))));
+        Console.WriteLine(o);
+
+        var a = JArray.Parse("[1, 2.5, \"three\", [4], { \"five\": 5 }]");
+        Console.WriteLine(a.Count + " " + string.Join(" ", a.Select(token => token.Type)));
+        Expect((int)a[4]["five"], 5, "the array's object");
+        Expect(JToken.DeepEquals(a, JArray.Parse(a.ToString())), true, "the array equals its own round trip");
+
+        var address = JObject.Parse("{ \"Street\": \"C\", \"Number\": 9 }").ToObject<Address>();
+        Expect(address.Street + address.Number, "C9", "the object converted to a class");
+        Console.WriteLine(JObject.FromObject(address).ToString(Formatting.None));
+
+        try { JObject.Parse("{ \"a\": 1, ]"); }
+        catch (JsonReaderException e) { Console.WriteLine(e.Message); return 0; }
+        throw new CheckFailed("parsing malformed JSON did not throw");
+    }
+
+    static int NewtonsoftPropertySettings()
+    {
+        var empty = JsonConvert.SerializeObject(new Annotated { Id = 1, Ignored = "never written" });
+        Console.WriteLine(empty);
+        Expect(
+            empty,
+            "{\"identifier\":1,\"WrittenWhenNull\":null,\"PresentButMaybeNull\":null}",
+            "the object with its optional members unset");
+
+        var full = JsonConvert.SerializeObject(new Annotated
+        {
+            Id = 2,
+            OmittedWhenNull = "a",
+            WrittenWhenNull = "b",
+            OmittedWhenZero = 3,
+            PresentButMaybeNull = "c",
+        });
+        Console.WriteLine(full);
+        var back = JsonConvert.DeserializeObject<Annotated>(full);
+        Expect(back.Id, 2, "Id");
+        Expect(back.OmittedWhenNull, "a", "OmittedWhenNull");
+        Expect(back.WrittenWhenNull, "b", "WrittenWhenNull");
+        Expect(back.OmittedWhenZero, 3, "OmittedWhenZero");
+        Expect(back.PresentButMaybeNull, "c", "PresentButMaybeNull");
+        return 0;
+    }
+
+    static int NewtonsoftRequired()
+    {
+        ExpectRejected<Annotated>("{\"PresentButMaybeNull\":\"c\"}", "a missing Required.Always property");
+        ExpectRejected<Annotated>("{\"identifier\":1}", "a missing Required.AllowNull property");
+        ExpectRejected<Keyed>("{\"Key\":null}", "a null Required.Always property");
+        Expect(JsonConvert.DeserializeObject<Keyed>("{\"Key\":\"k\"}").Key, "k", "Key");
+        var allowed = JsonConvert.DeserializeObject<Annotated>("{\"identifier\":1,\"PresentButMaybeNull\":null}");
+        Expect(allowed.Id, 1, "Id");
+        Expect(allowed.PresentButMaybeNull, null, "PresentButMaybeNull");
+        return 0;
+    }
+
+    static void ExpectRejected<T>(string json, string what)
+    {
+        try { JsonConvert.DeserializeObject<T>(json); }
+        catch (JsonSerializationException e)
+        {
+            Console.WriteLine(e.GetType().FullName + ": " + e.Message);
+            Console.WriteLine("at " + e.Path + " " + e.LineNumber + ":" + e.LinePosition);
+            return;
+        }
+        throw new CheckFailed(what + " did not throw");
     }
 }

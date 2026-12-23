@@ -399,6 +399,44 @@ module TestImpureCases =
                 )
         }
 
+    /// Build one registration of `MacOsProductVersionConfigured.cs` on
+    /// `macOsArm64`, with `KernelConfig.MacOsProductVersion` set to `version`
+    /// (or left at the kernel's default for `None`), expecting
+    /// `Environment.OSVersion.VersionString` to be `expected`. That pins the
+    /// chain from the knob through the kernel and `libobjc`'s entry points to
+    /// what CoreLib's `GetOperatingSystemVersion` makes of the version.
+    let private macOsProductVersionCase
+        (version : (uint32 * uint32 * uint32) option)
+        (expected : string)
+        : EndToEndTestCase
+        =
+        {
+            FileName = "MacOsProductVersionConfigured.cs"
+            ExpectedReturnCode = 0
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = SimulatedUnixPlatform.macOsArm64
+                    MacOsProductVersion =
+                        version
+                        |> Option.map (fun (major, minor, patch) ->
+                            {
+                                MajorVersion = major
+                                MinorVersion = minor
+                                PatchVersion = patch
+                            }
+                        )
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.Never
+            ExpectsUnhandledException = false
+            AssertTerminalState =
+                Some (fun state ->
+                    OutputLogEntry.bytesFor FileDescriptorRole.StandardOutput state.Kernel.OutputLog
+                    |> Seq.toArray
+                    |> shouldEqual (Text.Encoding.UTF8.GetBytes (expected + "\n"))
+                )
+        }
+
     /// A directory whose UTF-8 encoding exceeds the 256 bytes CoreLib's
     /// `Interop.Sys.GetCwd()` stackallocs, so that the first `SystemNative_GetCwd`
     /// must fail with ERANGE and the guest must take its ArrayPool
@@ -598,8 +636,6 @@ module TestImpureCases =
                 AssertTerminalState = None
             },
             """An await of an async version whose IL ends in the `AsTask` tail shape (stage 4c of `docs/plans/2026-11-11-runtime-async.md`), reached through `TarFile.CreateFromDirectoryAsync` of a directory the guest makes, which is why it is impure. It stops before any await, on both runtimes: `TarWriter.ConstructEntryForWriting` names a file entry's owner from the passwd database whatever the entry's format, and "Unimplemented native method (PInvokeImpl libSystem.Native!SystemNative_GetPwUidR)" (measured). Un-park when `SystemNative_GetPwUidR`, and the group lookup after it, are implemented. Verified to exit 0 on real .NET 10 and 11."""
-            currentDirectoryCase "/héllo/中文/🐶",
-            """A *short* non-ASCII directory, parked for an unrelated reason: it fits the stackalloc, so `SystemNative_GetCwd` succeeds and ERANGE never enters into it, but decoding the bytes back with `Marshal.PtrToStringUTF8` takes CoreLib's non-ASCII UTF-8 path, which stops in `Utf8Utility.GetPointerToFirstInvalidByte` at a `cgt.un` between two byrefs into one stackalloc block ("refusing cgt.un: no structural order between byrefs"). The ASCII siblings in `cases` cover the same handler; what is missing is byref ordering, not anything about the current directory. `TestAbsoluteUnixPath` covers the UTF-8 encoding of such a path directly in the meantime."""
             {
                 FileName = "ModuleBuilderLdtokenOwnGenericMethodDefinition.cs"
                 ExpectedReturnCode = 0
@@ -729,22 +765,6 @@ module TestImpureCases =
             },
             """An `EnumBuilder` whose second literal `DefineLiteral("B", 2L)` is refused, which leaves the field `B` without a constant, and an `EnumBuilder` over `char` (#2281). Measured on .NET 10 and 11 to exit 0: real .NET lists `B` with the value 0 (`B,A,C`) and reads the `char` enum; a control expecting `EMis`'s values to be `A:1,C:3` exits 3 on both. PawPrint stores each constant as real .NET does, and stops at `EMis`'s first read, in `Enum_GetValuesAndNames` (measured): "Enum.GetValuesAndNames: static literal enum field B had no metadata constant"; the `char` enum after it is not reached, and `NativeEnum` refuses its underlying type (read). Un-parked by #2281: `Enum_GetValuesAndNames` reading a literal without a constant as 0, as CoreCLR's `ReflectionInvocation::GetEnumValuesAndNames` does, and a `char` underlying type."""
             {
-                FileName = "TypeBuilderSetConstantLongString.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """A string constant of 32768 characters, read back (#2282). Measured on .NET 10 and 11 to exit 0, and a control inverting the equality exits 2 on both. PawPrint stops at the constant, in the QCall's read of the string (measured): "TypeBuilder_SetConstantValue: unterminated UTF-16 string exceeded PawPrint's 32767-char scan limit". Un-parked by #2282, which removes the scan limit of `NativeCall.readNullTerminatedUtf16`; `TypeBuilderSetConstant.cs` holds a constant of 32767 characters, which passes."""
-            {
                 FileName = "TypeBuilderPseudoAttributeGenericParamRetry.cs"
                 ExpectedReturnCode = 0
                 KernelConfig = KernelConfig.Default
@@ -872,22 +892,6 @@ module TestImpureCases =
                 AssertTerminalState = None
             },
             """Emitted rows whose blobs do not parse (a bad prolog, a truncated string, bytes after the arguments), instantiated through `GetCustomAttributes`, which real .NET refuses with `CustomAttributeFormatException`; measured on .NET 10 and 11 to exit 0, and a control expecting no exception for the third exits 3 on both. It stops at the first instantiation, with no guest exception (measured): "CustomAttribute.CreateCustomAttributeInstance: failed to parse fixed args from CustomAttrib blob: CustomAttrib blob has unexpected prolog 0x0002 (expected 0x0001)". Un-parked by raising `CustomAttributeFormatException` in the guest for a blob that does not parse."""
-            {
-                FileName = "TypeBuilderCustomAttributeNamedArguments.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """An emitted attribute with named fields of type `Type`, `int[]` and an enum, instantiated through `GetCustomAttributes`; measured on .NET 10 and 11 to exit 0, and a control expecting another type exits 1 on both. It stops at the first instantiation (measured): "TODO: CustomAttribute.CreatePropertyOrFieldData: named argument has TYPE (0x50) type"; the array and the enum named argument stop likewise (measured in the main guest before it left them out). Un-parked by reading those named arguments in `NativeCustomAttribute`."""
             {
                 FileName = "TypeBuilderDuplicateStaticVirtualOverride.cs"
                 ExpectedReturnCode = 0
@@ -3878,6 +3882,34 @@ module TestImpureCases =
                 )
         }
 
+    /// `MkFifo.cs` under `platform`: 0 for Linux's answers and 100 for Darwin's.
+    /// Compared against the real runtime on a host of the same flavour: the
+    /// guest observes no mode that depends on what the umask is.
+    let private mkFifoCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        {
+            FileName = "MkFifo.cs"
+            ExpectedReturnCode =
+                match SimulatedUnixPlatform.flavour platform with
+                | SimulatedUnixFlavour.Linux -> 0
+                | SimulatedUnixFlavour.Darwin -> 100
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    FileSystem =
+                        Map.ofList
+                            [
+                                DirectoryEntryName.parseOrFail "test seed" "g",
+                                SeedEntry.file (ImmutableArray.CreateRange "hello"B)
+                                DirectoryEntryName.parseOrFail "test seed" "dang",
+                                SeedEntry.Symlink (SymlinkTarget.parseOrFail "test seed" "nx", None)
+                            ]
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
     /// `SocketUnconnectedTransfer.cs` under `platform`: 0 for Linux's answers
     /// and 100 for Darwin's. Compared against the real runtime on a host of the
     /// same flavour, since the guest asserts nothing but errnos.
@@ -4258,10 +4290,6 @@ module TestImpureCases =
     /// to an IPv4 listener through the managed `Socket` API, which exits 0 for
     /// Linux's answers where the flavours disagree and 100 for Darwin's
     /// (`https://github.com/Smaug123/WoofWare.PosixKernel/tree/a31630834a56ee717dede659a307c979fe83728e/docs/probes/dual-mode`).
-    ///
-    /// `new Socket(SocketType.Stream, ProtocolType.Tcp)` makes an IPv4 socket
-    /// where `DOTNET_SYSTEM_NET_DISABLEIPV6` is set, so the case names it, and
-    /// the oracle does not take the test host's.
     let private socketDualModeCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
         {
             FileName = "SocketDualMode.cs"
@@ -4272,7 +4300,36 @@ module TestImpureCases =
             KernelConfig =
                 { KernelConfig.Default with
                     UnixPlatform = platform
-                    Environment = [ "DOTNET_SYSTEM_NET_DISABLEIPV6=0" ]
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
+    /// `ChflagsDarwin.cs`, over files `f` and `g`, a link `l` to `f`, and a directory `d` of files `a` and
+    /// `b`. The user is not root, whose changes of a file's flags the emulated kernel refuses.
+    let private chflagsDarwinCase : EndToEndTestCase =
+        let name (s : string) : DirectoryEntryName =
+            DirectoryEntryName.parseOrFail "test seed" s
+
+        let file = SeedEntry.file (ImmutableArray.CreateRange "hello"B)
+
+        {
+            FileName = "ChflagsDarwin.cs"
+            ExpectedReturnCode = 0
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = SimulatedUnixPlatform.macOsArm64
+                    UserId = Some 1000u
+                    FileSystem =
+                        Map.ofList
+                            [
+                                name "f", file
+                                name "g", file
+                                name "l", SeedEntry.Symlink (SymlinkTarget.parseOrFail "test seed" "f", None)
+                                name "d", SeedEntry.directory (Map.ofList [ name "a", file ; name "b", file ])
+                            ]
                 }
             AppContext = AppContextProperties.empty
             Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
@@ -4305,6 +4362,38 @@ module TestImpureCases =
                                 name "d", SeedEntry.directory Map.empty
                                 name "f",
                                 SeedEntry.file (Text.Encoding.UTF8.GetBytes "hello" |> ImmutableArray.CreateRange)
+                            ]
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
+    /// `fileName`, which sets the times of files `f` and `g` and a link `l` to `f` by calling the shim itself with the
+    /// arguments of `platform`'s own numbering, and exits 0. Compared against the real runtime on a
+    /// host of the same flavour: the guest checks each errno and time itself, and names only
+    /// relative paths.
+    let private fileTimesRawCase (fileName : string) (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        let file =
+            SeedEntry.file (Text.Encoding.UTF8.GetBytes "hello" |> ImmutableArray.CreateRange)
+
+        {
+            FileName = fileName
+            ExpectedReturnCode = 0
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    // Far from the epoch, so that a `UTIME_NOW` which stored a
+                    // zero time is not taken for the clock's.
+                    WallClockEpochMs = 1_700_000_000_000L
+                    FileSystem =
+                        Map.ofList
+                            [
+                                DirectoryEntryName.parseOrFail "test seed" "f", file
+                                DirectoryEntryName.parseOrFail "test seed" "g", file
+                                DirectoryEntryName.parseOrFail "test seed" "l",
+                                SeedEntry.Symlink (SymlinkTarget.parseOrFail "test seed" "f", None)
                             ]
                 }
             AppContext = AppContextProperties.empty
@@ -4399,6 +4488,9 @@ module TestImpureCases =
             // fails a test that says so.
             currentDirectoryCase "/"
             currentDirectoryCase "/home/pawprint/work"
+            // Non-ASCII, but short enough for the 256-byte stackalloc, so CoreLib decodes the UTF-8
+            // straight out of that buffer rather than out of a rented array.
+            currentDirectoryCase "/héllo/中文/🐶"
             // Two distinct executable paths, so a handler that answered a
             // constant rather than reading `Kernel.ProcessPath` fails one of
             // them. An apphost-shaped path and a muxer-shaped one, which are the
@@ -4488,12 +4580,27 @@ module TestImpureCases =
             // branched on the flavour for a standard stream would show here.
             stdioNonBlockingCase SimulatedUnixPlatform.linuxX64
             stdioNonBlockingCase SimulatedUnixPlatform.macOsArm64
+            {
+                // Darwin's answers are in `ChflagsDarwin.cs`.
+                FileName = "ChflagsLinuxRaw.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext = AppContextProperties.empty
+                Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
             pipeRawCase SimulatedUnixPlatform.linuxX64
             pipeRawCase SimulatedUnixPlatform.macOsArm64
+            chflagsDarwinCase
             inotifyRawCase SimulatedUnixPlatform.linuxX64
             inotifyRawCase SimulatedUnixPlatform.macOsArm64
+            fileTimesRawCase "FileTimesLinuxRaw.cs" SimulatedUnixPlatform.linuxX64
+            fileTimesRawCase "FileTimesDarwinRaw.cs" SimulatedUnixPlatform.macOsArm64
             pipeBrokenRawCase SimulatedUnixPlatform.linuxX64
             pipeBrokenRawCase SimulatedUnixPlatform.macOsArm64
+            mkFifoCase SimulatedUnixPlatform.linuxX64
+            mkFifoCase SimulatedUnixPlatform.macOsArm64
             socketUnconnectedTransferCase SimulatedUnixPlatform.linuxX64
             socketUnconnectedTransferCase SimulatedUnixPlatform.macOsArm64
             socketSendReceiveCase SimulatedUnixPlatform.linuxX64
@@ -6828,6 +6935,23 @@ module TestImpureCases =
                 AssertTerminalState = None
             }
             {
+                // `StackTrace.GetStackFramesInternal` reached through an emitted invoke stub, whose
+                // frame has CoreLib for its assembly and no declaring type.
+                FileName = "StackFrameHelperThroughEmittedStub.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
                 // `MethodBase.GetCurrentMethod()` called from a `Reflection.Emit` method is the
                 // `DynamicMethod` itself. Verified to exit 0 on real .NET 10 and 11.
                 FileName = "DynamicMethodGetCurrentMethod.cs"
@@ -6947,6 +7071,24 @@ module TestImpureCases =
                 // dynamic-code switch overridden, like its siblings. Every expectation was measured
                 // against the host's real .NET, which returns 0 for this program.
                 FileName = "DynamicMethodTypeToken.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
+                // `XmlSerializer` over a plain class, down the path that asks the binder for a
+                // pregenerated `*.XmlSerializers` assembly. It takes that path only with the
+                // dynamic-code switch on; with it off, it interprets the type by reflection.
+                FileName = "XmlSerializerRoundTrip.cs"
                 ExpectedReturnCode = 0
                 KernelConfig = KernelConfig.Default
                 AppContext =
@@ -7827,6 +7969,59 @@ module TestImpureCases =
                 AssertTerminalState = Some assertSetConstantRows
             }
             {
+                // A string constant of 32768 characters, read back. Measured on real .NET 10 and 11 to exit 0, and a
+                // control inverting the equality exits 2 on both.
+                FileName = "TypeBuilderSetConstantLongString.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
+                // An emitted attribute's named fields of type `Type`, `int[]` and an enum. Dynamic-code switch overridden
+                // to true like its siblings; measured on real .NET 10 and 11 to exit 0, and a control expecting another
+                // type exits 1 on both.
+                FileName = "TypeBuilderCustomAttributeNamedArguments.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
+                // Emitted blobs no compiler writes: booleans of bytes other than 0 and 1, and type names with an embedded
+                // NUL or naming no type. Dynamic-code switch overridden to true like its siblings; measured on real .NET
+                // 10 and 11 to exit 0.
+                FileName = "TypeBuilderCustomAttributeRawArguments.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
+            }
+            {
                 // An emitted attribute whose constructor takes `object`, instantiated through `GetCustomAttributes`.
                 // Dynamic-code switch overridden to true like its siblings; measured on real .NET 10 and 11 to exit 0,
                 // and a control expecting 6 exits 1 on both.
@@ -8228,6 +8423,25 @@ module TestImpureCases =
                 Oracle = OraclePolicy.Never
                 ExpectsUnhandledException = false
                 AssertTerminalState = Some assertOwnTypeDefMemberRefRows
+            }
+            {
+                // `RuntimeMethodHandle_GetMethodBody` for the methods of a created type: a body with
+                // locals, one pinned, a catch and a finally, and an abstract method's absence of one.
+                // Dynamic-code switch overridden to true like its siblings; verified by hand to exit 0
+                // on real .NET 10 and 11.
+                FileName = "TypeBuilderGetMethodBody.cs"
+                ExpectedReturnCode = 0
+                KernelConfig = KernelConfig.Default
+                AppContext =
+                    AppContextProperties.ofMap (
+                        Map.ofList
+                            [
+                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
+                            ]
+                    )
+                Oracle = OraclePolicy.Never
+                ExpectsUnhandledException = false
+                AssertTerminalState = None
             }
             {
                 // `TypeBuilder.CreateType` called again after it threw partway, once `SetMethodIL` has
@@ -9566,6 +9780,102 @@ module TestImpureCases =
 
         exn.Message |> shouldContainText "SystemNative_CopyFile"
         exn.Message |> shouldContainText "fcopyfile"
+
+    /// `MacOsProductVersionConfigured.cs`'s registrations: the kernel's default; a configured
+    /// release with every component distinct, so that a handler answering a constant, or swapping
+    /// fields, fails; and a major version of 16, which the IL of CoreLib's
+    /// `Interop.libobjc.GetOperatingSystemVersion` reports as 26.
+    let macOsProductVersionCases () : EndToEndTestCase list =
+        [
+            macOsProductVersionCase None "Unix 27.0.0"
+            macOsProductVersionCase (Some (27u, 2u, 1u)) "Unix 27.2.1"
+            macOsProductVersionCase (Some (16u, 7u, 3u)) "Unix 26.7.3"
+        ]
+
+    [<TestCaseSource(nameof macOsProductVersionCases)>]
+    let ``Environment.OSVersion on macOS is the kernel's macOS product version`` (case : EndToEndTestCase) : unit =
+        // Only an arm64 Darwin CoreLib makes exactly these libobjc calls: Linux's
+        // reads the kernel release, and x64's returns the struct through
+        // objc_msgSend_stret. Outside the Nix devshell the framework is the
+        // host's, which may be either.
+        FrameworkUnderTest.requireFrameworkPackDirectory SimulatedUnixFlavour.Darwin
+        |> ignore<string>
+
+        runTest case
+
+    /// Runs `LibobjcCalledDirectly.cs` on `platform` with `argv`, which calls libobjc's entry
+    /// points itself, and returns the exception the run stopped with.
+    let private runLibobjcCalledDirectly (platform : SimulatedUnixPlatform) (argv : string list) : exn =
+        let source = Assembly.getEmbeddedResourceAsString "LibobjcCalledDirectly.cs" assy
+        let image = Roslyn.compile [ source ]
+
+        let _messages, loggerFactory =
+            LoggerFactory.makeTestWithProperties [ "source_file", "LibobjcCalledDirectly.cs" ]
+
+        use _loggerFactoryResource = loggerFactory
+
+        let dotnetRuntimes =
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
+
+        use peImage = new MemoryStream (image)
+
+        Assert.Catch (fun () ->
+            BoundedRun.run
+                loggerFactory
+                "LibobjcCalledDirectly.cs"
+                (Some "LibobjcCalledDirectly.cs")
+                peImage
+                { HostConfig.Default dotnetRuntimes with
+                    Guest =
+                        { GuestConfig.Default dotnetRuntimes with
+                            Argv = argv
+                            Kernel =
+                                { KernelConfig.Default with
+                                    UnixPlatform = platform
+                                }
+                        }
+                }
+            |> ExpectRun.ended
+            |> ignore<RunOutcome>
+        )
+
+    [<Test>]
+    let ``a guest calling libobjc on a Linux kernel stops at its first call`` () : unit =
+        // libobjc.dylib exists only on Apple platforms, so no handle may come
+        // back from it on Linux, where the real load fails.
+        let exn = runLibobjcCalledDirectly SimulatedUnixPlatform.linuxX64 []
+        exn.Message |> shouldContainText "objc_getClass"
+        exn.Message |> shouldContainText "no Objective-C runtime"
+
+    [<Test>]
+    let ``a guest declaring NSOperatingSystemVersion with long fields stops at objc_msgSend`` () : unit =
+        // The layout matches, but PawPrint builds the version in nint fields,
+        // which the guest would then read as longs.
+        let exn = runLibobjcCalledDirectly SimulatedUnixPlatform.macOsArm64 []
+        exn.Message |> shouldContainText "objc_msgSend(operatingSystemVersion)"
+        exn.Message |> shouldContainText "three nint fields"
+
+    [<Test>]
+    let ``a guest whose NSOperatingSystemVersion real .NET cannot marshal stops at objc_msgSend``
+        ([<Values("auto", "marshal-as")>] declaration : string)
+        : unit
+        =
+        // Three nint fields at the right offsets, but with LayoutKind.Auto
+        // (real .NET: MarshalDirectiveException) or a field marshalled as I4
+        // (real .NET: TypeLoadException).
+        let exn = runLibobjcCalledDirectly SimulatedUnixPlatform.macOsArm64 [ declaration ]
+
+        exn.Message |> shouldContainText "objc_msgSend(operatingSystemVersion)"
+        exn.Message |> shouldContainText "blittable"
+
+    [<Test>]
+    let ``a guest declaring objc_getClass so that real .NET would marshal its result stops before the handler``
+        ([<Values("return-marshal-as", "no-preserve-sig")>] declaration : string)
+        : unit
+        =
+        let exn = runLibobjcCalledDirectly SimulatedUnixPlatform.macOsArm64 [ declaration ]
+        exn.Message |> shouldContainText "refusing the declaration"
+        exn.Message |> shouldContainText "objc_getClass"
 
     [<Test>]
     let ``System.Native's copy from /dev/urandom, which never ends, stops the run`` () : unit =

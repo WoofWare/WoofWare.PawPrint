@@ -62,9 +62,9 @@ module NativeIntSourceComparison =
         | NativeIntSource.EventPipeEventPtr f1, NativeIntSource.EventPipeEventPtr f2 -> f1 = f2
         | NativeIntSource.LowLevelMonitorPtr f1, NativeIntSource.LowLevelMonitorPtr f2 -> f1 = f2
         | NativeIntSource.WaitHandlePtr f1, NativeIntSource.WaitHandlePtr f2 -> f1 = f2
-        | NativeIntSource.EvpMdPtr f1, NativeIntSource.EvpMdPtr f2 -> f1 = f2
-        | NativeIntSource.EvpMdCtxPtr f1, NativeIntSource.EvpMdCtxPtr f2 -> f1 = f2
+        | NativeIntSource.OpenSslPtr f1, NativeIntSource.OpenSslPtr f2 -> f1 = f2
         | NativeIntSource.AssemblyBinderPtr f1, NativeIntSource.AssemblyBinderPtr f2 -> f1 = f2
+        | NativeIntSource.ObjcPtr f1, NativeIntSource.ObjcPtr f2 -> f1 = f2
         | NativeIntSource.Verbatim f1, NativeIntSource.Verbatim f2 -> f1 = f2
         // Whether a cross-storage offset is 0 is what `isZero` decides; against any other number
         // it is unknown.
@@ -123,12 +123,12 @@ module NativeIntSourceComparison =
         | (NativeIntSource.LowLevelMonitorPtr _ as handle), NativeIntSource.OpaqueHashBits bits
         | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.WaitHandlePtr _ as handle)
         | (NativeIntSource.WaitHandlePtr _ as handle), NativeIntSource.OpaqueHashBits bits
-        | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.EvpMdPtr _ as handle)
-        | (NativeIntSource.EvpMdPtr _ as handle), NativeIntSource.OpaqueHashBits bits
-        | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.EvpMdCtxPtr _ as handle)
-        | (NativeIntSource.EvpMdCtxPtr _ as handle), NativeIntSource.OpaqueHashBits bits
+        | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.OpenSslPtr _ as handle)
+        | (NativeIntSource.OpenSslPtr _ as handle), NativeIntSource.OpaqueHashBits bits
         | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.AssemblyBinderPtr _ as handle)
-        | (NativeIntSource.AssemblyBinderPtr _ as handle), NativeIntSource.OpaqueHashBits bits ->
+        | (NativeIntSource.AssemblyBinderPtr _ as handle), NativeIntSource.OpaqueHashBits bits
+        | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.ObjcPtr _ as handle)
+        | (NativeIntSource.ObjcPtr _ as handle), NativeIntSource.OpaqueHashBits bits ->
             hashBitsEqualHandle counters bits handle
         // CoreCLR's TypeHandle wraps either a MethodTable* (when !IsTypeDesc) or a tagged
         // TypeDesc*; for non-TypeDesc handles the inner pointer IS the MethodTable address.
@@ -265,12 +265,12 @@ module NativeIntSourceComparison =
         | _, NativeIntSource.LowLevelMonitorPtr _
         | NativeIntSource.WaitHandlePtr _, _
         | _, NativeIntSource.WaitHandlePtr _
-        | NativeIntSource.EvpMdPtr _, _
-        | _, NativeIntSource.EvpMdPtr _
-        | NativeIntSource.EvpMdCtxPtr _, _
-        | _, NativeIntSource.EvpMdCtxPtr _
+        | NativeIntSource.OpenSslPtr _, _
+        | _, NativeIntSource.OpenSslPtr _
         | NativeIntSource.AssemblyBinderPtr _, _
-        | _, NativeIntSource.AssemblyBinderPtr _ -> false
+        | _, NativeIntSource.AssemblyBinderPtr _
+        | NativeIntSource.ObjcPtr _, _
+        | _, NativeIntSource.ObjcPtr _ -> false
         // OpaqueHashBits vs ManagedPointer: every other OpaqueHashBits
         // pairing is handled above (vs Verbatim/OpaqueHashBits, vs
         // SyntheticCrossArrayOffset, and vs the various handle kinds);

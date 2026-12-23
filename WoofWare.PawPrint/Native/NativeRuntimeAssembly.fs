@@ -9,7 +9,7 @@ module NativeRuntimeAssembly =
     /// forwarder led nowhere, or the type it found depends on one that cannot be loaded.
     /// </summary>
     /// <remarks>
-    /// Three cases because .NET 10 does three different things, measured at both
+    /// Separate cases because .NET 10 answers each differently, measured at both
     /// <c>throwOnError</c> settings. They are not interchangeable: collapsing any two makes one of
     /// the two answers wrong.
     /// </remarks>
@@ -25,7 +25,11 @@ module NativeRuntimeAssembly =
 
         /// Raise <c>TypeLoadException</c>. Nothing on the way out catches it, so the guest sees it
         /// whichever way it asked.
-        | BaseTypeAbsent of TypeResolutionMiss
+        | BaseTypeAbsent of AbsentBaseType
+
+        /// Raise <c>TypeLoadException</c>, as for <c>BaseTypeAbsent</c>, naming this definition, at
+        /// which the base chain of the type found is circular.
+        | BaseTypeCircular of ResolvedTypeIdentity
 
     let private splitAtLastDot (name : string) : string * string =
         // CoreCLR's ns::FindSep walks back from the end and splits at the
@@ -152,45 +156,12 @@ module NativeRuntimeAssembly =
     /// The <c>processorArchitecture=</c> value CoreCLR reports for a manifest <c>Flags</c>
     /// column, or <c>None</c> when it reports no such segment.
     /// </summary>
-    /// <remarks>
-    /// <c>afPA_Mask</c> is <c>0x70</c>, a three-bit *field* whose values run
-    /// MSIL/x86/IA64/AMD64/ARM/ARM64/NoPlatform — but
-    /// <c>GetProcessorArchitectureFromAssemblyFlags</c> bit-*tests* it in priority order
-    /// (<c>flags &amp; afPA_MSIL</c>, then <c>flags &amp; afPA_x86</c>, …), so overlapping
-    /// values fall through to whichever name is tested first. The mapping that results is
-    /// therefore not the one the field names suggest, and is reproduced rather than corrected
-    /// because it is what a guest observes:
-    ///
-    /// <code>
-    /// field   0x10  0x20  0x30  0x40  0x50  0x60  0x70
-    /// name    MSIL  x86   IA64  AMD64 ARM   ARM64 NoPlatform
-    /// answer  MSIL  x86   MSIL  AMD64 MSIL  x86   MSIL
-    /// </code>
-    ///
-    /// So <c>IA64</c> and <c>ARM</c>, though present in CoreCLR's own name table, name no
-    /// reachable value. Confirmed on the real runtime for all seven, not read off alone.
-    /// </remarks>
     let processorArchitectureSegment (flags : int) : string option =
-        // Emitted at all only when some bit of the field is set — `(m_dwFlags & afPA_Mask)`
-        // in `GetDisplayName`, tested before the mapping below is consulted.
-        if flags &&& 0x70 = 0 then
-            None
-        elif flags &&& 0x10 <> 0 then
-            Some "MSIL"
-        elif flags &&& 0x20 <> 0 then
-            Some "x86"
-        // Transcribed in CoreCLR's order even though this arm cannot fire: reaching it means
-        // both 0x10 and 0x20 are clear, so `flags &&& 0x30` is zero too.
-        elif flags &&& 0x30 <> 0 then
-            Some "IA64"
-        elif flags &&& 0x40 <> 0 then
-            Some "AMD64"
-        else
-            // `afPA_ARM64` (0x60) is tested last in CoreCLR and is unreachable, because 0x60
-            // carries 0x20 and so has already answered x86. Every value of the field is
-            // covered above; nothing is left for this arm.
-            failwith
-                $"processorArchitectureSegment: assembly flags 0x%08X{flags} set a processor-architecture bit that no CoreCLR arm claims, which should be impossible for a three-bit field"
+        match RequestedArchitecture.ofFlags flags with
+        | RequestedArchitecture.Unspecified -> None
+        | RequestedArchitecture.Msil -> Some "MSIL"
+        | RequestedArchitecture.X86 -> Some "x86"
+        | RequestedArchitecture.Amd64 -> Some "AMD64"
 
     /// <summary>
     /// The display name CoreCLR reports for an assembly identity, i.e.
@@ -705,12 +676,14 @@ module NativeRuntimeAssembly =
                 // catches it `when (!throwOnFileNotFound)` — so raising it is what lets
                 // `throwOnError: false` answer null while `throwOnError: true` throws.
                 ForwarderMiss.AssemblyUnavailable reference, state, None
-            | ExportedTypeResolution.BaseTypeAbsent typeMiss ->
+            | ExportedTypeResolution.BaseTypeAbsent absent ->
                 // The type was found; something in its base chain is not declared where the
                 // metadata says. That is a load failure of a *type*, not of an assembly, so the
                 // catch in `RuntimeAssembly.GetTypeCore` does not apply and the guest sees it
                 // either way.
-                ForwarderMiss.BaseTypeAbsent typeMiss, state, None
+                ForwarderMiss.BaseTypeAbsent absent, state, None
+            | ExportedTypeResolution.BaseTypeCircular definition ->
+                ForwarderMiss.BaseTypeCircular definition, state, None
 
         // The walk asks the far side for the forwarder row's own spelling, exactly. Under
         // `ignoreCase` that is not the question CoreCLR asked: it carries the fold across the hop,
@@ -837,56 +810,65 @@ module NativeRuntimeAssembly =
                 refuseIfPastFirstHop state export None reference.Name.Name
                 ofResolution (state, ExportedTypeResolution.AssemblyUnavailable reference)
 
-        let resolved =
-            match topLevel with
-            | None -> None
-            | Some (definingAssembly, top) ->
-                let rec walk
-                    (parent : TypeInfo<GenericParamFromMetadata, TypeDefn>)
-                    (rest : string list)
-                    : TypeInfo<GenericParamFromMetadata, TypeDefn> option
-                    =
-                    match rest with
-                    | [] -> Some parent
-                    | segment :: rest ->
-                        match nestedTypeDef definingAssembly parent.TypeDefHandle segment with
-                        | None -> None
-                        | Some child -> walk child rest
+        // Allocating a type's `RuntimeType` walks its base chain, and that walk cannot load, so
+        // whatever the lookup arrives at is primed here: the forwarder path primed the *forwarded*
+        // type, but nothing has primed a `TypeDef` hit in the asking assembly or a nested type.
+        // Priming can itself need an assembly nobody supplies, which is reported the way the
+        // forwarder path reports it, because it is the same fact.
+        let prime
+            (state : IlMachineState)
+            (definingAssembly : DumpedAssembly)
+            (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+            : IlMachineState * ForwarderMiss option
+            =
+            let assemblies, failure =
+                TypeResolution.tryPrimeBaseChain
+                    ctx.LoggerFactory
+                    state.DotnetRuntimeDirs
+                    state.TypeSystem._LoadedAssemblies
+                    definingAssembly
+                    typeInfo
 
-                walk top nestedNames |> Option.map (fun typeInfo -> definingAssembly, typeInfo)
-
-        // Arriving at the type is not enough to hand it over: allocating its `RuntimeType`
-        // walks its base chain, and that walk cannot load. The forwarder path primed the
-        // *forwarded* type, but a `TypeDef` hit in the asking assembly and a nested type
-        // reached by the walk have not been primed by anything, and nothing guarantees that
-        // any other route touched them first. Priming can itself need an assembly nobody
-        // supplies, which is reported the way the forwarder path reports it, because it is
-        // the same fact.
-        let outcome, state =
-            match resolved with
-            | None -> Choice1Of2 miss, state
-            | Some (definingAssembly, typeInfo) ->
-                match
-                    TypeResolution.tryPrimeBaseChain
-                        ctx.LoggerFactory
-                        state.DotnetRuntimeDirs
-                        state.TypeSystem._LoadedAssemblies
-                        definingAssembly
-                        typeInfo
-                with
-                | assemblies, None ->
-                    Choice2Of2 typeInfo, state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
-                | assemblies, Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.NoSuchAssembly reference)) ->
-                    Choice1Of2 (ForwarderMiss.AssemblyUnavailable reference),
-                    state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
-                | assemblies, Some (BaseChainFailure.BaseTypeAbsent typeMiss) ->
-                    Choice1Of2 (ForwarderMiss.BaseTypeAbsent typeMiss),
-                    state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies)
-                | _, Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.LoadingNotPermitted _) as failure) ->
+            let miss =
+                match failure with
+                | None -> None
+                | Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.NoSuchAssembly reference)) ->
+                    Some (ForwarderMiss.AssemblyUnavailable reference)
+                | Some (BaseChainFailure.BaseTypeAbsent absent) -> Some (ForwarderMiss.BaseTypeAbsent absent)
+                | Some (BaseChainFailure.Circular definition) -> Some (ForwarderMiss.BaseTypeCircular definition)
+                | Some (BaseChainFailure.LoadFailed (AssemblyLoadFailure.LoadingNotPermitted _) as failure) ->
                     // Unreachable: the loader used here reads files.
                     failwith $"%s{operation}: %s{string<BaseChainFailure> failure}"
-                | _, Some (BaseChainFailure.Unmodelled unmodelled) ->
-                    failwith $"%s{operation}: %s{unmodelled.Diagnostic}"
+                | Some (BaseChainFailure.Unmodelled unmodelled) -> failwith $"%s{operation}: %s{unmodelled.Diagnostic}"
+
+            state.WithTypeSystem (state.TypeSystem.WithLoadedAssemblies assemblies), miss
+
+        // `AssemblyNative_GetTypeCore` loads the type each segment names before it looks the next
+        // segment up inside it, so an enclosing type that cannot be loaded is what is reported,
+        // whatever the nested type is like and whether or not there is one.
+        let rec walk
+            (state : IlMachineState)
+            (definingAssembly : DumpedAssembly)
+            (current : TypeInfo<GenericParamFromMetadata, TypeDefn>)
+            (rest : string list)
+            : Choice<ForwarderMiss, TypeInfo<GenericParamFromMetadata, TypeDefn>> * IlMachineState
+            =
+            match prime state definingAssembly current with
+            | state, Some miss -> Choice1Of2 miss, state
+            | state, None ->
+
+            match rest with
+            | [] -> Choice2Of2 current, state
+            | segment :: rest ->
+
+            match nestedTypeDef definingAssembly current.TypeDefHandle segment with
+            | None -> Choice1Of2 ForwarderMiss.AnswerNull, state
+            | Some child -> walk state definingAssembly child rest
+
+        let outcome, state =
+            match topLevel with
+            | None -> Choice1Of2 miss, state
+            | Some (definingAssembly, top) -> walk state definingAssembly top nestedNames
 
         match outcome with
         | Choice1Of2 miss ->
@@ -912,25 +894,35 @@ module NativeRuntimeAssembly =
                     ctx.BaseClassTypes.FileNotFoundException
                     (Some $"Could not load file or assembly '%s{reference.FullName}'.")
                     state
-            | ForwarderMiss.BaseTypeAbsent typeMiss ->
-                // Wording measured off .NET 10, which reports the *base* type's name and the
-                // assembly that was supposed to declare it. `TypeName` is that same name there
-                // and stays null here, for the reason given on the sibling arm above.
-                let message =
-                    match typeMiss with
-                    | TypeResolutionMiss.TopLevelTypeAbsent (searchedIn, missNs, missName) ->
-                        let qualified =
-                            match missNs with
-                            | None
-                            | Some "" -> missName
-                            | Some missNs -> $"%s{missNs}.%s{missName}"
+            | ForwarderMiss.BaseTypeAbsent absent ->
+                // Measured on .NET 10 and 11: they report the *base* type, as the reference to it
+                // spells it.
+                let typeName =
+                    if absent.Namespace = "" then
+                        absent.Name
+                    else
+                        $"%s{absent.Namespace}.%s{absent.Name}"
 
-                        $"Could not load type '%s{qualified}' from assembly '%s{searchedIn}'."
-                    | TypeResolutionMiss.NestedTypeAbsent (searchedIn, declaringType, missNs, missName) ->
-                        let spelled = if missNs = "" then missName else $"%s{missNs}.%s{missName}"
-                        $"Could not load type '%s{declaringType}+%s{spelled}' from assembly '%s{searchedIn}'."
+                NativeHandlerResult.raiseExceptionWithFields
+                    ctx.BaseClassTypes.TypeLoadException
+                    (IlMachineMemberResolution.classLoadGeneralFields typeName absent.Scope)
+                    state
+            | ForwarderMiss.BaseTypeCircular definition ->
+                let definedIn =
+                    state.TypeSystem._LoadedAssemblies.ByDefinitionName definition.AssemblyFullName
 
-                NativeHandlerResult.raiseExceptionWithMessage ctx.BaseClassTypes.TypeLoadException (Some message) state
+                // `ClassLoader::ThrowTypeLoadException` renders the name with
+                // `TypeString::AppendTypeKey`: the nesting chain, with reserved characters escaped,
+                // and no instantiation even for a generic definition.
+                let typeName =
+                    TypeInfo.escapedFullName
+                        (fun h -> definedIn.TypeDefs.[h])
+                        definedIn.TypeDefs.[definition.TypeDefinition.Get]
+
+                NativeHandlerResult.raiseExceptionWithFields
+                    ctx.BaseClassTypes.TypeLoadException
+                    (IlMachineMemberResolution.classLoadGeneralFields typeName definedIn.DefinitionFullName)
+                    state
         | Choice2Of2 typeInfo ->
             let runtimeTypeAddr, state =
                 if typeInfo.Generics.IsEmpty then
@@ -2797,7 +2789,7 @@ module NativeRuntimeAssembly =
             match AssemblyBinding.unsupportedFlags flags with
             | Some reason ->
                 failwith
-                    $"TODO: %s{operation} of '%s{simpleName}': %s{reason}. A processor architecture (MSIL included), and on .NET 10 a WindowsRuntime content type, can miss where the plain name binds, and that miss poisons CoreCLR's failure cache for the plain name, which PawPrint does not model; .NET 11's binder ignores a requested content type, which is not modelled either; what the binder makes of any other flag is unmeasured"
+                    $"TODO: %s{operation} of '%s{simpleName}': %s{reason}. On .NET 10 a WindowsRuntime content type misses where the plain name binds, and that miss poisons CoreCLR's failure cache for the plain name, which PawPrint does not model; .NET 11's binder ignores a requested content type, which is not modelled either; what the binder makes of any other flag is unmeasured"
             | None -> ()
 
             // A named culture asks for a satellite assembly, which CoreCLR looks for in the culture
@@ -2852,6 +2844,7 @@ module NativeRuntimeAssembly =
                 {
                     SimpleName = simpleName
                     Version = version
+                    Architecture = RequestedArchitecture.ofFlags flags
                 }
 
             // CoreCLR calls back into managed code from the binder: `AppDomain.AssemblyLoad` for
@@ -2901,14 +2894,12 @@ module NativeRuntimeAssembly =
                     if simpleName = "" then
                         "<Unknown>"
                     else
-                        // `unsupportedFlags` has refused every flag with a segment of its own, so
-                        // none is printed.
                         displayNameWithToken
                             simpleName
                             (RequestedAssemblyVersion.toVersion version)
                             (culture |> Option.defaultValue "")
                             publicKeyToken
-                            0
+                            flags
 
                 // CoreCLR constructs the exception from the file name and `COR_E_FILENOTFOUND`
                 // alone, and `FileNotFoundException.SetMessageField` then renders the message

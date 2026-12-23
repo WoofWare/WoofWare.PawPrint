@@ -1244,6 +1244,239 @@ public class OpenGeneric<T>
         equivalentBetween fixture baseContext derived (takesFormal 0) (takesFormal 0)
         |> shouldEqual false
 
+    /// `delegate* (callConv)<void>[]`, the smallest type argument that holds a function pointer.
+    let private functionPointerArray (convention : SignatureCallingConvention) : TypeDefn =
+        TypeDefn.OneDimensionalArrayLowerBoundZero (
+            TypeDefn.FunctionPointer
+                { staticSignature [] with
+                    Header =
+                        ComparableSignatureHeader.Make (
+                            SignatureHeader (SignatureKind.Method, convention, SignatureAttributes.None)
+                        )
+                }
+        )
+
+    /// Where the substitution is still spelled, so is the calling convention, and CoreCLR compares it:
+    /// deriving from `Ka<delegate* unmanaged[Stdcall]<void>[]>` and declaring
+    /// `void (delegate* unmanaged[Cdecl]<void>[])` does not fill Ka's `void (!0)` slot, though the two
+    /// parameters have one runtime type.
+    [<Test>]
+    let ``a spelled type argument keeps its function pointer's calling convention`` () =
+        let fixture = fixture ()
+
+        let derived =
+            TypeConcretization.SubstitutionContext.forDefinition (openGenericIdentity fixture) 1
+
+        let conventions =
+            [
+                SignatureCallingConvention.Default
+                SignatureCallingConvention.CDecl
+                SignatureCallingConvention.StdCall
+                SignatureCallingConvention.Unmanaged
+            ]
+
+        for argument in conventions do
+            let baseContext =
+                TypeConcretization.SubstitutionContext.forBase
+                    fixture.Assembly.DefinitionFullName
+                    (ImmutableArray.Create (functionPointerArray argument))
+                    derived
+
+            for declared in conventions do
+                equivalentBetween
+                    fixture
+                    baseContext
+                    derived
+                    (takesFormal 0)
+                    (staticSignature [ functionPointerArray declared ])
+                |> shouldEqual (argument = declared)
+
+    /// Where the substitution supplied a runtime type instead, the convention is gone, and there is no
+    /// right answer to give for two that differ in nothing else.
+    [<Test>]
+    let ``a closed type argument holding an unmanaged function pointer is refused, not called equal`` () =
+        let fixture = fixture ()
+
+        let closed (convention : SignatureCallingConvention) : TypeConcretization.SubstitutionContext =
+            concretise fixture (functionPointerArray convention) ()
+            |> ImmutableArray.Create
+            |> TypeConcretization.SubstitutionContext.ofClosed
+
+        let stdcall = closed SignatureCallingConvention.StdCall
+        let managed = closed SignatureCallingConvention.Default
+
+        let refused (compare : unit -> bool) : unit =
+            let thrown = Assert.Throws<exn> (fun () -> compare () |> ignore<bool>)
+            thrown.Message |> shouldContainText "contains an unmanaged function pointer"
+
+        let takes (convention : SignatureCallingConvention) =
+            staticSignature [ functionPointerArray convention ]
+
+        for convention in
+            [
+                SignatureCallingConvention.CDecl
+                SignatureCallingConvention.StdCall
+                SignatureCallingConvention.Unmanaged
+            ] do
+            refused (fun () -> equivalentBetween fixture stdcall stdcall (takesFormal 0) (takes convention))
+
+        refused (fun () -> equivalentBetween fixture stdcall stdcall (takesFormal 0) (takesFormal 0))
+
+        // Different runtime types are different signatures whatever was spelled.
+        equivalentBetween fixture stdcall stdcall (takesFormal 0) (takes SignatureCallingConvention.Default)
+        |> shouldEqual false
+
+        equivalentBetween fixture stdcall managed (takesFormal 0) (takesFormal 0)
+        |> shouldEqual false
+
+        // And a managed function pointer's header is still all there.
+        equivalentBetween fixture managed managed (takesFormal 0) (takes SignatureCallingConvention.Default)
+        |> shouldEqual true
+
+    /// Thirty instantiations, each naming the last seven times, are thirty rows, and written out in full
+    /// are 7^30 types.
+    [<Test>]
+    let ``refusing a type argument with shared parts does not write each of them out`` () =
+        let fixture = fixture ()
+
+        let tuple =
+            fixture.BaseClassTypes.Corelib.TypeDefs.Values
+            |> Seq.find (fun ty -> ty.Namespace = "System" && ty.Name = "Tuple`7")
+
+        let ofSevenVariables =
+            TypeDefn.GenericInstantiation (
+                nominalOf tuple,
+                ImmutableArray.CreateRange (Seq.replicate 7 (TypeDefn.GenericTypeParameter 0))
+            )
+
+        let concretiseAt (state : IlMachineState) (argument : ConcreteTypeHandle list) (ty : TypeDefn) =
+            IlMachineState.concretizeType
+                fixture.LoggerFactory
+                fixture.BaseClassTypes
+                state
+                fixture.Assembly.DefinitionFullName
+                (ImmutableArray.CreateRange argument)
+                ImmutableArray.Empty
+                ty
+
+        let state, handle =
+            (concretiseAt fixture.State [] (functionPointerArray SignatureCallingConvention.CDecl), [ 1..30 ])
+            ||> List.fold (fun (state, handle) _ -> concretiseAt state [ handle ] ofSevenVariables)
+
+        let context =
+            TypeConcretization.SubstitutionContext.ofClosed (ImmutableArray.Create handle)
+
+        let fixture =
+            { fixture with
+                State = state
+            }
+
+        let thrown =
+            Assert.Throws<exn> (fun () ->
+                equivalentBetween fixture context context (takesFormal 0) (takesFormal 0)
+                |> ignore<bool>
+            )
+
+        thrown.Message |> shouldContainText "an instantiation of System.Tuple`7"
+
+    /// As above, but the sharing is in the structure of one handle: forty function pointers, each naming
+    /// the last twice. None is unmanaged, so the comparison looks at them all before it answers.
+    [<Test>]
+    let ``comparing a type argument with shared function pointers visits each once`` () =
+        let fixture = fixture ()
+
+        let pointer (inner : ConcreteTypeHandle) : ConcreteTypeHandle =
+            ConcreteTypeHandle.FunctionPointer
+                {
+                    Header = (staticSignature []).Header
+                    ParameterTypes = [ inner ]
+                    GenericParameterCount = 0
+                    RequiredParameterCount = 1
+                    ReturnType = MethodReturnType.Returns inner
+                }
+
+        let shared =
+            (int32Handle fixture, [ 1..40 ]) ||> List.fold (fun inner _ -> pointer inner)
+
+        let openGeneric = openGenericIdentity fixture
+
+        let instantiation =
+            ConcreteType.makeFromIdentity
+                openGeneric
+                ""
+                "OpenGeneric`1"
+                (ImmutableArray.Create (ConcreteTypeHandle.OneDimArrayZero shared))
+
+        let typeSystem = fixture.State.TypeSystem
+
+        let handle, concreteTypes =
+            match
+                AllConcreteTypes.add
+                    fixture.BaseClassTypes
+                    typeSystem._LoadedAssemblies
+                    instantiation
+                    typeSystem.ConcreteTypes
+            with
+            | Ok added -> added
+            | Error refusal -> failwith (TypeLoadRefusal.describe refusal)
+
+        let fixture =
+            { fixture with
+                State =
+                    { fixture.State with
+                        TypeSystem =
+                            { typeSystem with
+                                ConcreteTypes = concreteTypes
+                            }
+                    }
+            }
+
+        let context =
+            TypeConcretization.SubstitutionContext.ofClosed (ImmutableArray.Create handle)
+
+        equivalentBetween fixture context context (takesFormal 0) (takesFormal 0)
+        |> shouldEqual true
+
+    [<Test>]
+    let ``comparing a deeply nested type argument does not exhaust the stack`` () =
+        let fixture = fixture ()
+        let openGeneric = openGenericIdentity fixture
+        let typeSystem = fixture.State.TypeSystem
+
+        let handle, concreteTypes =
+            ((int32Handle fixture, typeSystem.ConcreteTypes), [ 1..50_000 ])
+            ||> List.fold (fun (inner, concreteTypes) _ ->
+                let instantiation =
+                    ConcreteType.makeFromIdentity openGeneric "" "OpenGeneric`1" (ImmutableArray.Create inner)
+
+                match
+                    AllConcreteTypes.add
+                        fixture.BaseClassTypes
+                        typeSystem._LoadedAssemblies
+                        instantiation
+                        concreteTypes
+                with
+                | Ok added -> added
+                | Error refusal -> failwith (TypeLoadRefusal.describe refusal)
+            )
+
+        let fixture =
+            { fixture with
+                State =
+                    { fixture.State with
+                        TypeSystem =
+                            { typeSystem with
+                                ConcreteTypes = concreteTypes
+                            }
+                    }
+            }
+
+        let context =
+            TypeConcretization.SubstitutionContext.ofClosed (ImmutableArray.Create handle)
+
+        equivalentBetween fixture context context (takesFormal 0) (takesFormal 0)
+        |> shouldEqual true
+
     /// An extends clause may apply the base to a type *built from* the derived type's variable rather
     /// than to the variable itself — `WhenAllPromise<T> : Task<T[]>` in corelib. The substitution has
     /// to carry that whole spelling, not just a choice between "closed" and "a variable".

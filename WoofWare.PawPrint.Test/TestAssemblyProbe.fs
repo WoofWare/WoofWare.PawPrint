@@ -12,11 +12,8 @@ open WoofWare.PawPrint
 [<Parallelizable(ParallelScope.All)>]
 module TestAssemblyProbe =
 
-    /// The image the tests copy about: a small one, because `Assembly.readFile` keeps every parse
-    /// it makes, keyed by full path, for the life of the process, and each test here reads a
-    /// fresh copy. A copy of the ten-megabyte test assembly per read is more than the test host's
-    /// capped heap can keep. This image also sits in the test host's output directory, which is
-    /// its current directory.
+    /// The image the tests copy about: a small one, because each test here makes copies of its own.
+    /// It also sits in the test host's output directory, which is its current directory.
     let private imageSimpleName = "WoofWare.PawPrint.Logging"
 
     let private imagePath : string =

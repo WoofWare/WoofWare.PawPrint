@@ -372,7 +372,7 @@ public static class Driver
     let private descriptorsOf (cases : Case list) : FieldMarshalDescriptor option list =
         use peReader = new PEReader (ImmutableArray.CreateRange (fabricate cases))
         let mr = peReader.GetMetadataReader ()
-        let assembly = AssemblyName "FieldMarshal"
+        let assembly = AssemblyDefinition.ofName (AssemblyName "FieldMarshal")
 
         let genericParamOwners =
             match GenericParamOwnerIndex.ofReader mr with

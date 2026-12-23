@@ -332,9 +332,9 @@ module NativeMarshal =
             // - Has-layout-non-blittable: a function pointer to a synthesised method carrying
             //   `RuntimeBehaviour.StructMarshalStub`, which `AbstractMachine` dispatches like any
             //   other runtime-provided method. Today that means a struct whose only non-blittable
-            //   fields are `DateTime`, `Decimal`, `bool` or ANSI `char`.
+            //   fields are `DateTime`, `Decimal`, `bool`, ANSI `char` or `ByValTStr` strings.
             //
-            // Everything else — `[MarshalAs]` descriptors on other fields, ObjectRef fields,
+            // Everything else — other `[MarshalAs]` descriptors, other ObjectRef fields,
             // nested composites needing a recursive plan, and reference types (which reach us as
             // `CliType.ObjectRef` and so classify non-blittable, though CoreCLR would memmove a
             // sequential class) — surfaces a host TODO. Each future widening wants its own

@@ -296,9 +296,10 @@ module TestGuestParking =
                     let cases = ConsumerGuest.onRuntime guest runtime
                     yield! Map.keys cases.Parked
                     yield! Map.keys cases.Endings
-                match guest.GeneratedTypes with
-                | GeneratedTypeWitnessing.Required witnesses -> yield! Map.keys witnesses
-                | GeneratedTypeWitnessing.NotApplicable -> ()
+                for witnessing in Map.values guest.Libraries do
+                    match witnessing with
+                    | GeneratedTypeWitnessing.Required witnesses -> yield! Map.keys witnesses
+                    | GeneratedTypeWitnessing.NotApplicable -> ()
             ]
             |> List.filter (fun name -> not (known.Contains name))
             |> List.distinct
@@ -311,43 +312,41 @@ module TestGuestParking =
             guest.Scenarios
             |> List.map ConsumerGuest.libraryOf
             |> Set.ofList
-            |> shouldEqual (Set.ofList guest.Libraries)
+            |> shouldEqual (Set.ofSeq (Map.keys guest.Libraries))
 
     /// Agreement with the real runtime cannot show that a library emitted code: both sides could
-    /// take a path that never does. So on every runtime, for a guest whose libraries generate types,
-    /// each library with a scenario that runs there has a scenario running there whose run must
-    /// print a line that only a generated type produces. A parked scenario runs only on the real
-    /// runtime, so it witnesses nothing.
+    /// take a path that never does. So on every runtime, each library that generates types and has a
+    /// scenario running there has a scenario of its own running there whose run must print a line
+    /// that only a generated type produces. A parked scenario runs only on the real runtime, so it
+    /// witnesses nothing.
     [<Test>]
-    let ``Every consumer library has a running scenario that shows it generated a type`` () : unit =
+    let ``Every consumer library that generates types has a running scenario that shows it did`` () : unit =
         for guest in consumerGuests do
-            match guest.GeneratedTypes with
-            | GeneratedTypeWitnessing.NotApplicable -> ()
-            | GeneratedTypeWitnessing.Required witnesses ->
+            for KeyValue (library, witnessing) in guest.Libraries do
+                match witnessing with
+                | GeneratedTypeWitnessing.NotApplicable -> ()
+                | GeneratedTypeWitnessing.Required witnesses ->
 
-            for runtime in everyRuntime do
-                let parked = (ConsumerGuest.onRuntime guest runtime).Parked
+                // `ConsumerGuest.witness` looks for a scenario's line under its own library, so a line
+                // under another's would never be asked for.
+                witnesses
+                |> Map.keys
+                |> Seq.filter (fun scenario -> ConsumerGuest.libraryOf scenario <> library)
+                |> List.ofSeq
+                |> shouldEqual []
 
-                let running (scenario : string) : bool = not (parked.ContainsKey scenario)
+                for runtime in everyRuntime do
+                    let parked = (ConsumerGuest.onRuntime guest runtime).Parked
 
-                let active =
-                    guest.Scenarios
-                    |> List.filter running
-                    |> List.map ConsumerGuest.libraryOf
-                    |> Set.ofList
+                    let runsHere (scenario : string) : bool =
+                        ConsumerGuest.libraryOf scenario = library && not (parked.ContainsKey scenario)
 
-                let witnessed =
-                    witnesses
-                    |> Map.keys
-                    |> Seq.filter running
-                    |> Seq.map ConsumerGuest.libraryOf
-                    |> Set.ofSeq
+                    let hasRunning = guest.Scenarios |> List.exists runsHere
+                    let hasWitness = witnesses |> Map.keys |> Seq.exists runsHere
 
-                let unwitnessed = Set.difference active witnessed |> Set.toList
-
-                if not unwitnessed.IsEmpty then
-                    failwith
-                        $"On %O{runtime}, these libraries of %s{guest.ProjectName} have running scenarios but no running scenario that shows a generated type: %A{unwitnessed}"
+                    if hasRunning && not hasWitness then
+                        failwith
+                            $"On %O{runtime}, the library %s{library} of %s{guest.ProjectName} has running scenarios but no running scenario that shows a generated type"
 
     [<Test>]
     let ``Impure cases parked everywhere are so on every runtime, and every registered case runs or is parked``

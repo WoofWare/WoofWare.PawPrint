@@ -13,9 +13,14 @@ open NUnit.Framework
 /// one carrying two runs twice. A fixture carrying one but not `[<Explicit>]` runs in the default
 /// suite as well.
 ///
+/// That job also has a runner which builds Debug, for the checks the interpreter makes only in a
+/// Debug build. The matrix names its category beside the list rather than in it, and a runner whose
+/// category no fixture carries runs nothing and passes.
+///
 /// The `build` job runs the default suite in two parts, `FullyQualifiedName~.TestEscapeAnalysis`
-/// and its negation. The positive filter explicitly matches any `[<Explicit>]` test whose name it
-/// matches, so CI would run such a test although a bare `dotnet test` skips it.
+/// and its negation, and the Debug runner also runs `FullyQualifiedName~.TestFabricated`. A positive
+/// filter explicitly matches any `[<Explicit>]` test whose name it matches, so CI would run such a
+/// test although a bare `dotnet test` skips it.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestCiSelectsEveryExplicitFixture =
@@ -32,11 +37,13 @@ module TestCiSelectsEveryExplicitFixture =
 
         walk AppContext.BaseDirectory
 
+    let private readWorkflow () : string =
+        File.ReadAllText (Path.Combine (repoRoot, ".github", "workflows", "ci.yaml"))
+
     /// The categories the `test-guest` job's runners select, refusing any shape of the workflow
     /// other than the one this module was written against.
     let private ciCategories () : Set<string> =
-        let workflow =
-            File.ReadAllText (Path.Combine (repoRoot, ".github", "workflows", "ci.yaml"))
+        let workflow = readWorkflow ()
 
         let lists =
             Regex.Matches (workflow, @"^\s*category: \[(?<items>[^\]]*)\]\s*$", RegexOptions.Multiline)
@@ -55,7 +62,8 @@ module TestCiSelectsEveryExplicitFixture =
                 failwith $"expected each category in ci.yaml's `category` list to be a plain name, found %s{category}"
 
         // The list means nothing unless the guest runners filter on it, and by nothing else; the
-        // default suite's runners filter by a clause or by its negation.
+        // default suite's runners filter by a clause or by its negation, and the Debug runner's
+        // second selection is by a clause.
         Regex.Matches (workflow, "--filter \"(?<filter>[^\"]*)\"")
         |> Seq.map (fun m -> m.Groups.["filter"].Value)
         |> List.ofSeq
@@ -63,11 +71,23 @@ module TestCiSelectsEveryExplicitFixture =
             [
                 "FullyQualifiedName${op}.TestEscapeAnalysis"
                 "TestCategory=${{ matrix.category }}"
+                "FullyQualifiedName~.TestFabricated"
             ]
 
         let distinct = Set.ofList categories
         distinct.Count |> shouldEqual categories.Length
         distinct
+
+    /// The category of each `test-guest` runner that builds Debug, which are the runners its
+    /// matrix adds to the product of its lists.
+    let private debugCategories () : string list =
+        Regex.Matches (
+            readWorkflow (),
+            @"^\s*- \{ runtime: \w+, category: (?<category>\w+), configuration: Debug \}\s*$",
+            RegexOptions.Multiline
+        )
+        |> Seq.map (fun m -> m.Groups.["category"].Value)
+        |> List.ofSeq
 
     let private categoriesOf (t : Type) : Set<string> =
         t.GetCustomAttributes<CategoryAttribute> false
@@ -116,10 +136,25 @@ module TestCiSelectsEveryExplicitFixture =
                     failwith $"no fixture carries %s{category}, which ci.yaml runs a runner for"
 
     [<Test>]
-    let ``no Explicit test is named as the default suite's escape-analysis part selects`` () : unit =
+    let ``a runner builds Debug, and each that does selects a category fixtures carry`` () : unit =
+        let selected = ciCategories ()
+        let debug = debugCategories ()
+
+        // Without one, nothing in CI makes the checks the interpreter makes only in a Debug build.
+        debug.Length |> shouldBeGreaterThan 0
+
+        debug
+        |> List.filter (fun category -> not (selected.Contains category))
+        |> shouldBeEmpty
+
+    // CI selects each family by a dot and the prefix. A test's arguments are part of its full name, so
+    // with the dot in them these cases would be in the family themselves.
+    [<TestCase "TestEscapeAnalysis">]
+    [<TestCase "TestFabricated">]
+    let ``no Explicit test is in a family of fixtures CI selects by a prefix of their names`` (prefix : string) : unit =
         let types = Assembly.GetExecutingAssembly().GetTypes ()
 
-        let selected (name : string) : bool = name.Contains ".TestEscapeAnalysis"
+        let selected (name : string) : bool = name.Contains $".%s{prefix}"
 
         // Guards against the predicate matching nothing, which would pass vacuously.
         types

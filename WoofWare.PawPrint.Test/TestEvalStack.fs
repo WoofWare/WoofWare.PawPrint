@@ -448,6 +448,32 @@ module TestEvalStack =
         if EvalStackValueComparisons.cleUn handle zero then
             failwith "Expected ble.un to report a GcHandlePtr as not <= zero"
 
+    /// Native integers that stand for the address of something in the runtime, or of something it made.
+    let private runtimeAddresses : TestCaseData list =
+        [
+            "a method handle", NativeIntSource.MethodHandlePtr 1L
+            "a field handle", NativeIntSource.FieldHandlePtr 1L
+            "an assembly handle", NativeIntSource.AssemblyHandle "Example"
+            "a module handle", NativeIntSource.ModuleHandle "Example"
+            "a metadata import", NativeIntSource.MetadataImportHandle "Example"
+            "an event pipe provider", NativeIntSource.EventPipeProviderPtr 1L
+            "an event pipe event", NativeIntSource.EventPipeEventPtr 1L
+        ]
+        |> List.map (fun (name, address) -> TestCaseData(address).SetArgDisplayNames name)
+
+    /// `cgt.un` against zero is how compilers write `pointer != null`.
+    [<TestCaseSource(nameof runtimeAddresses)>]
+    let ``unsigned comparisons put the address of a runtime object above zero`` (address : NativeIntSource) : unit =
+        let address = EvalStackValue.NativeInt address
+        let zero = EvalStackValue.NativeInt (NativeIntSource.Verbatim 0L)
+
+        EvalStackValueComparisons.cgtUn address zero |> shouldEqual true
+        EvalStackValueComparisons.cgtUn zero address |> shouldEqual false
+        EvalStackValueComparisons.cltUn address zero |> shouldEqual false
+        EvalStackValueComparisons.cltUn zero address |> shouldEqual true
+        EvalStackValueComparisons.cgeUn address zero |> shouldEqual true
+        EvalStackValueComparisons.cleUn address zero |> shouldEqual false
+
     [<Test>]
     let ``unsigned comparisons treat non-null ManagedPointer as strictly greater than Verbatim zero`` () : unit =
         // A non-null managed pointer is some live address, which we model as an

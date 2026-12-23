@@ -21,10 +21,10 @@ open WoofWare.PawPrint
 /// There are two managed callers. `Delegate.InternalAlloc` (Delegate.CoreCLR.cs:435) is reached
 /// from all four `Delegate.CreateDelegate` overloads and from `CreateDelegateInternal`, and every
 /// one of them goes on to `Delegate_BindToMethodName`/`Delegate_BindToMethodInfo` — neither of
-/// which is implemented — one statement later, so there is no end-to-end guest coverage of the
-/// working path yet. `RuntimeMethodHandle.ReboxToNullable` (RuntimeHandles.cs:1200) is the other,
-/// and PawPrint refuses it; see `a Nullable is refused` below. So this drives the handler
-/// directly, in the shape `TestAssemblyNativeQCalls` established for the same reason.
+/// which is implemented — one statement later, so there is no end-to-end guest coverage of that
+/// caller yet. `RuntimeMethodHandle.ReboxToNullable` (RuntimeHandles.cs:1200) is the other, which
+/// `sourcesPure/ReflectionInvokeNullableParameter.cs` covers end to end. This drives the handler
+/// directly, in the shape `TestAssemblyNativeQCalls` established.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestInternalAlloc =
@@ -566,20 +566,12 @@ public static class Program
         ex.Message |> shouldContainText "SomeStruct"
         ex.Message |> shouldContainText "value type"
 
-    /// The other managed caller, and a genuine gap rather than an unreachable guard.
-    ///
     /// `RuntimeMethodHandle.ReboxToNullable` (RuntimeHandles.cs:1200) allocates through this QCall
-    /// with a `Nullable<T>` MethodTable and then `Unbox_Nullable`s into the result's raw data.
-    /// PawPrint boxes a nullable as its underlying value, so there is no object here with the
-    /// nullable's own layout for that write to land in. A guest reaches this by calling
-    /// `MethodInfo.Invoke` on a method with a `Nullable<T>` parameter, so the refusal is
-    /// provokeable — and this provokes it directly, since reflection cannot yet get that far.
-    ///
-    /// The fix is a layout-preserving boxed-Nullable heap representation, which is the same thing
-    /// `TestInternalAllocNoChecks`'s `refuses to put a Nullable on the heap` is waiting for. When
-    /// it lands, both tests are the ones to revisit.
+    /// with a `Nullable<T>` MethodTable, then writes the has-value flag and the payload at the
+    /// nullable's own offsets in the result's raw data. So the object must be the nullable itself
+    /// rather than the null or boxed `T` that `box` makes of one.
     [<Test>]
-    let ``a Nullable is refused`` () : unit =
+    let ``a Nullable is allocated as itself, without a value`` () : unit =
         let _messages, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
 
@@ -605,23 +597,13 @@ public static class Program
                 ImmutableArray.Empty
                 nullableDefn
 
-        let handleValue, _target, _sentinel, state =
-            objectHandleOnStackValue loggerFactory baseClassTypes state
+        let addr, state = allocate loggerFactory prepared handle state
 
-        let ex =
-            Assert.Throws<System.Exception> (fun () ->
-                invokeNativeRaw loggerFactory prepared [ methodTablePointer handle ; handleValue ] state
-                |> ignore<NativeHandlerResult>
-            )
+        let heapObj = ManagedHeap.get addr state.ManagedHeap
+        heapObj.ConcreteType |> shouldEqual handle
 
-        // Deliberately *not* asserted on "Nullable" or "ReboxToNullable": a `Nullable<T>` is a
-        // value type, so deleting this arm entirely would drop through to the generic value-type
-        // refusal below it — whose message names `ReboxToNullable` too, as one of the callers that
-        // cannot reach it. Both of those assertions therefore pass against the wrong arm, which a
-        // mutation run caught. `Unbox_Nullable` appears only in the nullable arm's message, and is
-        // the fact that distinguishes them: this refusal is about there being no object with the
-        // nullable's layout to write into.
-        ex.Message |> shouldContainText "Unbox_Nullable"
+        let zero, _state = IlMachineState.cliTypeZeroOfHandle state baseClassTypes handle
+        CliType.ValueType heapObj.Contents |> shouldEqual zero
 
     /// `MethodTable::Allocate` initialises *as if constructing*
     /// (`CheckRunClassInitAsIfConstructingThrowing`, methodtable.cpp:4034), which walks the whole

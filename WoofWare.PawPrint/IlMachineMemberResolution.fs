@@ -106,10 +106,20 @@ module IlMachineMemberResolution =
             failwith
                 $"BUG: the parent of a MemberRef in %s{assy.DefinitionFullName}, %O{typeRef}, resolved when the row was resolved, but not now"
 
-    /// `TypeLoadException._resourceId` for a type reference that names nothing:
+    /// `TypeLoadException._resourceId` for a type that is not declared, or whose load is recursive:
     /// `IDS_CLASSLOAD_GENERAL` (mscorrc/resource.h), "Could not load type '%1' from assembly '%2'."
     [<Literal>]
     let private IdsClassLoadGeneral : int = 0x80131522
+
+    /// The fields CoreCLR's EE sets on the `TypeLoadException` that `ClassLoader::ThrowTypeLoadException`
+    /// raises with `IDS_CLASSLOAD_GENERAL`, naming the type `typeName` of the assembly `assemblyName`.
+    let classLoadGeneralFields (typeName : string) (assemblyName : string) : RuntimeExceptionField list =
+        [
+            RuntimeExceptionField.Message $"Could not load type '%s{typeName}' from assembly '%s{assemblyName}'."
+            RuntimeExceptionField.TypeLoadClassName typeName
+            RuntimeExceptionField.TypeLoadAssemblyName assemblyName
+            RuntimeExceptionField.TypeLoadResourceId IdsClassLoadGeneral
+        ]
 
     /// The exception binding a field reference throws, and the fields CoreCLR's EE sets on it:
     /// `MemberLoader::ThrowMissingFieldException`'s message, or `ClassLoader::ThrowTypeLoadException`'s
@@ -125,13 +135,7 @@ module IlMachineMemberResolution =
             baseClassTypes.MissingFieldException,
             [ RuntimeExceptionField.Message $"Field not found: '%s{parent}.%s{name}'." ]
         | FieldReferenceFailure.ParentTypeMissing (typeName, searchedIn) ->
-            baseClassTypes.TypeLoadException,
-            [
-                RuntimeExceptionField.Message $"Could not load type '%s{typeName}' from assembly '%s{searchedIn}'."
-                RuntimeExceptionField.TypeLoadClassName typeName
-                RuntimeExceptionField.TypeLoadAssemblyName searchedIn
-                RuntimeExceptionField.TypeLoadResourceId IdsClassLoadGeneral
-            ]
+            baseClassTypes.TypeLoadException, classLoadGeneralFields typeName searchedIn
 
     /// The generic definition a TypeSpec spelling in `assy` names without an instantiation, if any: a
     /// nominal type, other than an instantiation's own generic definition, whose definition has

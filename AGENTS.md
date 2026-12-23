@@ -3,7 +3,7 @@
 WoofWare.PawPrint is an experimental .NET runtime implementation written in F#. It's an IL interpreter designed to be:
 - Fully deterministic (supporting time-travel debugging and fuzzing over thread execution order)
 - Fully managed (reimplementing P/Invoke methods to avoid native code)
-- Fully in-memory except for explicit filesystem operations
+- Fully in-memory (a guest's filesystem operations act on an emulated filesystem, never the host's)
 
 This is NOT a high-performance runtime - it's a very slow IL interpreter prioritizing determinism over speed.
 

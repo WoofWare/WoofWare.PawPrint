@@ -94,9 +94,8 @@ class Program
         if (!Is((dang & FileAttributes.Directory) == 0)) return check;
 
         // Hidden on Unix is a leading dot in the name, decided in managed code
-        // before any syscall (IsNameHidden). The UF_HIDDEN flag PawPrint always
-        // reports as zero is the *other* half of that test, and only macOS has
-        // it at all.
+        // before any syscall (IsNameHidden). The UF_HIDDEN flag is the *other*
+        // half of that test: only macOS has it, and no file here carries it.
         FileAttributes hidden = File.GetAttributes(".hidden");
         if (!Is((hidden & FileAttributes.Hidden) != 0)) return check;
         if (!Is((f & FileAttributes.Hidden) == 0)) return check;

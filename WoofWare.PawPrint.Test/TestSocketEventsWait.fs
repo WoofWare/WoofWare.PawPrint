@@ -68,12 +68,12 @@ class WaitsOnADuplicatedPort
 }
 """
 
-    /// Steps the guest until it deadlocks, returning the state at that point and the
-    /// description the driver would report.
+    /// Steps the guest until it deadlocks, returning the program at that point, which a test can
+    /// step on from another state, and where its threads are.
     ///
     /// Fails loudly on any other outcome, exit code 4 included: the guest's `return 4` is
     /// unreachable unless the wait returned, so a run that completes has not covered the park.
-    let private runToDeadlock () : Program.PreparedProgram * string =
+    let private runToDeadlock () : Program.PreparedProgram * GuestThreadLocation list =
         let image = Roslyn.compile [ source ]
 
         let _messages, loggerFactory =
@@ -98,7 +98,11 @@ class WaitsOnADuplicatedPort
         // here forever instead of failing.
         let maxSteps = 20_000_000L
 
-        let rec loop (prepared : Program.PreparedProgram) (steps : int64) : Program.PreparedProgram * string =
+        let rec loop
+            (prepared : Program.PreparedProgram)
+            (steps : int64)
+            : Program.PreparedProgram * GuestThreadLocation list
+            =
             if steps > maxSteps then
                 failwith $"guest did not deadlock within %d{maxSteps} steps"
 
@@ -215,6 +219,7 @@ class WaitsOnADuplicatedPort
     [<Test>]
     let ``the deadlock report names the wait and the port`` () : unit =
         let _, stuck = deadlock.Force ()
+        let stuck = GuestLocation.renderThreads stuck
 
         stuck
         |> shouldContainText "BlockedInSyscall for events on open file description 3"
@@ -654,7 +659,7 @@ class TwoPortsOneEdge
             match Program.stepPrepared loggerFactory logger prepared with
             | Program.ProgramStepOutcome.Completed _ -> quiet.IsSome, busyParked, busyWoke, ranAfterParking
             | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
-                failwith $"guest deadlocked rather than completing. Stuck: %s{stuck}"
+                failwith $"guest deadlocked rather than completing. Stuck: %s{GuestLocation.renderThreads stuck}"
             | Program.ProgramStepOutcome.WorkerTerminated (prepared, _) ->
                 loop prepared (steps + 1L) quiet busyParked busyWoke ranAfterParking
             | Program.ProgramStepOutcome.InstructionStepped (prepared, ran, _, _) ->

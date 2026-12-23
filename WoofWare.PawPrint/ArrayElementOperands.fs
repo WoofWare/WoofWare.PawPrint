@@ -42,9 +42,9 @@ module internal ArrayElementOperands =
             | NativeIntSource.EventPipeEventPtr _
             | NativeIntSource.LowLevelMonitorPtr _
             | NativeIntSource.WaitHandlePtr _
-            | NativeIntSource.EvpMdPtr _
-            | NativeIntSource.EvpMdCtxPtr _
+            | NativeIntSource.OpenSslPtr _
             | NativeIntSource.AssemblyBinderPtr _
+            | NativeIntSource.ObjcPtr _
             | NativeIntSource.ManagedPointer _ -> failwith "Refusing to treat a pointer as an array index"
             | NativeIntSource.SyntheticCrossArrayOffset _ ->
                 failwith "Refusing to treat a synthetic cross-storage byte offset as an array index"

@@ -2203,6 +2203,13 @@ type KernelConfig =
         /// holds (64 bytes on Linux, 255 on Darwin), and for an empty name on
         /// Darwin. See `UnixBootImage.withHostName`.
         HostName : UnixByteString option
+        /// The macOS release a Darwin machine runs, which macOS CoreLib's
+        /// `Environment.OSVersion` reads through Foundation, or `None` for the
+        /// kernel's default (`MacOsProductVersion.defaultFor`: 27.0 on the
+        /// Darwin 27.0.0 of `SimulatedUnixPlatform.macOsArm64`). `toKernel`
+        /// fails for a version on Linux, which has none. See
+        /// `UnixBootImage.withMacOsProductVersion`.
+        MacOsProductVersion : MacOsProductVersion option
         /// Darwin's `net.inet.tcp.sendspace` sysctl, the send buffer a new TCP
         /// socket starts with, or `None` for the flavour's measured default
         /// (131072 on Darwin). A kqueue's `EVFILT_WRITE` reports the buffer's
@@ -2310,6 +2317,7 @@ type KernelConfig =
             EphemeralPortRange = None
             SoMaxConn = None
             HostName = None
+            MacOsProductVersion = None
             TcpSendSpace = None
             TcpReceiveSpace = None
             TcpSendSpaceMax = None
@@ -2433,6 +2441,8 @@ type MachineConfig =
         SoMaxConn : int option
         /// See `KernelConfig.HostName`.
         HostName : UnixByteString option
+        /// See `KernelConfig.MacOsProductVersion`.
+        MacOsProductVersion : MacOsProductVersion option
         /// See `KernelConfig.TcpSendSpace`.
         TcpSendSpace : int option
         /// See `KernelConfig.TcpReceiveSpace`.
@@ -2702,6 +2712,24 @@ module MachineConfig =
                 "Configure a non-empty name the flavour can hold, or None for the kernel's default."
                 e
 
+    let private withMacOsProductVersion
+        (knobs : string)
+        (version : MacOsProductVersion option)
+        (image : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>)
+        : UnixBootImage<ThreadId, NativeSignalHandler, KernelAddress>
+        =
+        match version with
+        | None -> image
+        | Some version ->
+
+        try
+            UnixBootImage.withMacOsProductVersion version image
+        with :? System.ArgumentException as e ->
+            KernelRefusal.failAdvising
+                $"%s{knobs}.MacOsProductVersion"
+                "Configure a version only on a Darwin platform, or None for the kernel's default."
+                e
+
     let private withTcpSendSpace
         (knobs : string)
         (value : int option)
@@ -2833,6 +2861,7 @@ module MachineConfig =
              |> Option.defaultValue (UnixSystem.defaultEphemeralPortRange flavour))
         |> withSoMaxConn knobs config.SoMaxConn
         |> withHostName knobs config.HostName
+        |> withMacOsProductVersion knobs config.MacOsProductVersion
         |> withTcpSendSpace knobs config.TcpSendSpace
         |> withTcpReceiveSpace knobs config.TcpReceiveSpace
         |> withTcpSendSpaceMax knobs config.TcpSendSpaceMax
@@ -2968,6 +2997,7 @@ module KernelConfig =
                 EphemeralPortRange = config.EphemeralPortRange
                 SoMaxConn = config.SoMaxConn
                 HostName = config.HostName
+                MacOsProductVersion = config.MacOsProductVersion
                 TcpSendSpace = config.TcpSendSpace
                 TcpReceiveSpace = config.TcpReceiveSpace
                 TcpSendSpaceMax = config.TcpSendSpaceMax

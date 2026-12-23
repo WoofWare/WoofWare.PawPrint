@@ -34,8 +34,8 @@ public static unsafe class Sink
 
     public static int Take (delegate* unmanaged[Stdcall, SuppressGCTransition]<void> f) => 2;
 
-    // Differing in the CallKind byte alone, which concretisation preserves. These bind correctly
-    // even under a modifier-blind comparison, so a failure confined to the pair above is
+    // Differing in the CallKind byte alone. These bind correctly even under a modifier-blind
+    // comparison of what the signatures spell, so a failure confined to the pair above is
     // attributable to the modifiers.
     public static int TakeSingle (delegate* unmanaged[Cdecl]<void> f) => 3;
 

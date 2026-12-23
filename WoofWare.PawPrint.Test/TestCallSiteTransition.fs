@@ -101,7 +101,7 @@ module TestCallSiteTransition =
         use stream = new MemoryStream (image)
         use peReader = new PEReader (stream)
         let metadataReader = peReader.GetMetadataReader ()
-        let assemblyName = metadataReader.GetAssemblyDefinition().GetAssemblyName ()
+        let assembly = AssemblyDefinition.make (metadataReader.GetAssemblyDefinition ())
 
         [ 1 .. metadataReader.GetTableRowCount TableIndex.StandAloneSig ]
         |> List.choose (fun row ->
@@ -109,7 +109,7 @@ module TestCallSiteTransition =
                 metadataReader.GetStandaloneSignature (MetadataTokens.StandaloneSignatureHandle row)
 
             if standalone.GetKind () = StandaloneSignatureKind.Method then
-                standalone.DecodeMethodSignature (TypeDefn.typeProvider assemblyName, ())
+                standalone.DecodeMethodSignature (TypeDefn.typeProvider assembly, ())
                 |> TypeMethodSignature.make
                 |> Some
             else

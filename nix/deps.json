@@ -385,6 +385,11 @@
     "hash": "sha256-hy/BieY4qxBWVVsDqqOPaLy1QobiIapkbrESm6v2PHc="
   },
   {
+    "pname": "Newtonsoft.Json",
+    "version": "13.0.4",
+    "hash": "sha256-8JCB1FdAW681qXP6DFDWvycu1oPyVoxaYgpJ2pUvZSk="
+  },
+  {
     "pname": "NSubstitute",
     "version": "5.1.0",
     "hash": "sha256-ORpubFd6VoRjA9ZeyZdJPY/xnQXM90O6McMswt8VVG4="
@@ -481,8 +486,8 @@
   },
   {
     "pname": "WoofWare.DotnetRuntimeLocator",
-    "version": "0.6.1",
-    "hash": "sha256-/PwBvYDrCjQKJzcaQ+cHnXKj1bU6k0oHfUa1EboBQ1w="
+    "version": "0.11.1",
+    "hash": "sha256-snBq5DPBYcF73mRAFl5TsNMA1m752mLFtmqtM+xruxU="
   },
   {
     "pname": "WoofWare.Myriad.Plugins",
@@ -496,8 +501,8 @@
   },
   {
     "pname": "WoofWare.PosixKernel",
-    "version": "0.1.451",
-    "hash": "sha256-Ro7TSjlfhOdam0vEKjC8IL0n1TFjTvmjyRKNXy83p3g="
+    "version": "0.1.456",
+    "hash": "sha256-gzE/QEvLJxxH75B4Sri87B8zafmpbJ3CTemQXKU9Y+s="
   },
   {
     "pname": "WoofWare.Whippet.Fantomas",

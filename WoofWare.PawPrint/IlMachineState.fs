@@ -160,6 +160,8 @@ module IlMachineState =
 
     let freeNativeMemory = IlMachineThreadState.freeNativeMemory
 
+    let reallocateNativeMemory = IlMachineThreadState.reallocateNativeMemory
+
     let getNativeMemoryPool = IlMachineThreadState.getNativeMemoryPool
 
     let setNativeMemoryPool = IlMachineThreadState.setNativeMemoryPool

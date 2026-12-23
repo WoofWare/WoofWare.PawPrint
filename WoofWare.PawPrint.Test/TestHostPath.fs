@@ -335,8 +335,12 @@ public static class Program
     /// The marker `file` carries, or `None` if there is no such file.
     let private markerIn (file : string) : string option =
         if File.Exists file then
-            File.ReadAllBytes file
-            |> RuntimeConfig.parse
+            RuntimeConfig.parse
+                {
+                    Main = Some (File.ReadAllBytes file)
+                    Dev = None
+                    RollForwardVariable = None
+                }
             |> Result.toOption
             |> Option.bind (fun properties -> AppContextProperties.toMap properties |> Map.tryFind markerName)
         else
@@ -354,8 +358,8 @@ public static class Program
         psi.RedirectStandardOutput <- true
         psi.RedirectStandardError <- true
 
-        for name in [ "DOTNET_STARTUP_HOOKS" ; "DOTNET_ROLL_FORWARD" ] do
-            psi.Environment.Remove name |> ignore<bool>
+        // The test host's variables include some the host reads, such as `DOTNET_ROLL_FORWARD`.
+        psi.Environment.Clear ()
 
         use proc = Process.Start psi
         let stdout = proc.StandardOutput.ReadToEndAsync ()
@@ -407,7 +411,7 @@ public static class Program
                     | Error reason -> failwith $"The App accepted %s{spelling}, which dotnet does not run: %s{reason}"
                     | Ok (argv0, baseDirectory, marker) ->
                         let appMarker =
-                            HostRuntimeConfig.forAssembly launch.Image
+                            HostRuntimeConfig.forAssembly [] launch.Image
                             |> AppContextProperties.toMap
                             |> Map.tryFind markerName
 

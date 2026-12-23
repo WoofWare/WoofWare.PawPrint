@@ -32,11 +32,11 @@ module TestTypeDefnRendering =
 
     /// The corelib is self-contained: it has TypeDefs in abundance but essentially no TypeRefs,
     /// so on its own it cannot exercise `TypeDefn.FromReference` or the ResolutionScope walk.
-    /// This test assembly does reference other assemblies, so the generated properties run
+    /// `WoofWare.PawPrint.Domain` does reference other assemblies, so the generated properties run
     /// against both.
-    let private selfAssembly : DumpedAssembly =
+    let private domainAssembly : DumpedAssembly =
         let _, loggerFactory = LoggerFactory.makeTest ()
-        Assembly.readFile loggerFactory (Reflection.Assembly.GetExecutingAssembly().Location)
+        Assembly.readFile loggerFactory typeof<DumpedAssembly>.Assembly.Location
 
     let private findTypeByName (qualified : string) : TypeInfo<GenericParamFromMetadata, TypeDefn> =
         corelib.TypeDefs.Values
@@ -173,8 +173,8 @@ module TestTypeDefnRendering =
     let private propertyConfig : Config = Config.QuickThrowOnFailure.WithMaxTest 500
 
     /// Every property runs against each of these: the corelib, which is all TypeDefs and no
-    /// TypeRefs, and this test assembly, which references types it does not define.
-    let private assembliesUnderTest : DumpedAssembly list = [ corelib ; selfAssembly ]
+    /// TypeRefs, and `WoofWare.PawPrint.Domain`, which references types it does not define.
+    let private assembliesUnderTest : DumpedAssembly list = [ corelib ; domainAssembly ]
 
     /// Run `property` over TypeDefns generated from, and rendered against, each assembly.
     let private checkAgainstEachAssembly (property : DumpedAssembly -> TypeDefn * GenericScope -> bool) : unit =

@@ -27,8 +27,4 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
-  <ItemGroup>
-    <PackageReference Include="WoofWare.DotnetRuntimeLocator" Version="0.6.1" />
-  </ItemGroup>
-
 </Project>

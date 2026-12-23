@@ -32,6 +32,8 @@ module TestNoHostReads =
             Type : string
             /// `None` denies every member of `Type`.
             Member : string option
+            /// `Some n` denies only the overloads taking `n` parameters.
+            Parameters : int option
         }
 
     let private denied : Denied list =
@@ -39,6 +41,7 @@ module TestNoHostReads =
             {
                 Type = name
                 Member = None
+                Parameters = None
             }
 
         let members (name : string) (ms : string list) : Denied list =
@@ -47,6 +50,7 @@ module TestNoHostReads =
                 {
                     Type = name
                     Member = Some m
+                    Parameters = None
                 }
             )
 
@@ -99,9 +103,19 @@ module TestNoHostReads =
                         "ToSingle"
                         "ToDouble"
                     ]
+            // The parts of WoofWare.DotnetRuntimeLocator which look at the machine: all but
+            // `ConfigProperties.Parse`, whose overload without a platform asks which this is.
+            yield wholeType "WoofWare.DotnetRuntimeLocator.DotnetRuntime"
+            yield wholeType "WoofWare.DotnetRuntimeLocator.DotnetEnvironmentInfo"
+            yield
+                {
+                    Type = "WoofWare.DotnetRuntimeLocator.ConfigProperties"
+                    Member = Some "Parse"
+                    Parameters = Some 3
+                }
         ]
 
-    let private isDenied (typeName : string) (memberName : string) : bool =
+    let private isDenied (typeName : string) (memberName : string) (parameters : int option) : bool =
         denied
         |> List.exists (fun d ->
             d.Type = typeName
@@ -110,6 +124,7 @@ module TestNoHostReads =
                 | None -> true
                 | Some m -> m = memberName
             )
+            && (d.Parameters.IsNone || d.Parameters = parameters)
         )
 
     /// A host read the rule allows, and why it is not one the rule is about.
@@ -270,8 +285,22 @@ module TestNoHostReads =
             | _ -> None
         | _ -> None
 
-    /// `Type::Member` for a token that names a member of another assembly's type.
-    let rec private externalMember (metadata : MetadataReader) (token : int) : (string * string) option =
+    /// How many parameters the method `reference` names takes, or `None` if it names a field.
+    let private parameterCount (metadata : MetadataReader) (reference : MemberReference) : int option =
+        match reference.GetKind () with
+        | MemberReferenceKind.Method ->
+            let mutable signature = metadata.GetBlobReader reference.Signature
+            let header = signature.ReadSignatureHeader ()
+
+            if header.IsGeneric then
+                signature.ReadCompressedInteger () |> ignore<int>
+
+            Some (signature.ReadCompressedInteger ())
+        | _ -> None
+
+    /// The type, name and number of parameters (`None` for a field) of the member of another
+    /// assembly's type which a token names.
+    let rec private externalMember (metadata : MetadataReader) (token : int) : (string * string * int option) option =
         let handle = MetadataTokens.EntityHandle token
 
         match handle.Kind with
@@ -280,7 +309,7 @@ module TestNoHostReads =
                 metadata.GetMemberReference (MemberReferenceHandle.op_Explicit handle)
 
             parentTypeName metadata reference.Parent
-            |> Option.map (fun t -> t, metadata.GetString reference.Name)
+            |> Option.map (fun t -> t, metadata.GetString reference.Name, parameterCount metadata reference)
         | HandleKind.MethodSpecification ->
             let spec =
                 metadata.GetMethodSpecification (MethodSpecificationHandle.op_Explicit handle)
@@ -387,10 +416,10 @@ module TestNoHostReads =
                     for token in memberOperands (pe.GetMethodBody methodDef.RelativeVirtualAddress) do
                         match externalMember metadata token with
                         | None -> ()
-                        | Some (t, m) ->
+                        | Some (t, m, parameters) ->
                             decoded <- decoded + 1
 
-                            if isDenied t m then
+                            if isDenied t m parameters then
                                 let key = outermost, t + "::" + m
                                 found <- found.Change (key, fun n -> Some (1 + Option.defaultValue 0 n))
 
@@ -438,6 +467,7 @@ module TestNoHostReads =
         """
 using System;
 using System.Linq.Expressions;
+using WoofWare.DotnetRuntimeLocator;
 
 public static class Probe
 {
@@ -448,6 +478,11 @@ public static class Probe
     public static Func<long> InLambda() => () => DateTime.UtcNow.Ticks;
 
     public static Expression<Func<Guid>> InExpressionTree() => () => Guid.NewGuid();
+
+    public static object ThisPlatform() => ConfigProperties.Parse(null, DevRuntimeConfig.Absent, null);
+
+    public static object NamedPlatform() =>
+        ConfigProperties.Parse(null, DevRuntimeConfig.Absent, null, HostPlatform.Unix);
 
     public static bool AField() => BitConverter.IsLittleEndian;
 
@@ -472,7 +507,10 @@ public static class Probe
             Roslyn.compileAssembly
                 "NoHostReadsFixture"
                 Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary
-                []
+                [
+                    Microsoft.CodeAnalysis.MetadataReference.CreateFromFile
+                        typeof<WoofWare.DotnetRuntimeLocator.ConfigProperties>.Assembly.Location
+                ]
                 [ fixture ]
 
         let found, _ = scanImage image
@@ -494,6 +532,7 @@ public static class Probe
                     "System.Guid::NewGuid", 2
                     "System.BitConverter::IsLittleEndian", 1
                     "System.BitConverter::TryWriteBytes", 1
+                    "WoofWare.DotnetRuntimeLocator.ConfigProperties::Parse", 1
                 ]
 
         if byCallee <> expected then

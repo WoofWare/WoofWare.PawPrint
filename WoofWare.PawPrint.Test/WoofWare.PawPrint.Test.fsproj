@@ -31,8 +31,9 @@
     <Compile Include="SleepAndJoinStatus.fs" />
     <Compile Include="FramelessThread.fs" />
     <Compile Include="TestFrameworkLocatorRatchet.fs" />
+    <Compile Include="TestGuestPublish.fs" />
     <Compile Include="TestDispatchFailureRatchet.fs" />
-    <Compile Include="PatchedCoreLib.fs" />
+    <Compile Include="StubCoreLib.fs" />
     <Compile Include="Roslyn.fs" />
     <Compile Include="TestNoHostReads.fs" />
     <Compile Include="TestRoslyn.fs" />
@@ -40,6 +41,7 @@
     <Compile Include="KernelSignals.fs" />
     <Compile Include="SignalFrames.fs" />
     <Compile Include="TestAssemblyReadCache.fs" />
+    <Compile Include="TestParseSharing.fs" />
     <Compile Include="TestSequencePoints.fs" />
     <Compile Include="TestCustomAttributeBlob.fs" />
     <Compile Include="TestRuntimeCompatibility.fs" />
@@ -84,6 +86,7 @@
     <Compile Include="TestAbortChannel.fs" />
     <Compile Include="TestGuestLocation.fs" />
     <Compile Include="TestGuestFailure.fs" />
+    <Compile Include="TestDeadlock.fs" />
     <Compile Include="TestUnsafeAccessorRefusals.fs" />
     <Compile Include="CrossAssemblyHarness.fs" />
     <Compile Include="FabricatedGuest.fs" />
@@ -122,6 +125,7 @@
     <Compile Include="TestNativeIntSource.fs" />
     <Compile Include="TestPointerHashSynthesis.fs" />
     <Compile Include="TestRuntimeTypeHandleTarget.fs" />
+    <Compile Include="TestOpenTargetSharing.fs" />
     <Compile Include="TestCliTypeBytes.fs" />
     <Compile Include="TestCliTypeReinterpret.fs" />
     <Compile Include="TestCliTypeCellPaths.fs" />
@@ -140,6 +144,7 @@
     <Compile Include="TestMarshalOffsetOf.fs" />
     <Compile Include="TestMarshalLayoutClass.fs" />
     <Compile Include="TestMarshalBoolCharFields.fs" />
+    <Compile Include="TestMarshalFixedStringFields.fs" />
     <Compile Include="TestMarshalIllegalFieldNesting.fs" />
     <Compile Include="TestMarshalByValArrayLayout.fs" />
     <Compile Include="TestStructureMarshalerRefusal.fs" />
@@ -152,6 +157,7 @@
     <Compile Include="TestByrefContainer.fs" />
     <Compile Include="TestByteViewCrossesContainer.fs" />
     <Compile Include="TestWholeCellBytesWrite.fs" />
+    <Compile Include="PointerByteModel.fs" />
     <Compile Include="TestPointerArrayCellByteView.fs" />
     <Compile Include="TestPointerFieldByteView.fs" />
     <Compile Include="TestPointerStructByteViewCells.fs" />
@@ -187,13 +193,16 @@
     <Compile Include="TestNullaryIlOp.fs" />
     <Compile Include="TestByrefAlignmentAgainstHost.fs" />
     <Compile Include="TestIlDecoding.fs" />
+    <Compile Include="TestEncodedMethodBody.fs" />
     <Compile Include="TestStackMemoryPool.fs" />
     <Compile Include="TestNativeMemoryPool.fs" />
     <Compile Include="TestMemoryPoolFill.fs" />
+    <Compile Include="TestMemoryPoolModel.fs" />
     <Compile Include="TestNativeAddressSpace.fs" />
     <Compile Include="TestSeedForOracle.fs" />
     <Compile Include="TestRealRuntimeCleanup.fs" />
     <Compile Include="TestRealRuntimeConcurrent.fs" />
+    <Compile Include="TestRealRuntimeEnvironment.fs" />
     <Compile Include="TestRealRuntimeInPlace.fs" />
     <Compile Include="TestRealRuntimeStandardInput.fs" />
     <Compile Include="TestRuntimeConfig.fs" />
@@ -300,6 +309,7 @@
     <Compile Include="TestFieldBindingFailure.fs" />
     <Compile Include="TestEscapeAnalysis.fs" />
     <Compile Include="TestEscapeAnalysisConstraintViolation.fs" />
+    <Compile Include="TestEscapeAnalysisCircularHierarchy.fs" />
     <Compile Include="TestConstrainedType.fs" />
     <Compile Include="TestFunctionPointerConcretization.fs" />
     <Compile Include="Netstandard21FSharpCore.fs" />
@@ -354,6 +364,7 @@
     <Compile Include="TestFileAdvicePal.fs" />
     <Compile Include="TestNotifyEventsPal.fs" />
     <Compile Include="TestOpenFlagsPal.fs" />
+    <Compile Include="TestUnlinkAtFlagsPal.fs" />
     <Compile Include="TestPipeFlagsPal.fs" />
     <Compile Include="TestFileSystemTypePal.fs" />
     <Compile Include="TestFileLockingPal.fs" />
@@ -371,6 +382,7 @@
     <Compile Include="TestUserBufferCheck.fs" />
     <Compile Include="TestUserBufferFault.fs" />
     <Compile Include="TestPlatformSocketSupport.fs" />
+    <Compile Include="TestSystemNativePlatformConstants.fs" />
     <Compile Include="TestPipeCreationSupport.fs" />
     <Compile Include="TestBufferRangeFit.fs" />
     <Compile Include="TestNonCryptoRandom.fs" />
@@ -425,6 +437,7 @@
     <Compile Include="TestAtomicAccessWidth.fs" />
     <Compile Include="TestInterlockedAtACellOfAnotherType.fs" />
     <Compile Include="TestAtomicAccessAtRawMemory.fs" />
+    <Compile Include="TestReadNullTerminated.fs" />
     <Compile Include="TestFabricatedInterlockedOnWrappedEnumAtRawMemory.fs" />
     <Compile Include="TestObjectHeaderWord.fs" />
     <Compile Include="TestObjectHeaderInflation.fs" />
@@ -479,8 +492,11 @@
     <Compile Include="TestFabricatedArrayByrefAdd.fs" />
     <Compile Include="TestFabricatedCpblk.fs" />
     <Compile Include="TestNullBlockOperationRefusals.fs" />
+    <Compile Include="TestNativeHeapRefusals.fs" />
     <Compile Include="TestSinCosOverlapRefusals.fs" />
+    <Compile Include="TestChflagsRefusals.fs" />
     <Compile Include="TestMathFTruncateSignallingNaN.fs" />
+    <Compile Include="TestFileTimesRefusals.fs" />
     <Compile Include="TestFusedMultiplyAddNaN.fs" />
     <Compile Include="TestUnsafeAsPointerOperandRefusal.fs" />
     <Compile Include="TestFabricatedRankOneArrayCast.fs" />
@@ -536,11 +552,13 @@
     <Compile Include="TestStaticVirtualOverrideOrderRefusals.fs" />
     <Compile Include="TestStaticVirtualOverrideOrder.fs" />
     <Compile Include="TestNextCallReturnAddressRefusal.fs" />
+    <Compile Include="TestCanonicalRefusalThroughEmittedStub.fs" />
     <Compile Include="TestFabricatedCallArgumentCoercion.fs" />
     <Compile Include="TestFabricatedStructArgumentRefusal.fs" />
     <Compile Include="TestFabricatedTypedReferenceInstantiation.fs" />
     <Compile Include="TestTypedReferenceArgumentPerRuntime.fs" />
     <Compile Include="TestFabricatedEntryPoint.fs" />
+    <Compile Include="TestCircularBaseType.fs" />
     <Compile Include="TestFabricatedNativeKind.fs" />
     <Compile Include="TestFabricatedIntrinsicWithoutIl.fs" />
     <Compile Include="TestFabricatedMethodWithoutIl.fs" />
@@ -567,6 +585,7 @@
     <Compile Include="TestNativeContractTable.fs" />
     <Compile Include="TestNativeIdentity.fs" />
     <Compile Include="TestNativeDispatch.fs" />
+    <Compile Include="TestNativeEnumDeclarations.fs" />
     <Compile Include="TestSharedNativeField.fs" />
     <Compile Include="TestVmBoundField.fs" />
     <Compile Include="TestVmLaidOutClass.fs" />
@@ -622,6 +641,9 @@
     <Compile Include="TestHostPath.fs" />
     <Compile Include="TestCalliSuspensionOutcome.fs" />
     <Compile Include="TestStepEffectStreaming.fs" />
+    <Compile Include="UserGuideGuest.fs" />
+    <Compile Include="TestUserGuide.fs" />
+    <Compile Include="TestUserGuideSweeps.fs" />
     <Compile Include="TestMultiProgram.fs" />
     <Compile Include="TestProgramChoice.fs" />
     <Compile Include="TestSeveralPrograms.fs" />
@@ -629,6 +651,7 @@
     <Compile Include="TestAspNetTwoProcess.fs" />
     <Compile Include="TestFinallyChain.fs" />
     <Compile Include="TestThreadStateFrames.fs" />
+    <Compile Include="TestStackSlotAddress.fs" />
   </ItemGroup>
   <ItemGroup>
     <!--
@@ -700,6 +723,8 @@
     <FootprintInput Include="..\WoofWare.PawPrint.Test.ConsumerCases" />
     <!-- TestFSharpConsumerCases builds this project. -->
     <FootprintInput Include="..\WoofWare.PawPrint.Test.FSharpConsumerCases" />
+    <!-- TestUserGuide reads these documents. -->
+    <FootprintInput Include="..\docs\user" />
   </ItemGroup>
 
   <ItemGroup>
@@ -707,6 +732,7 @@
     <ProjectReference Include="../WoofWare.PawPrint.Analysis/WoofWare.PawPrint.Analysis.fsproj"/>
     <ProjectReference Include="../WoofWare.PawPrint.Logging/WoofWare.PawPrint.Logging.fsproj"/>
     <ProjectReference Include="../WoofWare.PawPrint.App/WoofWare.PawPrint.App.fsproj"/>
+    <ProjectReference Include="../WoofWare.PawPrint.Test.UserGuide/WoofWare.PawPrint.Test.UserGuide.fsproj"/>
   </ItemGroup>
 
   <ItemGroup>
@@ -721,6 +747,5 @@
     <PackageReference Include="FsCheck.NUnit" Version="3.3.2" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1"/>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0"/>
-    <PackageReference Include="WoofWare.DotnetRuntimeLocator" Version="0.6.1"/>
   </ItemGroup>
 </Project>

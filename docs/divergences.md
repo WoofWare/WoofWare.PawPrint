@@ -14,11 +14,11 @@ If a program of yours hits one of these, the workaround is usually to rewrite th
 
 **CoreCLR**: For a type whose `TypeAttributes` includes the `BeforeFieldInit` flag (Roslyn applies this to every type without an explicit `static T()`), the runtime may defer the `.cctor` past instance creation, instance method calls, and static method calls, and only commits to running it before the first *static-field access* on the type. In practice CoreCLR's JIT does defer.
 
-**PawPrint**: Runs `.cctor` eagerly on `newobj`, `Activator.CreateInstance<T>()`, and the other instance-creation paths, regardless of `BeforeFieldInit`. A user program may therefore observe `.cctor` side effects (logging, `Tracker.Flag = true`, an exception thrown out of a field initialiser) one event earlier than CoreCLR would emit them.
+**PawPrint**: Ignores `BeforeFieldInit`, and runs every type's `.cctor` when ECMA-335 I.8.9.5 requires it of a type without the flag: at the first access to a static field, or the first call to a static method, to a constructor, or to an instance method of a value type. A user program may therefore observe `.cctor` side effects (logging, `Tracker.Flag = true`, an exception thrown out of a field initialiser) earlier than CoreCLR would emit them, or where CoreCLR would never run the `.cctor` at all.
 
-**Spec status**: Compliant. ECMA-335 II.10.5.3.2 explicitly allows the runtime to run a `BeforeFieldInit` `.cctor` earlier than the latest legal moment; "eager always" is one of the legal schedules.
+**Spec status**: Compliant. ECMA-335 I.8.9.5 has a `BeforeFieldInit` `.cctor` run "at, or sometime before, first access to any static field", so running it at an earlier event is one of the legal schedules.
 
-**Why we chose this**: PawPrint's headline goal is deterministic simulation. CoreCLR's `BeforeFieldInit` schedule depends on JIT inlining decisions, tier-up timing, and other runtime state that is hard to reproduce. A schedule of the form "always at the first use" is simpler to reason about and trivially reproducible across runs. We also already need a consistent rule because the static-access opcodes do not yet trigger `.cctor` themselves — closing both gaps coherently is a larger refactor than has been done so far.
+**Why we chose this**: PawPrint's headline goal is deterministic simulation. CoreCLR's `BeforeFieldInit` schedule depends on JIT inlining decisions, tier-up timing, and other runtime state that is hard to reproduce. A schedule of the form "always at the first use" is simpler to reason about and trivially reproducible across runs.
 
 **Observable example**:
 
@@ -36,7 +36,7 @@ var c = new C();
 // PawPrint: Tracker.CctorRan is true.
 ```
 
-**Where this lives in code**: The eager triggers are `UnaryMetadataObjectOps.fs` (`newobj`) and the `Activator.CreateInstance<T>()` intrinsic in `IlMachineStateExecution.fs`. A trigger-aware central policy is sketched in the PR conversation that introduced the Activator intrinsic; nobody has implemented it yet.
+**Where this lives in code**: For a call, `IlMachineStateExecution.callMethod` marks the new frame, and `AbstractMachine.runPendingTypeInit` runs the `.cctor` before the frame's first instruction. For a static field, the opcodes in `UnaryMetadataFieldOps.fs` run it themselves, through `IlMachineStateExecution.loadClass`.
 
 ## Last-bit results of the transcendental `Math` functions
 
@@ -477,31 +477,29 @@ static int Main(string[] args) =>
 Note this is deliberately *unlike* the same character in `AppContextProperties`, which truncates. The difference is not a preference: a real `hostpolicy` genuinely truncates a config property when it assigns a `char_t*` into a `pal::string_t`, so truncation there is what faithfulness means, whereas nothing truncates argv because the value never comes into existence to be truncated.
 
 
-## A `runtimeconfig.json` is validated only where PawPrint reads it
+## A `runtimeconfig.json` which .NET versions read differently is refused
 
-**CoreCLR**: `hostpolicy` parses the whole file with rapidjson, which rejects the *entire document* for faults anywhere in it — a numeric token too large to store in a double (`kParseErrorNumberTooBig`, so `1e400`), an unpaired `\uD800` surrogate escape (`kParseErrorStringUnicodeSurrogateInvalid`), and the rest of its error surface. A fault in a section nobody reads is still fatal: for the main config the app does not launch, and for `runtimeconfig.dev.json` the whole sidecar is ignored.
+**CoreCLR**: Which properties a guest starts with can depend on more than its runtimeconfig files. Where a property is set twice to different values, in one file or once in each of `runtimeconfig.json` and `runtimeconfig.dev.json`, the host of .NET 11 keeps the first and those of .NET 7 to 10 keep the last. Before a `STARTUP_HOOKS` in the files, the host puts `DOTNET_STARTUP_HOOKS` from its environment. An `APP_PATHS` is read back from the binder from .NET 11 on, and returned as given before that.
 
-**PawPrint**: parses with `System.Text.Json`, whose accepted grammar is not rapidjson's. It takes `1e400` (yielding an infinity) and an unpaired surrogate escape (throwing only if you ask for the text), so a document faulty *only* in a part PawPrint never inspects is accepted here and refused there. Where the fault is in a `configProperties` value, it is caught: an overflowing number is classified `HostWouldReject`, so it behaves as a real host's rejection does. That check asks every *occurrence* of a property, including one a later duplicate shadows, because this fault stops rapidjson before it reaches the question of which duplicate wins — `{ "P": 1e400, "P": "final" }` does not launch on CoreCLR, where `{ "P": 1.5, "P": "final" }`, whose shadowed occurrence is merely unrenderable, launches with `P="final"`.
+**PawPrint**: Refuses such files, as `RuntimeConfigError.NotReproducible`. It refuses in the same way a file whose properties it cannot give exactly as the host would: a number the host holds as a double (one with a fraction or an exponent, or outside the range of a 64-bit integer), which the host writes with formatting PawPrint does not reproduce; a property which is not UTF-8, in which CoreCLR substitutes U+FFFD in a way .NET's decoder does not; and a document nested more than 1000 deep, where what the host does depends on its stack.
 
-**Spec status**: Both parsers implement RFC 8259, which constrains neither the range an implementation must accept for a number nor what it does with a lone surrogate escape. Two conforming parsers may differ here, and these two do.
+**Spec status**: Outside ECMA-335, which says nothing about host properties.
 
-**Why we chose this**: closing it means validating rapidjson's exact accept/reject surface across every token in the document, including the ones we have no other reason to look at — reimplementing another parser's error behaviour, and taking on the job of tracking it. The configurations involved are ones no build tool emits, and the failure is confined to accepting a file a real host would refuse. The narrower version, where the fault is in a property we actually read, is implemented, because that one feeds the `HostWouldReject`/`NotReproducible` classification that decides whether a dev sidecar may be ignored.
-
-One consequence is visible in that classification. An unpaired surrogate escape in a value reaches us as the same `InvalidOperationException` that invalid UTF-8 *bytes* do, and we report both as `NotReproducible`. For the bytes that is right — a real host reads them and substitutes U+FFFD. For the escape it is too strict: a real host rejects the document, so a dev sidecar containing one would be ignored and the app would launch, where PawPrint fails. Telling them apart means inspecting the raw token, and cannot be done at all for a property *name*, where materialising the text is the operation that failed.
+**Why we chose this**: PawPrint could pick a version and follow it, but the host which reads the files is the newest one installed, not the one that came with the framework the guest runs on, so nothing PawPrint is given says which version that would be. A file from `dotnet build` meets none of these cases.
 
 **Observable example**:
 
 ```jsonc
 // App.runtimeconfig.json
 {
-  "unread": 1e400,
-  "runtimeOptions": { "configProperties": { "Switch": "on" } }
+  "runtimeOptions": { "configProperties": { "Switch": "on", "Switch": "off" } }
 }
-// CoreCLR:  the app does not launch (the document fails to parse).
-// PawPrint: launches, with Switch seeded to "on".
+// .NET 10's host: launches, with Switch "off".
+// .NET 11's host: launches, with Switch "on".
+// PawPrint:       refuses to launch.
 ```
 
-**Where this lives in code**: `parseRootValue` and `renderValue` in `RuntimeConfig.fs`; the overflow check is `rejectUnparseableNumbers`, run over every occurrence before duplicate resolution, and `classificationCases` in `TestRuntimeConfig.fs` pins which faults land in which case.
+**Where this lives in code**: `RuntimeConfig.parse` in `RuntimeConfig.fs`, which asks `WoofWare.DotnetRuntimeLocator`; `classificationCases` in `TestRuntimeConfig.fs` pins which faults land in which case.
 
 ## The host-populated `AppContext` properties are absent, except the base directory
 
@@ -534,9 +532,9 @@ Console.WriteLine(AppContext.BaseDirectory);
 //           AppContext's GetBaseDirectoryCore() fallback, which is "".
 ```
 
-What PawPrint does *not* do is let a config file fill the hole itself: `RuntimeConfig.parse` refuses a `configProperties` entry that claims one of these names, exactly as a real host refuses to launch such a file. The absence above is a gap in what PawPrint can tell a guest; a forged `TRUSTED_PLATFORM_ASSEMBLIES` that the guest could not tell from the real thing would be worse than the gap.
+What PawPrint does *not* do is let a config file fill the hole itself: `RuntimeConfig.parse` refuses a `configProperties` entry that claims one of these names, as a real host refuses to launch such a file. The absence above is a gap in what PawPrint can tell a guest; a forged `TRUSTED_PLATFORM_ASSEMBLIES` that the guest could not tell from the real thing would be worse than the gap.
 
-**Where this lives in code**: `AppContextProperties.empty` in `RuntimeConfig.fs` documents the gap; `hostOwnedNames` in the same file is the refusal; `AppContextProperties.baseDirectoryOf` derives the base directory, and `ProgramStartup.start` populates it. Closing the rest would mean deciding what a simulated app's filesystem layout *is*, which is a larger question than the seeding change that surfaced it.
+**Where this lives in code**: `AppContextProperties.empty` in `RuntimeConfig.fs` documents the gap; `RuntimeConfig.parse` in the same file is the refusal; `AppContextProperties.baseDirectoryOf` derives the base directory, and `ProgramStartup.start` populates it. Closing the rest would mean deciding what a simulated app's filesystem layout *is*, which is a larger question than the seeding change that surfaced it.
 
 **Testing note**: `TestAppContextBaseDirectory.fs` holds the derivation to a transcription of hostpolicy's `get_directory` and `get_app_dir` over generated strings, and runs a guest under both runtimes that checks the property is the directory of `GetCommandLineArgs()[0]`, the one relationship a real launch fixes whatever directory it runs from.
 
@@ -556,9 +554,9 @@ That last sentence is measured, not inferred. The same program built three ways 
 | `"...IsDynamicCodeSupported": false` | False | False | False | `PlatformNotSupportedException: Dynamic code generation is not supported on this platform.` |
 | `"...IsDynamicCodeSupported": true` | True | True | True | succeeds |
 
-So setting the switch is a supported configuration that CoreCLR honours from the app's own config, and `false` yields exactly the semantics PawPrint adopts — down to the exception type and message that `sourcesImpure/DynamicCodeUnsupportedByDefault.cs` asserts. The name is not one of the eleven the hosting layer populates for itself, so a guest's `runtimeconfig.json` may legally carry it (`hostOwnedNames` in `RuntimeConfig.fs` does not list it), and the shipped `Microsoft.NETCore.App.runtimeconfig.json` declares no `configProperties` at all, so no framework config competes for it.
+So setting the switch is a supported configuration that CoreCLR honours from the app's own config, and `false` yields exactly the semantics PawPrint adopts — down to the exception type and message that `sourcesImpure/DynamicCodeUnsupportedByDefault.cs` asserts. The name is not one of the eleven the hosting layer populates for itself, so a guest's `runtimeconfig.json` may legally carry it (`RuntimeConfig.parse` accepts it), and the shipped `Microsoft.NETCore.App.runtimeconfig.json` declares no `configProperties` at all, so no framework config competes for it.
 
-**Why we chose this**: it is the truthful claim. PawPrint has no JIT, and its `System.Reflection.Emit` support is partial. It mints and runs a `DynamicMethod` a guest builds itself. It runs some of the invoke stubs CoreLib emits on its own behalf: from a method's second `MethodInfo.Invoke` onwards, the stub for a static or instance method whose parameters are all passed by value, and the stub behind `PropertyInfo.GetValue`. It does not yet run the stub for a constructor, nor the by-ref stub, which CoreLib uses for a method with a by-ref parameter and for a property setter's second call. `AssemblyBuilder`/`TypeBuilder` can define and create a type with fields, methods with IL bodies, interface implementations and method overrides, which is well short of everything a dynamic assembly can hold. `Expression.Compile()` emits and runs the small lambdas the suite's guests compile. That switch is exactly the question "can this runtime produce code at runtime?", and the honest answer to it is still no. Leaving it at the stock default means the BCL confidently taking Emit paths that PawPrint cannot finish. A guest that constructs an object twice through the same `ConstructorInfo`, or sets the same property twice by reflection, stops inside the emit machinery on a refusal naming an IL operand or a QCall, rather than on anything a guest author could act on. So does a guest that creates two `EventSource`s, as the managed socket, DNS and HTTP code does: CoreLib's custom-attribute reader sets `[EventSource(Name = ...)]` through the same property setter for each. With the switch off, those paths are simply not taken, and the ones that have no fallback raise the `PlatformNotSupportedException` a real host raises in the same configuration. Correctness over availability: PawPrint answering "no" is a guarantee it can meet, and answering "yes" was one it could not.
+**Why we chose this**: it is the truthful claim. PawPrint has no JIT, and its `System.Reflection.Emit` support is partial. It mints and runs a `DynamicMethod` a guest builds itself. It runs the invoke stubs CoreLib emits on its own behalf, from a member's second reflective invocation onwards: for a method whose parameters are all passed by value (`sourcesImpure/ReflectionInvokeThroughEmittedStub.cs`), for a method with a by-ref parameter and for a property setter (`sourcesImpure/ReflectionInvokeStubByRefArgs.cs`), and for a constructor (`sourcesImpure/ReflectionConstructorInvokeTwice.cs`). `AssemblyBuilder`/`TypeBuilder` can define and create a type with fields, methods with IL bodies, interface implementations and method overrides, which is well short of everything a dynamic assembly can hold. `Expression.Compile()` emits and runs the small lambdas the suite's guests compile. That switch is exactly the question "can this runtime produce code at runtime?", and the honest answer to it is still no. Leaving it at the stock default means libraries confidently taking paths that PawPrint cannot finish. A regular expression built with `RegexOptions.Compiled`, for one, can stop on its first match: for the pattern `[aeiouy]\d` the code the regex compiler emits passes an `object[]` to a `GetArrayDataReference` declared over `SearchValues<char>[]`, which PawPrint refuses as unverifiable (measured 2026-12-22 on .NET 10 and 11), and which is nothing a guest author could act on. With the switch off, those paths are simply not taken (the same expression is interpreted, and matches), and the ones that have no fallback raise the `PlatformNotSupportedException` a real host raises in the same configuration. Correctness over availability: PawPrint answering "no" is a guarantee it can meet, and answering "yes" is one it cannot yet.
 
 The direction of precedence is part of the choice. The baseline sits *beneath* the host's properties, so a guest whose `runtimeconfig.json` declares the switch true observes true. Forcing the value would make `AppContextSeed` stop being a faithful reproduction of what `hostpolicy` installs — the guest would read back something its own configuration did not say — and would not even buy immutability, since `AppContext.SetSwitch` remains available to the guest at any moment. What it *would* cost is the only way to ask PawPrint to exercise the dynamic-code paths it does implement, which is how the `DynamicMethod` cases in `sourcesImpure` are registered.
 
@@ -568,17 +566,16 @@ Only the *silent* case therefore diverges from CoreCLR. A guest that sets the sw
 
 One consequence worth stating: this is the first property PawPrint seeds unconditionally, so `AppContext.Setup` now runs on every guest, where previously an empty property set skipped it entirely. That is a behaviour change in its own right — `s_dataStore` is now always non-null — and it interacts with the entry in this document about the host-populated properties.
 
-What the seed is worth is measured rather than asserted. On `96f548f9` (2026-11-08), emptying `runtimeBaseline` and running the default suite and the four guest categories fails the five tests that pin the policy itself (the four in `TestDynamicCodeSupport.fs` and `DynamicCodeUnsupportedByDefault.cs`), and regresses 35 guests (49 test cases) on five blockers, each of which is the first refusal the guest reaches:
+What the seed is worth is measured rather than asserted. On `30399eb8` (2026-12-22), emptying `runtimeBaseline` and running the default suite and the four guest categories on .NET 10 fails the five tests that pin the policy itself (the four in `TestDynamicCodeSupport.fs` and `DynamicCodeUnsupportedByDefault.cs`), and regresses three guests on two blockers, each of which is the first refusal the guest reaches:
 
 | first refusal | guests |
 | --- | --- |
-| `ldfld ByReference.Value` in the by-ref invoke stub (`InvokerEmitUtil.CreateInvokeDelegate_RefArgs`): its argument points into CoreLib's `StackAllocatedByRefs`, an inline array of `ref byte`, and PawPrint finds no `Value` field there | 30. 28 reach it through `EventSourceAttribute.set_Name`: the guests that use managed sockets, DNS or `HttpContent`, both two-process fixtures and both Kestrel fixtures. The other two are `CustomAttributeNamedArgs` (an attribute's named property) and `ExpressionInterpreterByRefCall` (`int.TryParse`'s `out` parameter). |
-| `ReflectionInvocation_CompileMethod`, the QCall behind `RuntimeHelpers.CompileMethod`, which `Expression.Compile()` reaches | 2: `ExpressionLambdaCompile`, `ExpressionLambdaCompileWide`. Both pass with the switch on now that the QCall is implemented (measured 2026-11-15 on .NET 10 and 11). |
-| `newobj` naming a reflected constructor in a dynamic method, as a constructor's invoke stub does | 1: `ReflectionGetMethodFromCanonicalUnshared` |
-| `ldobj` of a reference-typed argument in the by-ref stub for a six-parameter method, refused as a byte view over an object reference | 1: `ReflectionFieldNullableDeclaringType` |
-| a stack walk that needs a declaring type for a frame of a CoreLib invoke stub, which has none | 1: `StackFrameHelperUnsharedFrames` |
+| `RuntimeMethodHandle.GetGenericParameterCount`, an InternalCall PawPrint did not then implement. `Type.GetMethod` with a generic parameter count asks it of each candidate, and ASP.NET Core, only when dynamic code is supported, looks the generic `Enum.TryParse` up that way when it first builds a request delegate for a minimal API handler that takes a parameter (`ParameterBindingMethodCache`) | 2: both Kestrel fixtures in `TestAspNetTwoProcess.fs`. Both pass with the switch on now that the InternalCall is implemented (measured 2026-12-22 on .NET 10 and 11). |
+| `StackTrace.GetStackFramesInternal` invoked by reflection through its emitted stub. `StackTrace_GetStackFramesInternal` asks whether CoreLib's own capture is calling it, which compares each calling frame's declaring type, and the stub's frame has none | 1: `StackFrameHelperUnsharedFrames`. It passes with `runtimeBaseline` emptied now that the comparison answers no for such a frame (measured 2026-12-22 on .NET 10 and 11), and `sourcesImpure/StackFrameHelperThroughEmittedStub.cs` pins that with the switch on. |
 
-Most of the 35 are not reflection tests at all: they reach an emitted invoke stub because something in their BCL path invokes the same `MethodBase` twice. The same measurement on `69e9fc29` regressed ten guests. Two of those (`UnionReflection` and `DelegateMethodInfo`) now pass with the switch on, and a third (`UnmanagedCallersOnlyForceEmitInvoke`) is no longer run as a plain guest case. The other seven still regress, on the first two rows above. The remaining 28 are guests and fixtures added since, so the count grew with the suite rather than because PawPrint lost ground. The blockers have moved deeper into the emitted code, but they still stop ordinary programs. Issue #849 carries the full measurement and the staging that would let this entry be deleted.
+On .NET 11 the default suite (less `TestEscapeAnalysis.fs`, which was not run there) and the four guest categories fail the same tests with the same refusals, and one more, which is not about dynamic code: `TestScheduleFork.fs`'s check that the shared prefix is most of a run. With no properties at all `AppContext.Setup` does not run, so startup is too short a part of that guest; the check passes with the switch declared true.
+
+The same measurement on `96f548f9` (2026-11-08) regressed 35 guests, most of them because something in their BCL path invokes the same `MethodBase` twice: CoreLib's custom-attribute reader, for instance, sets `[EventSource(Name = ...)]` through one property setter for every `EventSource` the managed socket, DNS and HTTP code creates. Those stubs now run. Issue #849 carries the earlier measurements in full, and the staging that would let this entry be deleted.
 
 **Observable example**:
 
@@ -590,8 +587,7 @@ Console.WriteLine(RuntimeFeature.IsDynamicCodeSupported);
 var m = typeof(C).GetMethod("M");
 m.Invoke(null, args);   // both: interpreted invoke path
 m.Invoke(null, args);   // CoreCLR: emitted invoke stub. PawPrint: interpreted again.
-// A guest that declares the switch true gets the emitted stub under PawPrint too: it runs
-// when M takes its parameters by value, and is refused for a by-ref parameter or a constructor.
+// A guest that declares the switch true gets the emitted stub under PawPrint too.
 
 new DynamicMethod("f", typeof(int), Type.EmptyTypes, typeof(C));
 // CoreCLR:  succeeds.
@@ -602,7 +598,7 @@ new DynamicMethod("f", typeof(int), Type.EmptyTypes, typeof(C));
 
 Reflection.Emit support has since begun, which sharpens rather than changes the entry above. `ModuleHandle_GetDynamicMethod` — the QCall behind `DynamicMethod.GetMethodDescriptor()` — is implemented (`NativeModuleHandle.fs`, pinned by `TestNativeGetDynamicMethod.fs` and `sourcesImpure/DynamicMethodStubFromModule.cs`), so a guest that overrides the switch to true can mint a dynamic method, and that QCall reads the method's IL back out of its `DynamicResolver` (`DynamicMethodBody.fs`) so the minted method carries a decoded body. Such a method now also *runs*: bound to a delegate or called from another dynamic method, with string, type, field and dynamic-method scope operands, with `ldtoken` naming a type, and with `try`/`catch`/`filter`/`finally`/`fault` regions. `ldtoken` is the one type-shaped opcode that does *not* narrow its operand to a closed type — measured on real .NET, `ldtoken` of an open generic definition, of a bare generic parameter, of `System.Void`, of a byref and of a pointer all run and all round-trip through `Type.GetTypeFromHandle`, where `newarr`/`sizeof`/`box` and the rest refuse the first three — so it reads the scope entry through `DynamicScopeOperand.typeHandleTarget` rather than `closedType`. Reflected methods named by `call`, `callvirt` and `newobj` resolve, which is what lets CoreLib's invoke stubs run, a constructor's included. What is still refused by name: a resolver built through `DynamicILInfo` (whose exception clauses arrive as a raw EH blob, not as `__ExceptionInfo` records), and a body naming a scope entry PawPrint cannot resolve — a method named by any other opcode (`ldftn`, `ldvirtftn`, `jmp`), `ldtoken` naming a field or a method, and `calli` signature blobs, each refused with its own measured reason in `IlDecoding.scopeOperandKind`. `ldtoken` of a field is a gap rather than an error: real .NET resolves it, including for a field of an *open* generic definition where `ldfld` of the same field is an `InvalidProgramException`, so it needs a field walk that does not narrow the declaring type the way `DynamicScopeOperand.field` does.
 
-The baseline nonetheless stays `false`, and stays truthful: "can this runtime produce code at runtime?" is answered for the whole of Reflection.Emit and for every use the BCL makes of it, and the measurement above shows PawPrint still unable to finish the uses ordinary programs reach. Revisit this entry and the baseline together when emptying `runtimeBaseline` fails only the five tests that pin the policy.
+The baseline nonetheless stays `false`, and stays truthful: "can this runtime produce code at runtime?" is answered for the whole of Reflection.Emit and for every use the BCL makes of it, and the measurement above covers only the uses this suite's guests make of it. The three guests it regressed all pass with `runtimeBaseline` emptied now (measured together 2026-12-22 on .NET 10 and 11, without rerunning the rest of the suite), but ordinary uses outside the suite, such as the compiled regular expression above, still stop. Revisit this entry and the baseline together when that expression runs and emptying `runtimeBaseline` fails only the five tests that pin the policy, and that `TestScheduleFork.fs` check on .NET 11.
 
 Four divergences within `DynamicMethod` support are worth recording, all narrow.
 
@@ -1165,10 +1161,12 @@ Console.WriteLine(Environment.TickCount64 - before);
 ```
 
 **Where this lives in code**: `EmulatedKernel.VirtualClockTicks` is the clock, a view in
-100 ns ticks of the kernel's `UnixMachineState.NanosecondsSinceBoot`, and
-`EmulatedKernel.InstructionCostTicks` the rate; `Program.stepPrepared` is its only writer, via
-the validating `EmulatedKernel.withVirtualClockTicks`. The three shim entry points the guest
-sees are `systemTimeAsTicks`, `monotonicTimestampNanos` and `lowResolutionTimestampMs` in
+100 ns ticks of `UnixSystem.nanosecondsSinceBoot` in the kernel,
+[WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel), and
+`MachineClock.InstructionCostTicks` is the rate. Only `MultiProgram.advance` writes the clock: it
+charges each instruction through `EmulatedKernel.retireStep`, and jumps through
+`EmulatedKernel.withVirtualClockTicks`. The three shim entry points the guest sees are
+`systemTimeAsTicks`, `monotonicTimestampNanos` and `lowResolutionTimestampMs` in
 `Native/ClockPal.fs`, each reading the kernel's `UnixClock.clockGettime` for the clock the real
 shim reads on the simulated flavour. `TestSchedulerSleepFairness` pins that a sleeping thread
 is observably asleep.
@@ -1485,6 +1483,61 @@ byte[] a = GC.AllocateUninitializedArray<byte>(2048);
 documents the flag handling; `sourcesPure/GcAllocateArray.cs` covers the API while
 deliberately never reading an uninitialized element before writing it.
 
+## `realloc` always moves the block
+
+**CoreCLR**: `NativeMemory.Realloc` and `Marshal.ReAllocHGlobal` call the C library's `realloc`, which
+often resizes the block where it is and returns the pointer it was given.
+
+**PawPrint**: `realloc` always answers a new address, and frees the old block, even when the size does
+not change.
+
+**Spec status**: Compliant. C says that `realloc` returns a pointer to a new object, which may have the
+old one's address, and that the old pointer is not to be used again.
+
+**Why we chose this**: a guest that goes on using the old pointer has a bug which real .NET hides
+whenever the block happens not to move. Here every access through it stops with a use-after-free.
+
+**Observable example**:
+
+```csharp
+void* p = NativeMemory.Alloc(100);
+void* q = NativeMemory.Realloc(p, 100);
+Console.WriteLine(p == q);
+// CoreCLR:  True on both macOS and glibc, as measured.
+// PawPrint: False.
+```
+
+## A stack address multiplied as an `int` or `uint` is a made-up number
+
+**CoreCLR**: a local variable or argument has an address, which a guest can take, truncate to 32 bits
+and do arithmetic on. The address is different in each run.
+
+**PawPrint**: gives no stack slot a number for its address, and refuses arithmetic that needs one, except
+to multiply its low 32 bits with `mul`. It then uses the bits the address would have on a stack that held
+the arguments and local variables of the thread's frames and nothing else. They are the same in each
+run with the same seed. They are also a multiple of 8, where CoreCLR may put a slot smaller than 8 bytes
+at an address that is not.
+
+**Spec status**: Compliant. Nothing says where a stack slot is, and the bits are those of one place it
+could be.
+
+**Why we chose this**: .NET 11's CoreLib gets a random-looking number this way, in
+`System.Threading.Backoff.Exponential`, to decide how long a thread waits before it tries again for
+something contended. No program can rely on the number, and 32 bits of an address cannot be turned back
+into a pointer on a 64-bit machine.
+
+**Observable example**:
+
+```csharp
+int x = 0;
+uint three = 3;
+Console.WriteLine((uint)&x * three);
+// CoreCLR:  a different number in each run, as measured on macOS.
+// PawPrint: the same number in each run.
+```
+
+**Where this lives in code**: `StackSlotAddress.fs`.
+
 ## An unwritten byte of `localloc` or `malloc` memory reads as `0xCD`
 
 **CoreCLR**: `localloc` in a method without the `localsinit` flag (all of CoreLib, which is
@@ -1754,16 +1807,17 @@ foreach (string entry in Directory.EnumerateFileSystemEntries("d"))
 // readdir filled. One getdents call at a time, each filesystem's rule above.
 ```
 
-**Where this lives in code**: `VirtualFileSystem.nextDirectoryEntry` and the `DirectoryCursor` type
-beside it. [`TestDirectoryEnumeration.fs`](https://github.com/Smaug123/WoofWare.PosixKernel/blob/main/WoofWare.PosixKernel.Test/TestDirectoryEnumeration.fs), in the kernel's repository, pins every case above, including
-the property that deleting each name as it is returned always empties the directory.
+**Where this lives in code**: in the kernel, [WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel):
+`VirtualFileSystem.nextDirectoryEntry` and the `DirectoryCursor` type beside it. The kernel's
+`TestDirectoryEnumeration` pins every case above, including the property that deleting each name as
+it is returned always empties the directory.
 
 ## Directory enumeration order is the model's own, not any kernel's
 
 **CoreCLR (and any Unix)**: the order `readdir(3)` returns names in is arbitrary and machine-
 specific, and *no* entry has a fixed position — the dots included. Measured, the same seven names
 come back as `z é a sub ls C b` on APFS and `b a C é z sub ls` on a Linux overlay. On the two
-filesystems this library models, the order is an exact rule nonetheless: tmpfs yields the newest link
+filesystems the kernel models, the order is an exact rule nonetheless: tmpfs yields the newest link
 first and APFS orders by a hash of the name (the table in the section above), and both put the dots
 first. A directory holding the single name `z` enumerates as:
 
@@ -1781,8 +1835,8 @@ where the dots come *last* and in the other order. What separates the machines w
 the two that disagree are both ext4, so it is a property of the individual filesystem rather than
 of the flavour, and no claim is made here about which property.
 
-**PawPrint**: the directory's names in unsigned byte order, which is the order
-`DirectoryContent.Entries` already holds them in, and *then* `..` and `.` — the dots last.
+**PawPrint**: the directory's names in unsigned byte order, which is the order the kernel already
+holds them in, and *then* `..` and `.` — the dots last.
 Deterministic across runs and machines, which is the whole point of the interpreter.
 
 **Spec status**: unspecified. No portable program may depend on enumeration order, and any that does
@@ -1807,10 +1861,11 @@ filesystem. Any one of the first two could be reproduced, but none is *the* orde
 determinism and cost, and the map's own order is free. That order is unsigned byte order, because a name *is* its bytes: `UnixByteString`'s
 comparison, lexicographic with a proper prefix first.
 
-**Where this lives in code**: `VirtualFileSystem.nextDirectoryEntry`. Every test that compares a
-listing sorts it first, and `TestVirtualFileSystemAgainstHost`'s
-`the model lists exactly the names this kernel lists` compares sets rather than sequences for
-exactly this reason. `sourcesPure/EnumerateSeeded.cs` sorts the shim's own walk too, dots included,
+**Where this lives in code**: `VirtualFileSystem.nextDirectoryEntry` in the kernel,
+[WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel). Every test that compares a listing
+sorts it first, and the kernel's `TestVirtualFileSystemAgainstHost` compares sets rather than
+sequences (`the model lists exactly the names this kernel lists`), for exactly this reason.
+`sourcesPure/EnumerateSeeded.cs` sorts the shim's own walk too, dots included,
 since it is the differential tier and may claim only what holds on every machine either runtime
 might run on.
 
@@ -1837,8 +1892,8 @@ three, which macOS would refuse. The Linux flavour binds any NUL-free bytes, as 
 EILSEQ falls among the other refusals is modelled as measured: last, after `NAME_MAX` and the parent's
 write permission.
 
-A host's filesystem seed is held to the same rule as a binding, as it is to `NAME_MAX`: a Darwin seed
-holding a name that is not UTF-8 is refused with `CurrentDirectoryFault.SeedNameNotBindable`.
+A host's filesystem seed is held to the same rule as a binding, as it is to `NAME_MAX`: a run whose
+Darwin seed holds a name that is not UTF-8 is refused before it starts.
 
 **Spec status**: POSIX guarantees only its portable filename character set. Which other names a
 filesystem accepts is up to the filesystem.
@@ -1855,13 +1910,14 @@ a file with a `string`, which CoreLib encodes as UTF-8 before the call. So bytes
 arrive only through a hand-rolled P/Invoke, and that case is modelled exactly. A guest naming a file
 after a noncharacter, or stacking 33 accents on one letter, is much rarer.
 
-**Where this lives in code**: `BindableEntryNames.StrictUtf8`, applied as the last step of
-`CreatingOpenRules.verdict`, `MkDirRules.verdict` and `RenameRules.verdict`. The three over-admitted
-classes are pinned deliberately by `TestUnixPathBytes`'s
-`Darwin binds the valid UTF-8 that APFS refuses, by choice`, and against a live APFS by
-`TestBindingAgainstHost`'s `the model's Darwin binds what APFS refuses, and only that`, so a change on
-either side is noticed. A faithful model would be a new `BindableEntryNames.AppleUnicode` case beside
-`StrictUtf8`, and those two tests are the ones it would flip. The probes and the full measurement are in
+**Where this lives in code**: `BindableEntryNames.StrictUtf8` in the kernel,
+[WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel), which every call that binds a name
+applies last. The three over-admitted classes are pinned deliberately by the kernel's
+`TestUnixPathBytes` (`Darwin binds the valid UTF-8 that APFS refuses, by choice`), and against a
+live APFS by its `TestBindingAgainstHost`
+(`the model's Darwin binds what APFS refuses, and only that`), so a change on either side is
+noticed. A faithful model would be another case beside `StrictUtf8`, and those two tests are the
+ones it would flip. The probes and the full measurement are in
 `docs/plans/2026-09-20-unix-path-bytes.md` §1.1 and its sibling directory.
 
 ## A directory descriptor's position is not reported part of the way through a scan
@@ -1910,8 +1966,9 @@ by *inferring* its number (descriptors are handed out lowest-free, so an `open` 
 does that deliberately, to check that the interpreter's own bookkeeping survives a guest closing it,
 and that a `readdir` through the closed descriptor answers EBADF as a real libc's does.
 
-**Where this lives in code**: the directory arm of `UnixDescriptor.lseek` (`LSeekRefusal.DirectoryPosition`),
-and `UnixNamespace.readDirectoryEntry` (`ReadDirectoryRefusal.UnenumerablePosition`).
+**Where this lives in code**: in the kernel, [WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel):
+the directory arm of `UnixDescriptor.lseek` (`LSeekRefusal.DirectoryPosition`), and
+`UnixNamespace.readDirectoryEntry` (`ReadDirectoryRefusal.UnenumerablePosition`).
 
 ## A failing `getcwd` leaves the caller's buffer untouched
 
@@ -1947,7 +2004,7 @@ unmapped destination on macOS 26.6:
 
 1016 is neither PATH_MAX (1024) nor any documented constant — it is one libc build's internal slack,
 selecting between the `__getcwd` syscall and the user-space backward assembly. PawPrint models
-kernels, not that route selection, so `UnixPathResolution.getcwd` **refuses** an unwritable destination for
+kernels, not that route selection, so it **refuses** an unwritable destination for
 any capacity of two or more, on that flavour, whatever the path length. This deliberately
 over-refuses the top row, where the real call answers ERANGE: a refusal says "this library cannot
 tell you", where encoding 1016 would answer ERANGE for calls that really die. At capacity 0 and 1 it
@@ -1966,9 +2023,10 @@ partial measurements were wrong in different ways, one of them writing past the 
 success, so no BCL caller can see this. It takes a hand-rolled P/Invoke that ignores a NULL return
 and reads its buffer anyway.
 
-**Where this lives in code**: `UnixPathResolution.getcwd` in the kernel's [`UnixPathResolution.fs`](https://github.com/Smaug123/WoofWare.PosixKernel/blob/main/WoofWare.PosixKernel/UnixPathResolution.fs) returns
-`GetCwdAnswer.Failed` carrying an errno and nothing else; the measurements are recorded on
-`GetCwdOrphanAnswer.ShortestPathFirst` in `SimulatedUnixPlatform.fs`.
+**Where this lives in code**: in the kernel, [WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel):
+`UnixPathResolution.getcwd` returns `GetCwdAnswer.Failed` carrying an errno and nothing else, and the
+measurements are recorded on `GetCwdOrphanAnswer.ShortestPathFirst`.
+
 ## A faulting `getsockname` copies out no partial address
 
 **Both flavours** copy the address towards the caller before they discover that the destination
@@ -2003,9 +2061,10 @@ blob only on success, so no BCL caller reads either. The length store is unreach
 hand-rolled P/Invoke: the shim passes `getsockname(2)` a local `socklen_t` and copies it back to the
 caller only when the call succeeded.
 
-**Where this lives in code**: `UnixSocket.getsockname` in the kernel's [`UnixSocket.fs`](https://github.com/Smaug123/WoofWare.PosixKernel/blob/main/WoofWare.PosixKernel/UnixSocket.fs); the
-length divergence is recorded on `GetSockNameFaultLength` in `SimulatedUnixPlatform.fs`, and is
-Linux's only from 6.18: before that Linux, like Darwin, leaves the cell as the caller declared it.
+**Where this lives in code**: `UnixSocket.getsockname` in the kernel,
+[WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel). The length divergence is recorded on
+the kernel's `GetSockNameFaultLength`, and is Linux's only from 6.18: before that Linux, like
+Darwin, leaves the cell as the caller declared it.
 
 ## A guest buffer is taken to fit the address space for any count that could fit it
 
@@ -2023,6 +2082,6 @@ makes, since its counts are span lengths. A hand-rolled P/Invoke that passes a c
 of its buffer, on a file with too little in it to reach the end, gets an answer where a real Linux
 kernel might say EFAULT. Darwin checks no range up front, so it is unaffected.
 
-**Where this lives in code**: `UserBufferCheck.faultsBeforeOperationFor` in the kernel's
-[`UserBuffer.fs`](https://github.com/Smaug123/WoofWare.PosixKernel/blob/main/WoofWare.PosixKernel/UserBuffer.fs); the probe is
+**Where this lives in code**: `UserBufferCheck.faultsBeforeOperationFor` in the kernel,
+[WoofWare.PosixKernel](https://github.com/Smaug123/WoofWare.PosixKernel). The probe is
 `docs/plans/2026-08-23-posix-kernel-extraction/transfer-counts.c`.

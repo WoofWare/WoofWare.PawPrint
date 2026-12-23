@@ -1730,80 +1730,6 @@ module internal UnsafeAccessorDispatch =
                 failwith
                     $"TODO: %s{describe} carries an [UnsafeAccessorType] at position %d{next.Sequence} whose blob is not a prolog and one string; what CoreCLR raises for it is not modelled"
 
-        let resolverType =
-            baseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Reflection" "TypeNameResolver"
-            |> Option.defaultWith (fun () ->
-                failwith $"%s{describe}: CoreLib defines no System.Reflection.TypeNameResolver"
-            )
-
-        // The overload over a span, which the VM's own entry point forwards to on both .NET 10 and
-        // .NET 11 (where that entry point became `[UnmanagedCallersOnly]`).
-        let resolverMethod =
-            resolverType.Methods
-            |> List.filter (fun m ->
-                m.Name = "GetTypeHelper"
-                && m.IsStatic
-                && (
-                    match m.Signature.ParameterTypes with
-                    | [ TypeDefn.GenericInstantiation _
-                        _
-                        TypeDefn.PrimitiveType PrimitiveType.Boolean
-                        TypeDefn.PrimitiveType PrimitiveType.Boolean
-                        TypeDefn.PrimitiveType PrimitiveType.IntPtr ] -> true
-                    | _ -> false
-                )
-            )
-            |> function
-                | [ m ] -> m
-                | ms ->
-                    failwith
-                        $"%s{describe}: expected exactly one TypeNameResolver.GetTypeHelper(ReadOnlySpan<char>, RuntimeAssembly, bool, bool, IntPtr) in CoreLib, found %d{ms.Length}"
-
-        let state, concretized =
-            ExecutionConcretization.concretizeMethodWithAllGenerics
-                loggerFactory
-                baseClassTypes
-                ImmutableArray.Empty
-                resolverMethod
-                ImmutableArray.Empty
-                state
-
-        let resolver, _ = BindingStop.bound concretized
-
-        let nameAddr, state =
-            IlMachineState.allocateManagedString loggerFactory baseClassTypes typeName state
-
-        let span, state =
-            match IlMachineState.cliTypeZeroOfHandle state baseClassTypes resolver.Signature.ParameterTypes.[0] with
-            | CliType.ValueType span, state -> span, state
-            | other, _ -> failwith $"BUG: %s{describe}: ReadOnlySpan<char> zeroed to %O{other}"
-
-        let referenceField =
-            IlMachineState.requiredOwnInstanceFieldId state span.Declared "_reference"
-
-        let lengthField =
-            IlMachineState.requiredOwnInstanceFieldId state span.Declared "_length"
-
-        let firstChar =
-            ManagedPointerSource.Byref
-                {
-                    Root = ByrefRoot.StringCharAt (nameAddr, 0)
-                    Projections = []
-                }
-
-        let span =
-            span
-            |> CliValueType.WithFieldSetById
-                referenceField
-                (EvalStackValue.toCliTypeCoerced
-                    (CliValueType.DereferenceFieldById referenceField span)
-                    (EvalStackValue.ManagedPointer firstChar))
-            |> CliValueType.WithFieldSetById
-                lengthField
-                (EvalStackValue.toCliTypeCoerced
-                    (CliValueType.DereferenceFieldById lengthField span)
-                    (EvalStackValue.Int32 (Int32Source.Verbatim typeName.Length)))
-
         let requestingAssembly, state =
             NativeRuntimeTypeHelpers.getOrAllocateRuntimeAssembly
                 loggerFactory
@@ -1821,32 +1747,16 @@ module internal UnsafeAccessorDispatch =
                         MethodHandles = methodHandles
                     }
             }
-            |> IlMachineState.pushToEvalStack (CliType.ValueType span) thread
-            |> IlMachineState.pushToEvalStack (CliType.ObjectRef (Some requestingAssembly)) thread
-            |> IlMachineState.pushToEvalStack (CliType.ofBool true) thread // throwOnError
-            |> IlMachineState.pushToEvalStack (CliType.ofBool false) thread // requireAssemblyQualifiedName
-            |> IlMachineState.pushToEvalStack
-                (CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.MethodHandlePtr accessorId)))
-                thread
 
         let state, commitment =
-            IlMachineStateExecution.callMethodWithCommitment
+            TypeNameResolverCall.getTypeHelper
+                describe
                 loggerFactory
                 baseClassTypes
-                None
-                ConstructionState.NotConstructing
-                IlMachineStateExecution.CallDispatch.Direct
-                false
-                false // the accessor's frame has no IL, and its program counter says it has not dispatched
-                IlMachineStateExecution.CallSiteTransition.StaysCooperative
-                resolver.Generics
-                resolver
                 thread
-                state.ThreadState.[thread]
-                None
-                ReturnValueDisposition.PushToCaller
-                ExceptionEscape.Propagate
-                None
+                typeName
+                requestingAssembly
+                (NativeIntSource.MethodHandlePtr accessorId)
                 state
 
         match commitment with

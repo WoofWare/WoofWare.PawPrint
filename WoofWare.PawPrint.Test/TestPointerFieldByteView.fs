@@ -13,8 +13,8 @@ open WoofWare.PawPrint
 ///
 /// A pointer field has no byte image, and nor does a struct holding one, so such a view reaches the
 /// field only by naming it. The only reads it can serve are the ones that cover exactly one pointer
-/// field at the width of a native int: those hand back the pointer the field holds, provenance and
-/// all. `sourcesPure/PointerFieldThroughByteView.cs` checks the guest sees the right pointee from
+/// field, as a native int or as an `int64`: those hand back the pointer the field holds, provenance
+/// and all. `sourcesPure/PointerFieldThroughByteView.cs` checks the guest sees the right pointee from
 /// every root a struct can live in. This file checks the two things a guest cannot: that the value
 /// read is *the same value* a plain read of the field would push, and that the reads which would
 /// need the field's bytes are still refused rather than answered with invented ones. Real .NET
@@ -39,6 +39,32 @@ module TestPointerFieldByteView =
 
     let private loggerFactory = snd (LoggerFactory.makeTest ())
 
+    /// `System.ByReference`: a struct of CoreLib's whose only field, `Value`, is a pointer cell.
+    let private byReference : TypeInfo<GenericParamFromMetadata, TypeDefn> =
+        bct.ByReference
+        |> Option.defaultWith (fun () -> failwith "this CoreLib has no System.ByReference")
+
+    let private concreteTypes : AllConcreteTypes =
+        // `Corelib.concretizeAll` does not register `System.ByReference`.
+        let ctx : TypeConcretization.ConcretizationContext<DumpedAssembly> =
+            {
+                TypeConcretization.ConcretizationContext.ConcreteTypes =
+                    Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
+                TypeConcretization.ConcretizationContext.LoadedAssemblies = loaded
+                TypeConcretization.ConcretizationContext.BaseTypes = bct
+            }
+
+        let _handle, ctx =
+            TypeConcretization.concretizeType
+                ctx
+                IAssemblyLoad.alreadyLoadedOnly
+                byReference.AssemblyFullName
+                ImmutableArray.Empty
+                ImmutableArray.Empty
+                (TypeDefn.FromDefinition (byReference.Identity, LoadedTypeInfo.signatureTypeKind bct loaded byReference))
+
+        ctx.ConcreteTypes
+
     let private preparedState : IlMachineState =
         let initialState =
             IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
@@ -46,7 +72,7 @@ module TestPointerFieldByteView =
         { initialState with
             TypeSystem =
                 { initialState.TypeSystem with
-                    ConcreteTypes = Corelib.concretizeAll loaded bct AllConcreteTypes.Empty
+                    ConcreteTypes = concreteTypes
                 }
         }
 
@@ -59,8 +85,23 @@ module TestPointerFieldByteView =
     let private intPtrHandle : ConcreteTypeHandle =
         AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes bct.IntPtr
 
+    let private int64Handle : ConcreteTypeHandle =
+        AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes bct.Int64
+
     let private objectHandle : ConcreteTypeHandle =
         AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes bct.Object
+
+    let private byReferenceHandle : ConcreteTypeHandle =
+        AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes byReference
+
+    /// `System.ByReference::Value`, keyed as `ldfld` and `ldflda` key it.
+    let private byReferenceValue : FieldId =
+        let value =
+            byReference.Fields
+            |> List.filter (fun field -> field.Name = "Value" && not field.IsStatic)
+            |> List.exactlyOne
+
+        FieldId.metadata byReferenceHandle value.Handle value.Name
 
     let private storageDeclared : ConcreteTypeHandle =
         AllConcreteTypes.getRequiredNonGenericHandle preparedState.TypeSystem.ConcreteTypes bct.TypedReference
@@ -69,6 +110,9 @@ module TestPointerFieldByteView =
 
     let private nativeIntTemplate : CliType =
         CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
+
+    let private pointerTemplate : CliType =
+        CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null)
 
     /// `System.IntPtr` as `Unsafe.ReadUnaligned<IntPtr>` asks for it: the wrapper, not the bare
     /// native int it flattens to.
@@ -212,6 +256,16 @@ module TestPointerFieldByteView =
         member this.Storage : CliValueType =
             storageOf this.WithLead this.WithReference this.Pointers
 
+        member this.FieldIds : FieldId list =
+            [
+                if this.WithLead then
+                    yield leadId
+                for i in 0 .. this.Pointers.Length - 1 do
+                    yield pointerId i
+                if this.WithReference then
+                    yield refId
+            ]
+
         member this.TargetOffset : int =
             fst (CliValueType.GetFieldLayoutById (pointerId this.Target) this.Storage)
 
@@ -280,79 +334,122 @@ module TestPointerFieldByteView =
 
         Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
 
-    /// A native-int-wide read that starts partway into a pointer field would need that field's
-    /// bytes, and there are none to give.
+    /// The bytes of the storage, padding included.
+    let private image (case : Case) : UInt8Source[] =
+        let storage = case.Storage
+
+        let bytes =
+            Array.create (CliValueType.SizeOf(storage).Size) (UInt8Source.Verbatim 0uy)
+
+        let write (id : FieldId) (contents : UInt8Source[]) : unit =
+            let offset = fst (CliValueType.GetFieldLayoutById id storage)
+            Array.blit contents 0 bytes offset contents.Length
+
+        if case.WithLead then
+            write leadId [| UInt8Source.Verbatim 0xA5uy |]
+
+        for i, pointer in List.indexed case.Pointers do
+            write (pointerId i) (PointerByteModel.bytesOf pointer)
+
+        if case.WithReference then
+            write refId (Array.init 8 (fun i -> UInt8Source.ReferenceByte (ManagedHeapAddress.ManagedHeapAddress 7, i)))
+
+        bytes
+
+    /// Which way a load went.
+    [<RequireQualifiedAccess>]
+    type private LoadKind =
+        | Number
+        | NamedByte
+        | RefusedForAName
+        | RefusedPastTheEnd
+
+    /// A load that covers no field exactly at a native int's width reads the bytes it reaches: as a
+    /// number if they all are numbers, as a name if it is of one byte, and otherwise not at all.
     [<Test>]
-    let ``a misaligned native-int read of a pointer field is refused`` () : unit =
+    let ``a load that is not of a whole pointer reads its bytes, or is refused`` () : unit =
         let gen =
             gen {
                 let! case = caseGen
-                let! residue = Gen.choose (1, pointerSize - 1)
-                return case, residue
-            }
 
-        let property (case : Case, residue : int) : unit =
-            let state, cursor = case.CursorAt (case.TargetOffset + residue)
-
-            messageOf (fun () ->
-                IlMachineState.readManagedByrefBytesAs
-                    bct
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    nativeIntTemplate
-            )
-            |> shouldContainText "refusing byte view"
-
-        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
-
-    /// A read narrower than a pointer, even one starting on the field's boundary, is a read of some
-    /// of the pointer's bytes.
-    [<Test>]
-    let ``a field-aligned read narrower than a pointer is refused`` () : unit =
-        let gen =
-            gen {
-                let! case = caseGen
-
-                let! template =
+                let! template, residues =
                     Gen.elements
                         [
-                            CliType.Numeric (CliNumericType.Int32 0)
-                            CliType.Numeric (CliNumericType.UInt16 0us)
-                            CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy))
+                            // At residue 0 these two are the whole field, which is handed over as such.
+                            nativeIntTemplate, (1, pointerSize - 1)
+                            CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)), (1, pointerSize - 1)
+                            CliType.Numeric (CliNumericType.Int32 0), (0, pointerSize - 1)
+                            CliType.Numeric (CliNumericType.UInt16 0us), (0, pointerSize - 1)
+                            CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy)), (0, pointerSize - 1)
                         ]
 
-                return case, template
+                let! residue = Gen.choose residues
+                return case, template, residue
             }
 
-        let property (case : Case, template : CliType) : unit =
-            let state, cursor = case.CursorAt case.TargetOffset
+        let property (cover : LoadKind -> unit) (case : Case, template : CliType, residue : int) : unit =
+            let offset = case.TargetOffset + residue
+            let state, cursor = case.CursorAt offset
 
-            messageOf (fun () ->
-                IlMachineState.readManagedByrefBytesAs
-                    bct
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    template
-            )
-            |> shouldContainText "refusing byte view"
+            let load () =
+                IlMachineState.readManagedByrefBytesAs bct state (ManagedPointerSource.requireAddressed cursor) template
 
-        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+            let image = image case
+            let size = CliType.sizeOf template
 
-    /// A pointer-wide read of a pointer field as a *number* of the same width is a read of the
-    /// pointer's bytes too, however the eval stack would later widen it.
+            if offset + size > image.Length then
+                cover LoadKind.RefusedPastTheEnd
+                messageOf load |> ignore<string>
+            else
+
+            match PointerByteModel.load template image.[offset .. offset + size - 1] with
+            | Some expected ->
+                match expected with
+                | CliType.Numeric (CliNumericType.UInt8 (UInt8Source.NativeIntByte _)) -> cover LoadKind.NamedByte
+                | _ -> cover LoadKind.Number
+
+                load () |> shouldEqual expected
+            | None ->
+                cover LoadKind.RefusedForAName
+                messageOf load |> shouldContainText "refusing byte view"
+
+        let coverage =
+            CoverageSample.check (config.WithMaxTest 500) (Arb.fromGen gen) property
+
+        // Counted over a fixed sample: a run cannot miss one by chance.
+        for kind in
+            [
+                LoadKind.Number
+                LoadKind.NamedByte
+                LoadKind.RefusedForAName
+                LoadKind.RefusedPastTheEnd
+            ] do
+            if coverage.Count kind = 0 then
+                failwith $"the property never reached %A{kind}"
+
+    /// A read of a pointer field as an `int64` agrees with a plain `ldind.i` of the field followed by
+    /// `conv.i8`, which widens the pointer without losing its provenance.
     [<Test>]
-    let ``a field-aligned int64 read of a pointer field is refused`` () : unit =
+    let ``a field-aligned int64 read of a pointer field hands over the widened pointer`` () : unit =
         let property (case : Case) : unit =
             let state, cursor = case.CursorAt case.TargetOffset
 
-            messageOf (fun () ->
-                IlMachineState.readManagedByrefBytesAs
-                    bct
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
-            )
-            |> shouldContainText "refusing byte view"
+            let expected =
+                match
+                    CliType.RuntimePointer case.Pointers.[case.Target]
+                    |> EvalStackValue.ofCliType
+                    |> EvalStackValue.toCliTypeCoerced nativeIntTemplate
+                with
+                | CliType.Numeric (CliNumericType.NativeInt source) ->
+                    CliType.Numeric (CliNumericType.Int64 (Int64Source.widenedNativeInt source true))
+                | other -> failwith $"expected a native int, got %O{other}"
+
+            IlMachineState.readManagedByrefBytesAs
+                bct
+                state
+                (ManagedPointerSource.requireAddressed cursor)
+                (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
+            |> shouldEqual expected
 
         Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
 
@@ -360,7 +457,7 @@ module TestPointerFieldByteView =
     /// an `nint` field can hold one naming a handle. Such a field has named bytes but no number, so
     /// a byte view can hand it over only as a whole native int — the same value a plain read of the
     /// field pushes — and it does so whether the storage's other fields have a byte image, hold a
-    /// reference, or hold a pointer. Read as an `int64` it is refused.
+    /// reference, or hold a pointer. Read as an `int64` it is that native int, widened.
     ///
     /// Compared as the evaluation stack sees it: a top-level field of a box is served by a reader
     /// that hands back the field in its own shape rather than the template's, which flattens to the
@@ -424,13 +521,320 @@ module TestPointerFieldByteView =
             |> EvalStackValue.ofCliType
             |> shouldEqual (EvalStackValue.ofCliType handleCell)
 
-            messageOf (fun () ->
-                IlMachineState.readManagedByrefBytesAs
-                    bct
-                    state
-                    (ManagedPointerSource.requireAddressed cursor)
-                    (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
+            IlMachineState.readManagedByrefBytesAs
+                bct
+                state
+                (ManagedPointerSource.requireAddressed cursor)
+                (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
+            |> shouldEqual (CliType.Numeric (CliNumericType.Int64 (Int64Source.widenedNativeInt source true)))
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+    /// `cursor` viewed as a struct whose only field is a pointer: what the guest's
+    /// `(Lone*)cursor` is once something has dereferenced or indexed it as a `Lone`.
+    let private asPointerStruct (cursor : ManagedPointerSource) : AddressedByref =
+        cursor
+        |> ManagedPointerSource.appendProjection (ByrefProjection.ReinterpretAs byReferenceHandle)
+        |> ManagedPointerSource.requireAddressed
+
+    /// `ldfld` of a pointer-typed field through a byte view hands over the very pointer the storage
+    /// holds there, and so agrees with `ldflda` of the field followed by an indirect load.
+    [<Test>]
+    let ``ldfld of a pointer field through a byte view hands over the pointer`` () : unit =
+        let property (case : Case) : unit =
+            let state, cursor = case.CursorAt case.TargetOffset
+            let src = asPointerStruct cursor
+            let expected = CliType.RuntimePointer case.Pointers.[case.Target]
+
+            IlMachineState.readManagedByrefField bct state src byReferenceValue
+            |> shouldEqual expected
+
+            src
+            |> AddressedByref.appendProjection (ByrefProjection.Field byReferenceValue)
+            |> IlMachineState.readManagedByref bct state
+            |> shouldEqual expected
+
+        Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
+
+    /// An `ldfld` starting partway into a stored pointer names no cell. It reads the pointer with
+    /// the bits it finds there where those bytes all have numbers, and is refused where any has
+    /// only a name or lies past the end of the storage.
+    [<Test>]
+    let ``ldfld of a pointer field misaligned with the stored pointer reads the bits there`` () : unit =
+        let gen =
+            gen {
+                let! case = caseGen
+                let! residue = Gen.choose (1, pointerSize - 1)
+                return case, residue
+            }
+
+        let property (case : Case, residue : int) : unit =
+            let state, cursor = case.CursorAt (case.TargetOffset + residue)
+
+            let read () : CliType =
+                IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
+
+            let image = image case
+            let start = case.TargetOffset + residue
+
+            if start + pointerSize > image.Length then
+                messageOf read |> ignore<string>
+            else
+
+            match PointerByteModel.load pointerTemplate image.[start .. start + pointerSize - 1] with
+            | Some expected -> read () |> shouldEqual expected
+            | None -> messageOf read |> shouldContainText "refusing byte view"
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+    /// Storage which holds a number where the view has a pointer holds that number's bits, and a
+    /// pointer with those bits is what the view reads.
+    [<Test>]
+    let ``ldfld of a pointer field over a number is the pointer with its bits`` () : unit =
+        let gen =
+            gen {
+                let! case = caseGen
+
+                let! number = Gen.oneof [ Gen.constant 0L ; ArbMap.defaults |> ArbMap.generate<int64> ]
+
+                let! besidePointer = Gen.elements [ true ; false ]
+                return case, number, besidePointer
+            }
+
+        let property (case : Case, number : int64, besidePointer : bool) : unit =
+            let numberId = FieldId.named "Number"
+
+            let storage =
+                [
+                    if case.WithLead then
+                        yield
+                            field leadId byteHandle (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 0uy)))
+                    yield
+                        field
+                            numberId
+                            int64Handle
+                            (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim number)))
+                    if besidePointer then
+                        yield
+                            field
+                                (pointerId 0)
+                                (ConcreteTypeHandle.Pointer int32Handle)
+                                (CliType.RuntimePointer case.Pointers.[0])
+                ]
+                |> synthesise
+
+            let offset = fst (CliValueType.GetFieldLayoutById numberId storage)
+            let state, cursor = cursorAt case.Root case.Nested storage offset
+
+            IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
+            |> Some
+            |> shouldEqual (
+                GuestBytes.GetBytes number
+                |> Array.map UInt8Source.Verbatim
+                |> PointerByteModel.load pointerTemplate
             )
-            |> ignore<string>
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+    [<RequireQualifiedAccess>]
+    type private UnionStore =
+        | Pointer of CliRuntimePointer
+        /// Over all of the pointer's bytes.
+        | Bits of int64
+        /// Over the upper half of the pointer's bytes.
+        | High of int32
+
+    /// Explicit layout lets a number share a pointer's bytes, and then the last store to each byte
+    /// says what it is. The pointer is read back when it was stored last, and otherwise the slot is
+    /// the pointer with the bits the numbers left there. Where a number replaced only half of a
+    /// pointer whose bytes are only named, there is no such pointer, and the one stored before is
+    /// not an answer.
+    [<Test>]
+    let ``ldfld of a pointer field in a boxed union reads what was stored last over each byte`` () : unit =
+        let bitsId = FieldId.named "Bits"
+        let highId = FieldId.named "High"
+
+        let storeGen =
+            Gen.oneof
+                [
+                    pointerGen |> Gen.map UnionStore.Pointer
+                    ArbMap.defaults |> ArbMap.generate<int64> |> Gen.map UnionStore.Bits
+                    ArbMap.defaults |> ArbMap.generate<int32> |> Gen.map UnionStore.High
+                ]
+
+        let gen =
+            gen {
+                let! declarationOrder =
+                    Gen.shuffle
+                        [
+                            { field
+                                  (pointerId 0)
+                                  (ConcreteTypeHandle.Pointer int32Handle)
+                                  (CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null)) with
+                                Offset = Some 0u
+                            }
+                            { field
+                                  bitsId
+                                  int64Handle
+                                  (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L))) with
+                                Offset = Some 0u
+                            }
+                            { field highId int32Handle (CliType.Numeric (CliNumericType.Int32 0)) with
+                                Offset = Some 4u
+                            }
+                        ]
+
+                let! stores = Gen.nonEmptyListOf storeGen
+                return List.ofArray declarationOrder, stores
+            }
+
+        let served = ref 0
+        let assembled = ref 0
+        let refused = ref 0
+
+        let property (declarationOrder : CliField list, stores : UnionStore list) : unit =
+            let union =
+                (synthesise declarationOrder, stores)
+                ||> List.fold (fun union store ->
+                    match store with
+                    | UnionStore.Pointer pointer ->
+                        CliValueType.WithFieldSetById (pointerId 0) (CliType.RuntimePointer pointer) union
+                    | UnionStore.Bits bits ->
+                        CliValueType.WithFieldSetById
+                            bitsId
+                            (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim bits)))
+                            union
+                    | UnionStore.High high ->
+                        CliValueType.WithFieldSetById highId (CliType.Numeric (CliNumericType.Int32 high)) union
+                )
+
+            let state, cursor = cursorAt Root.Boxed false union 0
+
+            let read () : CliType =
+                IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
+
+            let slot =
+                (Array.create 8 (UInt8Source.Verbatim 0uy), stores)
+                ||> List.fold (fun slot store ->
+                    match store with
+                    | UnionStore.Pointer pointer -> PointerByteModel.bytesOf pointer
+                    | UnionStore.Bits bits -> GuestBytes.GetBytes bits |> Array.map UInt8Source.Verbatim
+                    | UnionStore.High high ->
+                        Array.append slot.[0..3] (GuestBytes.GetBytes high |> Array.map UInt8Source.Verbatim)
+                )
+
+            match List.last stores, PointerByteModel.load pointerTemplate slot with
+            | UnionStore.Pointer pointer, _ ->
+                served.Value <- served.Value + 1
+                read () |> shouldEqual (CliType.RuntimePointer pointer)
+            | _, Some expected ->
+                assembled.Value <- assembled.Value + 1
+                read () |> shouldEqual expected
+            | _, None ->
+                refused.Value <- refused.Value + 1
+                messageOf read |> ignore<string>
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+        served.Value |> shouldBeGreaterThan 20
+        assembled.Value |> shouldBeGreaterThan 20
+        refused.Value |> shouldBeGreaterThan 0
+
+    /// `&((Lone*)cursor)->P`, where `P` is the pointer that is `Lone`'s only field.
+    let private pointerFieldOfView (cursor : ManagedPointerSource) : AddressedByref =
+        asPointerStruct cursor
+        |> AddressedByref.appendProjection (ByrefProjection.Field byReferenceValue)
+
+    /// The storage `cursor` views, as the struct it is.
+    let private readStorage (state : IlMachineState) (cursor : ManagedPointerSource) : CliType =
+        let cursor = ManagedPointerSource.requireAddressed cursor
+
+        let beforeTheView =
+            cursor.Projections
+            |> List.takeWhile (fun projection ->
+                match projection with
+                | ByrefProjection.ReinterpretAs _ -> false
+                | ByrefProjection.Field _
+                | ByrefProjection.ByteOffset _ -> true
+            )
+
+        { cursor with
+            Projections = beforeTheView
+        }
+        |> IlMachineState.readManagedByref bct state
+
+    /// `stind.i` into a pointer field through a byte view leaves the storage as `stfld` of the same
+    /// value leaves it: the field holds a pointer, and nothing else has changed.
+    [<TestCase true>]
+    [<TestCase false>]
+    let ``stind.i into a pointer field through a byte view stores the pointer`` (storesNull : bool) : unit =
+        let gen =
+            gen {
+                let! case = caseGen
+                let! stored = pointerGen
+                return case, stored
+            }
+
+        let property (case : Case, stored : CliRuntimePointer) : unit =
+            let payload =
+                if storesNull then
+                    CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
+                else
+                    CliType.RuntimePointer stored
+                    |> EvalStackValue.ofCliType
+                    |> EvalStackValue.toCliTypeCoerced nativeIntTemplate
+
+            let fieldAfterwards =
+                EvalStackValue.ofCliType payload
+                |> EvalStackValue.toCliTypeCoerced (CliType.RuntimePointer case.Pointers.[case.Target])
+
+            match fieldAfterwards with
+            | CliType.RuntimePointer _ -> ()
+            | other -> failwith $"expected stfld to leave a pointer in the field, got %O{other}"
+
+            let expected =
+                CliValueType.WithFieldSetById (pointerId case.Target) fieldAfterwards case.Storage
+
+            let state, cursor = case.CursorAt case.TargetOffset
+
+            let state =
+                IlMachineState.writeIndirectPrimitiveStore bct state (pointerFieldOfView cursor) payload
+
+            match readStorage state cursor with
+            | CliType.ValueType actual ->
+                for id in case.FieldIds do
+                    CliValueType.DereferenceFieldById id actual
+                    |> shouldEqual (CliValueType.DereferenceFieldById id expected)
+            | other -> failwith $"expected the storage to be a struct still, got %O{other}"
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+    /// An `int64` or a `double` is as wide as a pointer and is not one, so storing it over a pointer
+    /// field would leave a number where the next load of the field expects a pointer.
+    [<Test>]
+    let ``a store of a number over a pointer field through a byte view is refused`` () : unit =
+        let gen =
+            gen {
+                let! case = caseGen
+                // An array clears a cell with no byte image when the bytes stored are all zero.
+                let! bits = ArbMap.defaults |> ArbMap.generate<int64> |> Gen.filter (fun bits -> bits <> 0L)
+
+                let! payload =
+                    Gen.elements
+                        [
+                            CliNumericType.Int64 (Int64Source.Verbatim bits)
+                            CliNumericType.Float64 (System.BitConverter.Int64BitsToDouble bits)
+                        ]
+
+                return case, CliType.Numeric payload
+            }
+
+        let property (case : Case, payload : CliType) : unit =
+            let state, cursor = case.CursorAt case.TargetOffset
+
+            messageOf (fun () ->
+                IlMachineState.writeIndirectPrimitiveStore bct state (pointerFieldOfView cursor) payload
+            )
+            |> shouldContainText "refusing byte view"
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)

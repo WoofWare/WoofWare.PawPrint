@@ -1119,7 +1119,9 @@ module NativeMetadataImport =
 
         let state, handle =
             TypeDefn.FromDefinition (
-                ResolvedTypeIdentity.ofTypeDefinition baseClassTypes.Corelib.Name typeInfo.TypeDefHandle,
+                ResolvedTypeIdentity.ofDefinitionInAssembly
+                    baseClassTypes.Corelib.DefinitionFullName
+                    typeInfo.TypeDefHandle,
                 System.Reflection.Metadata.SignatureTypeKind.ValueType
             )
             |> IlMachineState.concretizeType

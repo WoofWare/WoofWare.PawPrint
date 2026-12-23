@@ -475,20 +475,26 @@ module TestStackShape =
             )
         )
 
-        // A member reference to a field, where one exists to try.
-        let test =
-            Assembly.readFile (LoggerFactory.makeTest () |> snd) typeof<RunResult>.Assembly.Location
+        // A member reference to a field.
+        let domain =
+            Assembly.readFile (LoggerFactory.makeTest () |> snd) typeof<DumpedAssembly>.Assembly.Location
 
-        for KeyValue (handle, reference) in test.Members do
+        let mutable fields = 0
+
+        for KeyValue (handle, reference) in domain.Members do
             match reference.Signature with
             | MemberSignature.Field _ ->
+                fields <- fields + 1
+
                 StackShapeTokens.ofMetadataToken
-                    test
+                    domain
                     GenericBinding.AtDefinition
                     UnaryMetadataTokenIlOp.Call
                     (MetadataToken.MemberReference handle)
                 |> shouldEqual None
             | MemberSignature.Method _ -> ()
+
+        fields |> shouldBeGreaterThan 0
 
     [<Test>]
     let ``a calli signature's arity read from the blob agrees with the full decoder`` () : unit =
@@ -527,7 +533,7 @@ module TestStackShape =
                 methods <- methods + 1
 
                 let expected =
-                    signature.DecodeMethodSignature (TypeDefn.typeProvider corelib.Name, ())
+                    signature.DecodeMethodSignature (TypeDefn.typeProvider corelib.ThisAssemblyDefinition, ())
                     |> TypeMethodSignature.make
                     |> StackShapeTokens.calleeShape corelib GenericBinding.AtDefinition GenericSubstitution.None
 
@@ -1085,12 +1091,12 @@ module TestStackShape =
     [<Test>]
     let ``a reference named System.Single is the primitive only when scoped to a framework assembly`` () : unit =
         // A facade forwards the primitive; a guest's own `System.Single` is a struct to the JIT.
-        // The test assembly references both kinds of assembly.
-        let test =
-            Assembly.readFile (LoggerFactory.makeTest () |> snd) typeof<RunResult>.Assembly.Location
+        // `WoofWare.PawPrint.Domain` references both kinds of assembly.
+        let domain =
+            Assembly.readFile (LoggerFactory.makeTest () |> snd) typeof<DumpedAssembly>.Assembly.Location
 
         let scope (assemblyName : string) : System.Reflection.Metadata.AssemblyReferenceHandle =
-            test.AssemblyReferences
+            domain.AssemblyReferences
             |> Seq.pick (fun (KeyValue (handle, reference)) ->
                 if reference.Name.Name = assemblyName then
                     Some handle
@@ -1113,11 +1119,11 @@ module TestStackShape =
             )
 
         let shapeOf (ty : TypeDefn) : SlotShape =
-            StackShapeTokens.shapeOfTypeDefn test GenericBinding.AtDefinition ty
+            StackShapeTokens.shapeOfTypeDefn domain GenericBinding.AtDefinition ty
 
         shapeOf (reference "Single" (scope "System.Runtime")) |> shouldEqual single
         shapeOf (reference "Double" (scope "System.Runtime")) |> shouldEqual double
-        shapeOf (reference "Single" (scope "FsCheck")) |> shouldEqual other
+        shapeOf (reference "Single" (scope "FSharp.Core")) |> shouldEqual other
         shapeOf (reference "Vector" (scope "System.Runtime")) |> shouldEqual other
 
         // A reference into a scope the table does not have is no primitive either.

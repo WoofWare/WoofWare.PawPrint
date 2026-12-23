@@ -37,8 +37,7 @@ type CanonicalPointerKey =
     | EventPipeEvent of int64
     | LowLevelMonitor of LowLevelMonitorId
     | WaitHandle of WaitHandleId
-    | EvpMd of EvpDigestAlgorithm
-    | EvpMdCtx of EvpMdCtxHandle
+    | OpenSsl of OpenSslPointer
     | AssemblyBinder of AssemblyBinder
     | AssemblyHandle of string
     | ModuleHandle of string
@@ -213,9 +212,13 @@ module PointerHashSynthesis =
         | NativeIntSource.EventPipeEventPtr id -> CanonicalPointerKey.EventPipeEvent id
         | NativeIntSource.LowLevelMonitorPtr id -> CanonicalPointerKey.LowLevelMonitor id
         | NativeIntSource.WaitHandlePtr id -> CanonicalPointerKey.WaitHandle id
-        | NativeIntSource.EvpMdPtr algorithm -> CanonicalPointerKey.EvpMd algorithm
-        | NativeIntSource.EvpMdCtxPtr handle -> CanonicalPointerKey.EvpMdCtx handle
+        | NativeIntSource.OpenSslPtr pointer -> CanonicalPointerKey.OpenSsl pointer
         | NativeIntSource.AssemblyBinderPtr binder -> CanonicalPointerKey.AssemblyBinder binder
+        | NativeIntSource.ObjcPtr handle ->
+            // CoreLib's one consumer, `Interop.libobjc.GetOperatingSystemVersion`, only compares
+            // the object against null and passes each handle back to `objc_msgSend`.
+            failwith
+                $"PointerHashSynthesis.canonicalKey: %O{handle} has no synthesised address bits; nothing hashes or does arithmetic on an Objective-C runtime value today"
         | NativeIntSource.AssemblyHandle name -> CanonicalPointerKey.AssemblyHandle name
         | NativeIntSource.ModuleHandle name -> CanonicalPointerKey.ModuleHandle name
         | NativeIntSource.MetadataImportHandle name -> CanonicalPointerKey.MetadataImportHandle name
@@ -278,9 +281,9 @@ module PointerHashSynthesis =
             |> Option.map (fun bits -> Operators.int64 (bits ||| tagBits))
 
     /// Synthesise deterministic 64-bit hash bits for a `NativeIntSource`.
-    /// This is the single named site at which synthesised bits come into
-    /// existence; every bit-mixing or arithmetic op that lifts a pointer
-    /// shape into the numeric domain routes through here.
+    /// Every bit-mixing or arithmetic op that lifts a pointer shape into the
+    /// numeric domain routes through here, except `mul` of a stack slot's
+    /// truncated address, which `StackSlotAddress` answers.
     ///
     /// `reason` is woven into the diagnostic if a non-canonicalisable
     /// source (non-null managed pointer, cross-array offset) reaches this

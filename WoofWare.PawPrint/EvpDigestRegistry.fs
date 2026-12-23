@@ -11,14 +11,20 @@ module EvpDigestAlgorithm =
     let digestSize (algorithm : EvpDigestAlgorithm) : int =
         match algorithm with
         | EvpDigestAlgorithm.Md5 -> Md5.DigestSize
+        | EvpDigestAlgorithm.Sha1 -> Sha1.DigestSize
         | EvpDigestAlgorithm.Sha256 -> Sha256.DigestSize
+        | EvpDigestAlgorithm.Sha384 -> Sha384.DigestSize
+        | EvpDigestAlgorithm.Sha512 -> Sha512.DigestSize
 
 /// A running digest computation: the algorithm and its state, kept together so that they
 /// cannot disagree.
 [<RequireQualifiedAccess>]
 type EvpDigestState =
     | Md5 of Md5State
+    | Sha1 of Sha1State
     | Sha256 of Sha256State
+    | Sha384 of Sha384State
+    | Sha512 of Sha512State
 
 [<RequireQualifiedAccess>]
 module EvpDigestState =
@@ -26,25 +32,37 @@ module EvpDigestState =
     let fresh (algorithm : EvpDigestAlgorithm) : EvpDigestState =
         match algorithm with
         | EvpDigestAlgorithm.Md5 -> EvpDigestState.Md5 Md5.empty
+        | EvpDigestAlgorithm.Sha1 -> EvpDigestState.Sha1 Sha1.empty
         | EvpDigestAlgorithm.Sha256 -> EvpDigestState.Sha256 Sha256.empty
+        | EvpDigestAlgorithm.Sha384 -> EvpDigestState.Sha384 Sha384.empty
+        | EvpDigestAlgorithm.Sha512 -> EvpDigestState.Sha512 Sha512.empty
 
     let algorithm (state : EvpDigestState) : EvpDigestAlgorithm =
         match state with
         | EvpDigestState.Md5 _ -> EvpDigestAlgorithm.Md5
+        | EvpDigestState.Sha1 _ -> EvpDigestAlgorithm.Sha1
         | EvpDigestState.Sha256 _ -> EvpDigestAlgorithm.Sha256
+        | EvpDigestState.Sha384 _ -> EvpDigestAlgorithm.Sha384
+        | EvpDigestState.Sha512 _ -> EvpDigestAlgorithm.Sha512
 
     /// `EVP_DigestUpdate`.
     let update (bytes : ImmutableArray<byte>) (state : EvpDigestState) : EvpDigestState =
         match state with
         | EvpDigestState.Md5 md5 -> EvpDigestState.Md5 (Md5.update bytes md5)
+        | EvpDigestState.Sha1 sha -> EvpDigestState.Sha1 (Sha1.update bytes sha)
         | EvpDigestState.Sha256 sha -> EvpDigestState.Sha256 (Sha256.update bytes sha)
+        | EvpDigestState.Sha384 sha -> EvpDigestState.Sha384 (Sha384.update bytes sha)
+        | EvpDigestState.Sha512 sha -> EvpDigestState.Sha512 (Sha512.update bytes sha)
 
     /// The digest of everything fed so far, of length `EvpDigestAlgorithm.digestSize`. Pure:
     /// whether the context may continue is the context's business, not the computation's.
     let digest (state : EvpDigestState) : ImmutableArray<byte> =
         match state with
         | EvpDigestState.Md5 md5 -> Md5.finish md5
+        | EvpDigestState.Sha1 sha -> Sha1.finish sha
         | EvpDigestState.Sha256 sha -> Sha256.finish sha
+        | EvpDigestState.Sha384 sha -> Sha384.finish sha
+        | EvpDigestState.Sha512 sha -> Sha512.finish sha
 
 /// What one `EVP_MD_CTX` is doing.
 [<RequireQualifiedAccess>]
@@ -101,47 +119,19 @@ module EvpDigestContext =
         EvpDigestState.digest (running operation handle context)
 
 /// Every live `EVP_MD_CTX`, keyed by the handle the guest holds.
-type EvpDigestRegistry =
-    private
-        {
-            NextHandle : int64
-            Contexts : Map<EvpMdCtxHandle, EvpDigestContext>
-        }
+type EvpDigestRegistry = OpenSslObjectTable<EvpMdCtxHandle, EvpDigestContext>
 
 [<RequireQualifiedAccess>]
 module EvpDigestRegistry =
-    let empty () : EvpDigestRegistry =
-        {
-            // From 1, so that no handle is `IntPtr.Zero`: `SafeEvpMdCtxHandle.IsInvalid` is
-            // exactly that comparison.
-            NextHandle = 1L
-            Contexts = Map.empty
-        }
-
-    let private mint (context : EvpDigestContext) (registry : EvpDigestRegistry) : EvpMdCtxHandle * EvpDigestRegistry =
-        let handle = EvpMdCtxHandle registry.NextHandle
-
-        let registry =
-            {
-                NextHandle = registry.NextHandle + 1L
-                Contexts = registry.Contexts |> Map.add handle context
-            }
-
-        handle, registry
+    let empty () : EvpDigestRegistry = OpenSslObjectTable.empty ()
 
     /// `EVP_MD_CTX_new` followed by `EVP_DigestInit_ex`: a fresh context running `algorithm`.
     let create (algorithm : EvpDigestAlgorithm) (registry : EvpDigestRegistry) : EvpMdCtxHandle * EvpDigestRegistry =
-        mint (EvpDigestContext.reset algorithm) registry
+        OpenSslObjectTable.add EvpMdCtxHandle (EvpDigestContext.reset algorithm) registry
 
-    /// The context behind `handle`. Fails, naming `operation` and the handle, for a handle this
-    /// registry never minted or has since destroyed: on a real run that is a use of freed or
-    /// invented memory.
+    /// The context behind `handle`, which must be live: see `OpenSslObjectTable.get`.
     let get (operation : string) (handle : EvpMdCtxHandle) (registry : EvpDigestRegistry) : EvpDigestContext =
-        match registry.Contexts |> Map.tryFind handle with
-        | Some context -> context
-        | None ->
-            failwith
-                $"%s{operation}: %O{handle} is not a live digest context: it was never created by EvpMdCtxCreate/EvpMdCtxCopyEx, or has been destroyed. A real run would read freed or invented memory here."
+        OpenSslObjectTable.get operation handle registry
 
     /// Replace the context behind `handle`, which must be live.
     let set
@@ -151,13 +141,7 @@ module EvpDigestRegistry =
         (registry : EvpDigestRegistry)
         : EvpDigestRegistry
         =
-        // Existence is checked first so that a store to a dead handle fails the same way a read
-        // does, rather than resurrecting it.
-        get operation handle registry |> ignore<EvpDigestContext>
-
-        { registry with
-            Contexts = registry.Contexts |> Map.add handle context
-        }
+        OpenSslObjectTable.set operation handle context registry
 
     /// `EVP_MD_CTX_copy_ex` into a fresh context: a second handle whose computation continues
     /// independently of the original's.
@@ -167,16 +151,12 @@ module EvpDigestRegistry =
         (registry : EvpDigestRegistry)
         : EvpMdCtxHandle * EvpDigestRegistry
         =
-        mint (get operation handle registry) registry
+        OpenSslObjectTable.add EvpMdCtxHandle (get operation handle registry) registry
 
     /// `EVP_MD_CTX_free`. Fails for a handle that is not live: that is a double free.
     let destroy (operation : string) (handle : EvpMdCtxHandle) (registry : EvpDigestRegistry) : EvpDigestRegistry =
-        get operation handle registry |> ignore<EvpDigestContext>
-
-        { registry with
-            Contexts = registry.Contexts |> Map.remove handle
-        }
+        OpenSslObjectTable.remove operation handle registry
 
     /// Whether `handle` names a context that has been created and not yet destroyed.
     let isLive (handle : EvpMdCtxHandle) (registry : EvpDigestRegistry) : bool =
-        registry.Contexts |> Map.containsKey handle
+        OpenSslObjectTable.isLive handle registry

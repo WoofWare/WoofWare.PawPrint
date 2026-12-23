@@ -111,10 +111,10 @@ module private ArithmeticTarget =
     /// A value laid out as the container of `field` is, for callers that consult only its layout:
     /// where `field` sits, and which field sits at another offset.
     ///
-    /// Inside a localloc or native-heap block that is the layout of the type declaring `field`,
-    /// whatever the memory holds: a `Field` step there is address arithmetic in that type's
-    /// layout (`IlMachineManagedByref.tryAnchorRawRootFieldPrefixToLayout`). Every other
-    /// container is read, and its value's own layout answers.
+    /// For a byref into a value type, that is the layout of the type declaring `field`, whatever
+    /// the storage holds: a `Field` step is address arithmetic in that type's layout, as
+    /// `IlMachineManagedByref.walkProjectionView` takes it. The container is read only for a field
+    /// that declares no such type: a name-keyed one, or a primitive's own inside a box.
     let getFieldContainerLayout
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
         (state : IlMachineState)
@@ -125,14 +125,20 @@ module private ArithmeticTarget =
         match container with
         | FieldContainer.HeapObject addr -> CliType.ValueType (ManagedHeap.get addr state.ManagedHeap).Contents
         | FieldContainer.ByrefContainer ptr ->
-            match ptr, FieldId.tryDeclaringType field with
-            | ManagedPointerSource.Byref {
-                                             Root = root
-                                             Projections = _
-                                         },
-              Some declaringHandle when IlMachineManagedByref.isRawByteRoot root ->
-                IlMachineManagedByref.zeroOfHandleWithoutLoading baseClassTypes state declaringHandle
-            | _ -> IlMachineState.readManagedByref baseClassTypes state (ManagedPointerSource.requireAddressed ptr)
+            let read () : CliType =
+                IlMachineState.readManagedByref baseClassTypes state (ManagedPointerSource.requireAddressed ptr)
+
+            match FieldId.tryDeclaringType field with
+            | None -> read ()
+            | Some declaringType ->
+
+            match IlMachineManagedByref.zeroOfHandleWithoutLoading baseClassTypes state declaringType with
+            | CliType.ValueType _ as layout -> layout
+            | CliType.Numeric _
+            | CliType.Bool _
+            | CliType.Char _
+            | CliType.ObjectRef _
+            | CliType.RuntimePointer _ -> read ()
 
 /// Whether an arithmetic operation wraps on overflow (`add`, `sub`), traps on signed overflow
 /// (`add.ovf`, `sub.ovf`), or traps on unsigned overflow (`add.ovf.un`, `sub.ovf.un`). Signed

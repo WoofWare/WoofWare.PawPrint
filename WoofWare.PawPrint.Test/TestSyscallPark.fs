@@ -216,7 +216,7 @@ class LockAndPortWaiters
             match Program.stepPrepared loggerFactory logger prepared with
             | Program.ProgramStepOutcome.Completed outcome -> outcome, port.IsSome, bothParked, ranAfterParking
             | Program.ProgramStepOutcome.Deadlocked (_, stuck) ->
-                failwith $"guest deadlocked rather than completing. Stuck: %s{stuck}"
+                failwith $"guest deadlocked rather than completing. Stuck: %s{GuestLocation.renderThreads stuck}"
             | Program.ProgramStepOutcome.WorkerTerminated (prepared, _) ->
                 loop prepared (steps + 1L) port bothParked ranAfterParking
             | Program.ProgramStepOutcome.InstructionStepped (prepared, ran, _, _) ->
