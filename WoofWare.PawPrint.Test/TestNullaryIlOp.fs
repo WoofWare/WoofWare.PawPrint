@@ -1071,17 +1071,16 @@ module TestNullaryIlOp =
             faultingFrame.EvaluationStack.Values |> shouldEqual []
         | other -> failwith $"Expected Conv_ovf_i overflow to step, got %O{other}"
 
-    /// A `conv.ovf.i.un` source operand. The shapes are those of `ConvOvfICase`, plus
-    /// the `NativeIntPlaceholder` byrefs — a placeholder is an exact bit pattern the
-    /// guest supplied, so unlike a real byref it has a sign bit and can overflow.
+    /// A `conv.ovf.i.un` source operand. The shapes are those of `ConvOvfICase`, less the
+    /// offsets between containers, which it may refuse, and plus the `NativeIntPlaceholder`
+    /// byrefs — a placeholder is an exact bit pattern the guest supplied, so unlike a real
+    /// byref it has a sign bit and can overflow.
     [<RequireQualifiedAccess>]
     type private ConvOvfIUnCase =
         | Int32Value of int32
         | Int64Value of int64
         | NativeIntVerbatim of int64
         | FloatValue of float
-        | Int64CrossArrayOffset of SyntheticCrossArrayOffset
-        | NativeIntCrossArrayOffset of SyntheticCrossArrayOffset
         | Int64OpaqueHashBits of int64
         | NativeIntOpaqueHashBits of int64
         /// `conv.i8` / `conv.u8` of a pointer-shaped native int, narrowed back again.
@@ -1134,10 +1133,6 @@ module TestNullaryIlOp =
         | ConvOvfIUnCase.Int64Value value -> EvalStackValue.Int64 (Int64Source.Verbatim value)
         | ConvOvfIUnCase.NativeIntVerbatim value -> EvalStackValue.NativeInt (NativeIntSource.Verbatim value)
         | ConvOvfIUnCase.FloatValue value -> EvalStackValue.Float (EvalStackFloat.Double value)
-        | ConvOvfIUnCase.Int64CrossArrayOffset offset ->
-            EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset)
-        | ConvOvfIUnCase.NativeIntCrossArrayOffset offset ->
-            EvalStackValue.NativeInt (NativeIntSource.SyntheticCrossArrayOffset offset)
         | ConvOvfIUnCase.Int64OpaqueHashBits bits -> EvalStackValue.Int64 (Int64Source.OpaqueHashBits bits)
         | ConvOvfIUnCase.NativeIntOpaqueHashBits bits -> EvalStackValue.NativeInt (NativeIntSource.OpaqueHashBits bits)
         | ConvOvfIUnCase.WidenedPointer signed ->
@@ -1161,8 +1156,6 @@ module TestNullaryIlOp =
         | ConvOvfIUnCase.Int64Value value -> hostConvOvfIUnFromInt64 value |> ofVerbatim
         | ConvOvfIUnCase.NativeIntVerbatim value -> hostConvOvfIUnFromNativeInt (nativeint value) |> ofVerbatim
         | ConvOvfIUnCase.FloatValue value -> hostConvOvfIUnFromFloat value |> ofVerbatim
-        | ConvOvfIUnCase.Int64CrossArrayOffset offset
-        | ConvOvfIUnCase.NativeIntCrossArrayOffset offset -> NativeIntSource.SyntheticCrossArrayOffset offset |> Ok
         | ConvOvfIUnCase.Int64OpaqueHashBits bits
         | ConvOvfIUnCase.NativeIntOpaqueHashBits bits -> keepingTag (NativeIntSource.OpaqueHashBits bits) bits
         | ConvOvfIUnCase.WidenedPointer _ -> Ok widenedPointerSource
@@ -1206,8 +1199,6 @@ module TestNullaryIlOp =
                 6, genInt64 |> Gen.map ConvOvfIUnCase.Int64Value
                 6, genInt64 |> Gen.map ConvOvfIUnCase.NativeIntVerbatim
                 6, genConvOvfIFloat |> Gen.map ConvOvfIUnCase.FloatValue
-                1, genSyntheticCrossArrayOffset |> Gen.map ConvOvfIUnCase.Int64CrossArrayOffset
-                1, genSyntheticCrossArrayOffset |> Gen.map ConvOvfIUnCase.NativeIntCrossArrayOffset
                 1, genInt64 |> Gen.map ConvOvfIUnCase.Int64OpaqueHashBits
                 1, genInt64 |> Gen.map ConvOvfIUnCase.NativeIntOpaqueHashBits
                 1, genInt64 |> Gen.map ConvOvfIUnCase.ManagedPointerPlaceholder
@@ -1235,12 +1226,6 @@ module TestNullaryIlOp =
             ConvOvfIUnCase.WidenedPointer false
             ConvOvfIUnCase.ManagedPointerNull
             ConvOvfIUnCase.NullObjectRef
-            ConvOvfIUnCase.Int64CrossArrayOffset (
-                SyntheticCrossArrayOffset.make syntheticStorageIdentities.[0] 0L syntheticStorageIdentities.[1] 0L
-            )
-            ConvOvfIUnCase.NativeIntCrossArrayOffset (
-                SyntheticCrossArrayOffset.make syntheticStorageIdentities.[2] -1L syntheticStorageIdentities.[3] 1L
-            )
         ]
 
     [<Test>]
@@ -4405,6 +4390,68 @@ module TestNullaryIlOp =
         for op in [ NullaryIlOp.Conv_ovf_u ; NullaryIlOp.Conv_ovf_i_un ] do
             for pushes in [ true ; false ] do
                 coverage.Count (op, pushes) |> shouldBeGreaterThan 20
+
+    /// An offset with no distance could be any number but 0, of either sign. A conversion that overflows on
+    /// some of those numbers is refused, as is one that makes another number of them. What the rest give is
+    /// right for them all.
+    [<Test>]
+    let ``a conversion of an offset with no distance is answered only if every distance gives that answer`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        let property (offset : SyntheticCrossArrayOffset, magnitude : int64) : unit =
+            /// `value`, if the offset is `number`.
+            let ifOffsetIs (number : int64) (value : EvalStackValue) : EvalStackValue =
+                let numberOf (found : SyntheticCrossArrayOffset) : int64 =
+                    if found = offset then
+                        number
+                    elif found = SyntheticCrossArrayOffset.negate offset then
+                        -number
+                    else
+                        failwith $"%O{value} is an offset between other places"
+
+                match value with
+                | EvalStackValue.NativeInt (NativeIntSource.SyntheticCrossArrayOffset found) ->
+                    EvalStackValue.NativeInt (NativeIntSource.Verbatim (numberOf found))
+                | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset found) ->
+                    EvalStackValue.Int64 (Int64Source.Verbatim (numberOf found))
+                | _ -> failwith $"%O{value} is not an offset"
+
+            for input in
+                [
+                    EvalStackValue.NativeInt (NativeIntSource.SyntheticCrossArrayOffset offset)
+                    EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset)
+                ] do
+                for op in keepsWholeNumber do
+                    let numbers = [ magnitude ; -magnitude ]
+
+                    let outcomes =
+                        numbers
+                        |> List.map (fun number -> nullaryOutcome loggerFactory op (ifOffsetIs number input))
+
+                    let signDecides =
+                        match outcomes |> List.map (fun outcome -> outcome = NullaryOutcome.Overflowed) with
+                        | [ above ; below ] -> above <> below
+                        | _ -> failwith "test bug: there are two numbers"
+
+                    match nullaryOutcome loggerFactory op input with
+                    | NullaryOutcome.Refused when signDecides -> ()
+                    | NullaryOutcome.Pushed pushed when not signDecides ->
+                        numbers
+                        |> List.map (fun number -> NullaryOutcome.Pushed (ifOffsetIs number pushed))
+                        |> shouldEqual outcomes
+                    | other ->
+                        failwith
+                            $"%O{op} of %O{input} gave %O{other}, but of %i{magnitude} and its negation, %O{outcomes}"
+
+                for op in givesAnotherNumber do
+                    match nullaryOutcome loggerFactory op input with
+                    | NullaryOutcome.Refused -> ()
+                    | other -> failwith $"%O{op} of %O{input} was not refused, but gave %O{other}"
+
+        let gen = Gen.zip genSyntheticCrossArrayOffset (Gen.choose64 (1L, Int64.MaxValue))
+
+        Check.One (config.WithMaxTest 30, Prop.forAll (Arb.fromGen gen) property)
 
     [<Test>]
     let ``only a comparison takes an offset between two stack slots for a plain number`` () : unit =
