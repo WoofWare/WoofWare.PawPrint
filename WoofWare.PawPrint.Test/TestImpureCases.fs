@@ -4393,6 +4393,25 @@ module TestImpureCases =
             AssertTerminalState = None
         }
 
+    /// `BootTimeTicks.cs` under `platform`: 0 on Linux and 100 on Darwin.
+    let private bootTimeTicksCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        {
+            FileName = "BootTimeTicks.cs"
+            ExpectedReturnCode =
+                match SimulatedUnixPlatform.flavour platform with
+                | SimulatedUnixFlavour.Linux -> 0
+                | SimulatedUnixFlavour.Darwin -> 100
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    WallClockEpochMs = 1_699_920_000_123L
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
     /// `RealPathRaw.cs` under `platform`: 0 for glibc's answers and 100 for Darwin's.
     let private realPathRawCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
         let name (s : string) : DirectoryEntryName =
@@ -4718,6 +4737,8 @@ module TestImpureCases =
             tempFilesAndDirectoriesCase SimulatedUnixPlatform.macOsArm64
             realPathRawCase SimulatedUnixPlatform.linuxX64
             realPathRawCase SimulatedUnixPlatform.macOsArm64
+            bootTimeTicksCase SimulatedUnixPlatform.linuxX64
+            bootTimeTicksCase SimulatedUnixPlatform.macOsArm64
             inotifyRawCase SimulatedUnixPlatform.linuxX64
             inotifyRawCase SimulatedUnixPlatform.macOsArm64
             fileTimesRawCase "FileTimesLinuxRaw.cs" SimulatedUnixPlatform.linuxX64
