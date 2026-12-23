@@ -14,6 +14,13 @@ open WoofWare.PawPrint
 [<Parallelizable(ParallelScope.All)>]
 module TestAesState =
 
+    let private cipherFor (key : byte[]) : BlockCipher =
+        match key.Length with
+        | 16 -> BlockCipher.Aes AesKeySize.Aes128
+        | 24 -> BlockCipher.Aes AesKeySize.Aes192
+        | 32 -> BlockCipher.Aes AesKeySize.Aes256
+        | other -> failwith $"no AES key is %d{other} bytes"
+
     let private hex (bytes : byte seq) : string =
         Convert.ToHexString(Seq.toArray bytes).ToLowerInvariant ()
 
@@ -31,18 +38,23 @@ module TestAesState =
         AesBlockCipher.decryptBlock key encrypted |> shouldEqual plaintext
 
     /// The host's encryption of a whole number of blocks.
-    let private hostEncrypt (mode : AesMode) (key : byte[]) (iv : byte[]) (plaintext : byte[]) : byte[] =
+    let private hostEncrypt (mode : BlockCipherMode) (key : byte[]) (iv : byte[]) (plaintext : byte[]) : byte[] =
         use aes = Aes.Create ()
         aes.Key <- key
 
         match mode with
-        | AesMode.Ecb -> aes.EncryptEcb (plaintext, PaddingMode.None)
-        | AesMode.Cbc -> aes.EncryptCbc (plaintext, iv, PaddingMode.None)
-        | AesMode.Cfb8 -> aes.EncryptCfb (plaintext, iv, PaddingMode.None, 8)
-        | AesMode.Cfb128 -> aes.EncryptCfb (plaintext, iv, PaddingMode.None, 128)
+        | BlockCipherMode.Ecb -> aes.EncryptEcb (plaintext, PaddingMode.None)
+        | BlockCipherMode.Cbc -> aes.EncryptCbc (plaintext, iv, PaddingMode.None)
+        | BlockCipherMode.Cfb8 -> aes.EncryptCfb (plaintext, iv, PaddingMode.None, 8)
+        | BlockCipherMode.CfbBlock -> aes.EncryptCfb (plaintext, iv, PaddingMode.None, 128)
 
-    let private modes : AesMode list =
-        [ AesMode.Ecb ; AesMode.Cbc ; AesMode.Cfb8 ; AesMode.Cfb128 ]
+    let private modes : BlockCipherMode list =
+        [
+            BlockCipherMode.Ecb
+            BlockCipherMode.Cbc
+            BlockCipherMode.Cfb8
+            BlockCipherMode.CfbBlock
+        ]
 
     let private genBytes (length : int) : Gen<byte[]> =
         Gen.arrayOfLength length (Gen.choose (0, 255) |> Gen.map byte)
@@ -74,7 +86,7 @@ module TestAesState =
             DecryptChunks : int list
         }
 
-    let private genCase (mode : AesMode) : Gen<Case> =
+    let private genCase (mode : BlockCipherMode) : Gen<Case> =
         gen {
             let! keyLength = Gen.elements [ 16 ; 24 ; 32 ]
             let! key = genBytes keyLength
@@ -82,10 +94,10 @@ module TestAesState =
             let! iv =
                 genBytes (
                     match mode with
-                    | AesMode.Ecb -> 0
-                    | AesMode.Cbc
-                    | AesMode.Cfb8
-                    | AesMode.Cfb128 -> 16
+                    | BlockCipherMode.Ecb -> 0
+                    | BlockCipherMode.Cbc
+                    | BlockCipherMode.Cfb8
+                    | BlockCipherMode.CfbBlock -> 16
                 )
 
             let! blocks = Gen.choose (0, 12)
@@ -104,25 +116,31 @@ module TestAesState =
         }
 
     /// Feeds `input` in `chunks`, requiring of each update the output its input so far allows.
-    let private feed (mode : AesMode) (state : AesState) (input : byte[]) (chunks : int list) : byte[] * AesState =
+    let private feed
+        (mode : BlockCipherMode)
+        (state : BlockCipherState)
+        (input : byte[])
+        (chunks : int list)
+        : byte[] * BlockCipherState
+        =
         let output, offset, state =
             (([||], 0, state), chunks)
             ||> List.fold (fun (output, offset, state) chunk ->
                 let produced, state =
-                    AesState.update (ImmutableArray.Create<byte> (input, offset, chunk)) state
+                    BlockCipherState.update (ImmutableArray.Create<byte> (input, offset, chunk)) state
 
                 let output = Array.append output (Seq.toArray produced)
                 let offset = offset + chunk
 
                 match mode with
-                | AesMode.Ecb
-                | AesMode.Cbc ->
+                | BlockCipherMode.Ecb
+                | BlockCipherMode.Cbc ->
                     output.Length |> shouldEqual (offset - offset % 16)
-                    AesState.isComplete state |> shouldEqual (offset % 16 = 0)
-                | AesMode.Cfb8
-                | AesMode.Cfb128 ->
+                    BlockCipherState.isComplete state |> shouldEqual (offset % 16 = 0)
+                | BlockCipherMode.Cfb8
+                | BlockCipherMode.CfbBlock ->
                     output.Length |> shouldEqual offset
-                    AesState.isComplete state |> shouldEqual true
+                    BlockCipherState.isComplete state |> shouldEqual true
 
                 output, offset, state
             )
@@ -140,12 +158,13 @@ module TestAesState =
         | Key256
 
     [<TestCaseSource(nameof modes)>]
-    let ``encryption in any chunking is the host's, and decryption undoes it`` (mode : AesMode) : unit =
+    let ``encryption in any chunking is the host's, and decryption undoes it`` (mode : BlockCipherMode) : unit =
         let property (cover : AesPath -> unit) (case : Case) : unit =
             let expected = hostEncrypt mode case.Key case.Iv case.Plaintext
 
-            let create (direction : EvpCipherDirection) : AesState =
-                AesState.create
+            let create (direction : EvpCipherDirection) : BlockCipherState =
+                BlockCipherState.create
+                    (cipherFor case.Key)
                     mode
                     direction
                     (ImmutableArray.CreateRange case.Key)
@@ -164,7 +183,7 @@ module TestAesState =
             let again, _ =
                 feed
                     mode
-                    (AesState.restart (ImmutableArray.CreateRange case.Iv) encryptor)
+                    (BlockCipherState.restart (ImmutableArray.CreateRange case.Iv) encryptor)
                     case.Plaintext
                     case.DecryptChunks
 
@@ -199,13 +218,14 @@ module TestAesState =
             let padded = aes.EncryptCfb (plaintext, iv, PaddingMode.Zeros, 128)
 
             let state =
-                AesState.create
-                    AesMode.Cfb128
+                BlockCipherState.create
+                    (cipherFor key)
+                    BlockCipherMode.CfbBlock
                     EvpCipherDirection.Encrypt
                     (ImmutableArray.CreateRange key)
                     (ImmutableArray.CreateRange iv)
 
-            AesState.update (ImmutableArray.CreateRange plaintext) state
+            BlockCipherState.update (ImmutableArray.CreateRange plaintext) state
             |> fst
             |> hex
             |> shouldEqual (hex padded.[0 .. length - 1])

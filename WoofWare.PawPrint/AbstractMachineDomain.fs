@@ -152,33 +152,43 @@ type AesKeySize =
         | AesKeySize.Aes192 -> "AES-192"
         | AesKeySize.Aes256 -> "AES-256"
 
-/// The modes of operation AES is modelled in (NIST SP 800-38A).
+/// A block cipher, whose key has the length the case says.
 [<RequireQualifiedAccess>]
-type AesMode =
+type BlockCipher =
+    | Aes of AesKeySize
+
+    override this.ToString () =
+        match this with
+        | BlockCipher.Aes size -> string<AesKeySize> size
+
+/// The modes of operation that make a cipher out of a block cipher without authenticating anything
+/// (NIST SP 800-38A).
+[<RequireQualifiedAccess>]
+type BlockCipherMode =
     | Ecb
     | Cbc
     /// Cipher feedback, a byte at a time.
     | Cfb8
-    /// Cipher feedback, a block at a time.
-    | Cfb128
+    /// Cipher feedback, a whole block at a time: AES's CFB128.
+    | CfbBlock
 
     override this.ToString () =
         match this with
-        | AesMode.Ecb -> "ECB"
-        | AesMode.Cbc -> "CBC"
-        | AesMode.Cfb8 -> "CFB8"
-        | AesMode.Cfb128 -> "CFB128"
+        | BlockCipherMode.Ecb -> "ECB"
+        | BlockCipherMode.Cbc -> "CBC"
+        | BlockCipherMode.Cfb8 -> "CFB8"
+        | BlockCipherMode.CfbBlock -> "CFB"
 
 /// A cipher the emulated OpenSSL shim can run: what a `const EVP_CIPHER*` names.
 [<RequireQualifiedAccess>]
 type EvpCipherAlgorithm =
-    | Aes of AesKeySize * AesMode
+    | Block of BlockCipher * BlockCipherMode
     /// AES in Galois/Counter Mode (NIST SP 800-38D), which authenticates as well as encrypts.
     | AesGcm of AesKeySize
 
     override this.ToString () =
         match this with
-        | EvpCipherAlgorithm.Aes (size, mode) -> $"%O{size}-%O{mode}"
+        | EvpCipherAlgorithm.Block (cipher, mode) -> $"%O{cipher}-%O{mode}"
         | EvpCipherAlgorithm.AesGcm size -> $"%O{size}-GCM"
 
 /// Opaque handle for one `EVP_CIPHER_CTX` minted by `CryptoNative_EvpCipherCreate2` or
