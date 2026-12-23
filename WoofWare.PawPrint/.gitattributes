@@ -1,0 +1,2 @@
+# RFC 7932's dictionary has newlines in it, which a checkout must not convert.
+BrotliDictionary.bin binary
