@@ -4,63 +4,98 @@ open System.Buffers.Binary
 open System.Collections.Immutable
 
 /// State carried when an object's monitor is `Held` by some thread.
-/// `AcquireQueue` is the FIFO list of (thread, optional re-entry depth) pairs
-/// parked in `BlockedOnSyncBlockAcquire` waiting for ownership to be transferred
-/// to them when `LockingThread` calls `Monitor.Exit`. FIFO order is required
-/// for fairness: switching to LIFO or arbitrary order would change the
-/// observable interleaving for guests that race multiple threads into the same
-/// `lock` block.
-///
-/// The `int option` snapshot on each `AcquireQueue` entry distinguishes the
-/// two flavours of waiter:
-///   * `None` — a fresh entrant from `Monitor.Enter`. On ownership transfer it
-///     becomes the new owner with `ReentrancyCount = 1`.
-///   * `Some depth` — a waiter that was woken from `Monitor.Wait` by
-///     `Monitor.Pulse` / `PulseAll` (or a spurious wake). `Wait` snapshots its
-///     prior `ReentrancyCount` so that on re-acquire the depth it had before
-///     parking is restored verbatim. Storing the depth inline next to the
-///     thread keeps the "what's waiting and what depth do they need" coupling
-///     visible at every read site; a separate map would let a transition lose
-///     the pairing silently.
-///
-/// `ReentrancyCount` is the depth of nested `Monitor.Enter` calls by
-/// `LockingThread` and must reach exactly zero before ownership can transfer.
 type LockedSyncBlock =
     {
         LockingThread : ThreadId
+        /// How many `Monitor.Enter`s of `LockingThread` are still to be left: at least 1, and the
+        /// monitor is released when the last of them is.
         ReentrancyCount : int
-        AcquireQueue : (ThreadId * int option) list
     }
 
-/// Ownership state of an object's monitor — distinct from its `WaitQueue`
-/// because `Monitor.Wait` fully releases the lock (`Free`) while leaving its
-/// caller parked in the SyncBlock's `WaitQueue`.
+/// Who holds an object's monitor.
 type SyncBlockLock =
+    /// Nobody holds the monitor. Whichever thread asks for it first gets it, whether or not others are
+    /// queued for it, unless it is reserved for those that are (`QueueStarvation.MonitorReserved`).
     | Free
     | Held of LockedSyncBlock
 
-/// Per-object monitor metadata. `Lock` describes ownership and FIFO of
-/// `Monitor.Enter` contenders. `WaitQueue` is the FIFO list of (thread,
-/// snapshot depth) pairs currently parked in `BlockedOnSyncBlockWait` from a
-/// `Monitor.Wait` call; they do NOT contend for the lock until a `Pulse` /
-/// `PulseAll` moves them onto `AcquireQueue` (FIFO tail), at which point they
-/// re-enter via the normal ownership-transfer path. The two fields are
-/// orthogonal: a non-empty `WaitQueue` can coexist with `Lock = Free` (the
-/// owner called `Wait`, releasing the lock, but the waiter is still parked).
-/// Pulse on an empty wait queue is a documented no-op (matches CoreCLR's
-/// `SyncBlock`).
+/// How long the threads queued for a monitor have gone without it.
+type QueueStarvation =
+    {
+        /// Since when none of them has got it, by the virtual clock in milliseconds as CoreCLR records
+        /// it: in 32 bits, and as `UInt32.MaxValue` when those read 0.
+        SinceMs : uint32
+        /// Whether they have been found to have gone too long, so that only a queued thread may take
+        /// the monitor next: `AwareLock`'s `ShouldNotPreemptWaiters`.
+        MonitorReserved : bool
+    }
+
+/// What woke a thread that was asleep on an object's monitor.
+[<RequireQualifiedAccess>]
+type MonitorWake =
+    /// A release of the monitor, for which the thread was queued. The thread does not hold it, and
+    /// may find when it runs that another has taken it.
+    | Released
+    /// `Monitor.Pulse` or `PulseAll`, or a spurious wake-up, for a thread in `Monitor.Wait`. The
+    /// thread has yet to get the monitor back.
+    | Pulsed
+    /// The thread's own deadline, in the queue for the monitor or in `Monitor.Wait`.
+    | TimedOut
+
+/// The monitor of one object, as .NET 10's runtime keeps it: CoreCLR's `AwareLock` and the queue
+/// of waiting threads in `SyncBlock`. `SyncBlockMonitor` is what changes it.
+///
+/// A thread asleep here is inside a native call, which it carries on with once woken and run
+/// (`MonitorSleep`).
 type SyncBlock =
     {
         Lock : SyncBlockLock
-        WaitQueue : (ThreadId * int) list
+        /// The threads asleep until the monitor is released (`BlockedOnSyncBlockAcquire`), in the
+        /// order in which releases wake them.
+        AcquireQueue : ThreadId list
+        /// The threads in `Monitor.Wait` that no pulse has reached, in the order in which pulses
+        /// reach them.
+        WaitQueue : ThreadId list
+        /// The threads which have been woken and have yet to run since, with what woke each. At most
+        /// one was `Released`: until it has run, a release wakes nobody else.
+        Woken : Map<ThreadId, MonitorWake>
+        /// `None` when nobody is queued for the monitor, which a `Released` thread still is.
+        Starvation : QueueStarvation option
     }
 
-    /// Initial state for a freshly-allocated object: lock free, no waiters.
-    static member Empty : SyncBlock =
+[<RequireQualifiedAccess>]
+module SyncBlock =
+    /// The monitor of a newly allocated object: free, and nobody waiting.
+    let empty : SyncBlock =
         {
             Lock = SyncBlockLock.Free
+            AcquireQueue = []
             WaitQueue = []
+            Woken = Map.empty
+            Starvation = None
         }
+
+/// What is left of a `Monitor.TryEnter`'s timeout as its thread goes to sleep.
+type MonitorTimeout =
+    {
+        /// How long the thread may sleep, in milliseconds.
+        RemainingMs : int
+        /// When it went to sleep, by the virtual clock in milliseconds.
+        AsleepSinceMs : int64
+    }
+
+/// What a blocking call on an object's monitor keeps while its thread sleeps, and carries on from
+/// when the thread next runs: the C++ locals of CoreCLR's `AwareLock::EnterEpilogHelper` and
+/// `SyncBlock::Wait`.
+[<RequireQualifiedAccess>]
+type MonitorSleep =
+    /// `Monitor.Enter`, or `Monitor.TryEnter` with a timeout, is queued for the monitor.
+    | Entering of timeout : MonitorTimeout option
+    /// `Monitor.Wait` is waiting for a pulse, having released a monitor held `depth` deep.
+    | Waiting of depth : int
+    /// `Monitor.Wait` has had its pulse, or its timeout, and is queued to get the monitor back
+    /// `depth` deep. The call then returns `signalled`.
+    | Returning of depth : int * signalled : bool
 
 /// .NET 11's sync block for one object, as far as its monitor goes: the handle CoreCLR's
 /// `SyncBlock::m_Lock` keeps to the `Lock` that the object's thin lock inflated to.

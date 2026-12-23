@@ -391,8 +391,8 @@ type ExceptionEscape =
 /// What a native frame PawPrint implements keeps between its entries: what a C function
 /// in the runtime's native shim read from guest memory once, before a loop that makes a
 /// syscall again, which a call made again must use, where reading the guest's memory
-/// afresh would see whatever another thread has written there since; or how far a call a
-/// signal interrupted has got towards its end.
+/// afresh would see whatever another thread has written there since; how far a call a
+/// signal interrupted has got towards its end; or what a call which slept carries on from.
 [<RequireQualifiedAccess>]
 type NativeLocals =
     /// `SystemNative_Accept`'s `socklen_t addrLen`, read from `*socketAddressLen` before
@@ -417,6 +417,10 @@ type NativeLocals =
     /// native frame made, which a signal interrupted, and the return ended the call as `ended`
     /// says.
     | ReturnedToUser of ended : WoofWare.PosixKernel.InterruptedCall
+    /// `Monitor_Enter_Slowpath`, `Monitor_TryEnter_Slowpath` or `Monitor_Wait` put its thread to
+    /// sleep on an object's monitor, and carries on from `sleep` when the thread next runs
+    /// (`SyncBlockMonitor.resume`).
+    | MonitorSleep of sleep : MonitorSleep
 
 /// What happens when a frame with runtime async's calling convention leaves by suspension, which
 /// whatever made the call decided when it made it (decision 18 of
@@ -517,8 +521,9 @@ and MethodState =
         ///
         /// Meaningless for any other frame.
         LastErrorCleared : bool
-        /// For a native frame whose call a signal interrupted, what the C function kept in
-        /// its own locals for the call it makes again. `None` for every other frame.
+        /// For a native frame which a signal interrupted, or whose thread slept on a monitor,
+        /// what the runtime's native function kept in its own locals to carry on with. `None`
+        /// for every other frame.
         NativeLocals : NativeLocals option
         /// The stub the runtime emits that this frame runs in place of its method's own body, whose
         /// operands the body's `FromStubScope` operands index. `None` for a frame running its
@@ -681,7 +686,7 @@ and MethodState =
             failwith
                 $"BUG: %O{state.ExecutingMethod} was given the monitor progress %A{progress}, but its method is not synchronized"
 
-    /// Keep `locals` for the call this native frame makes again. See `NativeLocals`.
+    /// Keep `locals` for this native frame's next entry. See `NativeLocals`.
     static member withNativeLocals (locals : NativeLocals option) (state : MethodState) : MethodState =
         { state with
             NativeLocals = locals

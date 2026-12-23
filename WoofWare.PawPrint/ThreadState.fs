@@ -102,53 +102,32 @@ type ThreadStatus =
     /// in a separate map) makes "no deadline once the wake has fired"
     /// structural — the new status carries no deadline field.
     | BlockedOnMonitorWait of monitor : LowLevelMonitorId * deadlineTicks : int64 option
-    /// This thread called `Monitor.Enter` (or its `TryEnter` cousin with a non-zero
-    /// timeout) on an object whose SyncBlock is `Held` by a different thread, and
-    /// is parked at the SyncBlock's `AcquireQueue`. The lock owner's eventual
-    /// `Monitor.Exit` transfers ownership directly to the FIFO head of the queue,
-    /// flipping that thread back to `Runnable` already holding the lock — mirroring
-    /// the `LowLevelMonitor` ownership-transfer model so the resumed thread's IL
-    /// continues past the `Enter` call site already owning the SyncBlock.
+    /// This thread is asleep in the `AcquireQueue` of an object's SyncBlock, because it asked for
+    /// the monitor when it could not have it: in `Monitor.Enter`, in `Monitor.TryEnter` with a
+    /// non-zero timeout, or at the end of a `Monitor.Wait`, which must have the monitor back before it
+    /// returns. Only .NET 10's monitor sleeps this way.
     ///
-    /// `deadlineTicks = None` is an infinite acquire (`Monitor.Enter(obj)` /
-    /// `Monitor.TryEnter(obj, Timeout.Infinite)`); `Some ms` is a finite
-    /// timeout (`Monitor.TryEnter(obj, ms)` with `ms > 0`), expressed as the
-    /// absolute virtual-clock tick at which the timed acquire expires.
-    /// Only the `TryEnter_Slowpath` path produces `Some _` — the fast-path
-    /// short-circuits zero-timeout contention and parks infinite-timeout
-    /// contention with `None` directly. When `VirtualClockTicks` advances past
-    /// the deadline and the thread is still parked, the driver fires
-    /// `SyncBlockMonitor.fireAcquireTimeout`: the thread is dequeued from the
-    /// SyncBlock's `AcquireQueue`, the optimistic `Int32 1` (acquired) slot
-    /// pushed at park time is rewritten to `Int32 0` (timed out), and the
-    /// status flips back to `Runnable`. Storing the deadline in the status
-    /// itself rather than in a parallel map makes the invariant "no deadline
-    /// once Runnable again" structural — a wake naturally forgets it.
+    /// The wake is a release of the monitor when this thread is first in the queue. It makes the
+    /// thread Runnable and does not give it the monitor: the native frame stays, and the re-entered
+    /// handler tries for the monitor again (`SyncBlockMonitor.resume`), and may put the thread back
+    /// to sleep.
+    ///
+    /// `deadlineTicks` is the absolute virtual-clock tick at which a `TryEnter` gives up
+    /// (`SyncBlockMonitor.fireTimeout`), and `None` for a wait without limit. Storing the deadline in
+    /// the status itself rather than in a parallel map makes the invariant "no deadline once
+    /// Runnable again" structural — a wake naturally forgets it.
     | BlockedOnSyncBlockAcquire of lockObject : ManagedHeapAddress * deadlineTicks : int64 option
-    /// This thread called `Monitor.Wait` on an object's SyncBlock and is parked at
-    /// the SyncBlock's `WaitQueue` with the lock fully released. A subsequent
-    /// `Monitor.Pulse` / `PulseAll` from another thread (or a spurious wake)
-    /// transitions the head of the wait queue onto the SyncBlock's `AcquireQueue`
-    /// carrying its prior reentrancy depth as a `Some depth` snapshot; the resumed
-    /// thread becomes `BlockedOnSyncBlockAcquire` until the current owner's `Exit`
-    /// hands ownership over, at which point its `ReentrancyCount` is restored to
-    /// the snapshotted depth and the IL resumes past the `Wait` call site already
-    /// re-owning the lock. Parallel with `BlockedOnMonitorWait` but for managed
-    /// SyncBlocks rather than `LowLevelMonitor`.
+    /// This thread called `Monitor.Wait` on an object, released its monitor, and is asleep in the
+    /// `WaitQueue` of the object's SyncBlock. Only .NET 10's monitor sleeps this way.
     ///
-    /// `deadlineTicks = None` is an infinite wait (`Monitor.Wait(obj)` / managed
-    /// `Timeout.Infinite`); `Some ms` is a finite timeout
-    /// (`Monitor.Wait(obj, ms)`), expressed as the absolute virtual-clock
-    /// millisecond at which the wait expires. When `VirtualClockTicks` advances
-    /// past the deadline and the thread is still parked, the driver fires a
-    /// timeout wake (`SyncBlockMonitor.fireWaitTimeout`): the thread is dequeued
-    /// from the SyncBlock's `WaitQueue`, routed through the same reacquire
-    /// path that `pulse`/`spuriousWake` use (carrying the snapshot depth into
-    /// the new owner/AcquireQueue entry), and the optimistic `Int32 1`
-    /// (signalled) slot pushed at park time is rewritten to `Int32 0`
-    /// (timed out). Storing the deadline in the status itself rather than
-    /// in a parallel map makes the invariant "no deadline once Runnable
-    /// again" structural — a wake naturally forgets it.
+    /// The wake is a `Monitor.Pulse` or `PulseAll` that reaches this thread, or a spurious wake-up. It
+    /// makes the thread Runnable though the pulsing thread still holds the monitor: the native frame
+    /// stays, and the re-entered handler asks for the monitor back (`SyncBlockMonitor.resume`), which
+    /// may put the thread to sleep again as `BlockedOnSyncBlockAcquire`.
+    ///
+    /// `deadlineTicks` is the absolute virtual-clock tick at which the wait times out
+    /// (`SyncBlockMonitor.fireTimeout`), and `None` for a wait without limit. It is in the status for
+    /// the reason `BlockedOnSyncBlockAcquire` gives.
     | BlockedOnSyncBlockWait of lockObject : ManagedHeapAddress * deadlineTicks : int64 option
     /// This thread called `WaitHandle.WaitOne` (via the `WaitHandle_WaitOneCore`
     /// QCall) on a wait handle whose count was zero / unsignalled, and is
@@ -215,7 +194,7 @@ type ThreadStatus =
     /// back to `Runnable`. The IL `Sleep(int)` call site has already
     /// advanced past itself (Sleep returns `void`, so there is no
     /// eval-stack slot to rewrite at park time — distinguishes this from
-    /// `BlockedOnJoin`/`BlockedOnSyncBlockWait` et al., which use the
+    /// `BlockedOnJoin`/`BlockedOnWaitHandle` et al., which use the
     /// optimistic-push-then-rewrite pattern).
     ///
     /// `deadlineTicks = None` is an infinite sleep (`Thread.Sleep(-1)` /
@@ -347,9 +326,8 @@ module ThreadStatus =
     /// *past* the call that blocked it, so the active frame's `IlOpIndex` names the
     /// instruction after the blocking call rather than the call itself.
     ///
-    /// Every blocking QCall handler advances the caller's PC before parking, so that the
-    /// wake resumes after the call — `Scheduler.blockOnSleep` states that contract and
-    /// notes it is shared by "every other QCall handler that blocks" — and
+    /// Most blocking QCall handlers advance the caller's PC before parking, so that the
+    /// wake resumes after the call — `Scheduler.blockOnSleep` states that contract — and
     /// `dispatchNative` then pops the native frame on `Completed`. So for these statuses
     /// the blocking call site is one instruction back, and reporting the raw PC names the
     /// *next* statement.
@@ -364,6 +342,9 @@ module ThreadStatus =
     /// caller's frame, so every one of them parks re-entrantly — leaving its native frame in
     /// place and its caller's PC alone — rather than the wake having to reach into a frame it
     /// does not own from another thread's step.
+    ///
+    /// So do `BlockedOnSyncBlockAcquire` and `BlockedOnSyncBlockWait`: a thread woken from either
+    /// has still to get the monitor, inside the call that blocked it.
     ///
     /// Only diagnostics consume this; nothing about execution may depend on it. Callers
     /// must still confirm that the preceding instruction really is a call before stepping
@@ -383,8 +364,8 @@ module ThreadStatus =
         | ThreadStatus.BlockedOnJoin _ -> true
         | ThreadStatus.BlockedOnMonitorAcquire _ -> true
         | ThreadStatus.BlockedOnMonitorWait _ -> true
-        | ThreadStatus.BlockedOnSyncBlockAcquire _ -> true
-        | ThreadStatus.BlockedOnSyncBlockWait _ -> true
+        | ThreadStatus.BlockedOnSyncBlockAcquire _ -> false
+        | ThreadStatus.BlockedOnSyncBlockWait _ -> false
         | ThreadStatus.BlockedOnWaitHandle _ -> true
         | ThreadStatus.BlockedOnWaitHandles _ -> true
         | ThreadStatus.BlockedOnSleep _ -> true

@@ -42,19 +42,13 @@ namespace HelloWorldApp
             // Monitor.Wait on a separate `barrier` lock so the host never
             // wakes it. With `locker` permanently held, Main's `TryEnter`
             // call has no way to acquire and must observe a timeout. The
-            // BCL's wrapper for `TryEnter(obj, ms)` routes positive finite
-            // timeouts through `Monitor_TryEnter_Slowpath` after the fast
-            // path returns `UseSlowPath`; PawPrint's slowpath parks in
-            // `BlockedOnSyncBlockAcquire (addr, Some deadline)` and pushes
-            // optimistic `Int32 1`. `Scheduler.fireExpiredDeadlines` ->
-            // `SyncBlockMonitor.fireAcquireTimeout` rewrites the slot to
-            // `Int32 0` ⇒ the slowpath returns false ⇒ TryEnter returns
-            // false.
+            // BCL's wrapper for `TryEnter(obj, ms)` calls
+            // `Monitor_TryEnter_Slowpath` once the fast path has reported
+            // contention, and that is what sleeps until the deadline.
             //
-            // PawPrint's virtual clock advances 1 ms per scheduler tick and
-            // the driver jumps to the next outstanding deadline when no
-            // thread is Runnable, so the 50 ms timeout resolves
-            // deterministically.
+            // PawPrint's driver jumps its virtual clock to the next
+            // outstanding deadline when no thread is Runnable, so the
+            // 50 ms timeout resolves deterministically.
             Thread worker = new Thread(Worker);
 
             // Background, or neither runtime would ever exit: the worker is
