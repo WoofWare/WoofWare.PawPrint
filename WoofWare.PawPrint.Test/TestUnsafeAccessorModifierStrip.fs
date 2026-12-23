@@ -14,8 +14,11 @@ open WoofWare.PawPrint
 /// signature position, and never one below an array or a generic argument. ECMA-335 II.23.2.7 puts
 /// no such limit on a signature blob, and CoreCLR's `ConsumeCustomModifiers` loops.
 ///
-/// `sourcesPure/UnsafeAccessorCustomModifiers.cs` is the other half: it pins the shapes C# *does*
-/// produce, in a real lookup.
+/// It also reduces a function pointer's unmanaged calling convention, which CoreCLR ignores under the
+/// same flag.
+///
+/// `sourcesPure/UnsafeAccessorCustomModifiers.cs` and `sourcesPure/UnsafeAccessorFnPtrCallConv.cs` are
+/// the other half: they pin the shapes C# *does* produce, in a real lookup.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestUnsafeAccessorModifierStrip =
@@ -138,3 +141,70 @@ module TestUnsafeAccessorModifierStrip =
         signatureOf (MethodReturnType.Returns (modify true isVolatile int32)) [ modify false isConst int32 ; int32 ]
         |> UnsafeAccessorDispatch.stripSignatureModifiersDeep
         |> shouldEqual (signatureOf (MethodReturnType.Returns int32) [ int32 ; int32 ])
+
+    let private withConvention
+        (convention : SignatureCallingConvention)
+        (attributes : SignatureAttributes)
+        (signature : TypeMethodSignature<TypeDefn>)
+        : TypeMethodSignature<TypeDefn>
+        =
+        { signature with
+            Header =
+                SignatureHeader (SignatureKind.Method, convention, attributes)
+                |> ComparableSignatureHeader.Make
+        }
+
+    let private voidOfInt : TypeMethodSignature<TypeDefn> =
+        signatureOf MethodReturnType.Void [ int32 ]
+
+    let private specificUnmanagedConventions : SignatureCallingConvention list =
+        [
+            SignatureCallingConvention.CDecl
+            SignatureCallingConvention.StdCall
+            SignatureCallingConvention.ThisCall
+            SignatureCallingConvention.FastCall
+        ]
+
+    [<TestCaseSource(nameof specificUnmanagedConventions)>]
+    let ``a function pointer's specific unmanaged convention becomes unmanaged, and its flags survive``
+        (convention : SignatureCallingConvention)
+        =
+        for attributes in [ SignatureAttributes.None ; SignatureAttributes.Instance ] do
+            TypeDefn.FunctionPointer (withConvention convention attributes voidOfInt)
+            |> UnsafeAccessorDispatch.stripModifiersDeep
+            |> shouldEqual (
+                TypeDefn.FunctionPointer (withConvention SignatureCallingConvention.Unmanaged attributes voidOfInt)
+            )
+
+    [<TestCase(SignatureCallingConvention.Default)>]
+    [<TestCase(SignatureCallingConvention.VarArgs)>]
+    [<TestCase(SignatureCallingConvention.Unmanaged)>]
+    let ``a function pointer's other conventions are unchanged`` (convention : SignatureCallingConvention) =
+        let pointer =
+            TypeDefn.FunctionPointer (withConvention convention SignatureAttributes.None voidOfInt)
+
+        UnsafeAccessorDispatch.stripModifiersDeep pointer |> shouldEqual pointer
+
+    [<Test>]
+    let ``a convention below another type is reduced`` () =
+        let pointer (convention : SignatureCallingConvention) : TypeDefn =
+            TypeDefn.FunctionPointer (withConvention convention SignatureAttributes.None voidOfInt)
+
+        let within (wrap : TypeDefn -> TypeDefn) : unit =
+            wrap (pointer SignatureCallingConvention.CDecl)
+            |> UnsafeAccessorDispatch.stripModifiersDeep
+            |> shouldEqual (wrap (pointer SignatureCallingConvention.Unmanaged))
+
+        within TypeDefn.Byref
+        within TypeDefn.Pointer
+        within TypeDefn.OneDimensionalArrayLowerBoundZero
+
+        within (fun inner -> TypeDefn.FunctionPointer (signatureOf (MethodReturnType.Returns inner) [ int32 ; inner ]))
+
+    [<Test>]
+    let ``a method signature's own convention is unchanged`` () =
+        let signature =
+            withConvention SignatureCallingConvention.CDecl SignatureAttributes.None voidOfInt
+
+        UnsafeAccessorDispatch.stripSignatureModifiersDeep signature
+        |> shouldEqual signature
