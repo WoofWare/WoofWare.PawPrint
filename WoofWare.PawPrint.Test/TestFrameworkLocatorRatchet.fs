@@ -429,7 +429,8 @@ module TestFrameworkLocatorRatchet =
     [<Literal>]
     let private ResourcePrefix = "PawPrintTestSource/"
 
-    let private compiledSources () : (string * string) list =
+    /// The name and the text of every F# file the test project compiles.
+    let compiledSources () : (string * string) list =
         let assembly = typeof<Allowance>.Assembly
 
         [
