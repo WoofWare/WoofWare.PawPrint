@@ -217,10 +217,13 @@ type BlockCipherMode =
 type AeadCipher =
     /// AES in Galois/Counter Mode (NIST SP 800-38D).
     | AesGcm of AesKeySize
+    /// RFC 8439.
+    | ChaCha20Poly1305
 
     override this.ToString () =
         match this with
         | AeadCipher.AesGcm size -> $"%O{size}-GCM"
+        | AeadCipher.ChaCha20Poly1305 -> "ChaCha20-Poly1305"
 
 /// A cipher the emulated OpenSSL shim can run: what a `const EVP_CIPHER*` names.
 [<RequireQualifiedAccess>]

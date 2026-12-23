@@ -8,7 +8,7 @@ open System.Collections.Immutable
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
 /// `Interop.EVP.DigestAlgs.cs`), the HMAC ones (`Interop.Hmac.cs`), `CryptoNative_Pbkdf2`, the
 /// `EVP_KDF` ones for HKDF (`Interop.EVP.Kdf.cs`), and the
-/// EVP cipher ones for AES and triple DES (`Interop.EVP.Cipher.cs`). Also
+/// EVP cipher ones for AES, triple DES and ChaCha20-Poly1305 (`Interop.EVP.Cipher.cs`). Also
 /// the `CryptoNative_EnsureOpenSslInitialized` call that `Interop.CryptoInitializer`'s class
 /// constructor makes before any of them (every other `Interop.Crypto` member is preceded by that
 /// class constructor), and `CryptoNative_GetRandomBytes`, behind `RandomNumberGenerator`.
@@ -1951,7 +1951,9 @@ module NativeCryptoNative =
             pushInt32 1 ctx state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
 
-    let private evpCipherGetGcmTag (ctx : NativeCallContext) : NativeHandlerResult =
+    /// `operation` is one of two entry points, which differ only in which name for one control they give
+    /// OpenSSL.
+    let private evpCipherGetTag (operation : string) (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
         let signature = instruction.ExecutingMethod.Signature
@@ -1959,12 +1961,12 @@ module NativeCryptoNative =
         match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EvpCipherGetGcmTag(EVP_CIPHER_CTX* ctx, uint8_t* tag, int32_t
         // tagLength)`: `EVP_CTRL_GCM_GET_TAG`, which OpenSSL documents for an encryption that has been
-        // finalised.
+        // finalised. `CryptoNative_EvpCipherGetAeadTag` is the same but for `EVP_CTRL_AEAD_GET_TAG`,
+        // for which the other is OpenSSL's older name.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
-            let operation = "CryptoNative_EvpCipherGetGcmTag"
             let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
 
             let wholeTag =
@@ -1989,7 +1991,8 @@ module NativeCryptoNative =
             |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
 
-    let private evpCipherSetGcmTag (ctx : NativeCallContext) : NativeHandlerResult =
+    /// `operation` is one of two entry points, as for `evpCipherGetTag`.
+    let private evpCipherSetTag (operation : string) (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
         let signature = instruction.ExecutingMethod.Signature
@@ -1997,11 +2000,11 @@ module NativeCryptoNative =
         match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EvpCipherSetGcmTag(EVP_CIPHER_CTX* ctx, uint8_t* tag, int32_t
         // tagLength)`: `EVP_CTRL_GCM_SET_TAG`, the tag that finalising a decryption is to check.
+        // `CryptoNative_EvpCipherSetAeadTag` is the same but for `EVP_CTRL_AEAD_SET_TAG`.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
-            let operation = "CryptoNative_EvpCipherSetGcmTag"
             let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
             let cipher, phase = aeadPhase operation handle state
             let message, _ = aeadMessage operation handle phase
@@ -2389,9 +2392,24 @@ module NativeCryptoNative =
             ),
             evpCipherSetGcmNonceLength
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherGetGcmTag"),
-            evpCipherGetGcmTag
+            evpCipherGetTag "CryptoNative_EvpCipherGetGcmTag"
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherSetGcmTag"),
-            evpCipherSetGcmTag
+            evpCipherSetTag "CryptoNative_EvpCipherSetGcmTag"
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EvpCipherGetAeadTag"
+            ),
+            evpCipherGetTag "CryptoNative_EvpCipherGetAeadTag"
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EvpCipherSetAeadTag"
+            ),
+            evpCipherSetTag "CryptoNative_EvpCipherSetAeadTag"
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EvpChaCha20Poly1305"
+            ),
+            evpCipher (EvpCipherAlgorithm.Aead AeadCipher.ChaCha20Poly1305)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
             getRandomBytes
         ]

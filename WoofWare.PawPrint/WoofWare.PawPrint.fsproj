@@ -68,6 +68,7 @@
     <Compile Include="Hkdf.fs" />
     <Compile Include="AesBlockCipher.fs" />
     <Compile Include="AesGcmState.fs" />
+    <Compile Include="ChaCha20Poly1305State.fs" />
     <Compile Include="TripleDesBlockCipher.fs" />
     <Compile Include="EvpCipherRegistry.fs" />
     <Compile Include="TypeHandleRegistry.fs" />
