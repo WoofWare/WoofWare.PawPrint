@@ -268,6 +268,26 @@ module internal StorageLocation =
         /// lets this past, and so keeps refusing only what it has actually established.
         | Undecided
 
+    /// How many bytes there are from where `ptr` points to the end of the storage it names: none if it points outside
+    /// that storage. `None` if its start coordinate, the storage's extent, or both could not be derived.
+    let bytesFrom
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (ptr : ManagedPointerSource)
+        : int64 option
+        =
+        match resolve baseClassTypes state ptr with
+        | LocationResolution.Unrelatable
+        | LocationResolution.Located (_, None) -> None
+        | LocationResolution.Located (_, Some (storage, offset)) ->
+            byteExtent state storage
+            |> Option.map (fun extent ->
+                if offset < 0L || offset > extent then
+                    0L
+                else
+                    extent - offset
+            )
+
     /// How the `byteCount` bytes starting where `ptr` points sit inside the storage `ptr`
     /// names.
     let byteRangeFit
