@@ -32,6 +32,8 @@ open System.Collections.Immutable
 /// The cipher entry points' C (`pal_evp_cipher.c`) differs between runtimes only in what concerns AES
 /// key wrap, which is not modelled. OpenSSL pads by default, and CoreLib turns that off to pad for
 /// itself, so a context still padding when it is used is refused.
+/// GCM has no padding. What it is refused is what its standard or OpenSSL does not define, such as a
+/// second message under one nonce, and nonces of other than 12 bytes.
 ///
 /// The OpenSSL under the shim is not pinned with the runtime. `opensslshim.c` `dlopen`s
 /// whichever `libssl` the machine has: the version `DOTNET_OPENSSL_VERSION_OVERRIDE` names if
@@ -896,7 +898,7 @@ module NativeCryptoNative =
         | OpenSslPointerArgument.Null -> None
         | OpenSslPointerArgument.Pointer other ->
             failwith
-                $"%s{operation}: %s{argName} is %O{other} rather than an EVP_CIPHER_CTX. Pass a context from CryptoNative_EvpCipherCreate2."
+                $"%s{operation}: %s{argName} is %O{other} rather than an EVP_CIPHER_CTX. Pass a context from CryptoNative_EvpCipherCreate2 or CryptoNative_EvpCipherCreatePartial."
 
     /// The handle an `EVP_CIPHER_CTX*` argument names, for an entry point that hands it to OpenSSL
     /// unscreened.
@@ -905,7 +907,7 @@ module NativeCryptoNative =
         | Some handle -> handle
         | None ->
             failwith
-                $"%s{operation}: %s{argName} is a null EVP_CIPHER_CTX. CoreLib never marshals one: CheckValidOpenSslHandle rejects an invalid SafeEvpCipherCtxHandle at creation, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model. Pass a context from CryptoNative_EvpCipherCreate2."
+                $"%s{operation}: %s{argName} is a null EVP_CIPHER_CTX. CoreLib never marshals one: CheckValidOpenSslHandle rejects an invalid SafeEvpCipherCtxHandle at creation, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model. Pass a context from CryptoNative_EvpCipherCreate2 or CryptoNative_EvpCipherCreatePartial."
 
     let private withCiphers (registry : EvpCipherRegistry) (state : IlMachineState) : IlMachineState =
         { state with
@@ -928,15 +930,35 @@ module NativeCryptoNative =
         BinaryPrimitives.WriteInt32LittleEndian (Span<byte> bytes, length)
         NativeSystemNative.writeBytesThrough ctx operation outl (ImmutableArray.CreateRange bytes) state
 
+    /// The cipher an `EVP_CIPHER*` argument names, for an entry point that hands it to OpenSSL
+    /// unscreened.
+    let private algorithmOfEvpCipher (operation : string) (argName : string) (arg : CliType) : EvpCipherAlgorithm =
+        match openSslPointerArgument operation argName arg with
+        | OpenSslPointerArgument.Pointer (OpenSslPointer.EvpCipher algorithm) -> algorithm
+        | OpenSslPointerArgument.Pointer other ->
+            failwith
+                $"%s{operation}: %s{argName} is %O{other} rather than an EVP_CIPHER. Pass the EVP_CIPHER an accessor such as CryptoNative_EvpAes128Cbc returns."
+        | OpenSslPointerArgument.Null ->
+            failwith
+                $"%s{operation}: %s{argName} is a null EVP_CIPHER. CoreLib never passes one, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model."
+
+    /// The context, for an operation CoreLib uses only on AES without authentication.
+    let private aesContext (operation : string) (handle : EvpCipherCtxHandle) (state : IlMachineState) : EvpAesContext =
+        match OpenSslObjectTable.get operation handle state.EvpCiphers with
+        | EvpCipherContext.Aes context -> context
+        | EvpCipherContext.AesGcm (keySize, _) ->
+            failwith
+                $"%s{operation}: %O{handle} is for %O{EvpCipherAlgorithm.AesGcm keySize}. CoreLib does not use this on one, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
     /// The context, for an operation OpenSSL defines only on one that has not been finalised, and
     /// PawPrint only on one without padding.
     let private runningCipher
         (operation : string)
         (handle : EvpCipherCtxHandle)
         (state : IlMachineState)
-        : EvpCipherContext
+        : EvpAesContext
         =
-        let context = OpenSslObjectTable.get operation handle state.EvpCiphers
+        let context = aesContext operation handle state
 
         match context.Progress with
         | EvpCipherProgress.Finalised ->
@@ -977,23 +999,19 @@ module NativeCryptoNative =
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             let operation = "CryptoNative_EvpCipherCreate2"
 
-            let algorithm =
-                match openSslPointerArgument operation "type" instruction.Arguments.[0] with
-                | OpenSslPointerArgument.Pointer (OpenSslPointer.EvpCipher algorithm) -> algorithm
-                | OpenSslPointerArgument.Pointer other ->
+            let keySize, mode =
+                match algorithmOfEvpCipher operation "type" instruction.Arguments.[0] with
+                | EvpCipherAlgorithm.Aes (keySize, mode) -> keySize, mode
+                | EvpCipherAlgorithm.AesGcm _ as algorithm ->
                     failwith
-                        $"%s{operation}: type is %O{other} rather than an EVP_CIPHER. Pass the EVP_CIPHER an accessor such as CryptoNative_EvpAes128Cbc returns."
-                | OpenSslPointerArgument.Null ->
-                    failwith
-                        $"%s{operation}: type is a null EVP_CIPHER. CoreLib never passes one, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model."
+                        $"%s{operation}: type is %O{algorithm}. CoreLib makes a context for that with CryptoNative_EvpCipherCreatePartial, so this is a hand-rolled P/Invoke, and PawPrint does not model it."
 
-            let (EvpCipherAlgorithm.Aes (keySize, mode)) = algorithm
             let keyBytes = AesKeySize.bytes keySize
             let keyLength = NativeCall.int32Argument operation instruction.Arguments.[2]
 
             if keyLength <> 8 * keyBytes then
                 failwith
-                    $"%s{operation}: keyLength is %d{keyLength}, but %O{algorithm} takes %d{8 * keyBytes} bits. CoreLib chooses the cipher by the length of the key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+                    $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Aes (keySize, mode)} takes %d{8 * keyBytes} bits. CoreLib chooses the cipher by the length of the key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
 
             let direction =
                 match NativeCall.int32Argument operation instruction.Arguments.[4] with
@@ -1019,11 +1037,12 @@ module NativeCryptoNative =
             let handle, registry =
                 OpenSslObjectTable.add
                     EvpCipherCtxHandle
-                    {
-                        State = AesState.create mode direction key iv
-                        Padding = true
-                        Progress = EvpCipherProgress.Running
-                    }
+                    (EvpCipherContext.Aes
+                        {
+                            State = AesState.create mode direction key iv
+                            Padding = true
+                            Progress = EvpCipherProgress.Running
+                        })
                     state.EvpCiphers
 
             withCiphers registry state
@@ -1064,11 +1083,11 @@ module NativeCryptoNative =
             let padding = NativeCall.int32Argument operation instruction.Arguments.[1]
 
             let context =
-                { OpenSslObjectTable.get operation handle state.EvpCiphers with
+                { aesContext operation handle state with
                     Padding = padding <> 0
                 }
 
-            withCiphers (OpenSslObjectTable.set operation handle context state.EvpCiphers) state
+            withCiphers (OpenSslObjectTable.set operation handle (EvpCipherContext.Aes context) state.EvpCiphers) state
             |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
 
@@ -1087,7 +1106,7 @@ module NativeCryptoNative =
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "CryptoNative_EvpCipherReset"
             let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
-            let context = OpenSslObjectTable.get operation handle state.EvpCiphers
+            let context = aesContext operation handle state
 
             // A null `pIv` for a mode that takes one is refused here: OpenSSL then starts again from the
             // first one, but does not document it.
@@ -1107,7 +1126,7 @@ module NativeCryptoNative =
                     Progress = EvpCipherProgress.Running
                 }
 
-            withCiphers (OpenSslObjectTable.set operation handle context state.EvpCiphers) state
+            withCiphers (OpenSslObjectTable.set operation handle (EvpCipherContext.Aes context) state.EvpCiphers) state
             |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
 
@@ -1140,10 +1159,286 @@ module NativeCryptoNative =
             ()
         | StorageLocation.RangeOverlap.Overlapping (storage, inputOffset, outputOffset) ->
             failwith
-                $"%s{operation}: `in` and `out` overlap: they are the %d{inl} bytes at offset %d{inputOffset} and the %d{heldBack + inl} at offset %d{outputOffset} of %O{storage}, counting the %d{heldBack} held back from earlier input. CoreLib copies through a buffer of its own in that case, so this is a hand-rolled P/Invoke, and what OpenSSL does depends on its version, which PawPrint does not model."
+                $"%s{operation}: `in` and `out` overlap: they are the %d{inl} bytes at offset %d{inputOffset} and the %d{heldBack + inl} at offset %d{outputOffset} of %O{storage}, counting the %d{heldBack} held back from earlier input. OpenSSL 1.1 rejects that and OpenSSL 3 does not check for it, and PawPrint models no version. Make the buffers the same one, or separate."
         | StorageLocation.RangeOverlap.Undecidable sharedStorage ->
             failwith
                 $"%s{operation}: PawPrint cannot tell whether `in` and `out` overlap: both lie in %A{sharedStorage}, but at least one has no flat byte offset to compare. OpenSSL allows only an output buffer that is the input's own or apart from it."
+
+    /// The phase of an AES-GCM context, for an entry point that only GCM has.
+    let private gcmPhase
+        (operation : string)
+        (handle : EvpCipherCtxHandle)
+        (state : IlMachineState)
+        : AesKeySize * EvpGcmPhase
+        =
+        match OpenSslObjectTable.get operation handle state.EvpCiphers with
+        | EvpCipherContext.AesGcm (keySize, phase) -> keySize, phase
+        | EvpCipherContext.Aes _ ->
+            failwith
+                $"%s{operation}: %O{handle} is not an AES-GCM context. CoreLib uses this only on one, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+    let private withGcmPhase
+        (operation : string)
+        (handle : EvpCipherCtxHandle)
+        (keySize : AesKeySize)
+        (phase : EvpGcmPhase)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        withCiphers
+            (OpenSslObjectTable.set operation handle (EvpCipherContext.AesGcm (keySize, phase)) state.EvpCiphers)
+            state
+
+    /// The message an AES-GCM context is part of the way through, and the tag it is to be checked
+    /// against, if it has been given one.
+    let private gcmMessage
+        (operation : string)
+        (handle : EvpCipherCtxHandle)
+        (phase : EvpGcmPhase)
+        : AesGcmState * ImmutableArray<byte> option
+        =
+        match phase with
+        | EvpGcmPhase.Running (message, expectedTag) -> message, expectedTag
+        | EvpGcmPhase.AwaitingKey
+        | EvpGcmPhase.AwaitingNonce _
+        | EvpGcmPhase.Finalised _ ->
+            failwith
+                $"%s{operation}: %O{handle} has been given no nonce since it was created or last finalised. CoreLib sets one for each message with CryptoNative_EvpCipherSetKeyAndIV, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+    /// The length of a tag, which OpenSSL documents as 1 to 16.
+    let private tagLengthArgument (operation : string) (arg : CliType) : int =
+        let tagLength = NativeCall.int32Argument operation arg
+
+        if tagLength < 1 || tagLength > AesGcmState.TagSize then
+            failwith
+                $"%s{operation}: tagLength is %d{tagLength}. A GCM tag is 1 to %d{AesGcmState.TagSize} bytes, and CoreLib checks that, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+        tagLength
+
+    let private openSslAvailable (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_OpenSslAvailable(void)`: whether the shim finds a `libssl` to load.
+        // The machine PawPrint emulates has one, as `CryptoNative_EnsureOpenSslInitialized` says too.
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            pushInt32 1 ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private evpCipherCreatePartial (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `EVP_CIPHER_CTX* CryptoNative_EvpCipherCreatePartial(const EVP_CIPHER* type)`: a context with
+        // no key.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
+            let operation = "CryptoNative_EvpCipherCreatePartial"
+
+            match algorithmOfEvpCipher operation "type" instruction.Arguments.[0] with
+            | EvpCipherAlgorithm.Aes _ as algorithm ->
+                failwith
+                    $"%s{operation}: type is %O{algorithm}. CoreLib makes a context for that with CryptoNative_EvpCipherCreate2, so this is a hand-rolled P/Invoke, and PawPrint does not model it."
+            | EvpCipherAlgorithm.AesGcm keySize ->
+                let handle, registry =
+                    OpenSslObjectTable.add
+                        EvpCipherCtxHandle
+                        (EvpCipherContext.AesGcm (keySize, EvpGcmPhase.AwaitingKey))
+                        state.EvpCiphers
+
+                withCiphers registry state
+                |> pushNativeInt (NativeIntSource.OpenSslPtr (OpenSslPointer.EvpCipherCtx handle)) ctx
+        | _ -> NativeCall.refuseDeclaration ctx "nint (nint)"
+
+    let private evpCipherSetKeyAndIV (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpCipherSetKeyAndIV(EVP_CIPHER_CTX* ctx, uint8_t* key, unsigned char*
+        // iv, int32_t enc)`: `EVP_CipherInit_ex(ctx, NULL, NULL, key, iv, enc)`, which leaves whichever
+        // of the key and the IV is null as it was, and for an `enc` of -1 the direction.
+        //
+        // CoreLib declares `enc` as its enum `Interop.Crypto.EvpCipherDirection`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePointer _
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EvpCipherSetKeyAndIV"
+            let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
+            let keySize, phase = gcmPhase operation handle state
+
+            let direction =
+                match NativeCall.int32Argument operation instruction.Arguments.[3] with
+                | 1 -> Some EvpCipherDirection.Encrypt
+                | 0 -> Some EvpCipherDirection.Decrypt
+                | -1 -> None
+                | other ->
+                    failwith
+                        $"%s{operation}: enc is %d{other}. CoreLib passes 1 to encrypt, 0 to decrypt or -1 for no change, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+            let isNull (argName : string) (arg : CliType) : bool =
+                NativeSystemNative.bufferPointerArgument operation argName arg = BufferPointer.RawAddress 0UL
+
+            let newKey =
+                if isNull "key" instruction.Arguments.[1] then
+                    None
+                else
+                    bytesArgument
+                        ctx
+                        operation
+                        "key"
+                        instruction.Arguments.[1]
+                        "the cipher's key length"
+                        (AesKeySize.bytes keySize)
+                        state
+                    |> AesBlockCipher.expandKey
+                    |> Some
+
+            let nonce =
+                if isNull "iv" instruction.Arguments.[2] then
+                    None
+                else
+                    bytesArgument
+                        ctx
+                        operation
+                        "iv"
+                        instruction.Arguments.[2]
+                        "the nonce length"
+                        AesGcmState.NonceSize
+                        state
+                    |> Some
+
+            let phase =
+                match newKey, nonce with
+                | None, None ->
+                    failwith
+                        $"%s{operation}: neither a key nor an iv was given. CoreLib gives an AES-GCM context one or the other, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+                | Some key, None -> EvpGcmPhase.AwaitingNonce key
+                | newKey, Some nonce ->
+                    let key =
+                        match newKey |> Option.orElse (EvpGcmPhase.key phase) with
+                        | Some key -> key
+                        | None ->
+                            failwith
+                                $"%s{operation}: an iv was given to %O{handle}, which has no key. CoreLib sets the key first, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+                    let direction =
+                        match direction with
+                        | Some direction -> direction
+                        | None ->
+                            failwith
+                                $"%s{operation}: enc is -1 where an iv is given. CoreLib passes 1 to encrypt or 0 to decrypt, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+                    EvpGcmPhase.Running (AesGcmState.create direction key nonce, None)
+
+            withGcmPhase operation handle keySize phase state |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, byte*, int enc), where enc may be an enum over int"
+
+    let private evpCipherSetGcmNonceLength (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpCipherSetGcmNonceLength(EVP_CIPHER_CTX* ctx, int32_t ivLength)`:
+        // `EVP_CTRL_GCM_SET_IVLEN`. 12 is what a GCM context starts with, and all CoreLib passes.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EvpCipherSetGcmNonceLength"
+            let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
+            let ivLength = NativeCall.int32Argument operation instruction.Arguments.[1]
+
+            if ivLength <> AesGcmState.NonceSize then
+                failwith
+                    $"%s{operation}: ivLength is %d{ivLength}. CoreLib uses only %d{AesGcmState.NonceSize}-byte nonces, so this is a hand-rolled P/Invoke, and PawPrint does not model GCM's other nonce lengths."
+
+            match gcmPhase operation handle state |> snd with
+            | EvpGcmPhase.AwaitingKey
+            | EvpGcmPhase.AwaitingNonce _ -> ()
+            | EvpGcmPhase.Running _
+            | EvpGcmPhase.Finalised _ ->
+                failwith
+                    $"%s{operation}: %O{handle} has already been given a nonce, and OpenSSL takes a length only before one. CoreLib sets the length once, before any nonce, so this is a hand-rolled P/Invoke."
+
+            pushInt32 1 ctx state
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
+
+    let private evpCipherGetGcmTag (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpCipherGetGcmTag(EVP_CIPHER_CTX* ctx, uint8_t* tag, int32_t
+        // tagLength)`: `EVP_CTRL_GCM_GET_TAG`, which OpenSSL documents for an encryption that has been
+        // finalised.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EvpCipherGetGcmTag"
+            let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
+
+            let wholeTag =
+                match gcmPhase operation handle state |> snd with
+                | EvpGcmPhase.Finalised (_, Some tag) -> tag
+                | EvpGcmPhase.Finalised (_, None) ->
+                    failwith
+                        $"%s{operation}: %O{handle} has been decrypting, and OpenSSL gives only the tag of an encryption. This is a hand-rolled P/Invoke."
+                | EvpGcmPhase.AwaitingKey
+                | EvpGcmPhase.AwaitingNonce _
+                | EvpGcmPhase.Running _ ->
+                    failwith
+                        $"%s{operation}: %O{handle} has not been finalised, and OpenSSL gives the tag only of an encryption that has. This is a hand-rolled P/Invoke."
+
+            let tagLength = tagLengthArgument operation instruction.Arguments.[2]
+
+            let destination =
+                NativeSystemNative.bufferPointerArgument operation "tag" instruction.Arguments.[1]
+                |> NativeSystemNative.requireUnscreenedStorage operation "tag"
+
+            NativeSystemNative.writeBytesThrough ctx operation destination (wholeTag.Slice (0, tagLength)) state
+            |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
+
+    let private evpCipherSetGcmTag (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_EvpCipherSetGcmTag(EVP_CIPHER_CTX* ctx, uint8_t* tag, int32_t
+        // tagLength)`: `EVP_CTRL_GCM_SET_TAG`, the tag that finalising a decryption is to check.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_EvpCipherSetGcmTag"
+            let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
+            let keySize, phase = gcmPhase operation handle state
+            let message, _ = gcmMessage operation handle phase
+
+            match AesGcmState.direction message with
+            | EvpCipherDirection.Decrypt -> ()
+            | EvpCipherDirection.Encrypt ->
+                failwith
+                    $"%s{operation}: %O{handle} is encrypting, and OpenSSL takes a tag only for a decryption to check. This is a hand-rolled P/Invoke."
+
+            let tagLength = tagLengthArgument operation instruction.Arguments.[2]
+
+            let tag =
+                bytesArgument ctx operation "tag" instruction.Arguments.[1] "tagLength" tagLength state
+
+            withGcmPhase operation handle keySize (EvpGcmPhase.Running (message, Some tag)) state
+            |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
 
     let private evpCipherUpdate (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -1153,7 +1448,8 @@ module NativeCryptoNative =
         match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EvpCipherUpdate(EVP_CIPHER_CTX* ctx, uint8_t* out, int32_t* outl,
         // unsigned char* in, int32_t inl)`: `EVP_CipherUpdate`. CoreLib calls it with an `inl` of 0 to
-        // finish an empty message, when `in` and `out` may both be null.
+        // finish an empty message, when `in` and `out` may both be null, and on GCM with a null `out`
+        // to give the associated data.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
             ConcretePointer _
             ConcretePointer _
@@ -1162,7 +1458,6 @@ module NativeCryptoNative =
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "CryptoNative_EvpCipherUpdate"
             let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
-            let context = runningCipher operation handle state
             let inl = NativeCall.int32Argument operation instruction.Arguments.[4]
 
             let outl =
@@ -1172,7 +1467,42 @@ module NativeCryptoNative =
             let input =
                 bytesArgument ctx operation "in" instruction.Arguments.[3] "inl" inl state
 
-            let output, cipher = AesState.update input context.State
+            let isNull (argName : string) (arg : CliType) : bool =
+                NativeSystemNative.bufferPointerArgument operation argName arg = BufferPointer.RawAddress 0UL
+
+            // `written` is what `*outl` is set to; `heldBack` is how many bytes of earlier input the cipher
+            // was still holding.
+            let context, output, written, heldBack =
+                match OpenSslObjectTable.get operation handle state.EvpCiphers with
+                | EvpCipherContext.Aes _ ->
+                    let context = runningCipher operation handle state
+                    let output, cipher = AesState.update input context.State
+
+                    let updated =
+                        { context with
+                            State = cipher
+                        }
+
+                    EvpCipherContext.Aes updated, output, output.Length, AesState.heldBack context.State
+                | EvpCipherContext.AesGcm (keySize, phase) ->
+                    let message, expectedTag = gcmMessage operation handle phase
+
+                    let message, output =
+                        if input.IsEmpty then
+                            message, input
+                        elif isNull "out" instruction.Arguments.[1] then
+                            // Input without anywhere for output is associated data, and OpenSSL counts
+                            // it in `*outl`.
+                            if AesGcmState.hasText message then
+                                failwith
+                                    $"%s{operation}: associated data was given to %O{handle} after its text had begun. CoreLib gives all of it first, so this is a hand-rolled P/Invoke, and GCM does not define the result."
+
+                            AesGcmState.associate input message, ImmutableArray<byte>.Empty
+                        else
+                            let output, message = AesGcmState.update input message
+                            message, output
+
+                    EvpCipherContext.AesGcm (keySize, EvpGcmPhase.Running (message, expectedTag)), output, inl, 0
 
             let state =
                 match NativeSystemNative.bufferPointerArgument operation "out" instruction.Arguments.[1] with
@@ -1185,20 +1515,15 @@ module NativeCryptoNative =
                         NativeSystemNative.bufferPointerArgument operation "in" instruction.Arguments.[3]
                         |> NativeSystemNative.requireUnscreenedStorage operation "in"
 
-                    requireNoPartialOverlap ctx operation source destination inl (AesState.heldBack context.State) state
+                    requireNoPartialOverlap ctx operation source destination inl heldBack state
 
                     if output.IsEmpty then
                         state
                     else
                         NativeSystemNative.writeBytesThrough ctx operation destination output state
 
-            let context =
-                { context with
-                    State = cipher
-                }
-
             withCiphers (OpenSslObjectTable.set operation handle context state.EvpCiphers) state
-            |> writeLength ctx operation outl output.Length
+            |> writeLength ctx operation outl written
             |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int*, byte*, int)"
 
@@ -1210,30 +1535,63 @@ module NativeCryptoNative =
         match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EvpCipherFinalEx(EVP_CIPHER_CTX* ctx, uint8_t* outm, int32_t* outl)`:
         // `EVP_CipherFinal_ex`. Without padding there is never any output left, so `outm` is not
-        // written. It answers 0 if the input was not a whole number of blocks, and the C then leaves
-        // `*outl` alone.
+        // written. It answers 0 if the input was not a whole number of blocks, or on GCM if the tag is
+        // wrong, and the C then leaves `*outl` alone.
         | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes ; ConcretePointer _ ; ConcretePointer _ ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "CryptoNative_EvpCipherFinalEx"
             let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
-            let context = runningCipher operation handle state
 
-            let finalised =
-                { context with
-                    Progress = EvpCipherProgress.Finalised
-                }
-
-            let state =
-                withCiphers (OpenSslObjectTable.set operation handle finalised state.EvpCiphers) state
-
-            if AesState.isComplete context.State then
+            let succeeded (state : IlMachineState) : NativeHandlerResult =
                 let outl =
                     NativeSystemNative.bufferPointerArgument operation "outl" instruction.Arguments.[2]
                     |> NativeSystemNative.requireUnscreenedStorage operation "outl"
 
                 state |> writeLength ctx operation outl 0 |> pushInt32 1 ctx
-            else
-                pushInt32 0 ctx state
+
+            match OpenSslObjectTable.get operation handle state.EvpCiphers with
+            | EvpCipherContext.Aes _ ->
+                let context = runningCipher operation handle state
+
+                let finalised =
+                    { context with
+                        Progress = EvpCipherProgress.Finalised
+                    }
+
+                let state =
+                    withCiphers
+                        (OpenSslObjectTable.set operation handle (EvpCipherContext.Aes finalised) state.EvpCiphers)
+                        state
+
+                if AesState.isComplete context.State then
+                    succeeded state
+                else
+                    pushInt32 0 ctx state
+            | EvpCipherContext.AesGcm (keySize, phase) ->
+                let message, expectedTag = gcmMessage operation handle phase
+                let tag = AesGcmState.tag message
+                let key = AesGcmState.key message
+
+                match AesGcmState.direction message with
+                | EvpCipherDirection.Encrypt ->
+                    withGcmPhase operation handle keySize (EvpGcmPhase.Finalised (key, Some tag)) state
+                    |> succeeded
+                | EvpCipherDirection.Decrypt ->
+                    let expectedTag =
+                        match expectedTag with
+                        | Some expectedTag -> expectedTag
+                        | None ->
+                            failwith
+                                $"%s{operation}: %O{handle} is decrypting and has been given no tag to check. OpenSSL requires one before this, and CoreLib gives it with CryptoNative_EvpCipherSetGcmTag, so this is a hand-rolled P/Invoke."
+
+                    let state =
+                        withGcmPhase operation handle keySize (EvpGcmPhase.Finalised (key, None)) state
+
+                    // A tag shorter than the whole is compared with the start of it.
+                    if Seq.forall2 (=) expectedTag (tag.Slice (0, expectedTag.Length)) then
+                        succeeded state
+                    else
+                        pushInt32 0 ctx state
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int*)"
 
     let private getRandomBytes (ctx : NativeCallContext) : NativeHandlerResult =
@@ -1384,6 +1742,33 @@ module NativeCryptoNative =
             evpCipherUpdate
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherFinalEx"),
             evpCipherFinalEx
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes128Gcm"),
+            evpCipher (EvpCipherAlgorithm.AesGcm AesKeySize.Aes128)
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes192Gcm"),
+            evpCipher (EvpCipherAlgorithm.AesGcm AesKeySize.Aes192)
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes256Gcm"),
+            evpCipher (EvpCipherAlgorithm.AesGcm AesKeySize.Aes256)
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_OpenSslAvailable"),
+            openSslAvailable
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EvpCipherCreatePartial"
+            ),
+            evpCipherCreatePartial
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EvpCipherSetKeyAndIV"
+            ),
+            evpCipherSetKeyAndIV
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_EvpCipherSetGcmNonceLength"
+            ),
+            evpCipherSetGcmNonceLength
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherGetGcmTag"),
+            evpCipherGetGcmTag
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherSetGcmTag"),
+            evpCipherSetGcmTag
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
             getRandomBytes
         ]
