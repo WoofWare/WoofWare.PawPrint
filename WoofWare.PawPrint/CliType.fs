@@ -587,25 +587,67 @@ type CliType =
     /// Reconstruct a `CliType` from a byte image in which some bytes may be named rather than
     /// holding a number (see <see cref="UInt8Source" />), or say why there is no such value.
     ///
-    /// An image whose bytes all have values is <see cref="OfBytesLike" />, unchanged, which raises
-    /// for a template it does not serve. Otherwise the only template this can serve is a single
-    /// byte, which is what a `ldind.u1` through a byte cursor asks for and what
-    /// `SignatureHelper.InternalAddRuntimeType` then stores. Reassembling several named bytes back
-    /// into the identity they came from is a different question — it has to check that they are
-    /// consecutive, in order, and all from one source — and belongs with the consumer that knows
-    /// it is looking at one.
+    /// Bytes which all have values are read as <see cref="OfBytesLike" /> reads them. Bytes which
+    /// have only names are read as one of:
+    ///
+    /// * a single unsigned byte, which is then that named byte;
+    /// * the native int, `int64`, pointer or object reference whose eight bytes they are, in order.
+    ///   Bytes of a reference are read only as a reference, and those of a native int never are;
+    /// * a value type, each of whose fields can itself be read. A name in its padding stays there.
+    ///
+    /// A field declared as a byref is not read from names. PawPrint's byrefs say what type they are
+    /// viewed as, which the names do not.
     static member TryOfSymbolicBytesLike (template : CliType) (bytes : UInt8Source[]) : Result<CliType, string> =
-        match UInt8Source.tryValues bytes with
-        | ValueSome plain -> Ok (CliType.OfBytesLike template plain)
-        | ValueNone ->
+        let expected = CliType.SizeOf(template).Size
 
-        match template, bytes with
-        | CliType.Numeric (CliNumericType.UInt8 _), [| single |] -> Ok (CliType.Numeric (CliNumericType.UInt8 single))
-        | _ ->
+        if bytes.Length <> expected then
+            failwith
+                $"CliType.TryOfSymbolicBytesLike: byte count mismatch - template %O{template} expects %d{expected} bytes, got %d{bytes.Length}"
+
+        let refuse (reason : string) : Result<CliType, string> =
             let described = bytes |> Array.map (sprintf "%O") |> String.concat ", "
+            Error $"cannot read [%s{described}] as %O{template}: %s{reason}"
 
-            Error
-                $"cannot read [%s{described}] as %O{template}; a named byte can only be read back as a single byte, because PawPrint has no numeric value to widen or combine"
+        match UInt8Source.tryValues bytes, template with
+        | ValueSome plain, CliType.ObjectRef _ when plain |> Array.exists (fun b -> b <> 0uy) ->
+            refuse "a non-null object reference is never made from numbers"
+        | _, CliType.ValueType vt when CliType.ContainsObjectReferences template ->
+            CliValueType.TryOfSymbolicBytesLike vt bytes |> Result.map CliType.ValueType
+        | ValueSome plain, _ -> Ok (CliType.OfBytesLike template plain)
+        | ValueNone, CliType.ValueType vt ->
+            CliValueType.TryOfSymbolicBytesLike vt bytes |> Result.map CliType.ValueType
+        | ValueNone, CliType.Numeric (CliNumericType.UInt8 _) ->
+            Ok (CliType.Numeric (CliNumericType.UInt8 (Array.exactlyOne bytes)))
+        | ValueNone, _ ->
+
+        let isWhole (byteOf : int -> UInt8Source) : bool =
+            bytes.Length = NATIVE_INT_SIZE
+            && bytes |> Array.indexed |> Array.forall (fun (i, b) -> b = byteOf i)
+
+        match bytes.[0], template with
+        | UInt8Source.ReferenceByte (target, 0), CliType.ObjectRef _ when
+            isWhole (fun i -> UInt8Source.ReferenceByte (target, i))
+            ->
+            Ok (CliType.ObjectRef (Some target))
+        | UInt8Source.NativeIntByte (source, 0), _ when isWhole (fun i -> UInt8Source.NativeIntByte (source, i)) ->
+            match template with
+            | CliType.Numeric (CliNumericType.NativeInt _) -> Ok (CliType.Numeric (CliNumericType.NativeInt source))
+            | CliType.Numeric (CliNumericType.Int64 _) ->
+                Int64Source.widenedNativeInt source true
+                |> CliNumericType.Int64
+                |> CliType.Numeric
+                |> Ok
+            | CliType.RuntimePointer _ ->
+                match CliRuntimePointer.tryOfNativeIntSource source, source with
+                | Some pointer, _ -> Ok (CliType.RuntimePointer pointer)
+                // A pointer slot holds a function pointer as the native int it is, since no
+                // `CliRuntimePointer` names code.
+                | None, NativeIntSource.FunctionPointer _ -> Ok (CliType.Numeric (CliNumericType.NativeInt source))
+                | None, _ -> refuse "it is a handle, and PawPrint has no pointer for it"
+            | _ -> refuse "they are a pointer or a handle, which PawPrint models as an identity and has no number for"
+        | _ ->
+            refuse
+                "some of them only name a byte of a pointer, a handle or a reference, and they are not all of one, in order, read as what it is"
 
     /// Reconstruct a `CliType` from its byte encoding, using `template` only
     /// for its shape (which primitive flavour to produce).
@@ -618,8 +660,8 @@ type CliType =
     /// what it points at, as a cast from that integer gives. (`CliType.ToBytes`
     /// renders no runtime pointer, so this has no inverse there.)
     ///
-    /// Raises for a template that is or contains an object reference, even when
-    /// the bytes are all zero.
+    /// An object reference is null when its bytes are all zero. Raises when any is
+    /// not, since no number is the address of an object.
     static member OfBytesLike (template : CliType) (bytes : byte[]) : CliType =
         let expected = CliType.SizeOf(template).Size
 
@@ -692,12 +734,14 @@ type CliType =
             | address -> CliType.RuntimePointer (CliRuntimePointer.Verbatim address)
         | CliType.ValueType vt -> CliValueType.OfBytesLike vt bytes |> CliType.ValueType
         | CliType.ObjectRef _ ->
-            failwith
-                $"TODO: CliType.OfBytesLike: object reference template %O{template} (reconstructing an object reference from bytes is not modelled)"
+            if bytes |> Array.forall (fun b -> b = 0uy) then
+                CliType.ObjectRef None
+            else
+                failwith
+                    $"CliType.OfBytesLike: refusing to make an object reference from the non-zero bytes %A{bytes}: PawPrint gives objects no addresses, so no number is one"
 
     /// The all-zero value of the same CLI shape as `template`: same primitive flavour, same
-    /// declared struct type and field list, same storage form. Total, unlike `OfBytesLike`,
-    /// which reconstructs no object reference.
+    /// declared struct type and field list, same storage form.
     ///
     /// This is derived from the *cell*, not from the cell's declared type via
     /// `CliType.zeroOf`. Both agree whenever the cell is a faithful instance of its declared
@@ -1172,9 +1216,9 @@ type CliType =
 
     /// The bytes of `[offset, offset + count)`, which must lie wholly within a single padding run
     /// of `value`. Unlike `BytesAt` this is defined even when `value` has no byte image, which is
-    /// the whole point: padding inside a reference-containing struct is pure bytes even though the
-    /// struct around it is not.
-    static member PaddingBytesAt (offset : int) (count : int) (value : CliType) : byte[] =
+    /// the whole point: padding inside a reference-containing struct is held as bytes even though
+    /// the struct around it is not.
+    static member PaddingBytesAt (offset : int) (count : int) (value : CliType) : UInt8Source[] =
         CliType.CheckPaddingRange "CliType.PaddingBytesAt" offset count value
 
         match value with
@@ -1188,7 +1232,12 @@ type CliType =
     ///
     /// No field's contents can be touched by construction, so the value's CLI shape — and every
     /// cell `CellPathsExactlyCovering` names in it — is preserved.
-    static member WithPaddingBytesAtIfChanged (offset : int) (bytes : byte[]) (value : CliType) : CliType option =
+    static member WithPaddingBytesAtIfChanged
+        (offset : int)
+        (bytes : UInt8Source[])
+        (value : CliType)
+        : CliType option
+        =
         CliType.CheckPaddingRange "CliType.WithPaddingBytesAtIfChanged" offset bytes.Length value
 
         match value with
@@ -1480,7 +1529,7 @@ type CliType =
                                 CliValueTypeStorage.Fields
                                     {
                                         Fields = fields
-                                        PreservedBytes = preservedAt offset count
+                                        PreservedBytes = PaddingBytes.ofNumbers (preservedAt offset count)
                                     }
                             NextTimestamp = max 1UL (uint64 fields.Length)
                         }
@@ -1655,11 +1704,12 @@ and CliConcreteField =
 /// value image used as the base for `ToBytes`: normal field values are still authoritative
 /// for represented field ranges, while this byte image preserves padding and other byte
 /// ranges not represented by fields. The preserved image must always be exactly the declared
-/// `SizeOf` of the containing value type.
+/// `SizeOf` of the containing value type, and a byte of it which has only a name is always
+/// one that no field covers.
 and CliFieldBackedStorage =
     {
         Fields : CliConcreteField list
-        PreservedBytes : byte[]
+        PreservedBytes : PaddingBytes
     }
 
 and CliValueTypeStorage =
@@ -2712,7 +2762,7 @@ and CliValueType =
             CliValueTypeStorage.Fields
                 {
                     Fields = fields
-                    PreservedBytes = Array.zeroCreate<byte> size
+                    PreservedBytes = PaddingBytes.zero size
                 }
 
     static member private FieldStorage (operation : string) (cvt : CliValueType) : CliConcreteField list =
@@ -2775,14 +2825,26 @@ and CliValueType =
 
         loop 0 []
 
-    static member private DescribeUnrepresentedRanges (bytes : byte[]) (fields : CliConcreteField list) : string list =
-        match CliValueType.UnrepresentedRanges bytes.Length fields with
+    static member private DescribeUnrepresentedRanges
+        (bytes : PaddingBytes)
+        (fields : CliConcreteField list)
+        : string list
+        =
+        match CliValueType.UnrepresentedRanges (PaddingBytes.length bytes) fields with
         | [] -> [ "unrepresented byte ranges: none" ]
         | ranges ->
             "unrepresented byte ranges:"
             :: (ranges
                 |> List.map (fun (start, endExclusive) ->
-                    let rangeBytes = CliValueType.HexBytes bytes start endExclusive
+                    let rangeBytes =
+                        [ start .. endExclusive - 1 ]
+                        |> List.map (fun i ->
+                            match PaddingBytes.item i bytes with
+                            | UInt8Source.Verbatim b -> b.ToString "X2"
+                            | name -> string<UInt8Source> name
+                        )
+                        |> String.concat " "
+
                     $"  - [%i{start}, %i{endExclusive}): %s{rangeBytes}"
                 ))
 
@@ -2823,7 +2885,7 @@ and CliValueType =
                 $"declared type: %s{declared}"
                 "storage: field-backed"
                 $"size: %i{size.Size} bytes (alignment %i{size.Alignment})"
-                $"preserved byte image: %i{storage.PreservedBytes.Length} bytes"
+                $"preserved byte image: %i{PaddingBytes.length storage.PreservedBytes} bytes"
                 $"byte-addressability: %s{byteAddressability.Description}"
             ]
             @ fieldLines
@@ -2836,11 +2898,12 @@ and CliValueType =
         | CliValueTypeStorage.Fields storage ->
             let expectedSize = CliValueType.SizeOf(cvt).Size
 
-            if storage.PreservedBytes.Length <> expectedSize then
+            if PaddingBytes.length storage.PreservedBytes <> expectedSize then
                 failwith
-                    $"CliValueType.ToBytes: preserved byte image length %i{storage.PreservedBytes.Length} does not match value type size %i{expectedSize} for %O{cvt._Declared}"
+                    $"CliValueType.ToBytes: preserved byte image length %i{PaddingBytes.length storage.PreservedBytes} does not match value type size %i{expectedSize} for %O{cvt._Declared}"
 
-            let bytes = Array.copy storage.PreservedBytes
+            let bytes =
+                PaddingBytes.numbersAt "CliValueType.ToBytes" 0 expectedSize storage.PreservedBytes
 
             storage.Fields
             |> List.sortBy _.EditedAtTime
@@ -2891,16 +2954,16 @@ and CliValueType =
         | CliValueTypeStorage.Fields storage ->
             let expectedSize = CliValueType.SizeOf(cvt).Size
 
-            if storage.PreservedBytes.Length <> expectedSize then
+            if PaddingBytes.length storage.PreservedBytes <> expectedSize then
                 failwith
-                    $"CliValueType.BytesAt: preserved byte image length %i{storage.PreservedBytes.Length} does not match value type size %i{expectedSize} for %O{cvt._Declared}"
+                    $"CliValueType.BytesAt: preserved byte image length %i{PaddingBytes.length storage.PreservedBytes} does not match value type size %i{expectedSize} for %O{cvt._Declared}"
 
             CliValueType.CheckByteRange "CliValueType.BytesAt" offset count expectedSize cvt._Declared
 
             let endExclusive = offset + count
 
-            let result : byte[] = Array.zeroCreate count
-            Array.blit storage.PreservedBytes offset result 0 count
+            let result : byte[] =
+                PaddingBytes.numbersAt "CliValueType.BytesAt" offset count storage.PreservedBytes
 
             // Only fields that overlap the requested range are serialised. A disjoint field
             // cannot affect these bytes by construction, and may have no byte rendering at all,
@@ -2932,22 +2995,32 @@ and CliValueType =
         | CliValueTypeStorage.Fields storage ->
             let expectedSize = CliValueType.SizeOf(cvt).Size
 
-            if storage.PreservedBytes.Length <> expectedSize then
+            if PaddingBytes.length storage.PreservedBytes <> expectedSize then
                 failwith
-                    $"CliValueType.ByteImageAt: preserved byte image length %i{storage.PreservedBytes.Length} does not match value type size %i{expectedSize} for %O{cvt._Declared}"
+                    $"CliValueType.ByteImageAt: preserved byte image length %i{PaddingBytes.length storage.PreservedBytes} does not match value type size %i{expectedSize} for %O{cvt._Declared}"
 
             CliValueType.CheckByteRange "CliValueType.ByteImageAt" offset count expectedSize cvt._Declared
 
             let endExclusive = offset + count
 
-            // Bytes no field covers are padding, with values from the preserved image. Each
+            // Bytes no field covers are padding, held by the preserved image. Each
             // field then overlays its own image on the bytes it covers, in the same
             // `EditedAtTime` order as `BytesAt`, so the two agree wherever both answer. Fields
             // overlap only in an explicit-layout union, where the last-written one owns the
             // shared bytes: a later field's values displace an earlier obstruction, and an
             // earlier field's values are displaced by a later obstruction, byte by byte.
             let image : CliImageByte[] =
-                Array.init count (fun i -> CliImageByte.Value storage.PreservedBytes.[offset + i])
+                Array.init
+                    count
+                    (fun i ->
+                        match PaddingBytes.item (offset + i) storage.PreservedBytes with
+                        | UInt8Source.Verbatim b -> CliImageByte.Value b
+                        | name ->
+                            CliImageByte.Named (
+                                name,
+                                CliByteAddressabilityRejection.UInt8SourceNotByteAddressable name
+                            )
+                    )
 
             storage.Fields
             |> List.filter (fun f -> f.Offset < endExclusive && offset < f.Offset + f.Size)
@@ -3107,10 +3180,7 @@ and CliValueType =
             // field-covered bytes redundant. It is the sole source of truth for *padding*
             // within the range, though, and real memory zeroing clears padding too — so
             // leaving it alone would report stale padding for a cleared range.
-            let updatedPreserved = Array.copy storage.PreservedBytes
-
-            for i = offset to rangeEnd - 1 do
-                updatedPreserved.[i] <- 0uy
+            let updatedPreserved = PaddingBytes.withZeros offset count storage.PreservedBytes
 
             let preservedChanged = updatedPreserved <> storage.PreservedBytes
 
@@ -3219,10 +3289,8 @@ and CliValueType =
                 // It is not obviously right for a byte that is padding within every field that
                 // covers it — explicit layout overlaying two identical reference-containing
                 // structs makes their trailing filler exactly that, and a bulk copy over such an
-                // array would want to move it. No such copy can reach here today: a byte-backed
-                // value holding references cannot be field-accessed at all, so building the array
-                // fails long before the copy. `BulkMoveAcrossOverlappedStructPadding.cs` is parked
-                // on that, and is where the question comes back if the representation changes.
+                // array wants to move it. The copy is refused instead:
+                // `BulkMoveAcrossOverlappedStructPadding.cs` is parked on that.
                 None
             else
 
@@ -3239,7 +3307,7 @@ and CliValueType =
             Some (start, endExclusive - start)
 
     /// The bytes of a range lying wholly inside one padding run. See `CliType.PaddingBytesAt`.
-    static member PaddingBytesAt (offset : int) (count : int) (cvt : CliValueType) : byte[] =
+    static member PaddingBytesAt (offset : int) (count : int) (cvt : CliValueType) : UInt8Source[] =
         match cvt._Storage with
         | CliValueTypeStorage.RawBytes _ ->
             failwith
@@ -3256,15 +3324,13 @@ and CliValueType =
                 // `TryPaddingRunAt` has already established that the whole range is uncovered
                 // here, and `PreservedBytes` is a full-size image whose uncovered positions
                 // `ToBytes` never overlays, so it is authoritative for exactly these bytes.
-                let result : byte[] = Array.zeroCreate count
-                Array.blit storage.PreservedBytes offset result 0 count
-                result
+                Array.init count (fun i -> PaddingBytes.item (offset + i) storage.PreservedBytes)
 
     /// Replace the bytes of a range lying wholly inside one padding run.
     /// See `CliType.WithPaddingBytesAtIfChanged`.
     static member WithPaddingBytesAtIfChanged
         (offset : int)
-        (bytes : byte[])
+        (bytes : UInt8Source[])
         (cvt : CliValueType)
         : CliValueType option
         =
@@ -3308,8 +3374,7 @@ and CliValueType =
                     failwith
                         $"CliValueType.WithPaddingBytesAtIfChanged: byte offset %d{offset} of %O{cvt._Declared} lies inside field %O{f.Id}, which holds %O{other} rather than padding (this is an interpreter bug: the caller must validate with TryPaddingRunAt first)"
             | None ->
-                let updated = Array.copy storage.PreservedBytes
-                Array.blit bytes 0 updated offset bytes.Length
+                let updated = PaddingBytes.withBytes offset bytes storage.PreservedBytes
 
                 if updated = storage.PreservedBytes then
                     None
@@ -3648,6 +3713,8 @@ and CliValueType =
     // TODO: use DereferenceFieldAt for the implementation.
     // We should eventually be able to dereference an arbitrary field of a struct
     // as though it were any other field of any other type, to accommodate Unsafe.As.
+    /// The value of `field`, whose bytes other fields of `cvt` may cover too: whatever `field`'s
+    /// type makes of the bytes last stored there. Raises where that is no value PawPrint can make.
     static member DereferenceFieldById (field : FieldId) (cvt : CliValueType) : CliType =
         let targetField = CliValueType.FindFieldById field cvt
         let fields = CliValueType.FieldStorage "CliValueType.DereferenceFieldById" cvt
@@ -3669,13 +3736,19 @@ and CliValueType =
         | [] -> failwith "unexpectedly didn't dereference a field"
         | [ f ] -> f.Contents
         | _ :: _ :: _ ->
-            let fieldBytes = CliValueType.BytesAt targetField.Offset targetField.Size cvt
+            // `BytesAt` replays overlapping fields in this order, so the last of them holds every
+            // byte it covers. If it is laid out exactly as the target is and has its type, it holds
+            // the target's value, which need not have bytes to be read from.
+            let winner = affectedFields |> List.sortBy _.EditedAtTime |> List.last
 
-            // `targetField.Contents` is the current value stored in the slot;
-            // its shape tells us which primitive flavour to reconstruct. A field
-            // holding an object reference is refused by a specific `failwith`
-            // inside `OfBytesLike`.
-            CliType.OfBytesLike targetField.Contents fieldBytes
+            if
+                winner.Offset = targetField.Offset
+                && winner.Size = targetField.Size
+                && winner.Type = targetField.Type
+            then
+                winner.Contents
+            else
+                CliValueType.ReadFieldFromBytes "CliValueType.DereferenceFieldById" targetField cvt
 
     // TODO: use DereferenceFieldAt for the implementation.
     // We should eventually be able to dereference an arbitrary field of a struct
@@ -3704,6 +3777,33 @@ and CliValueType =
         match cvt._Storage with
         | CliValueTypeStorage.RawBytes _ -> []
         | CliValueTypeStorage.Fields storage -> storage.Fields
+
+    /// What `field`'s type makes of the bytes `cvt` holds where `field` is, whichever fields hold
+    /// them. The shape is that of the cell `field` was last given.
+    static member private ReadFieldFromBytes
+        (operation : string)
+        (field : CliConcreteField)
+        (cvt : CliValueType)
+        : CliType
+        =
+        let read : Result<CliType, string> =
+            match CliType.TryNamedBytesAt field.Offset field.Size (CliType.ValueType cvt) with
+            | Error obstruction -> Error $"its bytes are not all there to read (%s{obstruction.Description})"
+            | Ok bytes -> CliValueType.TryReadField field bytes
+
+        match read with
+        | Ok value -> value
+        | Error refusal ->
+            failwith
+                $"%s{operation}: cannot read field %s{field.Name}, which other fields overlap: %s{refusal}. Value layout:\n%s{CliValueType.DescribeByteLayout None cvt}"
+
+    /// What `field`'s type makes of `bytes`, per `CliType.TryOfSymbolicBytesLike`.
+    static member private TryReadField (field : CliConcreteField) (bytes : UInt8Source[]) : Result<CliType, string> =
+        match field.Type with
+        | ConcreteTypeHandle.Byref _ when (UInt8Source.tryValues bytes).IsNone ->
+            Error
+                $"field %s{field.Name} is a byref, and the names of a pointer's bytes do not say what type the byref is viewed as"
+        | _ -> CliType.TryOfSymbolicBytesLike field.Contents bytes
 
     static member DereferenceFieldAt (offset : int) (size : int) (cvt : CliValueType) : CliType =
         let candidates = CliValueType.FieldsAt offset cvt
@@ -3734,9 +3834,7 @@ and CliValueType =
 
             match winner with
             | Some winner when winner.Offset = targetField.Offset && winner.Size = targetField.Size -> winner.Contents
-            | _ ->
-                let fieldBytes = CliValueType.BytesAt targetField.Offset targetField.Size cvt
-                CliType.OfBytesLike targetField.Contents fieldBytes
+            | _ -> CliValueType.ReadFieldFromBytes "CliValueType.DereferenceFieldAt" targetField cvt
         | None ->
             // Storage here is field cells, not bytes, so a request that no single field answers
             // exactly (e.g. viewing `struct { int; int }` as an 8-byte value) has no honest
@@ -3821,9 +3919,13 @@ and CliValueType =
             | Some (field, rejection, _) -> CliByteAddressability.Rejected (ofThis field rejection)
             | None ->
 
-            match classified with
-            | [] -> CliByteAddressability.ByteAddressable
-            | (field, obstruction, _) :: _ -> CliByteAddressability.SymbolicallyAddressable (ofThis field obstruction)
+            match classified, PaddingBytes.tryFirstNamed storage.PreservedBytes with
+            | [], None -> CliByteAddressability.ByteAddressable
+            | [], Some name ->
+                CliByteAddressabilityRejection.UInt8SourceNotByteAddressable name
+                |> CliByteAddressability.SymbolicallyAddressable
+            | (field, obstruction, _) :: _, _ ->
+                CliByteAddressability.SymbolicallyAddressable (ofThis field obstruction)
 
     static member IsTightlyPacked (vt : CliValueType) : bool =
         match vt._Storage with
@@ -4974,7 +5076,7 @@ and CliValueType =
                     // field updates without treating this image as authoritative for field ranges.
                     { storage with
                         Fields = updatedFields
-                        PreservedBytes = Array.copy storage.PreservedBytes
+                        PreservedBytes = storage.PreservedBytes
                     }
             NextTimestamp = cvt.NextTimestamp + 1UL
         }
@@ -5094,7 +5196,7 @@ and CliValueType =
                     CliValueTypeStorage.Fields
                         {
                             Fields = merged
-                            PreservedBytes = Array.copy sourceStorage.PreservedBytes
+                            PreservedBytes = sourceStorage.PreservedBytes
                         }
                 LayoutKind = target.LayoutKind
                 Layout = target.Layout
@@ -5138,10 +5240,58 @@ and CliValueType =
                     CliValueTypeStorage.Fields
                         {
                             Fields = fields
-                            PreservedBytes = Array.zeroCreate (CliValueType.SizeOf template).Size
+                            PreservedBytes = PaddingBytes.zero (CliValueType.SizeOf template).Size
                         }
                 NextTimestamp = max 1UL (uint64 fields.Length)
             }
+
+    /// `OfBytesLike` for bytes of which some may have only names. See
+    /// `CliType.TryOfSymbolicBytesLike` for which can be read.
+    static member TryOfSymbolicBytesLike
+        (template : CliValueType)
+        (bytes : UInt8Source[])
+        : Result<CliValueType, string>
+        =
+        match template._Storage with
+        | CliValueTypeStorage.RawBytes _ ->
+            match UInt8Source.tryValues bytes with
+            | ValueSome plain -> Ok (CliValueType.OfBytesLike template plain)
+            | ValueNone ->
+                Error $"value type %O{template._Declared} has no fields, and its storage holds only bytes with numbers"
+        | CliValueTypeStorage.Fields storage ->
+            let padding = Array.copy bytes
+
+            for field in storage.Fields do
+                Array.Fill (padding, UInt8Source.Verbatim 0uy, field.Offset, field.Size)
+
+            let fields =
+                (Ok [], List.indexed storage.Fields)
+                ||> List.fold (fun acc (index, field) ->
+                    match acc with
+                    | Error _ -> acc
+                    | Ok fields ->
+                        CliValueType.TryReadField field (Array.sub bytes field.Offset field.Size)
+                        |> Result.map (fun contents ->
+                            { field with
+                                Contents = contents
+                                EditedAtTime = uint64<int> index
+                            }
+                            :: fields
+                        )
+                )
+
+            fields
+            |> Result.map (fun fields ->
+                { template with
+                    _Storage =
+                        CliValueTypeStorage.Fields
+                            {
+                                Fields = List.rev fields
+                                PreservedBytes = PaddingBytes.ofNamedBytes padding
+                            }
+                    NextTimestamp = max 1UL (uint64<int> fields.Length)
+                }
+            )
 
     /// Reconstruct a value type from preserved bytes using `template` for field layout and field
     /// shapes. Preserved bytes do not encode original overlapping-field write history, so the
@@ -5217,7 +5367,7 @@ and CliValueType =
                             CliValueTypeStorage.Fields
                                 {
                                     Fields = fields
-                                    PreservedBytes = Array.copy bytes
+                                    PreservedBytes = PaddingBytes.ofNumbers bytes
                                 }
                         LayoutKind = template.LayoutKind
                         Layout = template.Layout

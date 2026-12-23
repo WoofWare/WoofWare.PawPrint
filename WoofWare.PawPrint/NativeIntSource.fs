@@ -838,6 +838,39 @@ module CliRuntimePointer =
         | CliRuntimePointer.Managed ptr -> NativeIntSource.ofManagedPointer ptr
         | CliRuntimePointer.GcHandlePtr (handle, tag) -> NativeIntSource.GcHandlePtr (handle, tag)
 
+    /// The pointer with this native int's bits, or `None` if PawPrint has no pointer for it: a
+    /// handle which is no address, or a number synthesised to stand for something else.
+    ///
+    /// Inverse to `toNativeIntSource`, up to the two spellings of the null pointer.
+    let tryOfNativeIntSource (source : NativeIntSource) : CliRuntimePointer option =
+        match source with
+        | NativeIntSource.Verbatim 0L -> CliRuntimePointer.Managed ManagedPointerSource.Null |> Some
+        | NativeIntSource.Verbatim bits -> CliRuntimePointer.Verbatim bits |> Some
+        | NativeIntSource.ManagedPointer byref -> CliRuntimePointer.Managed (ManagedPointerSource.Byref byref) |> Some
+        | NativeIntSource.TypeHandlePtr target -> CliRuntimePointer.TypeHandlePtr target |> Some
+        | NativeIntSource.TypeDescPtr target -> CliRuntimePointer.TypeDescPtr target |> Some
+        | NativeIntSource.MethodTablePtr target -> CliRuntimePointer.MethodTablePtr target |> Some
+        | NativeIntSource.MethodTableAuxiliaryDataPtr target ->
+            CliRuntimePointer.MethodTableAuxiliaryDataPtr target |> Some
+        | NativeIntSource.PerInstInfoPtr handle -> CliRuntimePointer.PerInstInfoPtr handle |> Some
+        | NativeIntSource.PerInstDictPtr handle -> CliRuntimePointer.PerInstDictPtr handle |> Some
+        | NativeIntSource.FieldHandlePtr handle -> CliRuntimePointer.FieldRegistryHandle handle |> Some
+        | NativeIntSource.MethodHandlePtr handle -> CliRuntimePointer.MethodRegistryHandle handle |> Some
+        | NativeIntSource.GcHandlePtr (handle, tag) -> CliRuntimePointer.GcHandlePtr (handle, tag) |> Some
+        | NativeIntSource.FunctionPointer _
+        | NativeIntSource.AssemblyHandle _
+        | NativeIntSource.ModuleHandle _
+        | NativeIntSource.MetadataImportHandle _
+        | NativeIntSource.EventPipeProviderPtr _
+        | NativeIntSource.EventPipeEventPtr _
+        | NativeIntSource.LowLevelMonitorPtr _
+        | NativeIntSource.WaitHandlePtr _
+        | NativeIntSource.OpenSslPtr _
+        | NativeIntSource.AssemblyBinderPtr _
+        | NativeIntSource.ObjcPtr _
+        | NativeIntSource.SyntheticCrossArrayOffset _
+        | NativeIntSource.OpaqueHashBits _ -> None
+
 /// The provenance of a value in an int32 evaluation-stack slot.
 ///
 /// Almost every int32 on the stack is an ordinary number. The exception is a

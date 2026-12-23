@@ -1,6 +1,6 @@
 # Give pointers and references bytes
 
-Status: Patrick chose option 1, staged, on 2026-12-22. Stage 1 is done.
+Status: Patrick chose option 1, staged, on 2026-12-22. Stages 1 and 2 are done.
 
 Measured 2026-12-22 on .NET 10, macOS arm64, unless it says otherwise. "The experiment" is a throwaway version of
 option 1, about 290 added lines over 13 files. It is on the local branch `spike/named-bytes-for-pointers` and is

@@ -10,19 +10,8 @@ using System.Runtime.InteropServices;
 // there is no single one to descend through, so it cannot say whose padding it is, and it returns
 // `None` exactly as it does for an aliased *data* byte.
 //
-// That refusal is not currently reachable, which is why this case is parked rather than fixed. An
-// explicit-layout struct with any overlap is stored byte-backed, and a byte-backed value holding
-// object references cannot be field-accessed at all: the plain `src[i].First.N = i + 1` below
-// stops in `CliType.OfBytesLike` with "object reference template ObjectRef None", long before any
-// bulk move. Measured, not assumed — allocating the array alone succeeds, and it is the first
-// field write that fails.
-//
-// So this file is a marker for a consequence, not a reproduction of one: when the byte-backed
-// representation learns to hold references (the gap `ReinterpretCellUnderAliasedAncestor.cs` is
-// parked on), a bulk copy over such an array becomes reachable and `TryPaddingRunAt`'s
-// two-fields-cover-it branch is exercised for the first time. Un-park it then, and expect
-// to have to teach that branch that padding shared by fields which are padding *there too* is
-// still padding.
+// The copy then goes a byte at a time, which carries the filler, but the next byte is part of a
+// reference and has only a name, which a byte-at-a-time copy cannot carry.
 public class TestBulkMoveAcrossOverlappedStructPadding
 {
     private sealed class Box
