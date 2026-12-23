@@ -3156,6 +3156,44 @@ module IlMachineManagedByref =
         | CliByteAddressability.SymbolicallyAddressable _
         | CliByteAddressability.Rejected _ -> IlMachineThreadState.setArrayValue arr newValue index state |> Some
 
+    /// Refuses a store of `byteCount` bytes at `byteOffset` of the object at `addr` when a field the
+    /// bytes reach holds a cell that has a byte image and is not of the type the field declares.
+    /// Bytes are written into a cell as a value of the cell's type, so the field would then read
+    /// back as a value they are not the bytes of. Without `baseClassTypes` nothing says what a
+    /// field declares, and nothing is refused.
+    let private refuseBytesIntoAFieldHoldingAnotherType
+        (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
+        (state : IlMachineState)
+        (addr : ManagedHeapAddress)
+        (byteOffset : int)
+        (byteCount : int)
+        : unit
+        =
+        match baseClassTypes with
+        | None -> ()
+        | Some baseClassTypes ->
+
+        let contents = (ManagedHeap.get addr state.ManagedHeap).Contents
+
+        for field in CliValueType.TryAllFields contents do
+            if field.Offset < byteOffset + byteCount && byteOffset < field.Offset + field.Size then
+                let holdsWhatItDeclares : bool =
+                    match field.Contents with
+                    | CliType.ValueType held when held.Declared = field.Type -> true
+                    | held ->
+                        match CliType.ByteAddressability held with
+                        | CliByteAddressability.ByteAddressable ->
+                            isCellCoercionCompatible (zeroOfHandleWithoutLoading baseClassTypes state field.Type) held
+                        | CliByteAddressability.SymbolicallyAddressable _
+                        | CliByteAddressability.Rejected _ ->
+                            // A pointer or an object reference, which any field may hold and which
+                            // takes no bytes: the byte write refuses it by itself.
+                            true
+
+                if not holdsWhatItDeclares then
+                    failwith
+                        $"TODO: storing %d{byteCount} bytes at offset %d{byteOffset} of %O{addr} would write into its field %O{field.Id}, which holds a cell of another type than it declares (%O{field.Type}): %O{field.Contents}. A store of the field's own width through a bare byref left it that cell, and bytes written into the cell would be read back as a value of the cell's type"
+
     /// The write mirror of `tryReadThroughContainer`: serve a byte write to the container that
     /// holds `root`, `rootRelativeOffset` bytes from where the root's own storage begins.
     ///
@@ -3168,6 +3206,7 @@ module IlMachineManagedByref =
     /// before this point).
     let private tryWriteThroughContainer
         (zeroBytes : ZeroBytesOverNoByteImage)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
         (state : IlMachineState)
         (projs : ByrefProjection list)
         (root : ByrefRoot)
@@ -3189,7 +3228,9 @@ module IlMachineManagedByref =
             | ByteStorageIdentity.Array arr ->
                 Some (writeArrayBytes zeroBytes state arr 0 offset (CliType.ToBytes newValue))
             | ByteStorageIdentity.HeapObject addr ->
-                Some (writeHeapValueBytes state addr offset (CliType.ToBytes newValue))
+                let bytes = CliType.ToBytes newValue
+                refuseBytesIntoAFieldHoldingAnotherType baseClassTypes state addr offset bytes.Length
+                Some (writeHeapValueBytes state addr offset bytes)
             | ByteStorageIdentity.String str -> Some (writeStringBytes state str 0 offset (CliType.ToBytes newValue))
             | ByteStorageIdentity.StackMemory (thread, frame, block) ->
                 Some (writeStackMemoryAt state thread frame block offset newValue)
@@ -3785,7 +3826,16 @@ module IlMachineManagedByref =
                     else
                         zeroBytes
 
-                match tryWriteThroughContainer zeroBytes state outerProjs outerRoot rootRelativeOffset newValue with
+                match
+                    tryWriteThroughContainer
+                        zeroBytes
+                        baseClassTypes
+                        state
+                        outerProjs
+                        outerRoot
+                        rootRelativeOffset
+                        newValue
+                with
                 | Some state -> state
                 | None ->
                     failwith
