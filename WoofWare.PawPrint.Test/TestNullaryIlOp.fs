@@ -2574,9 +2574,8 @@ module TestNullaryIlOp =
     [<Test>]
     let ``an equal-width ldind over a provenance-bearing cell keeps the provenance`` () : unit =
         // The other side of the routing decision. A pointer identity has no byte image at all
-        // (`CliType.ToBytes` refuses one), so a read at the pointer's own width must return the
-        // cell rather than its bytes: widening the predicate to divert equal-width reads too
-        // would turn every such read into a byte-addressability refusal.
+        // (`CliType.ToBytes` refuses one), so a load of the cell's own kind returns the cell
+        // rather than its bytes.
         let handle = RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete 1)
 
         let cell =
@@ -2585,8 +2584,9 @@ module TestNullaryIlOp =
         runLdindOverCell NullaryIlOp.Ldind_i cell
         |> shouldEqual (EvalStackValue.NativeInt (NativeIntSource.TypeHandlePtr handle))
 
-        // Synthesised hash bits are byte-imageless for the same reason, and `ldind.i8` over a
-        // native-int cell is a widening rather than a narrowing, so it too stays typed.
+        // Synthesised hash bits have no byte image either. `ldind.i8` over a native-int cell is
+        // a load of another kind, and what serves it carries the cell's source across rather
+        // than asking the cell for bytes.
         let hashCell =
             CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.OpaqueHashBits 0x40L))
 
