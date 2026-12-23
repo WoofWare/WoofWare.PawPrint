@@ -1180,11 +1180,17 @@ module Assembly =
         (dllBytes : Stream)
         : DumpedAssembly
         =
-        let peReader = new PEReader (dllBytes)
-        let metadataReader = peReader.GetMetadataReader ()
+        // Copies the whole image now and lets the stream go. Callers of `read` own the stream they
+        // handed us and are free to close it the moment this returns, whereas a PEReader left to read
+        // on demand would go back to it, and would keep the stream's bytes beside its own copies.
+        let peReader =
+            new PEReader (dllBytes, PEStreamOptions.PrefetchEntireImage ||| PEStreamOptions.LeaveOpen)
 
-        // Must happen here, not on demand: PEReader reads lazily, and callers of `read` own the
-        // stream they handed us and are free to close it the moment this returns.
+        let stringDecoder = SharingStringDecoder ()
+
+        let metadataReader =
+            peReader.GetMetadataReader (MetadataReaderOptions.Default, stringDecoder)
+
         let contentHash =
             match contentHash with
             | Some contentHash -> contentHash
@@ -1301,7 +1307,7 @@ module Assembly =
 
                     KeyValuePair (
                         handle,
-                        MethodSpec.make assy.Name metadataReader (metadataReader.GetMethodSpecification handle)
+                        MethodSpec.make assy metadataReader (metadataReader.GetMethodSpecification handle)
                     )
                 )
             |> ImmutableDictionary.CreateRange
@@ -1311,7 +1317,7 @@ module Assembly =
 
             for i = 1 to metadataReader.GetTableRowCount TableIndex.TypeSpec do
                 let handle = MetadataTokens.TypeSpecificationHandle i
-                result.Add (handle, metadataReader.GetTypeSpecification handle |> TypeSpec.make assy.Name handle)
+                result.Add (handle, metadataReader.GetTypeSpecification handle |> TypeSpec.make assy handle)
 
             result.ToImmutable ()
 
@@ -1325,7 +1331,7 @@ module Assembly =
                         metadataReader.GetBlobReader
                         metadataReader.GetString
                         MetadataToken.ofEntityHandle
-                        assy.Name
+                        assy
                         (metadataReader.GetMemberReference c)
                 )
 
@@ -1347,7 +1353,7 @@ module Assembly =
             for field in metadataReader.FieldDefinitions do
                 let fieldDefn =
                     metadataReader.GetFieldDefinition field
-                    |> FieldInfo.make metadataReader genericParamOwners assy.Name field
+                    |> FieldInfo.make metadataReader genericParamOwners assy field
 
                 result.Add (field, fieldDefn)
 
@@ -1419,6 +1425,10 @@ module Assembly =
                 }
 
             FriendAssemblies.scan input
+
+        // `Strings` below reads through `metadataReader` for as long as the assembly is used, from any
+        // thread.
+        stringDecoder.StopSharing ()
 
         {
             Logger = logger

@@ -19,7 +19,7 @@ module PropertySignatureDecoding =
     /// Custom modifiers are preserved here, as <c>TypeDefn.Modified</c>; callers that report a type
     /// to a guest must strip them, because <c>MetaSig</c> does.
     let decode
-        (assembly : AssemblyName)
+        (assembly : WoofWare.PawPrint.AssemblyDefinition)
         (metadataReader : MetadataReader)
         (signature : BlobHandle)
         : MethodSignature<TypeDefn>
@@ -53,7 +53,7 @@ module PropertySignatureDecoding =
             // image is malformed.
             raise (
                 BadImageFormatException (
-                    $"could not decode the PropertySig at %O{signature} in %O{assembly}; the Property row's signature blob is malformed",
+                    $"could not decode the PropertySig at %O{signature} in %s{assembly.FullName}; the Property row's signature blob is malformed",
                     e
                 )
             )

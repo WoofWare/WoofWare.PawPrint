@@ -63,7 +63,7 @@ type ConcreteType<'typeGeneric> =
 [<RequireQualifiedAccess>]
 module ConcreteType =
     let make
-        (assemblyName : AssemblyName)
+        (assembly : WoofWare.PawPrint.AssemblyDefinition)
         (defn : TypeDefinitionHandle)
         (ns : string)
         (name : string)
@@ -71,7 +71,7 @@ module ConcreteType =
         : ConcreteType<GenericParamFromMetadata>
         =
         {
-            _Identity = ResolvedTypeIdentity.ofTypeDefinition assemblyName defn
+            _Identity = ResolvedTypeIdentity.ofDefinitionInAssembly assembly.FullName defn
             _Name = name
             _Namespace = ns
             _Generics = genericParam

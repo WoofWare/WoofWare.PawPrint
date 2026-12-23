@@ -3,6 +3,7 @@ namespace WoofWare.PawPrint
 // `fixed`, to pin the IL bytes for the BlobReader below.
 #nowarn "9"
 
+open System.Collections.Concurrent
 open System.Collections.Immutable
 open System.Reflection
 open System.Reflection.Metadata
@@ -221,6 +222,11 @@ module IlDecoding =
             LanguagePrimitives.EnumOfValue (0xFE00us ||| (uint16 op2))
         else
             LanguagePrimitives.EnumOfValue (uint16 op)
+
+    /// The first `IlOp` decoded for each instruction that has no operand, which every later one is
+    /// given instead of an object of its own: they are half of a framework image's instructions.
+    let private operandless : ConcurrentDictionary<NullaryIlOp, IlOp> =
+        ConcurrentDictionary<NullaryIlOp, IlOp> ()
 
     /// <summary>
     /// Decode a complete IL byte stream, returning each instruction paired with its offset
@@ -611,6 +617,11 @@ module IlDecoding =
                     | ILOpCode.Refanytype -> IlOp.Nullary NullaryIlOp.Refanytype
                     | ILOpCode.Readonly -> IlOp.Nullary NullaryIlOp.Readonly
                     | i -> failwithf "Unknown opcode: %A" i
+
+                let opCode =
+                    match opCode with
+                    | IlOp.Nullary op -> operandless.GetOrAdd (op, opCode)
+                    | _ -> opCode
 
                 readInstructions ((opCode, offset) :: acc)
 

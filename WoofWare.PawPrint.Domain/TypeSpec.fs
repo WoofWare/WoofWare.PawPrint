@@ -24,7 +24,12 @@ type TypeSpec =
 
 [<RequireQualifiedAccess>]
 module TypeSpec =
-    let make (assembly : AssemblyName) (handle : TypeSpecificationHandle) (r : TypeSpecification) : TypeSpec =
+    let make
+        (assembly : WoofWare.PawPrint.AssemblyDefinition)
+        (handle : TypeSpecificationHandle)
+        (r : TypeSpecification)
+        : TypeSpec
+        =
         let spec = r.DecodeSignature (TypeDefn.typeProvider assembly, ())
 
         {

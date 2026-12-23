@@ -498,7 +498,7 @@ module TypeDefn =
         | SignatureTypeCode.Pinned -> failwith "todo"
         | x -> failwith $"Unrecognised type code: {x}"
 
-    let typeProvider (a : AssemblyName) : ISignatureTypeProvider<TypeDefn, unit> =
+    let typeProvider (assembly : WoofWare.PawPrint.AssemblyDefinition) : ISignatureTypeProvider<TypeDefn, unit> =
         { new ISignatureTypeProvider<TypeDefn, unit> with
             member this.GetArrayType (elementType : TypeDefn, shape : ArrayShape) : TypeDefn =
                 // `TypeDefn.Array` records only the rank, so a shape carrying explicit sizes or a
@@ -533,7 +533,7 @@ module TypeDefn =
                 if not shape.Sizes.IsEmpty || not lowerBoundsAreCanonical then
                     failwithf
                         "TODO: multidimensional array signature in %s with a non-canonical ArrayShape (rank %i, sizes %A, lower bounds %A); the canonical encoding has no sizes and one explicit zero lower bound per dimension. TypeDefn.Array records only the rank, so accepting this would make it compare equal to the canonically-encoded array of that rank, which CoreCLR treats as a different signature"
-                        a.FullName
+                        assembly.FullName
                         shape.Rank
                         (List.ofSeq shape.Sizes)
                         (List.ofSeq shape.LowerBounds)
@@ -563,7 +563,7 @@ module TypeDefn =
                 let handle' : EntityHandle = TypeDefinitionHandle.op_Implicit handle
                 let typeKind = reader.ResolveSignatureTypeKind (handle', rawTypeKind)
 
-                TypeDefn.FromDefinition (ResolvedTypeIdentity.ofTypeDefinition a handle, typeKind)
+                TypeDefn.FromDefinition (ResolvedTypeIdentity.ofDefinitionInAssembly assembly.FullName handle, typeKind)
 
             member this.GetTypeFromReference
                 (reader : MetadataReader, handle : TypeReferenceHandle, rawTypeKind : byte)

@@ -2744,7 +2744,7 @@ module EscapeAnalysis =
             | MemberSignature.Field _ -> None
         | MetadataToken.StandaloneSignature handle ->
             (assembly.PeReader.GetMetadataReader().GetStandaloneSignature handle)
-                .DecodeMethodSignature (TypeDefn.typeProvider assembly.Name, ())
+                .DecodeMethodSignature (TypeDefn.typeProvider assembly.ThisAssemblyDefinition, ())
             |> TypeMethodSignature.make
             |> Some
         | _ -> None

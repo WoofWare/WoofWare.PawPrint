@@ -533,7 +533,7 @@ module TestStackShape =
                 methods <- methods + 1
 
                 let expected =
-                    signature.DecodeMethodSignature (TypeDefn.typeProvider corelib.Name, ())
+                    signature.DecodeMethodSignature (TypeDefn.typeProvider corelib.ThisAssemblyDefinition, ())
                     |> TypeMethodSignature.make
                     |> StackShapeTokens.calleeShape corelib GenericBinding.AtDefinition GenericSubstitution.None
 

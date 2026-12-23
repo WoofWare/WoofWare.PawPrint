@@ -81,7 +81,7 @@ module GenericParameter =
     /// type (<c>System.Int32</c>, say) without complaint, though ECMA-335
     /// §II.10.1.7 restricts constraints to non-final classes and interfaces.
     let private decodeConstraintType
-        (assemblyName : AssemblyName)
+        (assembly : WoofWare.PawPrint.AssemblyDefinition)
         (metadata : MetadataReader)
         (handle : EntityHandle)
         : TypeDefn
@@ -91,7 +91,7 @@ module GenericParameter =
             let typeDefHandle = TypeDefinitionHandle.op_Explicit handle
 
             TypeDefn.FromDefinition (
-                ResolvedTypeIdentity.ofTypeDefinition assemblyName typeDefHandle,
+                ResolvedTypeIdentity.ofDefinitionInAssembly assembly.FullName typeDefHandle,
                 SignatureTypeKind.Unknown
             )
         | HandleKind.TypeReference ->
@@ -101,7 +101,7 @@ module GenericParameter =
         | HandleKind.TypeSpecification ->
             let typeSpecHandle = TypeSpecificationHandle.op_Explicit handle
             let typeSpec = metadata.GetTypeSpecification typeSpecHandle
-            typeSpec.DecodeSignature (TypeDefn.typeProvider assemblyName, ())
+            typeSpec.DecodeSignature (TypeDefn.typeProvider assembly, ())
         | other -> failwith $"Unexpected GenericParamConstraint Type entity kind: %O{other}"
 
     /// True if this constraint row is the synthetic <c>System.ValueType</c>
@@ -131,7 +131,7 @@ module GenericParameter =
     /// `owner`'s generic parameters in `metadata`, in order. `owners` must have been built from
     /// `metadata`.
     let readAll
-        (assemblyName : AssemblyName)
+        (assembly : WoofWare.PawPrint.AssemblyDefinition)
         (metadata : MetadataReader)
         (owners : GenericParamOwnerIndex)
         (owner : GenericParamOwner)
@@ -162,7 +162,7 @@ module GenericParameter =
                     let constr = metadata.GetGenericParameterConstraint handle
 
                     if not (isValueTypeFlagged && isSyntheticValueTypeConstraint metadata constr.Type) then
-                        builder.Add (decodeConstraintType assemblyName metadata constr.Type)
+                        builder.Add (decodeConstraintType assembly metadata constr.Type)
 
                 builder.ToImmutable ()
 

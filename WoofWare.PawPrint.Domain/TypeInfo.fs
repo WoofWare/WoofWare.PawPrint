@@ -589,10 +589,10 @@ module TypeInfo =
         else
             ty |> mapGeneric (fun (param, _) -> genericArgs.[param.SequenceNumber])
 
-    // Takes the whole assembly definition rather than its name: the readers below want an
-    // `AssemblyName`, this type's own identity wants the display name, and passing the pair keeps
-    // them from disagreeing. Qualified because `System.Reflection.Metadata` has a type of the same
-    // name in scope here.
+    // Takes the whole assembly definition rather than its name: a type's identity wants the display
+    // name, which is costly to serialise from an `AssemblyName`, and passing the pair keeps the two
+    // from disagreeing. Qualified because `System.Reflection.Metadata` has a type of the same name in
+    // scope here.
     let internal read
         (peReader : PEReader)
         (thisAssembly : WoofWare.PawPrint.AssemblyDefinition)
@@ -622,12 +622,7 @@ module TypeInfo =
         let fields =
             typeDef.GetFields ()
             |> Seq.map (fun h ->
-                FieldInfo.make
-                    metadataReader
-                    genericParamOwners
-                    thisAssembly.Name
-                    h
-                    (metadataReader.GetFieldDefinition h)
+                FieldInfo.make metadataReader genericParamOwners thisAssembly h (metadataReader.GetFieldDefinition h)
             )
             |> Seq.toList
 
@@ -666,14 +661,14 @@ module TypeInfo =
 
         let genericParams =
             GenericParameter.readAll
-                thisAssembly.Name
+                thisAssembly
                 metadataReader
                 genericParamOwners
                 (GenericParamOwner.TypeDef typeHandle)
 
         let methods =
             methods
-            |> Seq.map (fun m -> MethodInfo.read peReader metadataReader genericParamOwners m)
+            |> Seq.map (fun m -> MethodInfo.read peReader thisAssembly metadataReader genericParamOwners m)
             |> Seq.toList
 
         let baseType =
