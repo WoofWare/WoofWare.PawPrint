@@ -263,6 +263,54 @@ module RealPath =
 
     // ------------------------------------------------------------------ Darwin
 
+    /// Darwin's `getcwd`, which the kernel's differs from in not looking at permissions.
+    ///
+    /// The C opens the current directory and asks where the descriptor is. If it cannot do that (it
+    /// may not read the directory, or has no descriptor to spare) or gets no answer (the directory
+    /// has been removed, or its path is longer than PATH_MAX), it climbs to the root instead, and
+    /// looks in each directory above for the one it came from. Its answer then depends on what it may
+    /// read up there, so all of that is refused.
+    let private darwinGetcwd (calls : Calls) : Result<byte[], UnixError> =
+        let here = [| '.'B |]
+
+        // Measured on Darwin 27.3 as an ordinary user, over the owner's permissions of the current
+        // directory and the two above it, and over directories removed and longer than PATH_MAX:
+        // EACCES for a directory which cannot be searched comes before every other error.
+        match stat calls SymlinkPolicy.Follow here with
+        | Error error -> Error error
+        | Ok _ ->
+
+        let climbs (reason : string) : 'a =
+            failwith
+                $"%s{calls.Operation}: %s{reason}, and Darwin's getcwd then finds it by reading each directory above it, which is not modelled."
+
+        let opened, _ =
+            refusing
+                calls
+                "open"
+                (fun () ->
+                    UnixNamespace.openPath
+                        (calls.Kernel.Caller calls.Thread)
+                        (pathArgument calls here)
+                        (OpenFlagsPal.directoryStream calls.Kernel.UnixPlatform)
+                        0
+                        calls.Kernel.System
+                )
+
+        match opened with
+        | OpenOutcome.Answered (DescriptorAnswer.Failed error) ->
+            climbs $"opening the current directory answers %O{error}"
+        | OpenOutcome.WouldBlock condition ->
+            failwith
+                $"%s{calls.Operation}: opening a directory would sleep until %A{condition} (this is a bug in the kernel library)."
+        | OpenOutcome.Answered (DescriptorAnswer.Returned _) ->
+
+        match getcwd calls (pathMax calls) with
+        | Error error -> climbs $"the kernel cannot say where the current directory is (%O{error})"
+        | Ok directory ->
+            // The directories above must all be searchable too.
+            stat calls SymlinkPolicy.Follow directory |> Result.map (fun _ -> directory)
+
     /// Darwin's `realpath$DARWIN_EXTSN`, which is the variant the shim links.
     ///
     /// Not modelled is what the C does on reaching another device: it takes the mount point's path
@@ -350,27 +398,14 @@ module RealPath =
                 walk [| slash |] path.[1..] 0
         else
 
-        match getcwd calls pathMax with
+        match darwinGetcwd calls with
         | Error error -> RealPathAnswer.Failed error
         | Ok directory ->
-
-        let found (path : byte[]) : Result<unit, UnixError> =
-            stat calls SymlinkPolicy.Follow path |> Result.map ignore<FileStatus>
-
-        // Measured on Darwin 27.3 for every owner's mode: `getcwd` answers EACCES for a directory the
-        // process may not search, which the kernel's does not. A lookup of `.` in it is refused too.
-        match found [| '.'B |] with
-        | Error error -> RealPathAnswer.Failed error
-        | Ok () ->
 
         if path.Length >= pathMax then
             tooLong
         else
-
-        // The C asks which device it is on, and fails if it cannot.
-        match (if directory.Length > 1 then found directory else Ok ()) with
-        | Error error -> RealPathAnswer.Failed error
-        | Ok () -> walk directory path 0
+            walk directory path 0
 
     /// `realpath(path, NULL)` on `thread`, where `path` is the C string's bytes without its
     /// terminator.

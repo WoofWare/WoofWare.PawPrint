@@ -318,55 +318,142 @@ module TestRealPath =
                     agree kernel path
             )
 
-    /// A process of an ordinary user whose current directory, `/paw/pawC`, has mode `mode`.
-    let private inDirectoryOfMode (flavour : SimulatedUnixFlavour) (mode : int) : EmulatedKernel =
-        let name (s : string) : DirectoryEntryName =
-            DirectoryEntryName.parseOrFail "test seed" s
-
-        let held =
-            SeedEntry.Directory (
-                Map.ofList [ name "pawK", SeedEntry.directory Map.empty ],
-                PermissionBits.parseOrFail "test seed" mode,
-                None
-            )
+    /// A process of an ordinary user whose current directory is `/pawG/pawP/pawC`, where those three
+    /// directories have the modes `grandparent`, `parent` and `current`, and the last holds `held`.
+    let private inDirectoryOfMode
+        (flavour : SimulatedUnixFlavour)
+        (grandparent : int, parent : int, current : int)
+        (held : Map<DirectoryEntryName, SeedEntry>)
+        : EmulatedKernel
+        =
+        let directory (mode : int) (name : string) (held : Map<DirectoryEntryName, SeedEntry>) =
+            Map.ofList
+                [
+                    DirectoryEntryName.parseOrFail "test seed" name,
+                    SeedEntry.Directory (held, PermissionBits.parseOrFail "test seed" mode, None)
+                ]
 
         let config =
             { KernelConfig.Default with
                 UnixPlatform = HostPlatform.platformOf flavour
                 UserId = Some 1000u
-                CurrentDirectory = AbsoluteUnixPath.parseOrFail "test" "/paw/pawC"
-                FileSystem = Map.ofList [ name "paw", SeedEntry.directory (Map.ofList [ name "pawC", held ]) ]
+                CurrentDirectory = AbsoluteUnixPath.parseOrFail "test" "/pawG/pawP/pawC"
+                FileSystem =
+                    held
+                    |> directory current "pawC"
+                    |> directory parent "pawP"
+                    |> directory grandparent "pawG"
             }
 
         KernelConfig.toKernel config
 
+    // EACCES is 13 on both.
+    let private barred : string option * int = None, 13
+
+    let private shouldRefuse (reason : string) (call : unit -> string option * int) : unit =
+        let refused = Assert.Throws<exn> (fun () -> call () |> ignore<string option * int>)
+
+        refused.Message |> shouldContainText reason
+
+    // Measured with a C program on Darwin 27.3, and on Linux 6.18.5 with glibc 2.36, whose `realpath`
+    // is 2.41's. Where Darwin's library finds the current directory by reading each one above it,
+    // the model refuses.
+
+    let private climbs : string = "by reading each directory above it"
+
     [<Test>]
-    let ``a current directory that may not be searched fails every relative path on Darwin alone`` () : unit =
-        // Measured with a C program on Darwin 27.3 and on Linux 6.18.5 with glibc 2.36, whose
-        // `realpath` is 2.41's.
+    let ``the current directory's permissions fail a relative path as measured`` () : unit =
         for mode in 0o000..0o100..0o700 do
             let searchable = mode &&& 0o100 <> 0
 
             for path, resolved, looksInside in
                 [
-                    ".", "/paw/pawC", false
-                    "..", "/paw", false
-                    "../pawC", "/paw/pawC", false
-                    "pawK", "/paw/pawC/pawK", true
-                    "pawK/..", "/paw/pawC", true
+                    ".", "/pawG/pawP/pawC", false
+                    "..", "/pawG/pawP", false
+                    "../pawC", "/pawG/pawP/pawC", false
+                    "pawK", "/pawG/pawP/pawC/pawK", true
+                    "pawK/..", "/pawG/pawP/pawC", true
                 ] do
-                let expected (barred : bool) : string option = if barred then None else Some resolved
+                let answer (flavour : SimulatedUnixFlavour) : string option * int =
+                    inModel
+                        path
+                        (inDirectoryOfMode flavour (0o755, 0o755, mode) (seed [ "pawK", RealPathEntry.Dir [] ]))
 
-                let darwin = inModel path (inDirectoryOfMode SimulatedUnixFlavour.Darwin mode)
+                let linux = answer SimulatedUnixFlavour.Linux
 
-                let linux = inModel path (inDirectoryOfMode SimulatedUnixFlavour.Linux mode)
-                fst darwin |> shouldEqual (expected (not searchable))
-                fst linux |> shouldEqual (expected (not searchable && looksInside))
+                if searchable || not looksInside then
+                    fst linux |> shouldEqual (Some resolved)
+                else
+                    linux |> shouldEqual barred
 
-                // EACCES is 13 on both.
-                for path, errno in [ darwin ; linux ] do
-                    if path.IsNone then
-                        errno |> shouldEqual 13
+                if not searchable then
+                    answer SimulatedUnixFlavour.Darwin |> shouldEqual barred
+                elif mode &&& 0o400 = 0 then
+                    shouldRefuse climbs (fun () -> answer SimulatedUnixFlavour.Darwin)
+                else
+                    answer SimulatedUnixFlavour.Darwin |> shouldEqual (Some resolved, 0)
+
+    [<Test>]
+    let ``the permissions of the directories above fail the current one as measured`` () : unit =
+        let modes = [ 0o000 ; 0o100 ; 0o400 ; 0o500 ]
+        let resolved : string option * int = Some "/pawG/pawP/pawC", 0
+
+        for grandparent in modes do
+            for parent in modes do
+                for current in [ 0o000 ; 0o400 ; 0o500 ] do
+                    let directories = grandparent, parent, current
+
+                    inModel "." (inDirectoryOfMode SimulatedUnixFlavour.Linux directories Map.empty)
+                    |> shouldEqual resolved
+
+                    let expected =
+                        if current = 0o500 && parent &&& 0o100 <> 0 && grandparent &&& 0o100 <> 0 then
+                            resolved
+                        else
+                            barred
+
+                    inModel "." (inDirectoryOfMode SimulatedUnixFlavour.Darwin directories Map.empty)
+                    |> shouldEqual expected
+
+    [<Test>]
+    let ``a current directory near Darwin's limit on length answers as measured`` () : unit =
+        let answer (length : int) : string * (string option * int) =
+            let directory = "/paw/" + String.replicate 4 (String.replicate 249 "d" + "/")
+            let directory = directory + String.replicate (length - directory.Length) "e"
+            directory, inModel "." (kernelHolding SimulatedUnixFlavour.Darwin directory [])
+
+        for length in [ 1021 ; 1022 ] do
+            let directory, answer = answer length
+            answer |> shouldEqual (Some directory, 0)
+
+        // `getcwd` answers it, and `realpath` then has no room for a slash.
+        snd (answer 1023) |> shouldEqual (None, 63)
+
+        for length in [ 1024 ; 1025 ] do
+            shouldRefuse climbs (fun () -> snd (answer length))
+
+    [<Test>]
+    let ``a removed current directory fails a relative path as measured`` () : unit =
+        let answer (flavour : SimulatedUnixFlavour) (mode : int) : string option * int =
+            let kernel = inDirectoryOfMode flavour (0o755, 0o755, mode) Map.empty
+
+            let directory =
+                match UnixByteString.ofString "/pawG/pawP/pawC" with
+                | Ok bytes -> PathArgumentBytes.Bytes bytes
+                | Error defect -> failwith $"%A{defect}"
+
+            match UnixNamespace.rmdir (kernel.Caller kernel.Leader) directory kernel.System with
+            | SyscallAnswer.Completed _, system -> inModel "." (EmulatedKernel.withUnix system kernel)
+            | SyscallAnswer.Failed error, _ -> failwith $"rmdir: %O{error}"
+
+        // ENOENT is 2.
+        answer SimulatedUnixFlavour.Linux 0o700 |> shouldEqual (None, 2)
+
+        for mode in [ 0o000 ; 0o400 ] do
+            answer SimulatedUnixFlavour.Darwin mode |> shouldEqual barred
+
+        for mode in [ 0o100 ; 0o500 ; 0o700 ] do
+            shouldRefuse climbs (fun () -> answer SimulatedUnixFlavour.Darwin mode)
 
     [<Test>]
     let ``a current directory longer than Linux will report is refused`` () : unit =
@@ -385,13 +472,9 @@ module TestRealPath =
             // glibc's first buffer is 1024 bytes, and a second one leaves ERANGE behind.
             |> shouldEqual (Some directory, (if length < 1024 then 0 else 34))
 
-        let refused =
-            Assert.Throws<exn> (fun () ->
-                inModel "." (kernelHolding SimulatedUnixFlavour.Linux (directory 4096) [])
-                |> ignore<string option * int>
-            )
-
-        refused.Message |> shouldContainText "longer than the kernel will report"
+        shouldRefuse
+            "longer than the kernel will report"
+            (fun () -> inModel "." (kernelHolding SimulatedUnixFlavour.Linux (directory 4096) []))
 
     [<Test>]
     let ``a long path of short components allocates in proportion to its length`` () : unit =
