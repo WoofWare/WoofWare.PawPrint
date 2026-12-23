@@ -2642,6 +2642,10 @@ module IlMachineManagedByref =
                 state
                 (AddressedByref.appendProjection (ByrefProjection.Field field) src)
                 fieldTemplate
+            |> fun value ->
+                match viewTemplate with
+                | CliType.ValueType vt -> CliType.ViewedAsFieldType (CliValueType.FieldTypeById field vt) value
+                | _ -> value
 
     let readManagedByrefField
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)

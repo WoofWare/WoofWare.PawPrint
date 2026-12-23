@@ -626,37 +626,54 @@ module TestNamedByteReassembly =
             messageOf (fun () -> CliValueType.TryOfSymbolicBytesLike (structOf outerType [ 0, Leaf.Int32 ]) bytes)
             |> shouldContainText "byte count mismatch"
 
-    /// PawPrint's byrefs say what type they are viewed as, and the names of their bytes do not say
-    /// what type another field views them as.
+    /// PawPrint's byrefs say what type they are viewed as, and the names of a pointer's bytes do not
+    /// say what type another field views it as.
     [<Test>]
-    let ``a byref is not read through the bytes of a byref to another type`` () : unit =
+    let ``a byref read through bytes is viewed as its own field's type`` () : unit =
         let pointer =
             match onTheStack 4 with
-            | NativeIntSource.ManagedPointer byref ->
-                CliType.RuntimePointer (CliRuntimePointer.Managed (ManagedPointerSource.Byref byref))
+            | NativeIntSource.ManagedPointer byref -> ManagedPointerSource.Byref byref
             | other -> failwith $"expected a managed pointer, got %O{other}"
 
         let zero = leafZero Leaf.Pointer
-        let intRef = ConcreteTypeHandle.Byref int32Handle
+        let byteHandle = handleOf bct.Byte
 
         let value =
             explicitStruct
                 outerType
                 8
                 [
-                    field "Int" 0 zero intRef
-                    field "SameInt" 0 zero intRef
-                    field "Byte" 0 zero (ConcreteTypeHandle.Byref (handleOf bct.Byte))
+                    field "Int" 0 zero (ConcreteTypeHandle.Byref int32Handle)
+                    field "Byte" 0 zero (ConcreteTypeHandle.Byref byteHandle)
+                    field "Pointer" 0 zero (ConcreteTypeHandle.Pointer int32Handle)
                 ]
 
-        // A null byref is a number, so any of them reads it.
         CliValueType.DereferenceFieldById (FieldId.named "Byte") value
         |> shouldEqual zero
 
-        let value = CliValueType.WithFieldSetById (FieldId.named "Int") pointer value
+        let value =
+            CliValueType.WithFieldSetById
+                (FieldId.named "Int")
+                (CliType.RuntimePointer (CliRuntimePointer.Managed pointer))
+                value
 
-        CliValueType.DereferenceFieldById (FieldId.named "SameInt") value
-        |> shouldEqual pointer
+        for name, expected in
+            [
+                "Int", ManagedPointerSource.reinterpretAs int32Handle pointer
+                "Byte", ManagedPointerSource.reinterpretAs byteHandle pointer
+                "Pointer", pointer
+            ] do
+            CliValueType.DereferenceFieldById (FieldId.named name) value
+            |> shouldEqual (CliType.RuntimePointer (CliRuntimePointer.Managed expected))
 
-        messageOf (fun () -> CliValueType.DereferenceFieldById (FieldId.named "Byte") value)
-        |> shouldContainText "is a byref"
+    /// A reference field whose cell was left holding a number is still a reference to read.
+    [<Test>]
+    let ``numbers are refused, not raised over, for a reference field holding a number`` () : unit =
+        let template =
+            structOf outerType [ 0, Leaf.Reference ]
+            |> CliValueType.WithFieldSetById (FieldId.named "F0") (leafZero Leaf.Int64)
+            |> CliType.ValueType
+
+        CliType.TryOfSymbolicBytesLike template (Array.create 16 (UInt8Source.Verbatim 1uy))
+        |> Result.isError
+        |> shouldEqual true

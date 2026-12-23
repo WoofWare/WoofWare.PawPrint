@@ -249,6 +249,8 @@ public static unsafe class Program
         if (((Halves*) &number.I)->High != 2) return 56;
         ((Halves*) &number.I)->Low = 5;
         if (number.J != 0x00020005) return 57;
+        number.J = 0x00050002;
+        if (((Halves*) &number.I)->High != 5) return 62;
 
         // The same, for a field of a struct which another field overlaps.
         int pointee = 13;

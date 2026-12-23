@@ -20,6 +20,42 @@ public static unsafe class Program
         public long Number;
     }
 
+    private ref struct Reference
+    {
+        public ref sbyte Target;
+    }
+
+    // A `ref` put together from a pointer's bytes is a `ref` to what it says it is, not to what the
+    // pointer was made from.
+    private static int AsAReference()
+    {
+        byte target = 1;
+        nint pointer = (nint) (&target);
+        byte* source = (byte*) &pointer;
+
+        byte[] bytes = new byte[8];
+
+        for (int i = 0; i < 8; i++)
+        {
+            bytes[i] = source[i];
+        }
+
+        ref Reference viewed = ref Unsafe.As<byte, Reference>(ref bytes[0]);
+        if (viewed.Target != 1) return 20;
+
+        Unsafe.Write<sbyte>(Unsafe.AsPointer(ref viewed.Target), -1);
+        if (target != 255) return 21;
+
+        Reference copied = Unsafe.ReadUnaligned<Reference>(ref bytes[0]);
+        copied.Target = -2;
+        if (target != 254) return 22;
+
+        Unsafe.Write<sbyte>(Unsafe.AsPointer(ref copied.Target), -3);
+        if (target != 253) return 23;
+
+        return 0;
+    }
+
     private static int FromAByteArray()
     {
         int pointee = 5;
@@ -81,6 +117,9 @@ public static unsafe class Program
         int result = FromAByteArray();
         if (result != 0) return result;
 
-        return ThroughPadding();
+        result = ThroughPadding();
+        if (result != 0) return result;
+
+        return AsAReference();
     }
 }

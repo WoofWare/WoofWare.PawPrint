@@ -581,6 +581,17 @@ type CliType =
         | CliType.ValueType vt when vt._PrimitiveLikeKind.IsNone && not vt._IsEnum -> ValueNone
         | _ -> ValueSome (CliType.ZeroLike value)
 
+    /// `value`, read for a field of type `fieldType`: a byref is viewed as its own element type,
+    /// as `Unsafe.As` views one, whatever the pointer it was read from was a pointer to. Anything
+    /// else is unchanged.
+    static member internal ViewedAsFieldType (fieldType : ConcreteTypeHandle) (value : CliType) : CliType =
+        match fieldType, value with
+        | ConcreteTypeHandle.Byref element, CliType.RuntimePointer (CliRuntimePointer.Managed pointer) ->
+            ManagedPointerSource.reinterpretAs element pointer
+            |> CliRuntimePointer.Managed
+            |> CliType.RuntimePointer
+        | _ -> value
+
     static member ToBytes (t : CliType) : byte[] =
         match t with
         | CliType.Numeric n -> CliNumericType.ToBytes n
@@ -608,8 +619,8 @@ type CliType =
     ///   Bytes of a reference are read only as a reference, and those of a native int never are;
     /// * a value type, each of whose fields can itself be read. A name in its padding stays there.
     ///
-    /// A field declared as a byref is not read from names. PawPrint's byrefs say what type they are
-    /// viewed as, which the names do not.
+    /// The names of a pointer's bytes say what it points to as whatever it was made from. A caller
+    /// reading a byref must view it as the byref's own element type; the fields of a value type are.
     static member TryOfSymbolicBytesLike (template : CliType) (bytes : UInt8Source[]) : Result<CliType, string> =
         let expected = CliType.SizeOf(template).Size
 
@@ -624,11 +635,8 @@ type CliType =
         match UInt8Source.tryValues bytes, template with
         | ValueSome plain, CliType.ObjectRef _ when plain |> Array.exists (fun b -> b <> 0uy) ->
             refuse "a non-null object reference is never made from numbers"
-        | _, CliType.ValueType vt when CliType.ContainsObjectReferences template ->
-            CliValueType.TryOfSymbolicBytesLike vt bytes |> Result.map CliType.ValueType
+        | _, CliType.ValueType vt -> CliValueType.TryOfSymbolicBytesLike vt bytes |> Result.map CliType.ValueType
         | ValueSome plain, _ -> Ok (CliType.OfBytesLike template plain)
-        | ValueNone, CliType.ValueType vt ->
-            CliValueType.TryOfSymbolicBytesLike vt bytes |> Result.map CliType.ValueType
         | ValueNone, CliType.Numeric (CliNumericType.UInt8 _) ->
             Ok (CliType.Numeric (CliNumericType.UInt8 (Array.exactlyOne bytes)))
         | ValueNone, _ ->
@@ -3727,6 +3735,10 @@ and CliValueType =
     static member FieldLayoutTemplateById (field : FieldId) (cvt : CliValueType) : CliType =
         (CliValueType.FindFieldById field cvt).Contents
 
+    /// The declared type of `field`.
+    static member FieldTypeById (field : FieldId) (cvt : CliValueType) : ConcreteTypeHandle =
+        (CliValueType.FindFieldById field cvt).Type
+
     /// Returns the offset and size.
     static member GetFieldLayout (field : string) (cvt : CliValueType) : int * int =
         CliValueType.GetFieldLayoutById (FieldId.named field) cvt
@@ -3756,23 +3768,7 @@ and CliValueType =
         match affectedFields with
         | [] -> failwith "unexpectedly didn't dereference a field"
         | [ f ] -> f.Contents
-        | _ :: _ :: _ ->
-            // `BytesAt` replays overlapping fields in this order, so the last of them holds every
-            // byte it covers. If it is laid out exactly as the target is and has its type, it holds
-            // the target's value, which need not have bytes to be read from. Its shape is checked
-            // too, because a store through a pointer can leave a number of another type in a cell,
-            // and that is not the value the bytes have as the declared one.
-            let winner = affectedFields |> List.sortBy _.EditedAtTime |> List.last
-
-            if
-                winner.Offset = targetField.Offset
-                && winner.Size = targetField.Size
-                && winner.Type = targetField.Type
-                && CliValueType.HoldsDeclaredType winner
-            then
-                winner.Contents
-            else
-                CliValueType.ReadFieldFromBytes "CliValueType.DereferenceFieldById" targetField cvt
+        | _ :: _ :: _ -> CliValueType.ReadFieldFromBytes "CliValueType.DereferenceFieldById" targetField cvt
 
     // TODO: use DereferenceFieldAt for the implementation.
     // We should eventually be able to dereference an arbitrary field of a struct
@@ -3812,34 +3808,34 @@ and CliValueType =
         =
         let read : Result<CliType, string> =
             match CliType.TryNamedBytesAt field.Offset field.Size (CliType.ValueType cvt) with
-            | Error obstruction -> Error $"its bytes are not all there to read (%s{obstruction.Description})"
             | Ok bytes -> CliValueType.TryReadField field bytes
+            | Error obstruction ->
+
+            // There are no bytes to read, which is so of a synthesised hash. That can still be the
+            // field's value, if it was stored to a field of the same type in the same place.
+            // `BytesAt` replays overlapping fields in this order, so the last holds what is there.
+            let winner =
+                CliValueType.TryAllFields cvt
+                |> List.filter (fun f -> f.Offset < field.Offset + field.Size && field.Offset < f.Offset + f.Size)
+                |> List.sortBy _.EditedAtTime
+                |> List.last
+
+            if
+                winner.Offset = field.Offset
+                && winner.Size = field.Size
+                && winner.Type = field.Type
+                && field.DeclaredScalar.IsSome
+                && CliType.TryScalarZero winner.Contents = field.DeclaredScalar
+            then
+                Ok winner.Contents
+            else
+                Error $"its bytes are not all there to read (%s{obstruction.Description})"
 
         match read with
         | Ok value -> value
         | Error refusal ->
             failwith
                 $"%s{operation}: cannot read field %s{field.Name}, which other fields overlap: %s{refusal}. Value layout:\n%s{CliValueType.DescribeByteLayout None cvt}"
-
-    /// Whether `field`'s cell is of the shape its type was declared with, at every depth. It is not
-    /// after a store through a pointer to another type of the same size.
-    static member private HoldsDeclaredType (field : CliConcreteField) : bool =
-        let fieldsHoldDeclaredTypes (held : CliValueType) : bool =
-            match held._Storage with
-            | CliValueTypeStorage.RawBytes _ -> true
-            | CliValueTypeStorage.Fields storage -> storage.Fields |> List.forall CliValueType.HoldsDeclaredType
-
-        match field.DeclaredScalar, field.Contents with
-        | ValueSome (CliType.Numeric declared), CliType.Numeric held -> CliNumericType.SameKind declared held
-        | ValueSome (CliType.Bool _), CliType.Bool _
-        | ValueSome (CliType.Char _), CliType.Char _
-        | ValueSome (CliType.ObjectRef _), CliType.ObjectRef _
-        | ValueSome (CliType.RuntimePointer _), CliType.RuntimePointer _ -> true
-        | ValueSome (CliType.ValueType declared), CliType.ValueType held ->
-            declared._Declared = held._Declared && fieldsHoldDeclaredTypes held
-        | ValueNone, CliType.ValueType held -> held._Declared = field.Type && fieldsHoldDeclaredTypes held
-        | ValueNone, _
-        | ValueSome _, _ -> false
 
     /// A value of the shape which bytes are read as when they are read as `field`: that of its
     /// declared type, whatever scalar a store through a pointer left in its cell. A number of
@@ -3856,11 +3852,8 @@ and CliValueType =
 
     /// What `field`'s type makes of `bytes`, per `CliType.TryOfSymbolicBytesLike`.
     static member private TryReadField (field : CliConcreteField) (bytes : UInt8Source[]) : Result<CliType, string> =
-        match field.Type with
-        | ConcreteTypeHandle.Byref _ when (UInt8Source.tryValues bytes).IsNone ->
-            Error
-                $"field %s{field.Name} is a byref, and the names of a pointer's bytes do not say what type the byref is viewed as"
-        | _ -> CliType.TryOfSymbolicBytesLike (CliValueType.ReadTemplate field) bytes
+        CliType.TryOfSymbolicBytesLike (CliValueType.ReadTemplate field) bytes
+        |> Result.map (CliType.ViewedAsFieldType field.Type)
 
     static member DereferenceFieldAt (offset : int) (size : int) (cvt : CliValueType) : CliType =
         let candidates = CliValueType.FieldsAt offset cvt
@@ -5325,8 +5318,11 @@ and CliValueType =
         | CliValueTypeStorage.Fields storage ->
             let padding = Array.copy bytes
 
+            // A field's bytes are its own to name.
             for field in storage.Fields do
-                Array.Fill (padding, UInt8Source.Verbatim 0uy, field.Offset, field.Size)
+                for i = field.Offset to field.Offset + field.Size - 1 do
+                    if (UInt8Source.tryValue padding.[i]).IsNone then
+                        padding.[i] <- UInt8Source.Verbatim 0uy
 
             let fields =
                 (Ok [], List.indexed storage.Fields)
