@@ -188,7 +188,8 @@ module TestMarshalOversizeLayout =
                         [ byValArray "decimal" count "F" ; illegal ]
 
                 // A declared size, on a class CoreCLR converts and on one it copies. (PawPrint holds the
-                // whole managed image of a struct with a declared size, so would allocate it here.)
+                // whole managed image of a struct with a declared size, unless it is placed by auto
+                // layout, so would allocate it here.)
                 if total <= int64 Int32.MaxValue then
                     let layout = $"LayoutKind.Sequential, Size = %d{total}"
                     declare layout "class" $"Sized%x{total}" expected [ "public bool B;" ]
@@ -247,6 +248,26 @@ module TestMarshalOversizeLayout =
             sequential "HoldsClassOverAndIllegal" Expected.OutOfMemory [ "public Base7ffffff0 F;" ; illegal ]
             // A field PawPrint does not size, but which is no larger than a pointer.
             sequential "StringAndIllegal" Expected.Agree [ "public string S;" ; illegal ]
+            // Real .NET places a struct holding a reference by auto layout, which disregards the size it
+            // declares, so it is small in managed form.
+            declare
+                $"LayoutKind.Sequential, Size = %d{limit}"
+                "struct"
+                "SizedString"
+                Expected.OutOfMemory
+                [ "public string S;" ]
+            sequential "HoldsSizedStringAndIllegal" Expected.OutOfMemory [ "public SizedString F;" ; illegal ]
+            sequential
+                "HoldsHolderOfSizedStringAndIllegal"
+                Expected.OutOfMemory
+                [ "public HoldsSizedStringAndIllegal F;" ; illegal ]
+            declare
+                "LayoutKind.Sequential, Size = 64"
+                "struct"
+                "SmallSizedString"
+                Expected.Agree
+                [ "public string S;" ; illegal ]
+            sequential "HoldsSmallSizedStringAndIllegal" Expected.Agree [ "public SmallSizedString F;" ; illegal ]
             sequential "StringBelow" Expected.Agree [ "public StringAndIllegal S;" ; illegal ]
 
             // An inline array's size is its one field's times its length, modulo 2^32.

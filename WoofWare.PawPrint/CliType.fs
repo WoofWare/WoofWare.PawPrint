@@ -4797,48 +4797,64 @@ and CliValueType =
         (levels : (Layout * (CliField * Result<MarshalFieldNative, string>) list) list)
         : bool
         =
-        // Whether a field PawPrint cannot classify may take many more native bytes than managed
-        // ones: an inline buffer, a class with layout (which is embedded whole), or a struct
-        // holding either.
-        let rec mayBeLarge (field : CliField) : bool =
-            match field.MarshallingDescriptor, field.Contents with
-            | Some (FieldMarshalDescriptor.ByValTStr _), _
-            | Some (FieldMarshalDescriptor.ByValArray _), _ -> true
-            | _, CliType.ObjectRef _ ->
-                match field.Type with
-                | ConcreteTypeHandle.Concrete _ ->
-                    not (CliValueType.IsAutoLayoutHandle concreteTypes assemblies field.Type)
-                | _ -> false
-            | _, CliType.ValueType vt ->
-                match vt._Storage with
-                | CliValueTypeStorage.Fields storage -> CliValueType.OwnFields storage |> List.exists mayBeLarge
-                | CliValueTypeStorage.RawBytes _ -> false
-            | _, _ -> false
-
         // More than any alignment the native layout pads to.
         let padding = 128L
 
-        // An overestimate of the bytes a field accounts for, in either kind of layout.
-        let bound ((field, native) : CliField * Result<MarshalFieldNative, string>) : int64 option =
-            let offset = field.Offset |> Option.map int64 |> Option.defaultValue 0L
+        // An overestimate of the size of a type declaring `layout` and `fields`, in either kind of
+        // layout, given one of each field's native form.
+        let boundOfType (layout : Layout) (fields : (CliField * int64 option) list) : int64 option =
+            let declaredSize =
+                match layout with
+                | Layout.Custom (size = size) -> int64 size
+                | Layout.Default -> 0L
 
-            match native with
-            | Result.Ok native -> Some (offset + padding + int64 native.Size.Size)
-            | Result.Error _ when mayBeLarge field -> None
-            | Result.Error _ ->
-                // The widest scalar conversions are a one-byte `bool` to a four-byte `BOOL`, and an
+            (Some (declaredSize + padding), fields)
+            ||> List.fold (fun total (field, bound) ->
+                let offset = field.Offset |> Option.map int64 |> Option.defaultValue 0L
+
+                (total, bound)
+                ||> Option.map2 (fun total bound -> total + offset + padding + bound)
+            )
+
+        // The same for the native form of a field which PawPrint may not be able to classify; `None`
+        // for an inline buffer, and for a class with layout, which is embedded whole. A struct's
+        // managed size is no guide to its native size: a struct holding a reference is placed by
+        // auto layout, which disregards the `Size` it declares.
+        let rec boundOfField (field : CliField) : int64 option =
+            match field.MarshallingDescriptor, field.Contents with
+            | Some (FieldMarshalDescriptor.ByValTStr _), _
+            | Some (FieldMarshalDescriptor.ByValArray _), _ -> None
+            | _, CliType.ValueType vt ->
+                match vt._Storage with
+                | CliValueTypeStorage.Fields storage ->
+                    CliValueType.OwnFields storage
+                    |> List.map (fun field -> field, boundOfField field)
+                    |> boundOfType vt.Layout
+                | CliValueTypeStorage.RawBytes bytes -> Some (int64 bytes.Length)
+            | _, CliType.ObjectRef _ when
+                (match field.Type with
+                 | ConcreteTypeHandle.Concrete _ ->
+                     not (CliValueType.IsAutoLayoutHandle concreteTypes assemblies field.Type)
+                 | _ -> false)
+                ->
+                None
+            | _, contents ->
+                // The widest conversions are a one-byte `bool` to a four-byte `BOOL`, and an
                 // eight-byte reference to nothing wider than a 24-byte `VARIANT`.
-                Some (offset + padding + 4L * int64 (CliType.SizeOf field.Contents).Size)
+                Some (4L * int64 (CliType.SizeOf contents).Size)
 
-        let declaredSize (layout : Layout) : int64 =
-            match layout with
-            | Layout.Custom (size = size) -> int64 size
-            | Layout.Default -> 0L
-
-        (Some padding, levels)
+        (Some 0L, levels)
         ||> List.fold (fun total (layout, fields) ->
-            (total |> Option.map (fun total -> total + declaredSize layout), fields)
-            ||> List.fold (fun total field -> Option.map2 (+) total (bound field))
+            let level =
+                fields
+                |> List.map (fun (field, native) ->
+                    match native with
+                    | Result.Ok (native : MarshalFieldNative) -> field, Some (int64 native.Size.Size)
+                    | Result.Error _ -> field, boundOfField field
+                )
+                |> boundOfType layout
+
+            Option.map2 (+) total level
         )
         |> Option.exists (fun total -> total < MAX_SIZE_FOR_INTEROP)
 
