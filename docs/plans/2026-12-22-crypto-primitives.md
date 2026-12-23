@@ -1,6 +1,6 @@
 # Implement the cryptographic primitives behind System.Security.Cryptography
 
-Status: stages 1 to 5 are done. Decisions A and B below were Patrick's, made on 2026-12-22. Decision C is open, and the
+Status: stages 1 to 6 are done. Decisions A and B below were Patrick's, made on 2026-12-22. Decision C is open, and the
 stages that need it wait for it.
 
 Measured 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
@@ -111,7 +111,8 @@ One PR each, unless a stage says otherwise.
    screens is answered (`CryptoNative_EvpDigestOneShot` answers 0 for a negative length or a null pointer); what it hands
    to OpenSSL outside OpenSSL's documented contract stays refused.
 6. **HMAC**, over every digest above: `CryptoNative_HmacCreate` and its family, with a registry of contexts like the
-   digests'. .NET 11's shim implements it differently from .NET 10's, so the hand-rolled edge cases are read from both.
+   digests'. .NET 11's shim calls OpenSSL's `EVP_MAC_*` functions where .NET 10's calls `HMAC_*`, so a call on which the
+   two could differ, such as one with too short a buffer, is refused.
 7. **PBKDF2**, over HMAC. Its cost is in the iterations, which run in the host and not in the guest's IL.
 8. **AES** in the modes of group 1, then **AES-GCM and AES-CCM**, then 3DES.
 9. **The OpenSSL version**, then SHA-3 and SHAKE, HKDF and ChaCha20-Poly1305.

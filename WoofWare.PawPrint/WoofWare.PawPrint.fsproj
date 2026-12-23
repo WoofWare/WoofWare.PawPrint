@@ -55,6 +55,7 @@
     <Compile Include="Sha512.fs" />
     <Compile Include="OpenSslObjectTable.fs" />
     <Compile Include="EvpDigestRegistry.fs" />
+    <Compile Include="HmacRegistry.fs" />
     <Compile Include="TypeHandleRegistry.fs" />
     <Compile Include="FieldHandleRegistry.fs" />
     <Compile Include="MethodHandleRegistry.fs" />

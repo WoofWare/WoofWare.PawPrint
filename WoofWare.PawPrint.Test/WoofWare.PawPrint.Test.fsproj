@@ -347,6 +347,7 @@
     <Compile Include="TestGetInterfacesOrder.fs" />
     <Compile Include="TestGcHandleRegistry.fs" />
     <Compile Include="TestEvpDigestState.fs" />
+    <Compile Include="TestHmacState.fs" />
     <Compile Include="TestEvpDigestRegistry.fs" />
     <Compile Include="TestSocketCreation.fs" />
     <Compile Include="TestEmulatedKernelCurrentDirectory.fs" />
@@ -602,6 +603,7 @@
     <Compile Include="TestLinuxCoreLibFlavour.fs" />
     <Compile Include="TestLowLevelFutex.fs" />
     <Compile Include="TestEvpDigestNatives.fs" />
+    <Compile Include="TestHmacNatives.fs" />
     <Compile Include="TestCryptoNativeRandom.fs" />
     <Compile Include="TestInlineArrayLayout.fs" />
     <Compile Include="TestReinterpretCellAccess.fs" />
