@@ -3705,38 +3705,66 @@ and CliValueType =
         | CliValueTypeStorage.RawBytes _ -> []
         | CliValueTypeStorage.Fields storage -> storage.Fields
 
-    static member DereferenceFieldAt (offset : int) (size : int) (cvt : CliValueType) : CliType =
-        let candidates = CliValueType.FieldsAt offset cvt
+    /// The field of exactly the extent `[offset, offset + size)` whose bytes no overlapping field
+    /// has been written over since, if there is one.
+    static member private TryFieldOwningExactly
+        (offset : int)
+        (size : int)
+        (cvt : CliValueType)
+        : CliConcreteField option
+        =
+        match cvt._Storage with
+        | CliValueTypeStorage.RawBytes _ -> None
+        | CliValueTypeStorage.Fields storage ->
+            if storage.Fields |> List.exists (fun f -> f.Offset = offset && f.Size = size) then
+                // Explicit layout can alias the requested range with other fields, and
+                // `WithFieldSetById` leaves those siblings' `Contents` stale, recording
+                // which write won in `EditedAtTime`. Picking a cell by (offset, size) alone would
+                // therefore hand back a value the storage no longer holds.
+                //
+                // `ToBytes` decides that contest by replaying overlapping fields in `EditedAtTime`
+                // order, so the *last* field in that same order owns every byte it covers. When that
+                // winner spans the requested range exactly, its cell is authoritative, which is what
+                // keeps provenance the byte image cannot express (runtime pointers, handle-valued
+                // native ints, widened native ints) alive across the read.
+                let rangeEnd = offset + size
 
-        match candidates |> List.tryFind (fun f -> f.Size = size) with
-        | Some targetField ->
-            // Explicit layout can alias the requested range with other fields, and
-            // `WithFieldSetById` leaves those siblings' `Contents` stale, recording
-            // which write won in `EditedAtTime`. Picking a cell by (offset, size) alone would
-            // therefore hand back a value the storage no longer holds.
-            //
-            // `ToBytes` decides that contest by replaying overlapping fields in `EditedAtTime`
-            // order, so the *last* field in that same order owns every byte it covers. When that
-            // winner spans the requested range exactly, its cell is authoritative and can be
-            // returned directly — which is what keeps provenance the byte image cannot express
-            // (runtime pointers, handle-valued native ints, widened native ints) alive across the
-            // read. Only a winner that partially covers the range needs the byte image.
-            let targetEnd = targetField.Offset + targetField.Size
-
-            let winner =
-                CliValueType.FieldStorage "CliValueType.DereferenceFieldAt" cvt
-                |> List.filter (fun f -> f.Offset < targetEnd && targetField.Offset < f.Offset + f.Size)
+                storage.Fields
+                |> List.filter (fun f -> f.Offset < rangeEnd && offset < f.Offset + f.Size)
                 // Stable, and keyed exactly as `ToBytes` replays: later writes win, and among
                 // equal timestamps (e.g. a value type nobody has written to yet) the
                 // last-declared field is the one whose bytes land on top.
                 |> List.sortBy _.EditedAtTime
                 |> List.tryLast
+                |> Option.filter (fun winner -> winner.Offset = offset && winner.Size = size)
+            else
+                None
 
-            match winner with
-            | Some winner when winner.Offset = targetField.Offset && winner.Size = targetField.Size -> winner.Contents
-            | _ ->
-                let fieldBytes = CliValueType.BytesAt targetField.Offset targetField.Size cvt
-                CliType.OfBytesLike targetField.Contents fieldBytes
+    /// The cell that holds exactly the `size` bytes at `offset`, when one field's cell does: a
+    /// field of that extent, holding a value of that size, whose bytes no overlapping field has
+    /// been written over since. `None` when no field has that extent, when a later write to an
+    /// overlapping field (explicit layout) replaced any of its bytes, and for a raw-bytes-backed
+    /// value type. Never fails, and never renders a field as bytes.
+    static member TryCellExactlyAt (offset : int) (size : int) (cvt : CliValueType) : CliType option =
+        CliValueType.TryFieldOwningExactly offset size cvt
+        // `WithFieldSetById` replaces a field's contents without recomputing its recorded size,
+        // so the two can disagree, and a cell of another size is not the cell asked for.
+        |> Option.filter (fun field -> CliType.SizeOf(field.Contents).Size = size)
+        |> Option.map _.Contents
+
+    static member DereferenceFieldAt (offset : int) (size : int) (cvt : CliValueType) : CliType =
+        match CliValueType.TryFieldOwningExactly offset size cvt with
+        | Some field -> field.Contents
+        | None ->
+
+        let candidates = CliValueType.FieldsAt offset cvt
+
+        match candidates |> List.tryFind (fun f -> f.Size = size) with
+        | Some targetField ->
+            // A later write to an overlapping field replaced part of this one, so only the byte
+            // image has what the range now holds.
+            let fieldBytes = CliValueType.BytesAt targetField.Offset targetField.Size cvt
+            CliType.OfBytesLike targetField.Contents fieldBytes
         | None ->
             // Storage here is field cells, not bytes, so a request that no single field answers
             // exactly (e.g. viewing `struct { int; int }` as an 8-byte value) has no honest

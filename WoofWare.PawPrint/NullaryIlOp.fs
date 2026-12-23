@@ -1070,49 +1070,34 @@ module NullaryIlOp =
         | LdindR4 -> CliType.Numeric (CliNumericType.Float32 0.0f)
         | LdindR8 -> CliType.Numeric (CliNumericType.Float64 0.0)
 
-    /// Whether the typed field descent can serve a `size`-byte window at offset 0 of this
-    /// struct: a field of exactly that size starts the struct, recursively so when that field
-    /// is itself a value type. This mirrors the descent `viewValueTypeAsPrimitive` performs
-    /// (an exact `DereferenceFieldAt 0 size` at each level), so `ldindNeedsByteView` routes to
-    /// bytes precisely when that descent would have nothing to answer with. The recursion is
-    /// unguarded for the same reason `ldindNeedsByteView`'s is, below.
-    let rec private hasExactLeadingCell (size : int) (vt : CliValueType) : bool =
-        CliValueType.TryFieldsAt 0 vt
-        |> List.exists (fun f ->
-            f.Size = size
-            && (
-                match f.Contents with
-                | CliType.ValueType inner -> hasExactLeadingCell size inner
-                | _ -> true
-            )
-        )
-
-    /// Does a plain-byref `ldind` of `target` over a storage cell of `cell` have to
-    /// reinterpret the bytes at the cell's address, rather than read the cell and coerce it?
+    /// Does a plain-byref `ldind` of `target` over a storage cell of `cell` have to read the
+    /// bytes at the cell's address, rather than read the cell and coerce it?
     ///
-    /// Reading the typed cell is right when the cell already holds a value of the requested
-    /// kind, and it is the *only* possibility for a cell whose provenance has no byte image —
-    /// a `TypeHandlePtr`, a `WidenedNativeInt`, synthesised hash bits — because
-    /// `CliType.ToBytes` deliberately refuses those. It is not right when the requested type
-    /// is a different *width* from the cell, because the load reads as many bytes as its opcode
-    /// says and the cell does not get a say:
+    /// A load reads as many bytes as its opcode says and gives them the opcode's type; what the
+    /// storage was declared as has no say. Reading the typed cell is therefore right when the
+    /// cell already is a value of the load's kind, and a load of anything else reads bytes:
     ///
+    /// * Another kind at the same width: `ldind.r4` over an `int` cell is the float with the
+    ///   int's bits, and `ldind.i` over a `long` cell the native int with the long's.
     /// * Strictly narrower: `*(byte*)&aLong` asks for the byte at that address, and the cell is
-    ///   eight bytes of something else, so the answer is a reinterpretation rather than a
-    ///   numeric conversion.
+    ///   eight bytes of something else.
     /// * Strictly wider: `*(int*)&s.B`, with `B` a one-byte field, asks for four bytes, of which
     ///   the cell is only the first. The rest are whatever follows the cell in the storage that
-    ///   holds it, which coercing the cell's own value cannot supply.
+    ///   holds it.
     ///
-    /// Both route through `readManagedByrefBytesAs`, which is what every other byref root
+    /// Those route through `readManagedByrefBytesAs`, which is what every other byref root
     /// already does for them (`readArrayBytesAs`, `readStackMemoryBytesAs`,
-    /// `tryReadHeapValueFieldPrecise`), and which refuses a load that runs past the end of the
-    /// storage holding the cell.
+    /// `tryReadHeapValueFieldPrecise`). It refuses a load that runs past the end of the storage
+    /// holding the cell and a cell whose value has no byte image, and it carries a pointer held
+    /// in a native-int cell across to an `ldind.i8` (or one held in an `int64` cell across to an
+    /// `ldind.i`) with its provenance.
     ///
-    /// The test is on *width* alone, with no same-kind clause. Same-width kind changes
-    /// (`ldind.i4` over a `Float32` cell, `ldind.i` over an `Int64` one) therefore keep the
-    /// incumbent answer, which is what preserves provenance through `ldind.i8` over a
-    /// native-int cell.
+    /// A cell that is itself a pointer or an object reference is never asked for bytes, whatever
+    /// the load: it answers `false`, and the coercion that follows gives a pointer cell to
+    /// `ldind.i` as the pointer and refuses every other load of either.
+    ///
+    /// One load of another kind is read typed as well: `ldind.i` over an `int64` that starts a
+    /// struct, which the coercion converts to a native int whatever the `int64` carries.
     ///
     /// Primitive-like single-field wrappers (`IntPtr`, `RuntimeTypeHandle`, enums) are
     /// unwrapped first, because this predicate's contract is "classify what
@@ -1121,30 +1106,26 @@ module NullaryIlOp =
     /// them. Classifying the wrapper itself would answer a different question.
     let rec private ldindNeedsByteView (target : CliNumericType) (cell : CliType) : bool =
         match cell with
-        // The recursion is unguarded for the same reason `ofCliType`'s is: a value type
-        // cannot contain itself in well-formed metadata, and both downstream routes walk the
-        // identical structure.
+        // The recursion is over a finite value, here and in the struct arm below.
         | CliType.ValueType vt when vt.PrimitiveLikeKind.IsSome ->
             ldindNeedsByteView target (CliValueType.PrimitiveLikeField vt).Contents
-        // `CliNumericType.SizeOf` is a function of the kind constructor, so a same-kind pair
-        // is never of different widths and a `not (SameKind ...)` conjunct would be
-        // unfalsifiable.
-        | CliType.Numeric c -> CliNumericType.SizeOf target <> CliNumericType.SizeOf c
+        // `CliNumericType.SizeOf` is a function of the kind constructor, so a cell of another
+        // width is always of another kind, and this one test covers all three cases above.
+        | CliType.Numeric c -> not (CliNumericType.SameKind target c)
         | CliType.ValueType vt ->
-            let targetSize = CliNumericType.SizeOf target
-            let cellSize = (CliValueType.SizeOf vt).Size
-
-            // A load strictly narrower than the struct is a byte view of its leading bytes,
-            // exactly as it is over a numeric cell; route it through the same byte walk that
-            // already serves nonzero displacements and `conv`'d pointers — but only when the
-            // typed descent has nothing to answer with. A field chain exactly covering the
-            // window (an exact-size field at offset 0, recursively so through nested value
-            // types, matching `viewValueTypeAsPrimitive`'s own descent) is served by the
-            // typed cell route, which preserves provenance — a leading pointer field, say —
-            // that a byte rendering cannot carry. An exactly-covered window and a load the
-            // struct's own width therefore keep the typed route.
-            targetSize > cellSize
-            || (targetSize < cellSize && not (hasExactLeadingCell targetSize vt))
+            // The coercion serves a struct by stepping to the cell that starts it and holds exactly
+            // the bytes the load reads (`viewValueTypeAsPrimitive`, through `DereferenceFieldAt 0`),
+            // so the struct is classified by that cell.
+            match CliValueType.TryCellExactlyAt 0 (CliNumericType.SizeOf target) vt, target with
+            // No one cell holds those bytes, so there is no typed answer: the struct is narrower
+            // than the load, its leading field is narrower or wider, or a write to an overlapping
+            // field has replaced part of the field that would have.
+            | None, _ -> true
+            // The coercion converts an `int64` that starts a struct to a native int itself, with
+            // whatever the `int64` carries: a widened pointer, or an offset between two storage
+            // containers, neither of which has bytes to read.
+            | Some (CliType.Numeric (CliNumericType.Int64 _)), CliNumericType.NativeInt _ -> false
+            | Some leading, _ -> ldindNeedsByteView target leading
         // One byte and two: a load of either's own width, or of a narrower one, reads the
         // cell, whose coercion is that load.
         | CliType.Bool _

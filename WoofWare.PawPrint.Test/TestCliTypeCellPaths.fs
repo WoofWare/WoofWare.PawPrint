@@ -304,6 +304,67 @@ module TestCliTypeCellPaths =
         CliType.CellPathsExactlyCovering 0 4 inconsistent |> shouldEqual []
         CliType.CellPathsExactlyCovering 0 8 inconsistent |> shouldEqual []
 
+    /// `CliValueType.TryCellExactlyAt` answers with a cell only when that cell is the whole of
+    /// what the range holds now.
+    [<Test>]
+    let ``the cell exactly at a range is one field's, of that size, and not written over since`` () : unit =
+        let int32Cell (value : int32) : CliType =
+            CliType.Numeric (CliNumericType.Int32 value)
+
+        let int64Cell (value : int64) : CliType =
+            CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim value))
+
+        let valueTypeOf (value : CliType) : CliValueType =
+            match value with
+            | CliType.ValueType vt -> vt
+            | other -> failwith $"expected a value type, got %O{other}"
+
+        let two =
+            ofFields
+                [
+                    cliField "A" (int32Cell 1) None int32Handle
+                    cliField "B" (int32Cell 2) None int32Handle
+                ]
+            |> valueTypeOf
+
+        CliValueType.TryCellExactlyAt 0 4 two |> shouldEqual (Some (int32Cell 1))
+        CliValueType.TryCellExactlyAt 4 4 two |> shouldEqual (Some (int32Cell 2))
+
+        // No field has the extent asked for.
+        CliValueType.TryCellExactlyAt 0 8 two |> shouldEqual None
+        CliValueType.TryCellExactlyAt 0 2 two |> shouldEqual None
+        CliValueType.TryCellExactlyAt 2 4 two |> shouldEqual None
+
+        // A's contents widened to 8 bytes without its recorded 4-byte extent following.
+        let inconsistent =
+            CliValueType.WithFieldSetById (FieldId.named "A") (int64Cell 0L) two
+
+        CliValueType.TryCellExactlyAt 0 4 inconsistent |> shouldEqual None
+        CliValueType.TryCellExactlyAt 0 8 inconsistent |> shouldEqual None
+
+        // An int32 over the low half of an int64. Whichever was written last owns its bytes, and
+        // the other no longer holds what its range does.
+        let union =
+            ofFieldsSized
+                8
+                [
+                    cliField "Low" (int32Cell 1) (Some 0) int32Handle
+                    cliField "Whole" (int64Cell 5L) (Some 0) int64Handle
+                ]
+            |> valueTypeOf
+
+        let lowLast =
+            CliValueType.WithFieldSetById (FieldId.named "Low") (int32Cell 7) union
+
+        CliValueType.TryCellExactlyAt 0 4 lowLast |> shouldEqual (Some (int32Cell 7))
+        CliValueType.TryCellExactlyAt 0 8 lowLast |> shouldEqual None
+
+        let wholeLast =
+            CliValueType.WithFieldSetById (FieldId.named "Whole") (int64Cell 9L) lowLast
+
+        CliValueType.TryCellExactlyAt 0 8 wholeLast |> shouldEqual (Some (int64Cell 9L))
+        CliValueType.TryCellExactlyAt 0 4 wholeLast |> shouldEqual None
+
     [<Test>]
     let ``a non-value-type names nothing`` () : unit =
         CliType.CellPathsExactlyCovering 0 8 (CliType.ObjectRef None) |> shouldEqual []
