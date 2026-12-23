@@ -2,7 +2,7 @@ namespace WoofWare.PawPrint
 
 open WoofWare.PosixKernel
 
-/// The CoreCLR shim's three clock entry points, answered from the emulated
+/// The CoreCLR shim's four clock entry points, answered from the emulated
 /// kernel's `clock_gettime`, and the 100 ns tick PawPrint's virtual clock counts
 /// in because the first of them does.
 ///
@@ -17,6 +17,9 @@ open WoofWare.PosixKernel
 /// - `SystemNative_GetLowResolutionTimestamp` (behind `Environment.TickCount64`):
 ///   `minipal_lowres_ticks`, which is `CLOCK_MONOTONIC_COARSE` on Linux and
 ///   `CLOCK_UPTIME_RAW` on Darwin, in whole milliseconds.
+/// - `SystemNative_GetBootTimeTicks`: on Linux, `CLOCK_REALTIME_COARSE` less
+///   `CLOCK_BOOTTIME`, in 100 ns ticks since the year 1 (`pal_time.c`). On Darwin,
+///   no clock: the answer is -1.
 ///
 /// Every reading is exact in 100 ns ticks because PawPrint only ever advances the
 /// kernel's clock by whole ticks; see `EmulatedKernel.VirtualClockTicks`.
@@ -80,7 +83,9 @@ module ClockPal =
     // decodes per flavour.
     let private clockRealtime : int = 0
     let private linuxClockMonotonic : int = 1
+    let private linuxClockRealtimeCoarse : int = 5
     let private linuxClockMonotonicCoarse : int = 6
+    let private linuxClockBootTime : int = 7
     let private darwinClockUptimeRaw : int = 8
 
     /// Read `clockId`, which the real shim reads for `entryPoint` and so must be a
@@ -200,3 +205,26 @@ module ClockPal =
             (UnixTimestamp.seconds reading * nanosecondsPerSecond
              + int64 (UnixTimestamp.nanoseconds reading))
             / nanosecondsPerMillisecond
+
+    /// `DateTime.UnixEpoch.Ticks`.
+    let private unixEpochTicks : int64 = 621355968000000000L
+
+    /// What `SystemNative_GetBootTimeTicks` returns: on Linux, the instant the
+    /// machine booted, as `DateTime.Ticks` counts it; on Darwin, -1.
+    let bootTimeTicks<'Task, 'Handler, 'Address when 'Task : comparison and 'Handler : equality and 'Address : equality>
+        (caller : Caller<'Task>)
+        (system : UnixSystem<'Task, 'Handler, 'Address>)
+        : int64
+        =
+        let ticks (reading : UnixTimestamp) : int64 =
+            UnixTimestamp.seconds reading * ticksPerSecond
+            + int64 (UnixTimestamp.nanoseconds reading) / nanosecondsPerTick
+
+        match SimulatedUnixPlatform.flavour (UnixSystem.platform system) with
+        | SimulatedUnixFlavour.Darwin -> -1L
+        | SimulatedUnixFlavour.Linux ->
+
+        let entryPoint = "SystemNative_GetBootTimeTicks"
+        let sinceBoot = read entryPoint linuxClockBootTime caller system
+        let sinceEpoch = read entryPoint linuxClockRealtimeCoarse caller system
+        unixEpochTicks + ticks sinceEpoch - ticks sinceBoot

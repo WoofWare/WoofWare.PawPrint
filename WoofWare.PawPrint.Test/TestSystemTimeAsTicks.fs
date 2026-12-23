@@ -324,3 +324,18 @@ module TestSystemTimeAsTicks =
     let ``the Darwin flavour stamps inodes to the tick`` () =
         UnixSystem.realtime (machineOn SimulatedUnixPlatform.macOsArm64 0L 17L)
         |> shouldEqual (UnixTimestamp.createOrFail "TestSystemTimeAsTicks" 0L 1_700)
+
+    [<Test>]
+    let ``the boot time is the configured epoch, however long the machine has been up`` () : unit =
+        let property (seeds : int64 * int64) : unit =
+            let epochMs, clockTicks = reachable seeds
+            let machine = machineWith epochMs clockTicks
+
+            ClockPal.bootTimeTicks (LoneProcess.leader machine) machine
+            |> shouldEqual (DateTime.UnixEpoch.Ticks + epochMs * TimeSpan.TicksPerMillisecond)
+
+            let darwin = machineOn SimulatedUnixPlatform.macOsArm64 epochMs clockTicks
+
+            ClockPal.bootTimeTicks (LoneProcess.leader darwin) darwin |> shouldEqual -1L
+
+        Check.One (propertyConfig, Prop.forAll int64Pairs property)
