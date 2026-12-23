@@ -77,6 +77,7 @@ module NativeDispatch =
         @ NativeKernel32.handlers
         @ NativeWaitHandle.handlers
         @ NativeAsyncHelpers.handlers
+        @ NativeCompression.handlers
         @ NativeSystemNative.handlers
         @ NativeCryptoNative.handlers
         @ NativeObjc.handlers
