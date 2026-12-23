@@ -211,17 +211,27 @@ type BlockCipherMode =
         | BlockCipherMode.Cfb8 -> "CFB8"
         | BlockCipherMode.CfbBlock -> "CFB"
 
-/// A cipher the emulated OpenSSL shim can run: what a `const EVP_CIPHER*` names.
+/// A cipher that authenticates as well as encrypts, and that can authenticate associated data beside its
+/// text (RFC 5116).
 [<RequireQualifiedAccess>]
-type EvpCipherAlgorithm =
-    | Block of BlockCipher * BlockCipherMode
-    /// AES in Galois/Counter Mode (NIST SP 800-38D), which authenticates as well as encrypts.
+type AeadCipher =
+    /// AES in Galois/Counter Mode (NIST SP 800-38D).
     | AesGcm of AesKeySize
 
     override this.ToString () =
         match this with
+        | AeadCipher.AesGcm size -> $"%O{size}-GCM"
+
+/// A cipher the emulated OpenSSL shim can run: what a `const EVP_CIPHER*` names.
+[<RequireQualifiedAccess>]
+type EvpCipherAlgorithm =
+    | Block of BlockCipher * BlockCipherMode
+    | Aead of AeadCipher
+
+    override this.ToString () =
+        match this with
         | EvpCipherAlgorithm.Block (cipher, mode) -> $"%O{cipher}-%O{mode}"
-        | EvpCipherAlgorithm.AesGcm size -> $"%O{size}-GCM"
+        | EvpCipherAlgorithm.Aead cipher -> string<AeadCipher> cipher
 
 /// Opaque handle for one `EVP_CIPHER_CTX` minted by `CryptoNative_EvpCipherCreate2` or
 /// `CryptoNative_EvpCipherCreatePartial`. Round-trips through guest code as an `IntPtr` (see
