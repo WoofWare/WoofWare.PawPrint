@@ -110,6 +110,16 @@ module TestSyncBlockMonitor =
         /// Time passes.
         | Tick of ticks : int64
 
+    /// What managed code sees of an operation.
+    [<RequireQualifiedAccess>]
+    type private Answer =
+        /// The call returned this.
+        | Returned of bool
+        /// The call threw `SynchronizationLockException`, because its thread does not hold the monitor.
+        | Threw
+        /// Nothing: the call put its thread to sleep, or has nothing to return, or there was no call.
+        | Nothing
+
     /// The machine under test, with what each sleeping thread's native frame keeps.
     type private Subject =
         {
@@ -144,23 +154,22 @@ module TestSyncBlockMonitor =
 
     let private subject = subjectOn 1
 
-    /// Do `op`, and give what the call it makes, or carries on, returns to managed code: `None` if the
-    /// thread sleeps instead, or the call returns nothing.
-    let private apply (addr : ManagedHeapAddress) (op : Op) (subject : Subject) : Subject * bool option =
-        let progress (thread : int) (progress : SyncBlockMonitor.Progress) : Subject * bool option =
+    /// Do `op`, which makes a call or carries one on, or lets time pass.
+    let private apply (addr : ManagedHeapAddress) (op : Op) (subject : Subject) : Subject * Answer =
+        let progress (thread : int) (progress : SyncBlockMonitor.Progress) : Subject * Answer =
             match progress with
             | SyncBlockMonitor.Progress.Returns (result, state) ->
                 {
                     State = state
                     Sleeps = subject.Sleeps |> Map.remove thread
                 },
-                Some result
+                Answer.Returned result
             | SyncBlockMonitor.Progress.Sleeps (sleep, state) ->
                 {
                     State = state
                     Sleeps = subject.Sleeps |> Map.add thread sleep
                 },
-                None
+                Answer.Nothing
 
         let withState (state : IlMachineState) : Subject =
             { subject with
@@ -172,7 +181,7 @@ module TestSyncBlockMonitor =
             let entered, state =
                 SyncBlockMonitor.enterFastPath (ThreadId thread) addr timeoutMs subject.State
 
-            withState state, Some entered
+            withState state, Answer.Returned entered
         | Op.Enter (thread, timeoutMs) ->
             SyncBlockMonitor.enter (ThreadId thread) addr timeoutMs subject.State
             |> progress thread
@@ -184,30 +193,31 @@ module TestSyncBlockMonitor =
             |> progress thread
         | Op.Exit thread ->
             match SyncBlockMonitor.exit (ThreadId thread) addr subject.State with
-            | Some state -> withState state, Some true
-            | None -> subject, Some false
-        | Op.Pulse thread -> SyncBlockMonitor.pulse (ThreadId thread) addr subject.State |> withState, None
-        | Op.PulseAll thread -> SyncBlockMonitor.pulseAll (ThreadId thread) addr subject.State |> withState, None
+            | Some state -> withState state, Answer.Nothing
+            | None -> subject, Answer.Threw
+        | Op.Pulse thread -> SyncBlockMonitor.pulse (ThreadId thread) addr subject.State |> withState, Answer.Nothing
+        | Op.PulseAll thread ->
+            SyncBlockMonitor.pulseAll (ThreadId thread) addr subject.State |> withState, Answer.Nothing
         | Op.Tick ticks ->
             let now = subject.State.Kernel.VirtualClockTicks + ticks
 
             subject.State.MapKernel (EmulatedKernel.withVirtualClockTicks now)
             |> RunningProgram.fireExpiredDeadlines now
             |> withState,
-            None
+            Answer.Nothing
 
-    /// Do each of `ops` in turn on a new object's monitor. Gives what each returned.
-    let private run (threads : int) (ops : Op list) : SyncBlock * bool option list =
+    /// Do each of `ops` in turn on a new object's monitor.
+    let private run (threads : int) (ops : Op list) : SyncBlock * Answer list =
         let addr, subject = subject threads allocateHeapObject
 
-        let results, subject =
+        let answers, subject =
             (subject, ops)
             ||> List.mapFold (fun subject op ->
-                let subject, result = apply addr op subject
-                result, subject
+                let subject, answer = apply addr op subject
+                answer, subject
             )
 
-        syncBlockOf addr subject.State, results
+        syncBlockOf addr subject.State, answers
 
     let private heldBy (thread : int) (depth : int) : SyncBlockLock =
         SyncBlockLock.Held
@@ -294,18 +304,25 @@ module TestSyncBlockMonitor =
                 )
         }
 
-    let private applyToModel (op : Op) (model : AwareLockModel.State) : AwareLockModel.State * bool option =
+    let private applyToModel (op : Op) (model : AwareLockModel.State) : AwareLockModel.State * Answer =
+        let answer (model : AwareLockModel.State, returned : bool option) : AwareLockModel.State * Answer =
+            match returned with
+            | Some result -> model, Answer.Returned result
+            | None -> model, Answer.Nothing
+
         match op with
-        | Op.FastPath (thread, timeoutMs) -> AwareLockModel.Monitor_TryEnter_FastPath thread timeoutMs model
-        | Op.Enter (thread, timeoutMs) -> AwareLockModel.Enter thread timeoutMs model
-        | Op.Wait (thread, timeoutMs) -> AwareLockModel.Wait thread timeoutMs model
-        | Op.Run thread -> AwareLockModel.Run thread model
+        | Op.FastPath (thread, timeoutMs) -> AwareLockModel.Monitor_TryEnter_FastPath thread timeoutMs model |> answer
+        | Op.Enter (thread, timeoutMs) -> AwareLockModel.Enter thread timeoutMs model |> answer
+        | Op.Wait (thread, timeoutMs) -> AwareLockModel.Wait thread timeoutMs model |> answer
+        | Op.Run thread -> AwareLockModel.Run thread model |> answer
         | Op.Exit thread ->
-            let model, left = AwareLockModel.Leave thread model
-            model, Some left
-        | Op.Pulse _ -> AwareLockModel.Pulse model, None
-        | Op.PulseAll _ -> AwareLockModel.PulseAll model, None
-        | Op.Tick ticks -> AwareLockModel.Tick ticks model, None
+            match AwareLockModel.Leave thread model with
+            | model, true -> model, Answer.Nothing
+            // `Monitor_Exit_Slowpath` then throws.
+            | model, false -> model, Answer.Threw
+        | Op.Pulse _ -> AwareLockModel.Pulse model, Answer.Nothing
+        | Op.PulseAll _ -> AwareLockModel.PulseAll model, Answer.Nothing
+        | Op.Tick ticks -> AwareLockModel.Tick ticks model, Answer.Nothing
 
     /// How often a schedule does each kind of thing, relative to the others.
     type private Weights =
@@ -568,7 +585,7 @@ module TestSyncBlockMonitor =
         (op : Op)
         (before : AwareLockModel.State)
         (after : AwareLockModel.State)
-        (result : bool option)
+        (answer : Answer)
         : Reached list
         =
         let somebodyWoken = AwareLockModel.IsWaiterSignaledToWake before
@@ -588,7 +605,7 @@ module TestSyncBlockMonitor =
             | Op.Enter (thread, _) ->
                 if
                     somebodyWoken
-                    && result = Some true
+                    && answer = Answer.Returned true
                     && not (AwareLockModel.IsLocked before)
                     && after.m_HoldingThreadId = thread
                 then
@@ -619,20 +636,24 @@ module TestSyncBlockMonitor =
                 | AwareLockModel.Frame.SemEventWait (None, _, _), AwareLockModel.WAIT_TIMEOUT ->
                     failwith $"thread %d{thread} timed out of a wait without a timeout"
                 | AwareLockModel.Frame.SemEventWait _, AwareLockModel.WAIT_OBJECT_0 ->
-                    if result.IsNone then
+                    if answer = Answer.Nothing then
                         yield Reached.WokenThreadLost
 
                         if othersQueued then
                             yield Reached.WokenThreadLostToTheBackOfTheQueue
                 | AwareLockModel.Frame.EventWait _, AwareLockModel.WAIT_OBJECT_0 ->
-                    if result.IsNone then
+                    if answer = Answer.Nothing then
                         yield Reached.PulsedThreadQueued
                     elif othersQueued then
                         yield Reached.PulsedThreadOvertookTheQueue
                 | AwareLockModel.Frame.EventWait _, AwareLockModel.WAIT_TIMEOUT
                 | AwareLockModel.Frame.Managed, _ -> ()
 
-                if result.IsSome && after.m_HoldingThreadId = thread && after.m_Recursion > 1 then
+                if
+                    answer <> Answer.Nothing
+                    && after.m_HoldingThreadId = thread
+                    && after.m_Recursion > 1
+                then
                     yield Reached.RestoredADeepMonitor
             | Op.Pulse _ ->
                 match before.m_Link with
@@ -710,7 +731,7 @@ module TestSyncBlockMonitor =
 
                 if expected <> actual || expectedView <> actualView then
                     failwith
-                        $"CoreCLR returns %A{expected} and leaves %A{expectedView}\nbut PawPrint returns %A{actual} and leaves %A{actualView}\nafter %A{Seq.toList trace}"
+                        $"CoreCLR gives %A{expected} and leaves %A{expectedView}\nbut PawPrint gives %A{actual} and leaves %A{actualView}\nafter %A{Seq.toList trace}"
 
                 let startedAt =
                     match op with
@@ -751,7 +772,7 @@ module TestSyncBlockMonitor =
 
     [<Test>]
     let ``a thread that releases the monitor can have it back before the thread queued for it`` () : unit =
-        let block, results =
+        let block, answers =
             run
                 3
                 [
@@ -763,8 +784,16 @@ module TestSyncBlockMonitor =
                     Op.Run 2
                 ]
 
-        results
-        |> shouldEqual [ Some true ; None ; None ; Some true ; Some true ; None ]
+        answers
+        |> shouldEqual
+            [
+                Answer.Returned true
+                Answer.Nothing
+                Answer.Nothing
+                Answer.Nothing
+                Answer.Returned true
+                Answer.Nothing
+            ]
 
         block.Lock |> shouldEqual (heldBy 1 1)
         // Thread 2 was first, and lost its place by losing the monitor.
@@ -772,7 +801,7 @@ module TestSyncBlockMonitor =
 
     [<Test>]
     let ``a pulsed thread can have the monitor back before a thread that was already queued`` () : unit =
-        let block, results =
+        let block, answers =
             run
                 3
                 [
@@ -786,15 +815,25 @@ module TestSyncBlockMonitor =
                     Op.Run 3
                 ]
 
-        results
-        |> shouldEqual [ Some true ; None ; Some true ; None ; None ; Some true ; Some true ; None ]
+        answers
+        |> shouldEqual
+            [
+                Answer.Returned true
+                Answer.Nothing
+                Answer.Returned true
+                Answer.Nothing
+                Answer.Nothing
+                Answer.Nothing
+                Answer.Returned true
+                Answer.Nothing
+            ]
 
         block.Lock |> shouldEqual (heldBy 1 1)
         block.AcquireQueue |> shouldEqual [ ThreadId 3 ]
 
     [<Test>]
     let ``a pulse can be spent on a wait that has already timed out`` () : unit =
-        let block, results =
+        let block, answers =
             run
                 3
                 [
@@ -810,7 +849,7 @@ module TestSyncBlockMonitor =
                 ]
 
         // Thread 1's `Wait` returns `false`, and nothing has woken thread 2.
-        results |> List.last |> shouldEqual (Some false)
+        answers |> List.last |> shouldEqual (Answer.Returned false)
         block.WaitQueue |> shouldEqual [ ThreadId 2 ]
         block.Woken |> shouldEqual Map.empty
 
@@ -818,7 +857,7 @@ module TestSyncBlockMonitor =
     let ``TryEnter gives up before its timeout if it loses the monitor often enough`` () : unit =
         let loseOnce = [ Op.Exit 1 ; Op.Enter (1, None) ; Op.Run 2 ]
 
-        let block, results =
+        let block, answers =
             run
                 2
                 [
@@ -832,13 +871,13 @@ module TestSyncBlockMonitor =
                     yield Op.Run 2
                 ]
 
-        results |> List.last |> shouldEqual (Some false)
+        answers |> List.last |> shouldEqual (Answer.Returned false)
         block.Lock |> shouldEqual (heldBy 1 1)
         block.AcquireQueue |> shouldEqual []
 
     [<Test>]
     let ``a release reserves the monitor for a thread that has been queued for 100 ms`` () : unit =
-        let releaseAfter (ticks : int64) : bool option list =
+        let releaseAfter (ticks : int64) : Answer list =
             run
                 2
                 [
@@ -852,8 +891,8 @@ module TestSyncBlockMonitor =
                 ]
             |> snd
 
-        releaseAfter 990_000L |> List.last |> shouldEqual (Some true)
-        releaseAfter 1_000_000L |> List.last |> shouldEqual (Some false)
+        releaseAfter 990_000L |> List.last |> shouldEqual (Answer.Returned true)
+        releaseAfter 1_000_000L |> List.last |> shouldEqual (Answer.Returned false)
 
     [<TestCase(1, System.Threading.Timeout.Infinite, true)>]
     [<TestCase(2, System.Threading.Timeout.Infinite, false)>]
@@ -886,7 +925,7 @@ module TestSyncBlockMonitor =
 
         apply addr (Op.FastPath (1, None)) subject
         |> snd
-        |> shouldEqual (Some ownerGetsItBack)
+        |> shouldEqual (Answer.Returned ownerGetsItBack)
 
     // -------------------------------------------------------------------
     // Refusals
