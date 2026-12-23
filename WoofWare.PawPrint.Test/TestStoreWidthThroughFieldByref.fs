@@ -1196,8 +1196,8 @@ module TestStoreWidthThroughFieldByref =
                     | CliType.Numeric (CliNumericType.NativeInt held) when held = source -> ()
                     | other -> failwith $"%O{stored} stored through %O{writer} left %O{other}"
 
-    /// Which of an object's three fields an earlier store, exactly as wide as the field, left holding
-    /// a cell of another type. The wide store covers the first two.
+    /// Which of three neighbouring cells, each as wide as the others, hold a cell of another type
+    /// than they are declared. The wide store of the tests below covers the first two.
     [<RequireQualifiedAccess>]
     type private Retyped =
         | Neither
@@ -1206,16 +1206,57 @@ module TestStoreWidthThroughFieldByref =
         | Both
         | Third
 
-    /// A store of a field's own width through a bare byref to an object's field replaces what the
-    /// field holds, type and all (`TestNarrowByrefAccess`). A later store wider than its own field
-    /// that reaches such a field must not put its bytes into the cell of the other type, where they
-    /// would be read back as a value they are not the bytes of. It is refused, or it leaves each
-    /// field it covers a cell of the type the field declares; and where it reaches no retyped
-    /// field it is served.
-    [<Test>]
-    let ``a store wider than an object's field over a field holding another type is exact or refused`` () : unit =
-        // The fields' kind, the kind of the equal-size store that retypes one, and the kinds of a
-        // store as wide as two of the fields together.
+    let private isRetyped (retyped : Retyped) (index : int) : bool =
+        match retyped, index with
+        | Retyped.First, 0
+        | Retyped.Second, 1
+        | Retyped.Both, 0
+        | Retyped.Both, 1
+        | Retyped.Third, 2 -> true
+        | _, _ -> false
+
+    let private freshState () : IlMachineState =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+
+        let initialState =
+            IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
+
+        { initialState with
+            TypeSystem =
+                { initialState.TypeSystem with
+                    ConcreteTypes = concreteTypes
+                }
+        }
+
+    /// Three zero cells declared `fieldKind`, those `retyped` names being cells of `otherKind`.
+    let private threeCells (fieldKind : Kind) (otherKind : Kind) (retyped : Retyped) : CliType list =
+        List.init
+            3
+            (fun index ->
+                let kind = if isRetyped retyped index then otherKind else fieldKind
+                cellOf kind (Array.zeroCreate (width fieldKind))
+            )
+
+    /// A struct of three fields X, Y and Z declared `fieldKind`, holding `threeCells`.
+    let private threeFields (fieldKind : Kind) (otherKind : Kind) (retyped : Retyped) : CliValueType =
+        List.zip [ "X" ; "Y" ; "Z" ] (threeCells fieldKind otherKind retyped)
+        |> List.map (fun (name, cell) -> field name (kindHandle fieldKind) cell)
+        |> synthesise outerDeclared
+
+    /// Bytes are written into a cell as a value of the cell's type, so a store that reaches a cell
+    /// holding another type than it is declared would leave the cell reading back as a value the
+    /// bytes are not the bytes of. Each store here is as wide as two of three neighbouring cells
+    /// and goes through a byref to the first: it must be refused, or leave both cells of their
+    /// declared type holding its bytes, and where neither cell it covers is retyped it must be
+    /// served. `allocate` gives the state and a byref to each of the three cells, from the cells'
+    /// kind, the kind the retyped ones hold, and which are retyped. The failures are returned.
+    let private wideStoresOverRetypedCells
+        (writers : Writer list)
+        (allocate : Kind -> Kind -> Retyped -> IlMachineState * AddressedByref list)
+        : string list
+        =
+        // The cells' kind, the kind a retyped cell holds, and the kinds of a store as wide as two
+        // cells together.
         let shapes : (Kind * Kind * Kind list) list =
             [
                 Kind.Single, Kind.Int32, [ Kind.Int64 ; Kind.Double ]
@@ -1224,91 +1265,238 @@ module TestStoreWidthThroughFieldByref =
                 Kind.Byte, Kind.SByte, [ Kind.Int16 ; Kind.UInt16 ; Kind.Char ]
             ]
 
+        [
+            for fieldKind, otherKind, wideKinds in shapes do
+                for retyped in
+                    [
+                        Retyped.Neither
+                        Retyped.First
+                        Retyped.Second
+                        Retyped.Both
+                        Retyped.Third
+                    ] do
+                    for wideKind in wideKinds do
+                        for writer in writers do
+                            let state, cells = allocate fieldKind otherKind retyped
+                            let cellWidth = width fieldKind
+                            let bytes = Array.init (2 * cellWidth) (fun i -> byte<int> (0x11 * (i + 1)))
+
+                            let what =
+                                $"%O{wideKind} through %O{writer} over two of three %O{fieldKind} cells, %O{retyped} holding %O{otherKind}"
+
+                            match
+                                servedOrRefused (fun () -> storeThrough writer state cells.[0] (cellOf wideKind bytes))
+                            with
+                            | None ->
+                                match retyped with
+                                | Retyped.Neither
+                                | Retyped.Third -> yield $"%s{what}: refused"
+                                | Retyped.First
+                                | Retyped.Second
+                                | Retyped.Both -> ()
+                            | Some state ->
+                                for index in [ 0 ; 1 ] do
+                                    let now = IlMachineState.readManagedByref bct state cells.[index]
+                                    let expected = bytes.[index * cellWidth .. (index + 1) * cellWidth - 1]
+
+                                    if bytesOfKind fieldKind now <> Some expected then
+                                        yield $"%s{what}: left cell %d{index} as %O{now}"
+        ]
+
+    let private everyWriter : Writer list =
+        [ Writer.Stobj ; Writer.Stind ; Writer.WriteUnaligned ]
+
+    /// The cells are an object's fields, and a store of a field's own width through a bare byref
+    /// to the field is what retypes one: it replaces what the field holds, type and all
+    /// (`TestNarrowByrefAccess`).
+    [<Test>]
+    let ``a store wider than an object's field over a field holding another type is exact or refused`` () : unit =
+        wideStoresOverRetypedCells
+            everyWriter
+            (fun fieldKind otherKind retyped ->
+                let addr, state =
+                    IlMachineState.allocateManagedObject
+                        outerDeclared
+                        (threeFields fieldKind fieldKind Retyped.Neither)
+                        (freshState ())
+
+                let cells : AddressedByref list =
+                    [ "X" ; "Y" ; "Z" ]
+                    |> List.map (fun name ->
+                        {
+                            Root = ByrefRoot.HeapObjectField (addr, FieldId.named name)
+                            Projections = []
+                        }
+                    )
+
+                let state =
+                    (state, List.indexed cells)
+                    ||> List.fold (fun state (index, cell) ->
+                        if isRetyped retyped index then
+                            IlMachineState.writeManagedByrefWithBase
+                                bct
+                                state
+                                cell
+                                (cellOf otherKind (Array.zeroCreate (width fieldKind)))
+                        else
+                            state
+                    )
+
+                state, cells
+            )
+        |> shouldEqual []
+
+    /// Where the struct of the next test is.
+    [<RequireQualifiedAccess>]
+    type private Holder =
+        | Argument
+        | ArrayElement
+        | Boxed
+
+    /// The cells are the fields of a struct, reached by a `Field` step from the struct's root. The
+    /// storage is built holding the retyped cells, whichever store it is that leaves one so.
+    [<Test>]
+    let ``a store wider than a struct's field over a field holding another type is exact or refused`` () : unit =
+        let allocate
+            (holder : Holder)
+            (fieldKind : Kind)
+            (otherKind : Kind)
+            (retyped : Retyped)
+            : IlMachineState * AddressedByref list
+            =
+            let value = threeFields fieldKind otherKind retyped
+
+            let state, root =
+                match holder with
+                | Holder.Argument ->
+                    let state, thread =
+                        methodFrame (ImmutableArray.Create (CliType.ValueType value)) (freshState ())
+
+                    state, ByrefRoot.Argument (thread, state.ThreadState.[thread].ActiveMethodState, 0us)
+                | Holder.ArrayElement ->
+                    let arr, state =
+                        IlMachineState.allocateArray
+                            (ConcreteTypeHandle.OneDimArrayZero outerDeclared)
+                            (fun () -> CliType.ValueType (threeFields fieldKind fieldKind Retyped.Neither))
+                            2
+                            (freshState ())
+
+                    IlMachineState.setArrayValue arr (CliType.ValueType value) 0 state, ByrefRoot.ArrayElement (arr, 0)
+                | Holder.Boxed ->
+                    let addr, state =
+                        IlMachineState.allocateManagedObject outerDeclared value (freshState ())
+
+                    state, ByrefRoot.HeapValue addr
+
+            state,
+            [ "X" ; "Y" ; "Z" ]
+            |> List.map (fun name ->
+                {
+                    Root = root
+                    Projections = [ ByrefProjection.Field (FieldId.named name) ]
+                }
+            )
+
+        [
+            for holder in [ Holder.Argument ; Holder.ArrayElement ; Holder.Boxed ] do
+                for failure in wideStoresOverRetypedCells everyWriter (allocate holder) do
+                    yield $"%O{holder}: %s{failure}"
+        ]
+        |> shouldEqual []
+
+    /// The cells are the elements of an array, reached by a bare byref to the first. Only `stobj`
+    /// is held to this. `stind` and `Unsafe.WriteUnaligned` through a byref to an array element
+    /// are byte views of the array, which take each element for what it holds.
+    [<Test>]
+    let ``a store wider than an array's element over an element holding another type is exact or refused`` () : unit =
+        wideStoresOverRetypedCells
+            [ Writer.Stobj ]
+            (fun fieldKind otherKind retyped ->
+                let arr, state =
+                    IlMachineState.allocateArray
+                        (ConcreteTypeHandle.OneDimArrayZero (kindHandle fieldKind))
+                        (fun () -> cellOf fieldKind (Array.zeroCreate (width fieldKind)))
+                        3
+                        (freshState ())
+
+                let state =
+                    (state, List.indexed (threeCells fieldKind otherKind retyped))
+                    ||> List.fold (fun state (index, cell) -> IlMachineState.setArrayValue arr cell index state)
+
+                state,
+                List.init
+                    3
+                    (fun index ->
+                        {
+                            Root = ByrefRoot.ArrayElement (arr, index)
+                            Projections = []
+                        }
+                    )
+            )
+        |> shouldEqual []
+
+    /// The retyped cell is a field of a struct nested in the one the store goes through: an `int`
+    /// field followed by a `Guid`, whose first field, an `int`, holds a `float`.
+    [<Test>]
+    let ``a store wider than a struct's field over a field of a nested struct holding another type is exact or refused``
+        ()
+        : unit
+        =
+        let guid = structTypes |> List.find (fun ty -> ty.Name = "Guid")
+        let bytes = Array.init 8 (fun i -> byte<int> (0x11 * (i + 1)))
+
         let failures : string list =
             [
-                for fieldKind, otherKind, wideKinds in shapes do
-                    for retyped in
-                        [
-                            Retyped.Neither
-                            Retyped.First
-                            Retyped.Second
-                            Retyped.Both
-                            Retyped.Third
-                        ] do
-                        for wideKind in wideKinds do
-                            for writer in [ Writer.Stobj ; Writer.Stind ; Writer.WriteUnaligned ] do
-                                let _, loggerFactory = LoggerFactory.makeTest ()
+                for retyped in [ false ; true ] do
+                    for wideKind in [ Kind.Int64 ; Kind.Double ] do
+                        for writer in everyWriter do
+                            let nested =
+                                if retyped then
+                                    CliType.withFieldSet "_a" (cellOf Kind.Single (Array.zeroCreate 4)) guid.Zero
+                                else
+                                    guid.Zero
 
-                                let state =
-                                    let initialState =
-                                        IlMachineState.initial
-                                            loggerFactory
-                                            ImmutableArray.Empty
-                                            HostImage.nativeRuntime
-                                            corelib
+                            let value =
+                                [
+                                    field "X" (kindHandle Kind.Int32) (cellOf Kind.Int32 (Array.zeroCreate 4))
+                                    field "G" guid.Declared nested
+                                ]
+                                |> synthesise outerDeclared
+                                |> CliType.ValueType
 
-                                    { initialState with
-                                        TypeSystem =
-                                            { initialState.TypeSystem with
-                                                ConcreteTypes = concreteTypes
-                                            }
-                                    }
+                            let state, thread = methodFrame (ImmutableArray.Create value) (freshState ())
 
-                                let fieldWidth = width fieldKind
+                            let through (projections : ByrefProjection list) : AddressedByref =
+                                {
+                                    Root =
+                                        ByrefRoot.Argument (thread, state.ThreadState.[thread].ActiveMethodState, 0us)
+                                    Projections = projections
+                                }
 
-                                let zeroField (name : string) : CliField =
-                                    field name (kindHandle fieldKind) (cellOf fieldKind (Array.zeroCreate fieldWidth))
+                            let first = through [ ByrefProjection.Field (FieldId.named "X") ]
 
-                                let addr, state =
-                                    IlMachineState.allocateManagedObject
-                                        outerDeclared
-                                        (synthesise outerDeclared [ zeroField "X" ; zeroField "Y" ; zeroField "Z" ])
-                                        state
+                            let second =
+                                through
+                                    [
+                                        ByrefProjection.Field (FieldId.named "G")
+                                        ByrefProjection.Field (FieldId.named "_a")
+                                    ]
 
-                                let fieldOf (name : string) : AddressedByref =
-                                    {
-                                        Root = ByrefRoot.HeapObjectField (addr, FieldId.named name)
-                                        Projections = []
-                                    }
+                            let what =
+                                $"%O{wideKind} through %O{writer} over an int field and the nested one after it, retyped %b{retyped}"
 
-                                let retype (name : string) (state : IlMachineState) : IlMachineState =
-                                    IlMachineState.writeManagedByrefWithBase
-                                        bct
-                                        state
-                                        (fieldOf name)
-                                        (cellOf otherKind (Array.zeroCreate fieldWidth))
+                            match
+                                servedOrRefused (fun () -> storeThrough writer state first (cellOf wideKind bytes))
+                            with
+                            | None ->
+                                if not retyped then
+                                    yield $"%s{what}: refused"
+                            | Some state ->
+                                for cell, expected in [ first, bytes.[0..3] ; second, bytes.[4..7] ] do
+                                    let now = IlMachineState.readManagedByref bct state cell
 
-                                let state =
-                                    match retyped with
-                                    | Retyped.Neither -> state
-                                    | Retyped.First -> retype "X" state
-                                    | Retyped.Second -> retype "Y" state
-                                    | Retyped.Both -> state |> retype "X" |> retype "Y"
-                                    | Retyped.Third -> retype "Z" state
-
-                                let bytes = Array.init (2 * fieldWidth) (fun i -> byte<int> (0x11 * (i + 1)))
-
-                                let what =
-                                    $"%O{wideKind} through %O{writer} over two of three %O{fieldKind} fields, %O{retyped} holding %O{otherKind}"
-
-                                match
-                                    servedOrRefused (fun () ->
-                                        storeThrough writer state (fieldOf "X") (cellOf wideKind bytes)
-                                    )
-                                with
-                                | None ->
-                                    match retyped with
-                                    | Retyped.Neither
-                                    | Retyped.Third -> yield $"%s{what}: refused"
-                                    | Retyped.First
-                                    | Retyped.Second
-                                    | Retyped.Both -> ()
-                                | Some state ->
-                                    for name, at in [ "X", 0 ; "Y", fieldWidth ] do
-                                        let now = IlMachineState.readManagedByref bct state (fieldOf name)
-
-                                        if bytesOfKind fieldKind now <> Some bytes.[at .. at + fieldWidth - 1] then
-                                            yield $"%s{what}: left %s{name} as %O{now}"
+                                    if bytesOfKind Kind.Int32 now <> Some expected then
+                                        yield $"%s{what}: left %O{cell} as %O{now}"
             ]
 
         failures |> shouldEqual []
