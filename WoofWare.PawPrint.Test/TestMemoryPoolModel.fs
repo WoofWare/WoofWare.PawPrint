@@ -395,16 +395,34 @@ module TestMemoryPoolModel =
     let private largeBlock : Lazy<StackMemoryBlockId * StackMemoryPool> =
         lazy (blockOf largeGroups)
 
-    /// The shortest of many runs, so that a run which the machine interrupted does not count.
-    let private bestTicks (f : unit -> unit) : int64 =
-        let mutable best = Int64.MaxValue
+    /// How many calls each timing covers.
+    let private callsPerTiming : int =
+        // One call can take less than a step of the clock, which is 42 ns on Apple silicon, and so
+        // read as taking no time. This many take tens of steps, and are over soon enough that few
+        // timings are interrupted.
+        20
 
-        for _ in 1..500 do
+    /// How long `callsPerTiming` calls of `f` take, and as many of `g`: for each, the shortest of
+    /// many timings, so that one which the machine interrupted does not count.
+    let private bestTicks (f : unit -> unit) (g : unit -> unit) : int64 * int64 =
+        let time (f : unit -> unit) : int64 =
             let start = Stopwatch.GetTimestamp ()
-            f ()
-            best <- min best (Stopwatch.GetTimestamp () - start)
 
-        best
+            for _ in 1..callsPerTiming do
+                f ()
+
+            Stopwatch.GetTimestamp () - start
+
+        let mutable bestF = Int64.MaxValue
+        let mutable bestG = Int64.MaxValue
+
+        // In turn, not one function after the other: the code gets several times faster when the JIT
+        // optimises it, which can happen at any point, and that must not favour either.
+        for _ in 1..25 do
+            bestF <- min bestF (time f)
+            bestG <- min bestG (time g)
+
+        bestF, bestG
 
     [<TestCase "writeCell">]
     [<TestCase "writeBytes">]
@@ -432,17 +450,18 @@ module TestMemoryPoolModel =
             | "tryReadBytes" -> StackMemoryPool.tryReadBytes block offset 4 pool |> ignore
             | other -> failwith $"no operation is called %s{other}"
 
-        let atLastGroup (groups : int) (block : Lazy<StackMemoryBlockId * StackMemoryPool>) : int64 =
+        let atLastGroup (groups : int) (block : Lazy<StackMemoryBlockId * StackMemoryPool>) : unit -> unit =
             let block = block.Force ()
-            bestTicks (fun () -> run block (4 * (groups - 1)))
+            fun () -> run block (4 * (groups - 1))
 
-        let small = atLastGroup smallGroups smallBlock
-        let large = atLastGroup largeGroups largeBlock
+        let small, large =
+            bestTicks (atLastGroup smallGroups smallBlock) (atLastGroup largeGroups largeBlock)
 
         // The large block is 1024 times the size of the small one, and 14 levels deep in a balanced
         // tree to its 4. The bound lies between what those two would make of the ratio.
-        if large > 25L * max 1L small then
-            failwith $"%s{operation} took %d{large} ticks in the large block and %d{small} in the small one"
+        if large > 25L * small then
+            failwith
+                $"%d{callsPerTiming} calls of %s{operation} took %d{large} ticks in the large block and %d{small} in the small one"
 
         TestContext.Out.WriteLine $"%s{operation}: large %d{large}, small %d{small}"
 
