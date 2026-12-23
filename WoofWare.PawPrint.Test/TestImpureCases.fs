@@ -4337,6 +4337,33 @@ module TestImpureCases =
             AssertTerminalState = None
         }
 
+    /// `VectoredFilesRaw.cs` under `platform`: 0 for Linux's answers and 100 for Darwin's.
+    let private vectoredFilesRawCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        let name (s : string) : DirectoryEntryName =
+            DirectoryEntryName.parseOrFail "test seed" s
+
+        {
+            FileName = "VectoredFilesRaw.cs"
+            ExpectedReturnCode =
+                match SimulatedUnixPlatform.flavour platform with
+                | SimulatedUnixFlavour.Linux -> 0
+                | SimulatedUnixFlavour.Darwin -> 100
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    FileSystem =
+                        Map.ofList
+                            [
+                                name "f", SeedEntry.file (ImmutableArray.CreateRange "hello"B)
+                                name "d", SeedEntry.directory Map.empty
+                            ]
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
     /// `InotifyRaw.cs` under `platform`, over a directory `d` and a file `f`:
     /// 0 for Linux, where the shim passes each call to the kernel, and 100 for
     /// Darwin, where the shim is built without inotify and answers ENOTSUP
@@ -4593,6 +4620,8 @@ module TestImpureCases =
             pipeRawCase SimulatedUnixPlatform.linuxX64
             pipeRawCase SimulatedUnixPlatform.macOsArm64
             chflagsDarwinCase
+            vectoredFilesRawCase SimulatedUnixPlatform.linuxX64
+            vectoredFilesRawCase SimulatedUnixPlatform.macOsArm64
             inotifyRawCase SimulatedUnixPlatform.linuxX64
             inotifyRawCase SimulatedUnixPlatform.macOsArm64
             fileTimesRawCase "FileTimesLinuxRaw.cs" SimulatedUnixPlatform.linuxX64
