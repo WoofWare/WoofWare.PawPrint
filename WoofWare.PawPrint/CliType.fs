@@ -1684,6 +1684,10 @@ and CliConcreteField =
         {
             Name : string
             Contents : CliType
+            /// The zero of the field's type, in the CLI shape the field was laid out with. A store
+            /// through a pointer to another type of the same size replaces `Contents` whole, so
+            /// that `Contents` need not be of this shape.
+            DeclaredZero : CliType
             Offset : int
             Size : int
             Alignment : int
@@ -2171,6 +2175,7 @@ and CliValueType =
                     Id = field.Id
                     Name = field.Name
                     Contents = field.Contents
+                    DeclaredZero = CliType.ZeroLike field.Contents
                     Offset = offset
                     Size = size.Size
                     Alignment = size.Alignment
@@ -2480,6 +2485,7 @@ and CliValueType =
                                 Id = field.Id
                                 Name = field.Name
                                 Contents = field.Contents
+                                DeclaredZero = CliType.ZeroLike field.Contents
                                 Offset = alignedOffset
                                 Size = size.Size
                                 Alignment = size.Alignment
@@ -2544,6 +2550,7 @@ and CliValueType =
                             Id = field.Id
                             Name = field.Name
                             Contents = field.Contents
+                            DeclaredZero = CliType.ZeroLike field.Contents
                             Offset = offset
                             Size = size.Size
                             Alignment = size.Alignment
@@ -3743,16 +3750,16 @@ and CliValueType =
         | _ :: _ :: _ ->
             // `BytesAt` replays overlapping fields in this order, so the last of them holds every
             // byte it covers. If it is laid out exactly as the target is and has its type, it holds
-            // the target's value, which need not have bytes to be read from. The cells' shapes are
-            // compared too, because a store through a pointer can leave a number of another type in
-            // a cell, and that is not the value the bytes have as the declared one.
+            // the target's value, which need not have bytes to be read from. Its shape is checked
+            // too, because a store through a pointer can leave a number of another type in a cell,
+            // and that is not the value the bytes have as the declared one.
             let winner = affectedFields |> List.sortBy _.EditedAtTime |> List.last
 
             if
                 winner.Offset = targetField.Offset
                 && winner.Size = targetField.Size
                 && winner.Type = targetField.Type
-                && CliType.ZeroLike winner.Contents = CliType.ZeroLike targetField.Contents
+                && CliType.ZeroLike winner.Contents = CliType.ZeroLike (CliValueType.ReadTemplate targetField)
             then
                 winner.Contents
             else
@@ -3787,7 +3794,7 @@ and CliValueType =
         | CliValueTypeStorage.Fields storage -> storage.Fields
 
     /// What `field`'s type makes of the bytes `cvt` holds where `field` is, whichever fields hold
-    /// them. The shape is that of the cell `field` was last given.
+    /// them.
     static member private ReadFieldFromBytes
         (operation : string)
         (field : CliConcreteField)
@@ -3805,13 +3812,25 @@ and CliValueType =
             failwith
                 $"%s{operation}: cannot read field %s{field.Name}, which other fields overlap: %s{refusal}. Value layout:\n%s{CliValueType.DescribeByteLayout None cvt}"
 
+    /// A value of the shape which bytes are read as when they are read as `field`: that of its
+    /// declared type, whatever number a store through a pointer left in its cell. A number of
+    /// another type would otherwise be read back silently as that type's value.
+    ///
+    /// A struct stored whole over the field is the exception. Accesses to the field as that struct
+    /// find it by the cell's holding one, and nothing mistakes a struct for a number.
+    static member private ReadTemplate (field : CliConcreteField) : CliType =
+        match field.Contents with
+        // Everything else that is held as a value type is a number to the evaluation stack.
+        | CliType.ValueType held when held._PrimitiveLikeKind.IsNone && not held._IsEnum -> field.Contents
+        | _ -> field.DeclaredZero
+
     /// What `field`'s type makes of `bytes`, per `CliType.TryOfSymbolicBytesLike`.
     static member private TryReadField (field : CliConcreteField) (bytes : UInt8Source[]) : Result<CliType, string> =
         match field.Type with
         | ConcreteTypeHandle.Byref _ when (UInt8Source.tryValues bytes).IsNone ->
             Error
                 $"field %s{field.Name} is a byref, and the names of a pointer's bytes do not say what type the byref is viewed as"
-        | _ -> CliType.TryOfSymbolicBytesLike field.Contents bytes
+        | _ -> CliType.TryOfSymbolicBytesLike (CliValueType.ReadTemplate field) bytes
 
     static member DereferenceFieldAt (offset : int) (size : int) (cvt : CliValueType) : CliType =
         let candidates = CliValueType.FieldsAt offset cvt

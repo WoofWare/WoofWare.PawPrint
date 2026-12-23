@@ -92,6 +92,30 @@ public static unsafe class Program
 
         [FieldOffset(0)]
         public byte B;
+
+        [FieldOffset(0)]
+        public int* Pointer;
+    }
+
+    private enum Signed : sbyte
+    {
+        MinusOne = -1,
+    }
+
+    private struct Halves
+    {
+        public short Low;
+        public short High;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct IntUnion
+    {
+        [FieldOffset(0)]
+        public int I;
+
+        [FieldOffset(0)]
+        public int J;
     }
 
     private sealed class Holder
@@ -191,7 +215,26 @@ public static unsafe class Program
     {
         ByteUnion union = default;
         Unsafe.Write<sbyte>(&union.A, -1);
-        return union.B == 255 ? 0 : 50;
+        if (union.B != 255) return 50;
+        if (union.A != 255) return 51;
+
+        union.B = 254;
+        if (union.A != 254) return 52;
+        if (union.Pointer != (int*) 254) return 53;
+
+        // Nor does one of an enum.
+        Unsafe.Write(&union.A, Signed.MinusOne);
+        if (union.A != 255) return 54;
+
+        // A struct stored over a number can be used as one in place.
+        IntUnion number = default;
+        *(Halves*) &number.I = new Halves { Low = 1, High = 2 };
+        if (number.J != 0x00020001) return 55;
+        if (((Halves*) &number.I)->High != 2) return 56;
+        ((Halves*) &number.I)->Low = 5;
+        if (number.J != 0x00020005) return 57;
+
+        return 0;
     }
 
     private static int OnTheHeap()

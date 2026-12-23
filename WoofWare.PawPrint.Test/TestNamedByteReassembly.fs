@@ -453,21 +453,59 @@ module TestNamedByteReassembly =
         |> shouldContainText "which other fields overlap"
 
     /// A store through a pointer can leave a field's cell holding a number of another type, whose
-    /// value is not the one the bytes have as the field's.
+    /// value is not the one the bytes have as the field's. The field reads as what it was declared
+    /// to be, whichever field the store was to.
     [<Test>]
-    let ``a field is read as its own cell's type when an overlapping cell of its type holds another`` () : unit =
-        let value =
-            explicitStruct
-                outerType
-                8
-                [
-                    field "A" 0 (leafZero Leaf.Byte) (leafType Leaf.Byte)
-                    field "B" 0 (leafZero Leaf.Byte) (leafType Leaf.Byte)
-                ]
-            |> CliValueType.WithFieldSetById (FieldId.named "A") (CliType.Numeric (CliNumericType.Int8 -1y))
+    let ``an overlapping field is read as its declared type, whatever its cell was left holding`` () : unit =
+        let names = [ "A" ; "B" ]
 
-        CliValueType.DereferenceFieldById (FieldId.named "B") value
-        |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 255uy)))
+        let gen =
+            gen {
+                let! stores =
+                    Gen.nonEmptyListOf (
+                        gen {
+                            let! name = Gen.elements names
+                            let! signed = Gen.elements [ true ; false ]
+                            let! byte = ArbMap.defaults |> ArbMap.generate<byte>
+                            return name, signed, byte
+                        }
+                    )
+
+                let! withPointer = Gen.elements [ true ; false ]
+                return stores, withPointer
+            }
+
+        let property (stores : (string * bool * byte) list, withPointer : bool) : unit =
+            let fresh =
+                explicitStruct
+                    outerType
+                    8
+                    [
+                        for name in names do
+                            field name 0 (leafZero Leaf.Byte) (leafType Leaf.Byte)
+                        if withPointer then
+                            field "P" 0 (leafZero Leaf.Pointer) (leafType Leaf.Pointer)
+                    ]
+
+            let value =
+                (fresh, stores)
+                ||> List.fold (fun value (name, signed, byte) ->
+                    let stored =
+                        if signed then
+                            CliNumericType.Int8 (Microsoft.FSharp.Core.Operators.sbyte<byte> byte)
+                        else
+                            CliNumericType.UInt8 (UInt8Source.Verbatim byte)
+
+                    CliValueType.WithFieldSetById (FieldId.named name) (CliType.Numeric stored) value
+                )
+
+            let _, _, last = List.last stores
+
+            for name in names do
+                CliValueType.DereferenceFieldById (FieldId.named name) value
+                |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim last)))
+
+        Check.One (config, Prop.forAll (Arb.fromGen gen) property)
 
     /// A struct whose padding holds a name is still a struct. `UInt8SourceNotByteAddressable` is a
     /// cell that is a single byte, which a store may replace whole.
