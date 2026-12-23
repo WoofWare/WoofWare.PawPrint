@@ -18,7 +18,7 @@ open WoofWare.PosixKernel
 ///
 /// That is a fatal error, not an exception: no `catch` sees it and no handler search runs. So these
 /// guests, though they live in `sourcesImpure/`, cannot be *registered* impure cases —
-/// `TestImpureCases.runTest` treats a fatal outcome as a test failure — and are driven here against
+/// `ImpureCase.run` treats a fatal outcome as a test failure — and are driven here against
 /// the real runtime as oracle instead.
 ///
 /// The five are five *arrivals* at one refusal, not five refusals: a delegate, plain reflection,
