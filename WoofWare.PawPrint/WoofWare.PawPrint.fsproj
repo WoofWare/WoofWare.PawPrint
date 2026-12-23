@@ -56,6 +56,7 @@
     <Compile Include="OpenSslObjectTable.fs" />
     <Compile Include="EvpDigestRegistry.fs" />
     <Compile Include="HmacRegistry.fs" />
+    <Compile Include="Pbkdf2.fs" />
     <Compile Include="TypeHandleRegistry.fs" />
     <Compile Include="FieldHandleRegistry.fs" />
     <Compile Include="MethodHandleRegistry.fs" />

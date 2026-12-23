@@ -353,12 +353,18 @@ module internal StorageLocation =
         /// diagnostic.
         | Undecidable of sharedStorage : SharedStorageKey
 
-    /// Decide whether the `byteCount` bytes from `first` and the `byteCount` bytes from
-    /// `second` overlap. Pure, and total over the resolution type, degrading pairwise to the
-    /// coarse key exactly as `overlapVerdict` does.
-    let rangeOverlap (first : LocationResolution) (second : LocationResolution) (byteCount : int) : RangeOverlap =
+    /// Decide whether the `firstByteCount` bytes from `first` and the `secondByteCount` bytes from
+    /// `second` overlap. Both counts must be positive. Pure, and total over the resolution type,
+    /// degrading pairwise to the coarse key exactly as `overlapVerdict` does.
+    let rangeOverlap
+        (first : LocationResolution)
+        (firstByteCount : int)
+        (second : LocationResolution)
+        (secondByteCount : int)
+        : RangeOverlap
+        =
         System.Diagnostics.Debug.Assert (
-            byteCount > 0,
+            firstByteCount > 0 && secondByteCount > 0,
             "StorageLocation.rangeOverlap: a range of no bytes overlaps nothing, so the question is not one to ask"
         )
 
@@ -367,8 +373,8 @@ module internal StorageLocation =
           LocationResolution.Located (_, Some (secondStorage, secondOffset)) ->
             if
                 firstStorage = secondStorage
-                && firstOffset < secondOffset + int64 byteCount
-                && secondOffset < firstOffset + int64 byteCount
+                && firstOffset < secondOffset + int64 secondByteCount
+                && secondOffset < firstOffset + int64 firstByteCount
             then
                 RangeOverlap.Overlapping (firstStorage, firstOffset, secondOffset)
             else

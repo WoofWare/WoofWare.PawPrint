@@ -44,7 +44,7 @@ module NativeMath =
         // the two results, and, where they overlap in part, on how the two stores interleave. Neither is something
         // PawPrint can state for every platform, so it answers only destinations it can prove disjoint, for which the
         // order is unobservable.
-        match StorageLocation.rangeOverlap (resolve sinDestination) (resolve cosDestination) byteCount with
+        match StorageLocation.rangeOverlap (resolve sinDestination) byteCount (resolve cosDestination) byteCount with
         | StorageLocation.RangeOverlap.Disjoint -> ()
         | StorageLocation.RangeOverlap.Overlapping (storage, sinOffset, cosOffset) ->
             failwith
