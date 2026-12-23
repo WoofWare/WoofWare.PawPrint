@@ -4790,73 +4790,80 @@ and CliValueType =
         )
 
     /// Whether a type's native image is certainly smaller than `MAX_SIZE_FOR_INTEROP`, although
-    /// PawPrint may not implement the native form of some of its fields. `levels` is the declared
-    /// `Layout` and the classified fields of the type and of each of its bases.
+    /// PawPrint may not implement the native form of some of its fields. `levels` is the layout kind,
+    /// the declared `Layout` and the classified fields of the type and of each of its bases.
     static member private IsCertainlyBelowInteropLimit
         (concreteTypes : AllConcreteTypes)
         (assemblies : LoadedAssemblies)
-        (levels : (Layout * (CliField * Result<MarshalFieldNative, string>) list) list)
+        (corelib : BaseClassTypes<DumpedAssembly>)
+        (levels : (TypeLayoutKind * Layout * (CliField * Result<MarshalFieldNative, string>) list) list)
         : bool
         =
         // More than any alignment the native layout pads to.
         let padding = 128L
 
-        // An overestimate of the size of a type declaring `layout` and `fields`, in either kind of
-        // layout, given one of each field's native form.
-        let boundOfType (layout : Layout) (fields : (CliField * int64 option) list) : int64 option =
+        // An overestimate of the native size of a type's own fields and declared size, or `None` if a
+        // field may be of any size.
+        let rec boundOfLevel
+            (layoutKind : TypeLayoutKind, layout : Layout, fields : (CliField * Result<MarshalFieldNative, string>) list)
+            : int64 option
+            =
             let declaredSize =
                 match layout with
                 | Layout.Custom (size = size) -> int64 size
                 | Layout.Default -> 0L
 
             (Some (declaredSize + padding), fields)
-            ||> List.fold (fun total (field, bound) ->
-                let offset = field.Offset |> Option.map int64 |> Option.defaultValue 0L
+            ||> List.fold (fun total (field, native) ->
+                let offset =
+                    match layoutKind, field.Offset with
+                    | TypeLayoutKind.Explicit, Some offset -> int64 offset
+                    | TypeLayoutKind.Explicit, None
+                    | TypeLayoutKind.Sequential, _
+                    | TypeLayoutKind.Auto, _ -> 0L
 
-                (total, bound)
-                ||> Option.map2 (fun total bound -> total + offset + padding + bound)
+                (total, boundOfField field native)
+                ||> Option.map2 (fun total size -> total + offset + padding + size)
             )
 
-        // The same for the native form of a field which PawPrint may not be able to classify; `None`
-        // for an inline buffer, and for a class with layout, which is embedded whole. A struct's
-        // managed size is no guide to its native size: a struct holding a reference is placed by
-        // auto layout, which disregards the `Size` it declares.
-        let rec boundOfField (field : CliField) : int64 option =
+        and boundOfField (field : CliField) (native : Result<MarshalFieldNative, string>) : int64 option =
+            match native with
+            | Result.Ok native -> Some (int64 native.Size.Size)
+            | Result.Error _ ->
+
             match field.MarshallingDescriptor, field.Contents with
+            // An inline buffer which is itself over the limit, or whose elements PawPrint does not size.
             | Some (FieldMarshalDescriptor.ByValTStr _), _
             | Some (FieldMarshalDescriptor.ByValArray _), _ -> None
             | _, CliType.ValueType vt ->
+                // The struct's managed size is no guide to its native size: a struct holding a
+                // reference is placed by auto layout, which disregards the `Size` it declares.
                 match vt._Storage with
                 | CliValueTypeStorage.Fields storage ->
-                    CliValueType.OwnFields storage
-                    |> List.map (fun field -> field, boundOfField field)
-                    |> boundOfType vt.Layout
+                    let fields =
+                        CliValueType.OwnFields storage
+                        |> CliValueType.ClassifyOwnFields concreteTypes assemblies corelib vt.CharSet
+
+                    boundOfLevel (vt.LayoutKind, vt.Layout, fields)
                 | CliValueTypeStorage.RawBytes bytes -> Some (int64 bytes.Length)
-            | _, CliType.ObjectRef _ when
-                (match field.Type with
-                 | ConcreteTypeHandle.Concrete _ ->
-                     not (CliValueType.IsAutoLayoutHandle concreteTypes assemblies field.Type)
-                 | _ -> false)
-                ->
-                None
             | _, contents ->
+
+            // A class with layout is embedded whole.
+            let isLayoutClass =
+                match contents, field.Type with
+                | CliType.ObjectRef _, ConcreteTypeHandle.Concrete _ ->
+                    not (CliValueType.IsAutoLayoutHandle concreteTypes assemblies field.Type)
+                | _, _ -> false
+
+            if isLayoutClass then
+                None
+            else
                 // The widest conversions are a one-byte `bool` to a four-byte `BOOL`, and an
                 // eight-byte reference to nothing wider than a 24-byte `VARIANT`.
                 Some (4L * int64 (CliType.SizeOf contents).Size)
 
         (Some 0L, levels)
-        ||> List.fold (fun total (layout, fields) ->
-            let level =
-                fields
-                |> List.map (fun (field, native) ->
-                    match native with
-                    | Result.Ok (native : MarshalFieldNative) -> field, Some (int64 native.Size.Size)
-                    | Result.Error _ -> field, boundOfField field
-                )
-                |> boundOfType layout
-
-            Option.map2 (+) total level
-        )
+        ||> List.fold (fun total level -> Option.map2 (+) total (boundOfLevel level))
         |> Option.exists (fun total -> total < MAX_SIZE_FOR_INTEROP)
 
     /// What `Marshal.SizeOf` makes of a type, given `laidOut`, PawPrint's attempt at its native
@@ -4865,7 +4872,8 @@ and CliValueType =
     static member private RefuseIllegalFields<'layout>
         (concreteTypes : AllConcreteTypes)
         (assemblies : LoadedAssemblies)
-        (levels : (Layout * (CliField * Result<MarshalFieldNative, string>) list) list)
+        (corelib : BaseClassTypes<DumpedAssembly>)
+        (levels : (TypeLayoutKind * Layout * (CliField * Result<MarshalFieldNative, string>) list) list)
         (laidOut : Result<'layout, MarshalSizeError>)
         : Result<'layout, MarshalSizeError>
         =
@@ -4874,12 +4882,14 @@ and CliValueType =
         // `OutOfMemoryException`, not an `ArgumentException`.
         match
             levels
-            |> List.tryPick (fun (_, fields) -> CliValueType.FirstIllegalField fields),
+            |> List.tryPick (fun (_, _, fields) -> CliValueType.FirstIllegalField fields),
             laidOut
         with
         | None, _ -> laidOut
         | Some illegal, Result.Ok _ -> Result.Error illegal
-        | Some illegal, Result.Error _ when CliValueType.IsCertainlyBelowInteropLimit concreteTypes assemblies levels ->
+        | Some illegal, Result.Error _ when
+            CliValueType.IsCertainlyBelowInteropLimit concreteTypes assemblies corelib levels
+            ->
             Result.Error illegal
         | Some _, Result.Error _ -> laidOut
 
@@ -4923,7 +4933,11 @@ and CliValueType =
                     CliValueType.NoParentNativeLayout
                     classified
                 |> Result.map CliValueType.BumpZeroSized
-                |> CliValueType.RefuseIllegalFields concreteTypes assemblies [ vt.Layout, classified ]
+                |> CliValueType.RefuseIllegalFields
+                    concreteTypes
+                    assemblies
+                    corelib
+                    [ vt.LayoutKind, vt.Layout, classified ]
             | CliValueTypeStorage.Fields _
             | CliValueTypeStorage.RawBytes _ -> CliValueType.TryComputeNativeLayout concreteTypes assemblies corelib vt
 
@@ -5052,7 +5066,9 @@ and CliValueType =
             |> CliValueType.RefuseIllegalFields
                 concreteTypes
                 assemblies
-                (classified |> List.map (fun (level, fields) -> level.Facts.Layout, fields))
+                corelib
+                (classified
+                 |> List.map (fun (level, fields) -> level.Facts.LayoutKind, level.Facts.Layout, fields))
 
         match laidOut with
         | Result.Error err -> Result.Error err

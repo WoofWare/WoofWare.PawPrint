@@ -3,6 +3,9 @@ namespace WoofWare.PawPrint.Test
 open System
 open System.Collections.Immutable
 open System.IO
+open System.Reflection.Metadata
+open System.Reflection.Metadata.Ecma335
+open System.Reflection.PortableExecutable
 open System.Runtime.InteropServices
 open FsUnitTyped
 open NUnit.Framework
@@ -270,6 +273,20 @@ module TestMarshalOversizeLayout =
                 Expected.Agree
                 [ "public string S;" ; illegal ]
             sequential "HoldsSmallSizedStringAndIllegal" Expected.Agree [ "public SmallSizedString F;" ; illegal ]
+            // Inline buffers of known size, below a field PawPrint does not size.
+            sequential
+                "StringAndBuffers"
+                Expected.Agree
+                [ "public string S;" ; byValTStr 1L "T" ; byValArray "int" 4L "I" ; illegal ]
+            sequential "HoldsStringAndBuffersAndIllegal" Expected.Agree [ "public StringAndBuffers F;" ; illegal ]
+            sequential
+                "StringAndLargeBuffer"
+                Expected.OutOfMemory
+                [ "public string S;" ; byValArray "long" 0xffffffdL "L" ]
+            sequential
+                "HoldsStringAndLargeBufferAndIllegal"
+                Expected.OutOfMemory
+                [ "public StringAndLargeBuffer F;" ; illegal ]
             sequential "StringBelow" Expected.Agree [ "public StringAndIllegal S;" ; illegal ]
 
             // An inline array's size is its one field's times its length, modulo 2^32.
@@ -305,7 +322,63 @@ module TestMarshalOversizeLayout =
             }
         ]
 
-    let private shapes : Shape list = sweptShapes @ namedShapes
+    /// Stands in the C# for an offset that C# does not accept.
+    let private placeholderOffset : int = 0x5a5b5c5d
+
+    /// Sequential, with a FieldLayout row of 0x80000000 for `S`, which sequential layout ignores. C#
+    /// cannot say that, so this declares an explicit struct for `makeSequential` to patch.
+    let private sequentialWithOffset : Shape =
+        explicitly
+            "SequentialWithOffset"
+            Expected.Agree
+            [
+                $"[FieldOffset(%d{placeholderOffset})] public string S;"
+                $"[FieldOffset(0)] %s{illegal}"
+            ]
+
+    let private shapes : Shape list = sequentialWithOffset :: sweptShapes @ namedShapes
+
+    /// `image`, in which `sequentialWithOffset` is what its documentation says.
+    let private makeSequential (image : byte array) : byte array =
+        let image = Array.copy image
+
+        let placeholder = ReadOnlySpan (BitConverter.GetBytes placeholderOffset)
+        let at = MemoryExtensions.IndexOf (ReadOnlySpan image, placeholder)
+        at |> shouldBeGreaterThan 0
+        MemoryExtensions.LastIndexOf (ReadOnlySpan image, placeholder) |> shouldEqual at
+        BitConverter.GetBytes(0x80000000u).CopyTo (image, at)
+
+        use stream = new MemoryStream (image)
+        use pe = new PEReader (stream)
+        let reader = pe.GetMetadataReader ()
+
+        let handle =
+            reader.TypeDefinitions
+            |> Seq.filter (fun handle ->
+                reader.GetString (reader.GetTypeDefinition(handle).Name) = sequentialWithOffset.Name
+            )
+            |> Seq.exactlyOne
+
+        // `Flags` is the first column of a TypeDef row, in four bytes.
+        let flagsAt =
+            pe.PEHeaders.MetadataStartOffset
+            + reader.GetTableMetadataOffset TableIndex.TypeDef
+            + (MetadataTokens.GetRowNumber (TypeDefinitionHandle.op_Implicit handle : EntityHandle)
+               - 1)
+              * reader.GetTableRowSize TableIndex.TypeDef
+
+        let flags =
+            enum<System.Reflection.TypeAttributes> (BitConverter.ToInt32 (image, flagsAt))
+
+        flags &&& System.Reflection.TypeAttributes.LayoutMask
+        |> shouldEqual System.Reflection.TypeAttributes.ExplicitLayout
+
+        let flags =
+            (flags &&& ~~~System.Reflection.TypeAttributes.LayoutMask)
+            ||| System.Reflection.TypeAttributes.SequentialLayout
+
+        BitConverter.GetBytes(int flags).CopyTo (image, flagsAt)
+        image
 
     let private corpusBytes : byte array =
         let body = shapes |> List.map _.Declaration |> String.concat "\n"
@@ -317,6 +390,7 @@ module TestMarshalOversizeLayout =
             [
                 $"using System.Runtime.CompilerServices;\nusing System.Runtime.InteropServices;\nnamespace %s{corpusNamespace};\n%s{body}\n"
             ]
+        |> makeSequential
 
     let private hostAssembly : System.Reflection.Assembly =
         System.Reflection.Assembly.Load corpusBytes
