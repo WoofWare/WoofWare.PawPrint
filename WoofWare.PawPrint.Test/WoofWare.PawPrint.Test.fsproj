@@ -458,6 +458,7 @@
     <Compile Include="TestWaitHandle.fs" />
     <Compile Include="AwareLockModel.fs" />
     <Compile Include="TestSyncBlockMonitor.fs" />
+    <Compile Include="TestMonitorWaitNotification.fs" />
     <Compile Include="TestNativeThreadYield.fs" />
     <Compile Include="TestNativeWaitOneCore.fs" />
     <Compile Include="TestNativeThreadSpinWait.fs" />

@@ -86,6 +86,48 @@ module NativeMonitor =
         | CliType.Numeric (CliNumericType.Int32 timeout) -> SyncBlockMonitor.timeoutOfMilliseconds operation timeout
         | other -> failwith $"%s{operation}: expected int32 timeout, got %O{other}"
 
+    /// Whether the calling thread's `SynchronizationContext` has asked to do the thread's waits
+    /// (`SetWaitNotificationRequired`).
+    let private contextDoesTheWaiting (ctx : NativeCallContext) : bool =
+        let state = ctx.State
+
+        match state.ManagedThreadObjects |> Map.tryFind ctx.Thread with
+        // Only through its `Thread` can a thread be given a context.
+        | None -> false
+        | Some thread ->
+
+        let thread = ManagedHeap.get thread state.ManagedHeap
+
+        let contextField =
+            IlMachineState.requiredOwnInstanceFieldId state thread.ConcreteType "_synchronizationContext"
+
+        match AllocatedNonArrayObject.DereferenceFieldById contextField thread with
+        | CliType.ObjectRef None -> false
+        | CliType.ObjectRef (Some context) ->
+            // The context is usually of a class derived from the one which declares the field.
+            let definition =
+                ctx.BaseClassTypes.Corelib.TryGetTopLevelTypeDef "System.Threading" "SynchronizationContext"
+                |> Option.defaultWith (fun () ->
+                    failwith "NativeMonitor: CoreLib defines no System.Threading.SynchronizationContext"
+                )
+
+            let handle =
+                AllConcreteTypes.findExistingNonGenericConcreteType state.TypeSystem.ConcreteTypes definition.Identity
+                |> Option.defaultWith (fun () ->
+                    failwith
+                        $"NativeMonitor: %O{ctx.Thread} has a SynchronizationContext, but that class has no concrete type handle (this is an interpreter bug)"
+                )
+
+            let field =
+                FieldIdentity.requiredOwnInstanceField definition "_requireWaitNotification"
+                |> FieldIdentity.fieldId handle
+
+            match AllocatedNonArrayObject.DereferenceFieldById field (ManagedHeap.get context state.ManagedHeap) with
+            | CliType.Bool required -> required <> 0uy
+            | other ->
+                failwith $"NativeMonitor: SynchronizationContext._requireWaitNotification holds %O{other}, not a bool"
+        | other -> failwith $"NativeMonitor: Thread._synchronizationContext holds %O{other}, not an object reference"
+
     /// One entry of a call which may put its thread to sleep on the monitor of the object at `addr`.
     /// The first entry begins the call. If the thread sleeps, the frame stays, and the entry after
     /// each wake carries on from where the thread slept. `answer` pushes what the call returns.
@@ -112,6 +154,10 @@ module NativeMonitor =
 
         match progress with
         | SyncBlockMonitor.Progress.Returns (result, state) -> answer result state |> NativeHandlerResult.completed
+        // CoreCLR calls the context's `Wait` with a handle to the event that the thread would sleep on.
+        | SyncBlockMonitor.Progress.Sleeps _ when contextDoesTheWaiting ctx ->
+            failwith
+                $"%s{operation}: thread %O{ctx.Thread} has to wait on the monitor of %O{addr}, and its SynchronizationContext has asked to do the thread's waits (SetWaitNotificationRequired). PawPrint cannot call SynchronizationContext.Wait for a Monitor call."
         | SyncBlockMonitor.Progress.Sleeps (sleep, state) ->
             state
             |> IlMachineState.mapFrame
