@@ -91,6 +91,22 @@ Group 2 needs an answer to "which OpenSSL does this machine have?".
    neighbouring one or from OpenSSL's documentation.
 2. **Refuse all of group 2.** HKDF stays unusable, because its class constructor asks.
 
+*Measured* on 2026-12-22 with real .NET 10.0.15 on linux-arm64, in Debian and Ubuntu containers with the distribution's
+own OpenSSL package:
+
+| | 1.1.1w | 3.0.2 | 3.0.22 | 3.5.10 | 3.6.5 |
+|---|---|---|---|---|---|
+| `SafeEvpPKeyHandle.OpenSslVersion` | `0x1010117f` | `0x30000020` | `0x30000160` | `0x305000a0` | `0x30600050` |
+| SHA-3, SHAKE, HMAC over SHA-3 | yes | yes | yes | yes | yes |
+| ChaCha20-Poly1305 | yes | yes | yes | yes | yes |
+| HKDF runs in | managed code | OpenSSL | OpenSSL | OpenSSL | OpenSSL |
+| KMAC | no | yes | yes | yes | yes |
+| `Shake256.Read` | throws | throws | throws | yes | yes |
+| ML-KEM, ML-DSA, SLH-DSA | no | no | no | yes | yes |
+
+Each algorithm gave the same output on every version that has it, for the one input tried. DES and RC2 worked on all
+five, so none of these machines lacked the `legacy` provider.
+
 ### Decision C: what randomised operations return
 
 They draw on the simulated kernel's randomness, as `CryptoNative_GetRandomBytes` does, and so replay from the kernel's
