@@ -2,12 +2,6 @@ namespace WoofWare.PawPrint
 
 open System.Collections.Immutable
 
-/// Which way an `EVP_CIPHER_CTX` runs.
-[<RequireQualifiedAccess>]
-type EvpCipherDirection =
-    | Encrypt
-    | Decrypt
-
 [<RequireQualifiedAccess>]
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
 module AesKeySize =
@@ -204,7 +198,7 @@ module AesState =
     /// Whether the input so far ends on a boundary at which the mode can stop without padding.
     let isComplete (state : AesState) : bool = heldBack state = 0
 
-/// What one `EVP_CIPHER_CTX` is doing.
+/// How far one `EVP_CIPHER_CTX` for AES without authentication has got.
 [<RequireQualifiedAccess>]
 type EvpCipherProgress =
     /// Accepts updates.
@@ -213,13 +207,41 @@ type EvpCipherProgress =
     /// only a re-initialisation.
     | Finalised
 
-type EvpCipherContext =
+/// An `EVP_CIPHER_CTX` for AES in one of the `AesMode`s.
+type EvpAesContext =
     {
         State : AesState
         /// Whether OpenSSL applies PKCS#7 padding itself, as it does until told not to.
         Padding : bool
         Progress : EvpCipherProgress
     }
+
+/// How far one `EVP_CIPHER_CTX` for AES-GCM has got.
+[<RequireQualifiedAccess>]
+type EvpGcmPhase =
+    | AwaitingKey
+    /// Has a key, but no nonce to use it with.
+    | AwaitingNonce of AesKey
+    /// Part of the way through a message. A decryption may have been given the tag to check.
+    | Running of AesGcmState * expectedTag : ImmutableArray<byte> option
+    /// After `EVP_CipherFinal_ex`, with the whole tag if it was encrypting. A nonce is good for one
+    /// message, so nothing more can be fed until there is another.
+    | Finalised of AesKey * tag : ImmutableArray<byte> option
+
+[<RequireQualifiedAccess>]
+module EvpGcmPhase =
+    let key (phase : EvpGcmPhase) : AesKey option =
+        match phase with
+        | EvpGcmPhase.AwaitingKey -> None
+        | EvpGcmPhase.AwaitingNonce key
+        | EvpGcmPhase.Finalised (key, _) -> Some key
+        | EvpGcmPhase.Running (message, _) -> Some (AesGcmState.key message)
+
+/// What one `EVP_CIPHER_CTX` holds.
+[<RequireQualifiedAccess>]
+type EvpCipherContext =
+    | Aes of EvpAesContext
+    | AesGcm of AesKeySize * EvpGcmPhase
 
 /// Every live `EVP_CIPHER_CTX`, keyed by the handle the guest holds.
 type EvpCipherRegistry = OpenSslObjectTable<EvpCipherCtxHandle, EvpCipherContext>
