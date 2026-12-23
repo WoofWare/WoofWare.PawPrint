@@ -720,8 +720,8 @@ public unsafe struct Nest
         |> List.filter (fun (start, _) -> start < address + size && address < start + accessSize Access.Pointer)
 
     /// What the model says a load of `access` at `address` does: `None` when it is refused. A load
-    /// is of the bytes it reaches, which for a pointer are as `PointerByteModel` says, except that a
-    /// load of a pointer is only ever of a whole one.
+    /// of a whole pointer hands over the pointer, and any other is of the bytes it reaches, which
+    /// for a pointer are as `PointerByteModel` says.
     let private expectedLoad
         (model : Model)
         (address : int)
@@ -732,7 +732,6 @@ public unsafe struct Nest
 
         match pointersReached model address size, access with
         | [ start, pointer ], Access.Pointer when start = address -> Some (Choice2Of2 pointer)
-        | _ :: _, Access.Pointer -> None
         | reached, _ ->
 
         let bytes =
@@ -853,14 +852,8 @@ public unsafe struct Nest
                     CliType.TryNamedBytesAt 0 bytes.Length v |> shouldEqual (Ok bytes)
                 | Some (Choice2Of2 pointer), Some v -> v |> shouldEqual (CliType.RuntimePointer pointer)
 
-            // A pointer read from bytes that hold no pointer has no model answer.
-            let modelHasAnswer =
-                access <> Access.Pointer
-                || not (List.isEmpty (pointersReached model a (accessSize access)))
-
-            if modelHasAnswer then
-                actuals |> List.iter check
-                actualLdfld |> Option.iter check
+            actuals |> List.iter check
+            actualLdfld |> Option.iter check
 
         Check.One (config, Prop.forAll (Arb.fromGen loadCaseGen) property)
 

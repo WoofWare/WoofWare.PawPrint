@@ -111,6 +111,9 @@ module TestPointerFieldByteView =
     let private nativeIntTemplate : CliType =
         CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
 
+    let private pointerTemplate : CliType =
+        CliType.RuntimePointer (CliRuntimePointer.Managed ManagedPointerSource.Null)
+
     /// `System.IntPtr` as `Unsafe.ReadUnaligned<IntPtr>` asks for it: the wrapper, not the bare
     /// native int it flattens to.
     let private intPtrTemplate : CliType =
@@ -553,10 +556,11 @@ module TestPointerFieldByteView =
 
         Check.One (config, Prop.forAll (Arb.fromGen caseGen) property)
 
-    /// An `ldfld` starting partway into a stored pointer names no cell, and a pointer is never put
-    /// together from bytes, whether they have numbers or only names.
+    /// An `ldfld` starting partway into a stored pointer names no cell. It reads the pointer with
+    /// the bits it finds there where those bytes all have numbers, and is refused where any has
+    /// only a name or lies past the end of the storage.
     [<Test>]
-    let ``ldfld of a pointer field misaligned with the stored pointer is refused`` () : unit =
+    let ``ldfld of a pointer field misaligned with the stored pointer reads the bits there`` () : unit =
         let gen =
             gen {
                 let! case = caseGen
@@ -567,27 +571,26 @@ module TestPointerFieldByteView =
         let property (case : Case, residue : int) : unit =
             let state, cursor = case.CursorAt (case.TargetOffset + residue)
 
-            let message =
-                messageOf (fun () ->
-                    IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
-                )
+            let read () : CliType =
+                IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
 
-            // The other refusals are of a read past the end of the storage, and of numbers.
             let image = image case
             let start = case.TargetOffset + residue
 
-            if
-                start + pointerSize <= image.Length
-                && (UInt8Source.tryValues image.[start .. start + pointerSize - 1]).IsNone
-            then
-                message |> shouldContainText "refusing byte view"
+            if start + pointerSize > image.Length then
+                messageOf read |> ignore<string>
+            else
+
+            match PointerByteModel.load pointerTemplate image.[start .. start + pointerSize - 1] with
+            | Some expected -> read () |> shouldEqual expected
+            | None -> messageOf read |> shouldContainText "refusing byte view"
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
 
-    /// Storage which holds a number where the view has a pointer has bytes to give, zero included,
-    /// but a pointer is never made from them.
+    /// Storage which holds a number where the view has a pointer holds that number's bits, and a
+    /// pointer with those bits is what the view reads.
     [<Test>]
-    let ``ldfld of a pointer field over a number is refused`` () : unit =
+    let ``ldfld of a pointer field over a number is the pointer with its bits`` () : unit =
         let gen =
             gen {
                 let! case = caseGen
@@ -623,10 +626,13 @@ module TestPointerFieldByteView =
             let offset = fst (CliValueType.GetFieldLayoutById numberId storage)
             let state, cursor = cursorAt case.Root case.Nested storage offset
 
-            messageOf (fun () ->
-                IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
+            IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
+            |> Some
+            |> shouldEqual (
+                GuestBytes.GetBytes number
+                |> Array.map UInt8Source.Verbatim
+                |> PointerByteModel.load pointerTemplate
             )
-            |> shouldContainText "CliType.OfBytesLike: non-primitive template"
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
 
@@ -638,12 +644,13 @@ module TestPointerFieldByteView =
         /// Over the upper half of the pointer's bytes.
         | High of int32
 
-    /// Explicit layout lets a number share a pointer's bytes, and then the last store to any of
-    /// them says what the slot holds. The pointer is read back only when that store was of the
-    /// pointer itself; after a store of a number the slot holds bits no pointer can be made from,
-    /// and the pointer stored before it is not an answer.
+    /// Explicit layout lets a number share a pointer's bytes, and then the last store to each byte
+    /// says what it is. The pointer is read back when it was stored last, and otherwise the slot is
+    /// the pointer with the bits the numbers left there. Where a number replaced only half of a
+    /// pointer whose bytes are only named, there is no such pointer, and the one stored before is
+    /// not an answer.
     [<Test>]
-    let ``ldfld of a pointer field in a boxed union reads the pointer only if it was stored last`` () : unit =
+    let ``ldfld of a pointer field in a boxed union reads what was stored last over each byte`` () : unit =
         let bitsId = FieldId.named "Bits"
         let highId = FieldId.named "High"
 
@@ -682,6 +689,7 @@ module TestPointerFieldByteView =
             }
 
         let served = ref 0
+        let assembled = ref 0
         let refused = ref 0
 
         let property (declarationOrder : CliField list, stores : UnionStore list) : unit =
@@ -705,19 +713,32 @@ module TestPointerFieldByteView =
             let read () : CliType =
                 IlMachineState.readManagedByrefField bct state (asPointerStruct cursor) byReferenceValue
 
-            match List.last stores with
-            | UnionStore.Pointer pointer ->
+            let slot =
+                (Array.create 8 (UInt8Source.Verbatim 0uy), stores)
+                ||> List.fold (fun slot store ->
+                    match store with
+                    | UnionStore.Pointer pointer -> PointerByteModel.bytesOf pointer
+                    | UnionStore.Bits bits -> GuestBytes.GetBytes bits |> Array.map UInt8Source.Verbatim
+                    | UnionStore.High high ->
+                        Array.append slot.[0..3] (GuestBytes.GetBytes high |> Array.map UInt8Source.Verbatim)
+                )
+
+            match List.last stores, PointerByteModel.load pointerTemplate slot with
+            | UnionStore.Pointer pointer, _ ->
                 served.Value <- served.Value + 1
                 read () |> shouldEqual (CliType.RuntimePointer pointer)
-            | UnionStore.Bits _
-            | UnionStore.High _ ->
+            | _, Some expected ->
+                assembled.Value <- assembled.Value + 1
+                read () |> shouldEqual expected
+            | _, None ->
                 refused.Value <- refused.Value + 1
                 messageOf read |> ignore<string>
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
 
         served.Value |> shouldBeGreaterThan 20
-        refused.Value |> shouldBeGreaterThan 20
+        assembled.Value |> shouldBeGreaterThan 20
+        refused.Value |> shouldBeGreaterThan 0
 
     /// `&((Lone*)cursor)->P`, where `P` is the pointer that is `Lone`'s only field.
     let private pointerFieldOfView (cursor : ManagedPointerSource) : AddressedByref =

@@ -2807,12 +2807,7 @@ module Intrinsics =
                     | Some PrimitiveLikeKind.FlattenToRuntimePointer ->
                         // `RuntimeMethodHandleInternal`/`RuntimeFieldHandleInternal`: normalised to
                         // `ELEMENT_TYPE_I`, so CoreCLR's category test says primitive, and so does
-                        // this. Answering `false` to keep a later unsupported copy from being
-                        // reached would make the classifier lie, and would turn a zero-length array
-                        // — which CoreCLR copies nothing into and accepts — into a guest exception
-                        // it would never have raised. PawPrint has no byte rendering for the runtime
-                        // pointer these store, so a *non-empty* array instead fails in
-                        // `CliType.OfBytesLike` at the copy below, where bytes are required.
+                        // this.
                         state, true
                     | Some PrimitiveLikeKind.FlattenToNativeInt
                     | Some PrimitiveLikeKind.FlattenToObjectRef
