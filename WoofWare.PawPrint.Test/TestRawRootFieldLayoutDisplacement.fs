@@ -26,10 +26,13 @@ open WoofWare.PawPrint
 /// * a load reaching none of a pointer's bytes is served with the model's bytes, whatever else the
 ///   cells it lands in hold, and a load reaching one is served only when it is exactly the pointer;
 /// * a store touching no cell that holds a pointer changes exactly its own bytes;
-/// * a store touching a cell that holds a pointer is served only when it is exactly the pointer or
-///   exactly one `int` field of a stored `Holder`, and refused otherwise. The refusals of stores
-///   that miss the pointer but are not one field of the `Holder` are where naming stops, not a
+/// * a store of bytes touching a cell that holds a pointer is served only when it is exactly the
+///   pointer or exactly one `int` field of a stored `Holder`, and refused otherwise. The refusals of
+///   stores that miss the pointer but are not one field of the `Holder` are where naming stops, not a
 ///   claim about the real runtime;
+/// * a store of a value holding a pointer replaces the bytes it covers, and is refused only when it
+///   would leave part of another pointer behind, or lies wholly in a stored struct whose type would
+///   not survive it. The second refusal is again not a claim about the real runtime;
 /// * no store disturbs any other byte, and every pointer keeps its provenance.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
@@ -218,6 +221,8 @@ public unsafe struct Nest
     /// A value stored in the block, as the typed cell a guest's `*(T*)q = v` installs.
     [<RequireQualifiedAccess>]
     type private Stored =
+        | Byte of byte
+        | Int16 of int16
         | Int32 of int
         | Int64 of int64
         | Outer of lead : int * a : int * b : int * tail : int
@@ -226,6 +231,8 @@ public unsafe struct Nest
 
     let private storedSize (stored : Stored) : int =
         match stored with
+        | Stored.Byte _ -> 1
+        | Stored.Int16 _ -> 2
         | Stored.Int32 _ -> 4
         | Stored.Int64 _ -> 8
         | Stored.Outer _
@@ -240,20 +247,24 @@ public unsafe struct Nest
         /// A `Holder`, or a `Twin` when `twin` is set.
         | Holder of twin : bool * pointer : CliRuntimePointer
         | Pointer of CliRuntimePointer
+        /// The native int a managed pointer converts to.
+        | NativeInt of ManagedPointerSource
 
     let private modelCellSize (cell : ModelCell) : int =
         match cell with
         | ModelCell.Scalar size
         | ModelCell.Struct size -> size
         | ModelCell.Holder _ -> 16
-        | ModelCell.Pointer _ -> 8
+        | ModelCell.Pointer _
+        | ModelCell.NativeInt _ -> 8
 
     let private hasNoByteImage (cell : ModelCell) : bool =
         match cell with
         | ModelCell.Scalar _
         | ModelCell.Struct _ -> false
         | ModelCell.Holder _
-        | ModelCell.Pointer _ -> true
+        | ModelCell.Pointer _
+        | ModelCell.NativeInt _ -> true
 
     /// The block: its cells by offset, and every byte not inside a pointer.
     type private Model =
@@ -300,24 +311,37 @@ public unsafe struct Nest
                     int
             ]
 
-    /// A block's contents in address order, each at a 4-aligned offset; `None` is 4 bytes nothing
-    /// writes.
-    let private contentsGen : Gen<(int * Stored) list> =
+    /// A block's contents in address order. `None` from `valueGen` is `gap` bytes nothing writes.
+    let private contentsOf (valueGen : Gen<Stored option>) (gap : int) : Gen<(int * Stored) list> =
         let rec go (offset : int) : Gen<(int * Stored) list> =
             if offset >= blockSize then
                 Gen.constant []
             else
                 gen {
-                    let! stored = storedGen
+                    let! stored = valueGen
 
                     match stored with
                     | Some s when offset + storedSize s <= blockSize ->
                         let! rest = go (offset + storedSize s)
                         return (offset, s) :: rest
-                    | _ -> return! go (offset + 4)
+                    | _ -> return! go (offset + gap)
                 }
 
         go 0
+
+    /// Contents each at a 4-aligned offset.
+    let private contentsGen : Gen<(int * Stored) list> = contentsOf storedGen 4
+
+    /// Contents at any offset, most of them narrower than an `int`.
+    let private narrowContentsGen : Gen<(int * Stored) list> =
+        let narrow =
+            Gen.oneof
+                [
+                    Gen.choose (0, 255) |> Gen.map (byte<int> >> Stored.Byte >> Some)
+                    Gen.choose (-32768, 32767) |> Gen.map (int16<int> >> Stored.Int16 >> Some)
+                ]
+
+        contentsOf (Gen.frequency [ 5, narrow ; 2, storedGen ]) 1
 
     [<RequireQualifiedAccess>]
     type private RootKind =
@@ -448,6 +472,8 @@ public unsafe struct Nest
 
     let private storedValue (stored : Stored) : CliType =
         match stored with
+        | Stored.Byte v -> CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim v))
+        | Stored.Int16 v -> CliType.Numeric (CliNumericType.Int16 v)
         | Stored.Int32 v -> int32Cell v
         | Stored.Int64 v -> CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim v))
         | Stored.Outer (lead, a, b, tail) ->
@@ -476,6 +502,12 @@ public unsafe struct Nest
             contents
             |> List.map (fun (offset, stored) ->
                 match stored with
+                | Stored.Byte v ->
+                    put offset [| v |]
+                    offset, ModelCell.Scalar 1
+                | Stored.Int16 v ->
+                    put offset (GuestBytes.GetBytes v)
+                    offset, ModelCell.Scalar 2
                 | Stored.Int32 v ->
                     put offset (GuestBytes.GetBytes v)
                     offset, ModelCell.Scalar 4
@@ -710,6 +742,7 @@ public unsafe struct Nest
             match cell with
             | ModelCell.Holder (_, pointer)
             | ModelCell.Pointer pointer -> Some (offset, pointer)
+            | ModelCell.NativeInt _ -> failwith "the load property stores no NativeInt"
             | ModelCell.Scalar _
             | ModelCell.Struct _ -> None
         )
@@ -883,6 +916,94 @@ public unsafe struct Nest
                 }
         }
 
+    /// How a guest spells a store at an address that names no field.
+    [<RequireQualifiedAccess>]
+    type private Spelling =
+        /// `stobj` through a pointer of the value's own type.
+        | Stobj
+        /// `stind.i` through a pointer of the value's own type.
+        | Stind
+        /// `stobj` through a view of the memory as another type, as a span's elements are reached.
+        | View
+        /// `writeManagedByrefWithBase` through a pointer of the value's own type, which is how
+        /// `stind.ref` stores: always as a typed cell, whatever type the memory held.
+        | Direct
+
+    /// The model after a store at `address` of the typed cell `value`, or `None` when the store is
+    /// refused. `image` is the block's bytes with those of `value` that are not a pointer's
+    /// already written.
+    let private storeCell
+        (spelling : Spelling)
+        (address : int)
+        (value : ModelCell)
+        (image : byte[])
+        (model : Model)
+        : Model option
+        =
+        let size = modelCellSize value
+
+        let replacing (touched : (int * ModelCell) list) : Model option =
+            {
+                Cells =
+                    (model.Cells, touched)
+                    ||> List.fold (fun cells (offset, _) -> Map.remove offset cells)
+                    |> Map.add address value
+                Image = image
+            }
+            |> Some
+
+        match value, spelling with
+        | (ModelCell.Scalar _ | ModelCell.Struct _), (Spelling.Stobj | Spelling.Stind | Spelling.View) ->
+            // The value has bytes, which are written into whatever cells are there. It is a cell of its
+            // own only in place of a pointer, or if stored through its own type where there are no
+            // cells or one of its own width.
+            let bytesOnly =
+                { model with
+                    Image = image
+                }
+                |> Some
+
+            match intersecting address size model, spelling with
+            | [ offset, (ModelCell.Pointer _ | ModelCell.NativeInt _ as cell) ], _ when offset = address ->
+                replacing [ offset, cell ]
+            | [], Spelling.View -> bytesOnly
+            | [], _ -> replacing []
+            | [ offset, cell ], (Spelling.Stobj | Spelling.Stind) when offset = address && modelCellSize cell = size ->
+                replacing [ offset, cell ]
+            | touched, _ when touched |> List.exists (snd >> hasNoByteImage) -> None
+            | _ -> bytesOnly
+        | _ ->
+
+        match intersecting address size model with
+        | [ offset, cell ] when offset = address && modelCellSize cell = size ->
+            match spelling, cell, value with
+            | Spelling.Direct, _, _
+            | _, (ModelCell.Scalar _ | ModelCell.Pointer _ | ModelCell.NativeInt _), _ -> replacing [ offset, cell ]
+            | _, ModelCell.Holder (existing, _), ModelCell.Holder (stored, _) when existing = stored ->
+                replacing [ offset, cell ]
+            | _ -> None
+        | [ offset, cell ] when offset <= address && address + size <= offset + modelCellSize cell ->
+            // Within a larger struct, whose type must survive: only a value of its pointer's own type
+            // can be stored, and only over that pointer.
+            match spelling, cell, value with
+            | (Spelling.Stobj | Spelling.View), ModelCell.Holder (twin, _), ModelCell.Pointer pointer when
+                offset = address
+                ->
+                Some
+                    { model with
+                        Cells = Map.add offset (ModelCell.Holder (twin, pointer)) model.Cells
+                    }
+            | _ -> None
+        | touched ->
+            let leavesPartOfAPointer =
+                touched
+                |> List.exists (fun (offset, cell) ->
+                    hasNoByteImage cell
+                    && not (address <= offset && offset + accessSize Access.Pointer <= address + size)
+                )
+
+            if leavesPartOfAPointer then None else replacing touched
+
     /// The model after a store of `value` at `address` through `spec`, or `None` when the store
     /// is refused. `structural` says whether the writer follows the chain structurally.
     let private expectedStore
@@ -922,22 +1043,7 @@ public unsafe struct Nest
         | None, _ ->
 
         match value with
-        | Choice2Of2 pointer ->
-            let replaced =
-                match intersecting address 8 model with
-                | [] -> Some (Map.add address (ModelCell.Pointer pointer) model.Cells)
-                | [ offset, (ModelCell.Scalar 8 | ModelCell.Pointer _) ] when offset = address ->
-                    Some (Map.add address (ModelCell.Pointer pointer) model.Cells)
-                | [ offset, ModelCell.Holder (twin, _) ] when offset = address ->
-                    Some (Map.add address (ModelCell.Holder (twin, pointer)) model.Cells)
-                | _ -> None
-
-            replaced
-            |> Option.map (fun cells ->
-                { model with
-                    Cells = cells
-                }
-            )
+        | Choice2Of2 pointer -> storeCell Spelling.View address (ModelCell.Pointer pointer) model.Image model
         | Choice1Of2 bytes ->
             let size = bytes.Length
             let image = Array.copy model.Image
@@ -976,6 +1082,12 @@ public unsafe struct Nest
             | Access.Inner -> innerValue (GuestBytes.ToInt32 (bytes, 0)) (GuestBytes.ToInt32 (bytes, 4))
             | Access.Pointer -> failwith "a pointer store carries a pointer"
 
+    let private nativeIntValue (pointer : ManagedPointerSource) : CliType =
+        pointer
+        |> NativeIntSource.ofManagedPointer
+        |> CliNumericType.NativeInt
+        |> CliType.Numeric
+
     /// Everything a model claims about the block, read back through bare byrefs, which name no
     /// field and so depend on nothing the byref under test decided.
     let private checkBlock (atByte : int -> ManagedPointerSource) (state : IlMachineState) (model : Model) : unit =
@@ -1000,6 +1112,15 @@ public unsafe struct Nest
                 CliType.ToBytes (read (offset + 12) Access.Int32)
                 |> shouldEqual model.Image.[offset + 12 .. offset + 15]
             | ModelCell.Pointer pointer -> read offset Access.Pointer |> shouldEqual (CliType.RuntimePointer pointer)
+            | ModelCell.NativeInt pointer ->
+                let expected = nativeIntValue pointer
+
+                IlMachineState.readManagedByrefBytesAs
+                    bct
+                    state
+                    (ManagedPointerSource.requireAddressed (atByte offset))
+                    expected
+                |> shouldEqual expected
             | ModelCell.Scalar _
             | ModelCell.Struct _ -> ()
 
@@ -1052,6 +1173,247 @@ public unsafe struct Nest
             | Some expected, Some state -> checkBlock atByte state expected
 
         Check.One (config, Prop.forAll (Arb.fromGen storeCaseGen) property)
+
+    /// A value stored as a typed cell, whatever it is stored over.
+    [<RequireQualifiedAccess>]
+    type private WholeValue =
+        | Pointer of CliRuntimePointer
+        /// The native int a managed pointer converts to.
+        | NativeInt of ManagedPointerSource
+        /// A `Holder`, or a `Twin` when `twin` is set.
+        | Holder of twin : bool * pointer : CliRuntimePointer * a : int * b : int
+        | Int64 of int64
+        | Inner of a : int * b : int
+
+    type private WholeStore =
+        {
+            Address : int
+            Value : WholeValue
+            Spelling : Spelling
+        }
+
+    type private WholeStoresCase =
+        {
+            RootKind : RootKind
+            Contents : (int * Stored) list
+            Stores : WholeStore list
+        }
+
+    let private wholeStoreGen : Gen<WholeStore> =
+        gen {
+            let! pointer = pointerGen
+            let! a = Gen.choose (-100000, 100000)
+            let! b = Gen.choose (-100000, 100000)
+
+            let! value =
+                Gen.elements
+                    [
+                        yield WholeValue.Pointer pointer
+                        match pointer with
+                        | CliRuntimePointer.Managed managed -> yield WholeValue.NativeInt managed
+                        | _ -> ()
+                        yield WholeValue.Holder (false, pointer, a, b)
+                        yield WholeValue.Holder (true, pointer, a, b)
+                        yield WholeValue.Int64 (int64<int> a * 65537L)
+                        yield WholeValue.Inner (a, b)
+                    ]
+
+            let size =
+                match value with
+                | WholeValue.Pointer _
+                | WholeValue.NativeInt _
+                | WholeValue.Int64 _
+                | WholeValue.Inner _ -> 8
+                | WholeValue.Holder _ -> 16
+
+            let! address = Gen.choose (0, blockSize - size)
+
+            let! spelling =
+                match value with
+                | WholeValue.NativeInt _ ->
+                    Gen.elements [ Spelling.Stobj ; Spelling.Stind ; Spelling.View ; Spelling.Direct ]
+                | WholeValue.Pointer _
+                | WholeValue.Holder _
+                | WholeValue.Int64 _
+                | WholeValue.Inner _ -> Gen.elements [ Spelling.Stobj ; Spelling.View ; Spelling.Direct ]
+
+            return
+                {
+                    Address = address
+                    Value = value
+                    Spelling = spelling
+                }
+        }
+
+    let private wholeStoresCaseGen : Gen<WholeStoresCase> =
+        gen {
+            let! rootKind = Gen.elements [ RootKind.Stack ; RootKind.Native ]
+            let! contents = narrowContentsGen
+            let! count = Gen.choose (1, 4)
+            let! stores = Gen.listOfLength count wholeStoreGen
+
+            return
+                {
+                    RootKind = rootKind
+                    Contents = contents
+                    Stores = stores
+                }
+        }
+
+    [<RequireQualifiedAccess>]
+    type private WholeStoreOutcome =
+        /// Served, over parts or all of more than one value.
+        | OverSeveral
+        | Refused
+
+    /// Pointers, native ints which are pointers, structs holding a pointer, and values of the same
+    /// width with bytes, stored one after another at any byte of a block of mostly narrower values. A refused store changes nothing,
+    /// and the next one is made regardless.
+    [<Test>]
+    let ``a store of a whole value replaces exactly the bytes it covers`` () : unit =
+        let property (cover : WholeStoreOutcome -> unit) (case : WholeStoresCase) : unit =
+            let state, atByte = allocate case.RootKind
+            let state = populate atByte case.Contents state
+
+            ((state, modelOf case.Contents), case.Stores)
+            ||> List.fold (fun (state, model) store ->
+                let image = Array.copy model.Image
+
+                let cell, value =
+                    match store.Value with
+                    | WholeValue.Pointer pointer -> ModelCell.Pointer pointer, CliType.RuntimePointer pointer
+                    | WholeValue.NativeInt pointer -> ModelCell.NativeInt pointer, nativeIntValue pointer
+                    | WholeValue.Holder (twin, pointer, a, b) ->
+                        GuestBytes.GetBytes(a).CopyTo (image, store.Address + 8)
+                        GuestBytes.GetBytes(b).CopyTo (image, store.Address + 12)
+                        ModelCell.Holder (twin, pointer), storedValue (Stored.Holder (twin, pointer, a, b))
+                    | WholeValue.Int64 v ->
+                        GuestBytes.GetBytes(v).CopyTo (image, store.Address)
+                        ModelCell.Scalar 8, storedValue (Stored.Int64 v)
+                    | WholeValue.Inner (a, b) ->
+                        GuestBytes.GetBytes(a).CopyTo (image, store.Address)
+                        GuestBytes.GetBytes(b).CopyTo (image, store.Address + 4)
+                        ModelCell.Struct 8, innerValue a b
+
+                let bare = atByte store.Address
+
+                let write () =
+                    match store.Spelling with
+                    | Spelling.Stobj ->
+                        IlMachineState.writeManagedByrefBytesOrTypedCell
+                            bct
+                            state
+                            (ManagedPointerSource.requireAddressed bare)
+                            value
+                    | Spelling.Direct ->
+                        IlMachineState.writeManagedByrefWithBase
+                            bct
+                            state
+                            (ManagedPointerSource.requireAddressed bare)
+                            value
+                    | Spelling.Stind ->
+                        IlMachineState.writeIndirectPrimitiveStore
+                            bct
+                            state
+                            (ManagedPointerSource.requireAddressed bare)
+                            value
+                    | Spelling.View ->
+                        let view =
+                            ManagedPointerSource.appendProjection
+                                (ByrefProjection.ReinterpretAs (viewType Access.Byte))
+                                bare
+
+                        IlMachineState.writeManagedByrefWithBase
+                            bct
+                            state
+                            (ManagedPointerSource.requireAddressed view)
+                            value
+
+                match storeCell store.Spelling store.Address cell image model, tryRun write with
+                | None, None ->
+                    cover WholeStoreOutcome.Refused
+                    state, model
+                | None, Some _ -> failwith $"expected a refusal of %O{store}, but the store was served"
+                | Some _, None -> failwith $"expected %O{store} to be served, but it was refused"
+                | Some expected, Some stored ->
+                    match intersecting store.Address (modelCellSize cell) model with
+                    | []
+                    | [ _ ] -> ()
+                    | _ -> cover WholeStoreOutcome.OverSeveral
+
+                    checkBlock atByte stored expected
+                    stored, expected
+            )
+            |> ignore
+
+        let coverage =
+            CoverageSample.check (config.WithMaxTest 750) (Arb.fromGen wholeStoresCaseGen) property
+
+        coverage.Count WholeStoreOutcome.OverSeveral |> shouldBeGreaterThan 500
+        coverage.Count WholeStoreOutcome.Refused |> shouldBeGreaterThan 100
+
+    /// A null reference has bytes, all zero, so storing one must leave memory which a store of one byte
+    /// can then change. `Unsafe.WriteUnaligned<object>` stores this way.
+    [<TestCase false>]
+    [<TestCase true>]
+    let ``stobj of a null reference over narrower values leaves bytes that can be written singly``
+        (native : bool)
+        : unit
+        =
+        let state, atByte = allocate (if native then RootKind.Native else RootKind.Stack)
+
+        let write (offset : int) (value : CliType) (state : IlMachineState) : IlMachineState =
+            IlMachineState.writeManagedByrefBytesOrTypedCell
+                bct
+                state
+                (ManagedPointerSource.requireAddressed (atByte offset))
+                value
+
+        let state =
+            state
+            |> write 16 (int32Cell 0x11223344)
+            |> write 20 (int32Cell 0x55667788)
+            |> write 16 (CliType.ObjectRef None)
+            |> write 17 (storedValue (Stored.Byte 1uy))
+
+        [ 16 ; 20 ]
+        |> List.map (fun offset ->
+            IlMachineState.readManagedByrefBytesAs
+                bct
+                state
+                (ManagedPointerSource.requireAddressed (atByte offset))
+                (int32Cell 0)
+        )
+        |> shouldEqual [ int32Cell 0x100 ; int32Cell 0 ]
+
+    /// A pointer as wide as the struct it is stored over would replace the struct with a value of
+    /// another type, which a later load of the struct could not read.
+    [<TestCase false>]
+    [<TestCase true>]
+    let ``stind of a provenance-carrying native int over a struct of the same size is refused`` (native : bool) : unit =
+        let state, atByte = allocate (if native then RootKind.Native else RootKind.Stack)
+        let destination = ManagedPointerSource.requireAddressed (atByte 16)
+
+        let tagged =
+            NativeIntSource.FieldHandlePtr 1234L
+            |> CliNumericType.NativeInt
+            |> CliType.Numeric
+
+        let state =
+            IlMachineState.writeManagedByrefWithBase bct state destination (innerValue 1 2)
+
+        let ex =
+            Assert.Throws<Exception> (fun () ->
+                IlMachineState.writeIndirectPrimitiveStore bct state destination tagged
+                |> ignore
+            )
+
+        ex.Message |> shouldContainText "primitive indirect store"
+
+        ex.Message
+        |> shouldContainText "cannot preserve new value's native int with non-byte-addressable provenance"
+
+        ex.Message |> shouldContainText "<field ID 1234>"
 
     type private IdentityCase =
         {

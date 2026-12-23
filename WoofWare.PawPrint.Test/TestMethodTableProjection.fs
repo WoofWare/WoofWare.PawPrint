@@ -2798,11 +2798,9 @@ public unsafe struct PointerWrapper
         |> shouldEqual handle
 
     [<Test>]
-    let ``Stind_I through bare local-memory byte view reports provenance preservation failure`` () : unit =
-        // When the destination shape is not a whole-cell replacement, a
-        // provenance-bearing primitive payload cannot be scattered as bytes.
-        // The primitive stind dispatcher should report that contract directly
-        // instead of leaking the lower-level byte-rendering failure.
+    let ``Stind_I through bare local-memory byref replaces a narrower cell and keeps provenance`` () : unit =
+        // The payload has no bytes to scatter into the four-byte cell, so the store replaces that
+        // cell, and the bytes after it, with a cell of its own.
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let state, thread =
@@ -2817,27 +2815,20 @@ public unsafe struct PointerWrapper
                 (ManagedPointerSource.requireAddressed ptr)
                 (CliType.Numeric (CliNumericType.Int32 0x11223344))
 
-        let ex =
-            Assert.Throws<System.Exception> (fun () ->
-                let state =
-                    state
-                    |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptr) thread
-                    |> IlMachineState.pushToEvalStack'
-                        (EvalStackValue.NativeInt (NativeIntSource.FieldHandlePtr 1234L))
-                        thread
+        let handle = NativeIntSource.FieldHandlePtr 1234L
 
-                NullaryIlOp.execute loggerFactory bct state thread NullaryIlOp.Stind_I |> ignore
-            )
+        let state =
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptr) thread
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt handle) thread
 
-        ex.Message |> shouldContainText "primitive indirect store"
-
-        ex.Message
-        |> shouldContainText "cannot preserve new value's native int with non-byte-addressable provenance"
-
-        ex.Message |> shouldContainText "<field ID 1234>"
+        let state =
+            match NullaryIlOp.execute loggerFactory bct state thread NullaryIlOp.Stind_I with
+            | ExecutionResult.Stepped (state, WhatWeDid.Executed, _) -> state
+            | other -> failwith $"Expected Stind_I to step, got %O{other}"
 
         IlMachineState.readManagedByref bct state (ManagedPointerSource.requireAddressed ptr)
-        |> shouldEqual (CliType.Numeric (CliNumericType.Int32 0x11223344))
+        |> shouldEqual (CliType.Numeric (CliNumericType.NativeInt handle))
 
     [<Test>]
     let ``Stind-shaped byte write that lands inside an existing cell still flattens through bytes`` () : unit =
@@ -3580,16 +3571,7 @@ public unsafe struct PointerWrapper
         |> shouldEqual (CliType.Numeric (CliNumericType.NativeInt handle))
 
     [<Test>]
-    let ``Stind_I through projected local-memory byte view rejects a store that would evict a differently-sized cell``
-        ()
-        : unit
-        =
-        // The permissive path above is gated on the destination range being
-        // equivalent to a byte scatter. An 8-byte store landing exactly on an
-        // existing 4-byte cell is not: honouring it as a whole-cell store
-        // would silently discard the second half of the destination. The
-        // provenance-bearing payload has no bytes to scatter instead, so the
-        // only correct outcome is a loud failure.
+    let ``Stind_I through projected local-memory byte view replaces a narrower cell and keeps provenance`` () : unit =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let state, thread =
@@ -3608,27 +3590,26 @@ public unsafe struct PointerWrapper
             ptr
             |> ManagedPointerSource.appendProjection (ByrefProjection.ReinterpretAs (concreteTypeFor bct.Byte))
 
+        let handle = NativeIntSource.FieldHandlePtr 1234L
+
         let state =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer projectedPtr) thread
-            |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.FieldHandlePtr 1234L)) thread
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt handle) thread
 
-        let ex =
-            Assert.Throws<System.Exception> (fun () ->
-                NullaryIlOp.execute loggerFactory bct state thread NullaryIlOp.Stind_I |> ignore
-            )
+        let state =
+            match NullaryIlOp.execute loggerFactory bct state thread NullaryIlOp.Stind_I with
+            | ExecutionResult.Stepped (state, WhatWeDid.Executed, _) -> state
+            | other -> failwith $"Expected Stind_I to step, got %O{other}"
 
-        ex.Message |> shouldContainText "primitive indirect store"
-        ex.Message |> shouldContainText "cannot preserve new value's native int"
+        IlMachineState.readManagedByref bct state (ManagedPointerSource.requireAddressed ptr)
+        |> shouldEqual (CliType.Numeric (CliNumericType.NativeInt handle))
 
     [<Test>]
-    let ``Stind_I through projected local-memory byte view tests safety at the flattened offset`` () : unit =
-        // The safety test must be asked about the range the write will
-        // actually touch, at the flattened byte-view offset. Here the
-        // projection displaces the destination to bytes
-        // 4..11, which straddles a cell at offset 8 — an implementation that
-        // flattened to the *root* offset (0) would see bytes 0..7, find them
-        // clear, and wrongly permit a store that evicts the cell at 8.
+    let ``Stind_I through projected local-memory byte view evicts at the flattened offset`` () : unit =
+        // The projection displaces the destination to bytes 4..11, which covers the first half of
+        // the cell at 8 and none of the cell at 0. A store at the root's own offset would do the
+        // reverse.
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let state, thread =
@@ -3647,36 +3628,57 @@ public unsafe struct PointerWrapper
                                          } -> block
             | other -> failwith $"Expected local-memory root pointer, got %O{other}"
 
-        let occupiedPtr =
+        let at (offset : int) : ManagedPointerSource =
             ManagedPointerSource.Byref
                 {
-                    Root = ByrefRoot.StackMemoryByte (thread, frame, block, 8)
+                    Root = ByrefRoot.StackMemoryByte (thread, frame, block, offset)
                     Projections = []
                 }
 
         let state =
             IlMachineState.writeManagedByref
                 state
-                (ManagedPointerSource.requireAddressed occupiedPtr)
-                (CliType.Numeric (CliNumericType.Int32 0x55667788))
+                (ManagedPointerSource.requireAddressed (at 8))
+                (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0x5566778811223344L)))
+
+        let state =
+            IlMachineState.writeManagedByref
+                state
+                (ManagedPointerSource.requireAddressed (at 0))
+                (CliType.Numeric (CliNumericType.Int32 0x0A0B0C0D))
 
         let projectedPtr =
             ptr
             |> ManagedPointerSource.appendProjection (ByrefProjection.ReinterpretAs (concreteTypeFor bct.Byte))
             |> ManagedPointerSource.appendProjection (ByrefProjection.ByteOffset 4)
 
+        let handle = NativeIntSource.FieldHandlePtr 1234L
+
         let state =
             state
             |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer projectedPtr) thread
-            |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.FieldHandlePtr 1234L)) thread
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt handle) thread
 
-        let ex =
-            Assert.Throws<System.Exception> (fun () ->
-                NullaryIlOp.execute loggerFactory bct state thread NullaryIlOp.Stind_I |> ignore
-            )
+        let state =
+            match NullaryIlOp.execute loggerFactory bct state thread NullaryIlOp.Stind_I with
+            | ExecutionResult.Stepped (state, WhatWeDid.Executed, _) -> state
+            | other -> failwith $"Expected Stind_I to step, got %O{other}"
 
-        ex.Message |> shouldContainText "primitive indirect store"
-        ex.Message |> shouldContainText "cannot preserve new value's native int"
+        let readAs (offset : int) (template : CliType) : CliType =
+            IlMachineState.readManagedByrefBytesAs
+                bct
+                state
+                (ManagedPointerSource.requireAddressed (at offset))
+                template
+
+        let int32 (value : int) : CliType =
+            CliType.Numeric (CliNumericType.Int32 value)
+
+        let tagged = CliType.Numeric (CliNumericType.NativeInt handle)
+
+        readAs 0 (int32 0) |> shouldEqual (int32 0x0A0B0C0D)
+        readAs 4 tagged |> shouldEqual tagged
+        readAs 12 (int32 0) |> shouldEqual (int32 0x55667788)
 
     [<Test>]
     let ``Stind_I of a plain value over a tagged cell through a bare local-memory byref`` () : unit =
@@ -4134,7 +4136,7 @@ public unsafe struct PointerWrapper
         | other -> failwith $"Expected Stind_ref wrapped null to raise a managed exception, got %O{other}"
 
     [<Test>]
-    let ``Stind_ref through local-memory byte byref refuses to resize an existing cell`` () : unit =
+    let ``Stind_ref through local-memory byte byref replaces a narrower cell`` () : unit =
         let _, loggerFactory = LoggerFactory.makeTest ()
 
         let state, thread =
@@ -4149,21 +4151,18 @@ public unsafe struct PointerWrapper
                 (ManagedPointerSource.requireAddressed ptr)
                 (CliType.Numeric (CliNumericType.Int32 0x11223344))
 
-        let ex =
-            Assert.Throws<System.Exception> (fun () ->
-                let state =
-                    state
-                    |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptr) thread
-                    |> IlMachineState.pushToEvalStack' EvalStackValue.NullObjectRef thread
+        let state =
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptr) thread
+            |> IlMachineState.pushToEvalStack' EvalStackValue.NullObjectRef thread
 
-                NullaryIlOp.execute loggerFactory bct state thread NullaryIlOp.Stind_ref
-                |> ignore
-            )
+        let state =
+            match NullaryIlOp.execute loggerFactory bct state thread NullaryIlOp.Stind_ref with
+            | ExecutionResult.Stepped (state, WhatWeDid.Executed, _) -> state
+            | other -> failwith $"Expected Stind_ref to step, got %O{other}"
 
-        ex.Message |> shouldContainText "typed write"
-
-        ex.Message
-        |> shouldContainText "would replace an existing cell of size 4 with size 8"
+        IlMachineState.readManagedByref bct state (ManagedPointerSource.requireAddressed ptr)
+        |> shouldEqual (CliType.ObjectRef None)
 
     [<Test>]
     let ``Stind_ref keeps reference stores on typed byref path`` () : unit =
