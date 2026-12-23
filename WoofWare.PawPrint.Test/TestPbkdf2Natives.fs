@@ -92,12 +92,14 @@ public unsafe class Program
 {
     const string Lib = "libSystem.Security.Cryptography.Native.OpenSsl";
 
+    [DllImport(Lib, EntryPoint = "CryptoNative_EnsureOpenSslInitialized")] static extern int EnsureOpenSslInitialized();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpSha256")] static extern IntPtr EvpSha256();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpMdCtxCreate")] static extern IntPtr EvpMdCtxCreate(IntPtr type);
     [DllImport(Lib, EntryPoint = "CryptoNative_Pbkdf2")] static extern int Pbkdf2(byte* password, int passwordLength, byte* salt, int saltLength, int iterations, IntPtr digest, byte* destination, int destinationLength);
 
     public static int Main(string[] args)
     {
+        if (EnsureOpenSslInitialized() != 0) return 250;
         IntPtr sha256 = EvpSha256();
         byte[] input = new byte[] { 1, 2, 3 };
         byte[] output = new byte[8];

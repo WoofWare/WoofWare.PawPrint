@@ -265,6 +265,7 @@ public unsafe class Program
 {
     const string Lib = "libSystem.Security.Cryptography.Native.OpenSsl";
 
+    [DllImport(Lib, EntryPoint = "CryptoNative_EnsureOpenSslInitialized")] static extern int EnsureOpenSslInitialized();
     [DllImport(Lib, EntryPoint = "CryptoNative_GetMaxMdSize")] static extern int GetMaxMdSize();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpSha256")] static extern IntPtr EvpSha256();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpMdSize")] static extern int EvpMdSize(IntPtr md);
@@ -322,6 +323,7 @@ public unsafe class Program
 
     public static int Main(string[] args)
     {
+        if (EnsureOpenSslInitialized() != 0) return 250;
         if (GetMaxMdSize() != 64) return 1;
 
         IntPtr sha256 = EvpSha256();
@@ -449,12 +451,14 @@ public class Program
 {
     const string Lib = "libSystem.Security.Cryptography.Native.OpenSsl";
 
+    [DllImport(Lib, EntryPoint = "CryptoNative_EnsureOpenSslInitialized")] static extern int EnsureOpenSslInitialized();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpSha256")] static extern IntPtr EvpSha256();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpMdCtxCreate")] static extern IntPtr EvpMdCtxCreate(IntPtr type);
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpMdCtxDestroy")] static extern void EvpMdCtxDestroy(IntPtr ctx);
 
     public static int Main(string[] args)
     {
+        if (EnsureOpenSslInitialized() != 0) return 250;
         // Mints handle 1, so the invented pointer below has exactly its bits.
         EvpMdCtxCreate(EvpSha256());
         EvpMdCtxDestroy((IntPtr)1);
@@ -481,10 +485,12 @@ public class Program
 {
     const string Lib = "libSystem.Security.Cryptography.Native.OpenSsl";
 
+    [DllImport(Lib, EntryPoint = "CryptoNative_EnsureOpenSslInitialized")] static extern int EnsureOpenSslInitialized();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpMdCtxCreate")] static extern IntPtr EvpMdCtxCreate(IntPtr type);
 
     public static int Main(string[] args)
     {
+        if (EnsureOpenSslInitialized() != 0) return 250;
         EvpMdCtxCreate((IntPtr)0x4D44534841323536L);
         return 0;
     }

@@ -173,6 +173,7 @@ public unsafe class Program
 {
     const string Lib = "libSystem.Security.Cryptography.Native.OpenSsl";
 
+    [DllImport(Lib, EntryPoint = "CryptoNative_EnsureOpenSslInitialized")] static extern int EnsureOpenSslInitialized();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpAes128Cbc")] static extern IntPtr EvpAes128Cbc();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpAes128Gcm")] static extern IntPtr EvpAes128Gcm();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpCipherCreate2")] static extern IntPtr Create(IntPtr type, byte* key, int keyLength, byte* iv, int enc);
@@ -187,6 +188,7 @@ public unsafe class Program
 
     public static int Main(string[] args)
     {
+        if (EnsureOpenSslInitialized() != 0) return 250;
         byte[] zeros = new byte[16];
         byte[] buffer = new byte[64];
         byte[] tags = new byte[16];
@@ -355,12 +357,14 @@ public unsafe class Program
 {
     const string Lib = "libSystem.Security.Cryptography.Native.OpenSsl";
 
+    [DllImport(Lib, EntryPoint = "CryptoNative_EnsureOpenSslInitialized")] static extern int EnsureOpenSslInitialized();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpAes128Gcm")] static extern IntPtr EvpAes128Gcm();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpCipherCreatePartial")] static extern IntPtr CreatePartial(IntPtr type);
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpCipherSetKeyAndIV")] static extern int SetKeyAndIV(IntPtr ctx, byte* key, byte* iv, TYPE enc);
 
     public static int Main(string[] args)
     {
+        if (EnsureOpenSslInitialized() != 0) return 250;
         byte* key = stackalloc byte[16];
         return SetKeyAndIV(CreatePartial(EvpAes128Gcm()), key, null, default) == 1 ? 0 : 1;
     }

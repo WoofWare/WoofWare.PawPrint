@@ -610,6 +610,9 @@ type EmulatedKernel =
         CLibrary : CLibrary
         /// The OpenSSL that the process's cryptography shim loads.
         OpenSslVersion : OpenSslVersion
+        /// Whether the shim has loaded it yet, which `CryptoNative_EnsureOpenSslInitialized` does.
+        /// Userspace state, like `PosixSignalShim`.
+        OpenSslLoaded : bool
         /// System.Native's own signal state: see `PosixSignalShim`. Userspace
         /// state rather than kernel state, like `ProcessRandom`: the shim keeps
         /// it in its own globals, and no syscall reports it.
@@ -1327,6 +1330,7 @@ module EmulatedKernel =
             ProcessRandom = processRandom
             CLibrary = CLibrary.ofPlatform platform
             OpenSslVersion = defaultOpenSslVersion
+            OpenSslLoaded = false
             PosixSignalShim = PosixSignalShim.initial
             CopyFileRangeSupport = CopyFileRangeSupport.Unprobed
             DirectoryStreamFds = Map.empty

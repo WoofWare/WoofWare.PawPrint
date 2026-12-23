@@ -187,9 +187,16 @@ module NativeCryptoNative =
         match signature.ParameterTypes, signature.ReturnType with
         // `int32_t CryptoNative_EnsureOpenSslInitialized(void)`: libcrypto's threading and
         // error-string setup, run once by `Interop.CryptoInitializer`'s class constructor, which
-        // throws `InvalidOperationException` on anything but 0. There is no libcrypto to set up.
+        // throws `InvalidOperationException` on anything but 0. There is no libcrypto to set up, so all
+        // there is to record is that it has been.
         | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
-            pushInt32 0 ctx state
+            { state with
+                Kernel =
+                    { state.Kernel with
+                        OpenSslLoaded = true
+                    }
+            }
+            |> pushInt32 0 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int ()"
 
     let private getMaxMdSize (ctx : NativeCallContext) : NativeHandlerResult =
@@ -1861,8 +1868,8 @@ module NativeCryptoNative =
             |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (byte*, int)"
 
-    /// The `libSystem.Security.Cryptography.Native.OpenSsl` entry points this module implements, keyed by the native each implements.
-    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+    /// The entry points that need no OpenSSL, and so answer before it has been loaded.
+    let private withoutOpenSsl : (NativeIdentity * KeyedNativeHandler) list =
         [
             NativeIdentity.PInvoke (
                 "libSystem.Security.Cryptography.Native.OpenSsl",
@@ -1871,6 +1878,13 @@ module NativeCryptoNative =
             ensureOpenSslInitialized
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetMaxMdSize"),
             getMaxMdSize
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_OpenSslAvailable"),
+            openSslAvailable
+        ]
+
+    /// The entry points that call OpenSSL.
+    let private overOpenSsl : (NativeIdentity * KeyedNativeHandler) list =
+        [
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpSha256"),
             evpMd (EvpMdAlgorithm.Digest EvpDigestAlgorithm.Sha256)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpMd5"),
@@ -1999,8 +2013,6 @@ module NativeCryptoNative =
                 "CryptoNative_OpenSslVersionNumber"
             ),
             openSslVersionNumber
-            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_OpenSslAvailable"),
-            openSslAvailable
             NativeIdentity.PInvoke (
                 "libSystem.Security.Cryptography.Native.OpenSsl",
                 "CryptoNative_EvpCipherCreatePartial"
@@ -2023,3 +2035,27 @@ module NativeCryptoNative =
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_GetRandomBytes"),
             getRandomBytes
         ]
+
+    /// `handler`, refused until `CryptoNative_EnsureOpenSslInitialized` has been called.
+    let private onceLoaded
+        (identity : NativeIdentity, handler : KeyedNativeHandler)
+        : NativeIdentity * KeyedNativeHandler
+        =
+        let name =
+            match identity with
+            | NativeIdentity.PInvoke (_, entryPoint) -> entryPoint
+            | other -> $"%O{other}"
+
+        let handler (ctx : NativeCallContext) : NativeHandlerResult =
+            if not ctx.State.Kernel.OpenSslLoaded then
+                failwith
+                    $"%s{name} was called before CryptoNative_EnsureOpenSslInitialized, which binds the shim to OpenSSL. Interop.Crypto's class constructor calls that first, so this is a hand-rolled P/Invoke. Most of the shim's entry points then call through a null pointer, and real .NET dies. Call CryptoNative_EnsureOpenSslInitialized first."
+
+            handler ctx
+
+        identity, handler
+
+    /// The `libSystem.Security.Cryptography.Native.OpenSsl` entry points this module implements, keyed by
+    /// the native each implements.
+    let handlers : (NativeIdentity * KeyedNativeHandler) list =
+        withoutOpenSsl @ List.map onceLoaded overOpenSsl
