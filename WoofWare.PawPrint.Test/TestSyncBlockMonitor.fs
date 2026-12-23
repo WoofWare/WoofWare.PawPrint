@@ -367,7 +367,7 @@ module TestSyncBlockMonitor =
     /// other schedules have a thread about to wait for a monitor whose queue has starved.
     let private genStarvedQueue : Gen<Op list> =
         gen {
-            let! letGo = Gen.frequency [ 1, Gen.constant false ; 3, Gen.constant true ]
+            let! letGo = Gen.frequency [ 1, Gen.constant false ; 2, Gen.constant true ]
             let! starved = Gen.elements [ 990_000L ; 1_000_000L ; 1_000_000L ; 1_200_000L ]
             let! timeoutMs = Gen.elements [ None ; Some 0 ; Some 1 ; Some 20 ]
 
@@ -416,13 +416,14 @@ module TestSyncBlockMonitor =
                     ]
 
             // CoreCLR times the queue by a 32-bit count of milliseconds in which 0 means that there is
-            // no time, so begin some schedules just before the count is 0.
+            // no time, so begin some schedules when the count is 0, and some just before it wraps round to
+            // that, which it then does while the queue of `genStarvedQueue` waits.
             let! startTicks =
                 Gen.frequency
                     [
                         2, Gen.choose (0, 5_000_000) |> Gen.map int64<int>
                         1, Gen.choose (0, 9_999) |> Gen.map int64<int>
-                        1,
+                        2,
                         Gen.choose (-1_200_000, 9_999)
                         |> Gen.map (fun offset -> 0x1_0000_0000L * 10_000L + int64<int> offset)
                     ]
@@ -433,7 +434,7 @@ module TestSyncBlockMonitor =
                         3, Gen.constant []
                         1, genLosingStreak
                         // It needs a third thread.
-                        (if threads > 2 then 2 else 0), genStarvedQueue
+                        (if threads > 2 then 3 else 0), genStarvedQueue
                     ]
 
             let! length = Gen.choose (1, 120)
@@ -558,7 +559,8 @@ module TestSyncBlockMonitor =
         | RestoredADeepMonitor
         /// A thread began to queue, or got the monitor with others queued, when CoreCLR's clock read 0.
         | TimedTheQueueFromZero
-        /// A release found that the clock had wrapped since the queue was timed from.
+        /// A release that woke a queued thread found that the clock had wrapped since the queue was timed
+        /// from.
         | ReleasedAfterTheClockWrapped
 
     let private labels
@@ -638,19 +640,26 @@ module TestSyncBlockMonitor =
                 | _ -> ()
             | Op.Exit _
             | Op.Wait _ ->
-                if
-                    AwareLockModel.ShouldNotPreemptWaiters after
-                    && not (AwareLockModel.IsLocked after)
-                then
+                // An exit releases nothing if its thread does not hold the monitor, or has entered it more than
+                // once.
+                let released = AwareLockModel.IsLocked before && not (AwareLockModel.IsLocked after)
+
+                if released && AwareLockModel.ShouldNotPreemptWaiters after then
                     if not (AwareLockModel.ShouldNotPreemptWaiters before) then
                         yield Reached.Reserved
                     elif somebodyWoken then
                         yield Reached.StayedReservedForAnAwakeThread
 
+                let wokeSomebody =
+                    released && AwareLockModel.HasAnyWaiters before && not somebodyWoken
+
+                let timedFrom = before.m_waiterStarvationStartTimeMs
+
                 if
-                    AwareLockModel.HasAnyWaiters before
-                    && not (AwareLockModel.IsLocked after)
-                    && clockMs < before.m_waiterStarvationStartTimeMs
+                    wokeSomebody
+                    && clockMs < timedFrom
+                    // This stands for a clock which read 0, and which then need not have wrapped.
+                    && timedFrom <> System.UInt32.MaxValue
                 then
                     yield Reached.ReleasedAfterTheClockWrapped
             | Op.PulseAll _
