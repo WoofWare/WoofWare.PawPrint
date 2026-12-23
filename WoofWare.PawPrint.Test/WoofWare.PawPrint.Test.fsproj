@@ -148,6 +148,7 @@
     <Compile Include="TestMarshalFixedStringFields.fs" />
     <Compile Include="TestMarshalIllegalFieldNesting.fs" />
     <Compile Include="TestMarshalByValArrayLayout.fs" />
+    <Compile Include="TestMarshalOversizeLayout.fs" />
     <Compile Include="TestStructureMarshalerRefusal.fs" />
     <Compile Include="TestRuntimeAsyncMethod.fs" />
     <Compile Include="TestRuntimeAsyncVariant.fs" />
