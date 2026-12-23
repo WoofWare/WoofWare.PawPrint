@@ -3260,7 +3260,7 @@ module EscapeAnalysis =
         // the caller passed.
         let written =
             body.Instructions
-            |> List.choose (fun (op, _) ->
+            |> Seq.choose (fun struct (op, _) ->
                 match op with
                 | IlOp.UnaryConst (UnaryConstIlOp.Starg_s index)
                 | IlOp.UnaryConst (UnaryConstIlOp.Ldarga_s index) -> Some (int index)
@@ -3268,7 +3268,7 @@ module EscapeAnalysis =
                 | IlOp.UnaryConst (UnaryConstIlOp.Ldarga index) -> Some (int index)
                 | _ -> None
             )
-            |> Set.ofList
+            |> Set.ofSeq
 
         // What `ldarg` of the argument at `index` pushes, whose parameter's type is `parameter`
         // (`None` for `this`), and which its spelling alone makes `declared`.
@@ -3309,8 +3309,8 @@ module EscapeAnalysis =
             objectOf true true (TypeDefn.PrimitiveType PrimitiveType.String) state.BaseTypes.Corelib.DefinitionFullName
 
         let state, tokens =
-            ((state, Map.empty), List.indexed body.Instructions)
-            ||> List.fold (fun (state, tokens) (index, (op, offset)) ->
+            ((state, Map.empty), Seq.indexed body.Instructions)
+            ||> Seq.fold (fun (state, tokens) (index, struct (op, offset)) ->
                 let state, value =
                     match op with
                     | _ when unbound.Contains index -> state, None
@@ -3567,7 +3567,7 @@ module EscapeAnalysis =
                     | None -> stores, addressed
                     | Some body ->
                         ((stores, addressed), body.Instructions)
-                        ||> List.fold (fun (stores, addressed) (op, offset) ->
+                        ||> Seq.fold (fun (stores, addressed) struct (op, offset) ->
                             match op with
                             | IlOp.UnaryMetadataToken ((UnaryMetadataTokenIlOp.Stfld | UnaryMetadataTokenIlOp.Stsfld),
                                                        MetadataOperand.FromMetadata token) ->
@@ -4455,7 +4455,7 @@ module EscapeAnalysis =
         | state, CallersOnlyValidation.Refused refusal -> state, outsideOnly refusal
         | state, CallersOnlyValidation.Compiles validation ->
 
-        let ops = body.Instructions |> Array.ofList
+        let ops = [| for struct (op, offset) in body.Instructions -> op, offset |]
 
         // Inside a type initializer, touching the type it initializes cannot trigger it: the CLI
         // lets the initializing thread straight through (ECMA-335 I.8.9.5). Only for a non-generic
@@ -8440,20 +8440,21 @@ module EscapeAnalysis =
 
                             // The writer's facts say what it stores only where they are of the IL
                             // whose store this is.
-                            let storedBy (op : IlOp option) : MetadataToken option =
+                            let storedBy (op : IlOp voption) : MetadataToken option =
                                 match op with
-                                | Some (IlOp.UnaryMetadataToken ((UnaryMetadataTokenIlOp.Stfld | UnaryMetadataTokenIlOp.Stsfld),
-                                                                 MetadataOperand.FromMetadata token)) ->
+                                | ValueSome (IlOp.UnaryMetadataToken ((UnaryMetadataTokenIlOp.Stfld | UnaryMetadataTokenIlOp.Stsfld),
+                                                                      MetadataOperand.FromMetadata token)) ->
                                     Some token.Token
                                 | _ -> None
 
                             let scanned =
-                                rowIl method |> Option.bind (fun own -> storedBy (own.Locations.TryFind offset))
+                                rowIl method
+                                |> Option.bind (fun own -> storedBy (own.Instructions.TryAtOffset offset))
 
                             match writerFacts state instance with
                             | state, None -> state, None
                             | state, Some (body, _) when
-                                scanned.IsNone || storedBy (body.Locations.TryFind offset) <> scanned
+                                scanned.IsNone || storedBy (body.Instructions.TryAtOffset offset) <> scanned
                                 ->
                                 state, None
                             | state, Some (_, facts) ->

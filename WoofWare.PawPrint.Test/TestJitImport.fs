@@ -118,7 +118,7 @@ module TestJitImport =
             steps
             |> List.mapi (fun index step ->
                 let next = at.[index] + widths.[index]
-                opWith (fun target -> at.[target] - next) step, at.[index]
+                opWith (fun target -> at.[target] - next) step
             )
 
         let region (r : Region) : ExceptionRegion =
@@ -137,8 +137,7 @@ module TestJitImport =
             | RegionKind.Finally -> ExceptionRegion.Finally offsets
 
         {
-            Instructions = ops
-            Locations = ops |> List.map (fun (op, offset) -> offset, op) |> Map.ofList
+            Instructions = IlInstructions.ofOps ops
             LocalsInit = false
             LocalVars = None
             ExceptionRegions = regions |> List.map region |> ImmutableArray.CreateRange
@@ -995,7 +994,8 @@ public static class Driver
 
         let calls =
             body.Instructions
-            |> List.choose (fun (op, offset) -> callee op |> Option.map (fun name -> offset, name))
+            |> Seq.choose (fun struct (op, offset) -> callee op |> Option.map (fun name -> offset, name))
+            |> List.ofSeq
 
         let folding =
             match optimisation with
@@ -1019,7 +1019,7 @@ public static class Driver
                                 for offset, name in calls do
                                     if name = "Ordinary" then
                                         yield offset
-                                for op, offset in body.Instructions do
+                                for struct (op, offset) in body.Instructions do
                                     match op with
                                     | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Newobj,
                                                                MetadataOperand.FromMetadata sourced) ->
@@ -1038,7 +1038,7 @@ public static class Driver
 
         let sites =
             body.Instructions
-            |> List.choose (fun (op, offset) ->
+            |> Seq.choose (fun struct (op, offset) ->
                 match op with
                 | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Newarr, _) -> Some (offset, Site.NewarrSpan)
                 | _ ->
@@ -1046,6 +1046,7 @@ public static class Driver
                     | Some "A" -> Some (offset, Site.CallAbstract)
                     | _ -> None
             )
+            |> List.ofSeq
 
         let code = JitImport.compiledCode body folding
         let order = JitImport.importOrder body folding

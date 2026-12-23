@@ -427,10 +427,10 @@ module TestSequencePoints =
 
         hidden |> shouldBeGreaterThan 0
 
-    /// Sequence point offsets are required to fall on instruction boundaries, and `Locations`
-    /// is keyed by exactly those boundaries. The property therefore catches both a misjoined
-    /// PDB and a PDB that does not belong to this image at all (a stale `.pdb` beside a
-    /// rebuilt assembly), either of which would otherwise misattribute lines in silence.
+    /// Sequence point offsets are required to fall on instruction boundaries. The property
+    /// therefore catches both a misjoined PDB and a PDB that does not belong to this image at
+    /// all (a stale `.pdb` beside a rebuilt assembly), either of which would otherwise
+    /// misattribute lines in silence.
     [<Test>]
     let ``every sequence point offset is an instruction boundary`` () : unit =
         let assy = domainAssembly ()
@@ -449,7 +449,7 @@ module TestSequencePoints =
                 | None -> ()
                 | Some body ->
                     for offset, _ in MethodSequencePoints.toList points do
-                        if not (body.Locations.ContainsKey offset) then
+                        if not (body.Instructions.HasOffset offset) then
                             failwith
                                 $"Sequence point at IL offset %d{offset} in %s{method.RequiredDeclaringType.Name}.%s{method.Name} is not an instruction boundary"
 

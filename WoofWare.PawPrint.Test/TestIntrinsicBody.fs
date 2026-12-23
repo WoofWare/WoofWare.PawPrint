@@ -614,7 +614,9 @@ module TestIntrinsicBody =
 
         for m in placeholders do
             match IntrinsicBody.substitutedBody corelib m.Handle, VmSubstitution.unsafeStub corelib m.Handle with
-            | Some substituted, Some stub -> substituted.Instructions.Length |> shouldEqual stub.Instructions.Length
+            | Some substituted, Some stub ->
+                Seq.length substituted.Instructions
+                |> shouldEqual (Seq.length stub.Instructions)
             | _ -> failwith $"%s{describe m}: a placeholder with no stub to run"
 
     /// The class `corelib.h` binds as `STRUCTURE_MARSHALER` on `runtime`, whose intrinsics' bodies

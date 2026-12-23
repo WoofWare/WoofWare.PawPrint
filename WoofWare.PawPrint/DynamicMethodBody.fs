@@ -396,4 +396,8 @@ module internal DynamicMethodBody =
 
         // No `initLocals` here: it is not knowable yet. `readInitLocals` above answers it, at
         // first execution, and `MethodHandleRegistry.latchPreparation` fixes it there.
-        MintedDynamicMethodBody.make instructions localVars exceptionRegions
+        {
+            Instructions = instructions
+            LocalVars = localVars
+            ExceptionRegions = exceptionRegions
+        }

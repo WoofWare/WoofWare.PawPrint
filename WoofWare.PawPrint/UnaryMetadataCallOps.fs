@@ -1895,10 +1895,10 @@ module internal UnaryMetadataCallOps =
         : IlOp option
         =
         match method.Body with
-        | MethodBody.Il instructions ->
-            match Map.tryFind offset instructions.Locations with
-            | None -> None
-            | Some op ->
+        | MethodBody.Il body ->
+            match body.Instructions.TryAtOffset offset with
+            | ValueNone -> None
+            | ValueSome op ->
                 match op with
                 | IlOp.Nullary NullaryIlOp.Volatile
                 | IlOp.Nullary NullaryIlOp.Tail

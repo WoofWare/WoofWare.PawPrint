@@ -287,8 +287,11 @@ module TestIlDecoding =
 
                         let bytes = encode opCode operand
 
-                        match IlDecoding.decodeInstructions (IlTokenUniverse.Metadata sourceAssembly) bytes with
-                        | [ (actual, 0) ] when opsEqual expected actual ->
+                        match
+                            IlDecoding.decodeInstructions (IlTokenUniverse.Metadata sourceAssembly) bytes
+                            |> List.ofSeq
+                        with
+                        | [ struct (actual, 0) ] when opsEqual expected actual ->
                             let declaredSize = IlOp.NumberOfBytes actual
 
                             if declaredSize = bytes.Length then
@@ -300,7 +303,7 @@ module TestIlDecoding =
                         | decoded ->
                             let rendered =
                                 decoded
-                                |> List.map (fun (op, off) -> $"%O{op} at %i{off}")
+                                |> List.map (fun struct (op, off) -> $"%O{op} at %i{off}")
                                 |> String.concat "; "
 
                             [
@@ -391,11 +394,12 @@ module TestIlDecoding =
 
             let actual =
                 IlDecoding.decodeInstructions (IlTokenUniverse.Metadata sourceAssembly) bytes
+                |> List.ofSeq
 
             List.length actual |> shouldEqual (List.length expected)
 
             List.zip expected actual
-            |> List.iter (fun ((e, eOff), (a, aOff)) ->
+            |> List.iter (fun ((e, eOff), struct (a, aOff)) ->
                 if not (opsEqual e a) then
                     failwith $"expected %O{e} at %i{eOff} but decoded %O{a} at %i{aOff}"
 
@@ -509,7 +513,7 @@ module TestIlDecoding =
             | Ok decoded, _ ->
                 let rendered =
                     decoded
-                    |> List.map (fun (op, off) -> $"%O{op} at %i{off}")
+                    |> Seq.map (fun struct (op, off) -> $"%O{op} at %i{off}")
                     |> String.concat "; "
 
                 failwith $"a truncated switch decoded to [%s{rendered}]"
@@ -556,7 +560,7 @@ module TestIlDecoding =
     [<Test>]
     let ``an empty body decodes to no instructions`` () =
         IlDecoding.decodeInstructions (IlTokenUniverse.Metadata sourceAssembly) [||]
-        |> List.isEmpty
+        |> Seq.isEmpty
         |> shouldEqual true
 
     [<Test>]
@@ -574,11 +578,12 @@ module TestIlDecoding =
 
         let actual =
             IlDecoding.decodeInstructions (IlTokenUniverse.Metadata sourceAssembly) bytes
+            |> List.ofSeq
 
         List.length actual |> shouldEqual (List.length expected)
 
         List.zip expected actual
-        |> List.iter (fun ((e, eOff), (a, aOff)) ->
+        |> List.iter (fun ((e, eOff), struct (a, aOff)) ->
             opsEqual e a |> shouldEqual true
             aOff |> shouldEqual eOff
         )
@@ -607,6 +612,7 @@ module TestIlDecoding =
 
                 let decoded =
                     IlDecoding.decodeInstructions (IlTokenUniverse.Metadata assemblyName) ilBytes
+                    |> List.ofSeq
 
                 let describe () =
                     let name = metadataReader.GetString methodDef.Name
@@ -621,7 +627,7 @@ module TestIlDecoding =
 
                 let mutable expectedOffset = 0
 
-                for op, offset in decoded do
+                for struct (op, offset) in decoded do
                     if offset <> expectedOffset then
                         failwith
                             $"%s{describe ()}: instruction %O{op} is at offset %i{offset}, but the preceding instructions occupy %i{expectedOffset} bytes"
@@ -821,17 +827,19 @@ module TestIlDecoding =
 
             let outcome =
                 try
-                    IlDecoding.decodeInstructions IlTokenUniverse.DynamicScope bytes |> Ok
+                    IlDecoding.decodeInstructions IlTokenUniverse.DynamicScope bytes
+                    |> List.ofSeq
+                    |> Ok
                 with e ->
                     Error e
 
-            let render (decoded : (IlOp * int) list) : string =
+            let render (decoded : struct (IlOp * int) list) : string =
                 decoded
-                |> List.map (fun (op, off) -> $"%O{op} at %i{off}")
+                |> List.map (fun struct (op, off) -> $"%O{op} at %i{off}")
                 |> String.concat "; "
 
             match admitted, outcome with
-            | true, Ok [ IlOp.UnaryMetadataToken (actualOp, MetadataOperand.FromDynamicScope actualIndex), 0 ] when
+            | true, Ok [ struct (IlOp.UnaryMetadataToken (actualOp, MetadataOperand.FromDynamicScope actualIndex), 0) ] when
                 actualOp = op && actualIndex = index
                 ->
                 ()

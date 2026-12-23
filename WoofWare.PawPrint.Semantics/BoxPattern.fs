@@ -67,10 +67,10 @@ module BoxPattern =
 
         // The instruction after the one at `offset`, with its offset, where it is in the same block.
         let nextInBlock (offset : int) : (IlOp * int) option =
-            let next = offset + IlOp.NumberOfBytes body.Locations.[offset]
+            let next = offset + IlOp.NumberOfBytes (body.Instructions.AtOffset offset)
 
-            match body.Locations.TryFind next with
-            | Some op when not (starts.Contains next) -> Some (op, next)
+            match body.Instructions.TryAtOffset next with
+            | ValueSome op when not (starts.Contains next) -> Some (op, next)
             | _ -> None
 
         let isBranchOnValue (op : IlOp) : bool =
@@ -81,8 +81,8 @@ module BoxPattern =
             | IlOp.UnaryConst (UnaryConstIlOp.Brfalse_s _) -> true
             | _ -> false
 
-        match body.Locations.TryFind boxOffset with
-        | Some (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Box, _)) -> ()
+        match body.Instructions.TryAtOffset boxOffset with
+        | ValueSome (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Box, _)) -> ()
         | other -> invalidArg (nameof boxOffset) $"The instruction at offset %d{boxOffset} is %O{other}, not a box"
 
         match nextInBlock boxOffset with

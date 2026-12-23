@@ -830,8 +830,7 @@ public unsafe struct PointerWrapper
 
         let instructions : MethodInstructions =
             { MethodInstructions.onlyRet () with
-                Instructions = [ op, 0 ]
-                Locations = Map.empty |> Map.add 0 op
+                Instructions = IlInstructions.ofOps [ op ]
                 LocalVars =
                     if localVars.IsEmpty then
                         None

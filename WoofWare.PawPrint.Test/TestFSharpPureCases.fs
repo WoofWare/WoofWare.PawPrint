@@ -204,7 +204,7 @@ module TestFSharpPureCases =
                    | None -> false
                    | Some instructions ->
                        instructions.Instructions
-                       |> List.exists (fun (op, _offset) ->
+                       |> Seq.exists (fun struct (op, _offset) ->
                            match op with
                            | IlOp.Nullary NullaryIlOp.Tail -> true
                            | _ -> false

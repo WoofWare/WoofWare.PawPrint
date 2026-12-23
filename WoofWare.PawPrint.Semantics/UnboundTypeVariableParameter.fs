@@ -329,9 +329,9 @@ module UnboundTypeVariableParameter =
     /// imports such a value as that variable, which on .NET 11 is the one argument that passes the
     /// check against a parameter of the same kind (its type is equal, `TYP_UNDEF`; measured). An
     /// operand outside metadata, a dynamic method's, is not read, so may.
-    let private mayPushUnboundValue (assembly : DumpedAssembly) (body : (IlOp * int) list) : bool =
+    let private mayPushUnboundValue (assembly : DumpedAssembly) (body : IlInstructions) : bool =
         body
-        |> List.exists (fun (op, _) ->
+        |> Seq.exists (fun struct (op, _) ->
             match op with
             | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, operand)
             | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Callvirt, operand)
@@ -356,7 +356,7 @@ module UnboundTypeVariableParameter =
         (isCallvirt : bool)
         (constrainedPrefix : bool)
         (callerType : ResolvedTypeIdentity option)
-        (callerBody : (IlOp * int) list option)
+        (callerBody : IlInstructions option)
         : UnboundParameterCheck
         =
         match namedBy assembly token with

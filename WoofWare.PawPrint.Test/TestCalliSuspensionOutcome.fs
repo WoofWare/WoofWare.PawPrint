@@ -32,10 +32,7 @@ module TestCalliSuspensionOutcome =
             let methodState = threadState.MethodState
 
             match MethodBody.tryIl methodState.ExecutingMethod.Body with
-            | Some instructions ->
-                match instructions.Locations.TryGetValue methodState.IlOpIndex with
-                | true, op -> Some op
-                | false, _ -> None
+            | Some body -> body.Instructions.TryAtOffset methodState.IlOpIndex |> ValueOption.toOption
             | None -> None
 
     let private isCalli (op : IlOp) : bool =

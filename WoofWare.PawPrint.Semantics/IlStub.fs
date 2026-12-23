@@ -64,11 +64,11 @@ module IlStub =
             | Some offset -> offset
             | None -> failwith $"logic error: a stub names the label %s{label}, which it never marks"
 
-        let located =
+        let ops =
             ((0, []), code)
             ||> List.fold (fun (offset, acc) element ->
                 match element with
-                | IlStubCode.Op op -> offset + IlOp.NumberOfBytes op, (op, offset) :: acc
+                | IlStubCode.Op op -> offset + IlOp.NumberOfBytes op, op :: acc
                 | IlStubCode.Branch (make, target) ->
                     let next = offset + branchSize
                     let op = IlOp.UnaryConst (make (at target - next))
@@ -76,7 +76,7 @@ module IlStub =
                     if IlOp.NumberOfBytes op <> branchSize then
                         failwith $"logic error: a stub's branch %O{op} is not a long-form branch"
 
-                    next, (op, offset) :: acc
+                    next, op :: acc
                 | IlStubCode.Mark _ -> offset, acc
             )
             |> snd
@@ -99,8 +99,7 @@ module IlStub =
             )
 
         {
-            Instructions = located
-            Locations = located |> List.map (fun (op, offset) -> offset, op) |> Map.ofList
+            Instructions = IlInstructions.ofOps ops
             // The stub linker sets no flags in the header it gives the JIT (`CreateILHeader`,
             // ilstubresolver.cpp).
             LocalsInit = false

@@ -270,12 +270,9 @@ module TestRuntimeAsyncSuspension =
                 ImmutableArray.Empty
                 objectConstructor.Signature
 
-        let ops : (IlOp * int) list = [ IlOp.Nullary NullaryIlOp.Ret, 0 ]
-
         let instructions : MethodInstructions =
             {
-                Instructions = ops
-                Locations = ops |> List.map (fun (op, offset) -> offset, op) |> Map.ofList
+                Instructions = IlInstructions.ofOps [ IlOp.Nullary NullaryIlOp.Ret ]
                 LocalsInit = false
                 LocalVars = None
                 ExceptionRegions = ImmutableArray.Empty

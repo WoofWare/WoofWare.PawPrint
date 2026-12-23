@@ -34,7 +34,7 @@ module TestObjectGetType =
         | None -> failwith $"%s{fullName corelib method} has no IL: %A{method.Body}"
         | Some body ->
             body.Instructions
-            |> List.choose (fun (op, _) ->
+            |> Seq.choose (fun struct (op, _) ->
                 match op with
                 | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, operand)
                 | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Callvirt, operand)
@@ -49,6 +49,7 @@ module TestObjectGetType =
                         failwith $"%s{fullName corelib method} has a dynamic-scope or stub-scope operand"
                 | _ -> None
             )
+            |> List.ofSeq
 
     [<TestCaseSource(nameof coreLibs)>]
     let ``the contract stands in for one method of the CoreLib, Object.GetType`` (which : AuditedCoreLib) : unit =
