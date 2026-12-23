@@ -287,6 +287,11 @@ module TestMarshalOversizeLayout =
                 "HoldsStringAndLargeBufferAndIllegal"
                 Expected.OutOfMemory
                 [ "public StringAndLargeBuffer F;" ; illegal ]
+            // A struct without fields, too large for PawPrint to decide what CoreCLR makes of it as a
+            // field.
+            declare "LayoutKind.Sequential, Size = 65536" "struct" "Fieldless" Expected.Agree []
+            sequential "HoldsFieldlessAndIllegal" Expected.Agree [ "public Fieldless F;" ; illegal ]
+
             // Each is laid out exactly at the limit, or just below it, with a field PawPrint does not
             // size: by its declared size, and by fields that overlap.
             for size in [ limit - 1L ; limit ] do

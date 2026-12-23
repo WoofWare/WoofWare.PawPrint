@@ -4812,7 +4812,10 @@ and CliValueType =
         | Some (FieldMarshalDescriptor.ByValArray _), _ -> native
         | _, CliType.ValueType vt ->
             match vt._Storage with
-            | CliValueTypeStorage.RawBytes _ -> native
+            | CliValueTypeStorage.RawBytes _ ->
+                CliValueType.TryComputeNativeLayout concreteTypes assemblies corelib vt
+                |> Result.map MarshalFieldNative.Nested
+                |> Result.mapError _.Reason
             | CliValueTypeStorage.Fields storage ->
                 CliValueType.OwnFields storage
                 |> CliValueType.ClassifyOwnFields concreteTypes assemblies corelib vt.CharSet
