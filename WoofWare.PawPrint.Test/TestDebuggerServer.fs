@@ -1413,6 +1413,8 @@ class Program
         | "evpMd"
         | "evpMdCtx"
         | "hmacCtx"
+        | "evpCipher"
+        | "evpCipherCtx"
         | "crossStorageOffset"
         | "opaqueHashBits" as kind -> [ $"native:%s{kind}" ]
         | other -> failwith $"native source at %s{path} has unknown kind %s{other}"
