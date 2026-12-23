@@ -14,8 +14,8 @@ open WoofWare.PawPrint
 /// such a type as a field. PawPrint refuses to answer for each of those, and must agree with real
 /// .NET right up to the limit.
 ///
-/// Two shapes over the limit have an answer in real .NET which PawPrint refuses to give; see
-/// `Over.Answered`.
+/// Some shapes over the limit have an answer in real .NET which PawPrint refuses to give; see
+/// `Expected.Answered`.
 ///
 /// The oracle is real .NET, in-process, for the reason `TestMarshalEnumFieldLayout` gives: the
 /// corpus is a library with no entry point and no static state. Nothing here creates an instance of
@@ -40,7 +40,8 @@ module TestMarshalOversizeLayout =
     /// have 29 bits.
     let private maxSizeConst : int64 = 0x1fffffffL
 
-    /// What the shape's exact native size, computed without overflow, says of it.
+    /// What the shape's native size says of it. The size meant here is the extent of its padded
+    /// fields, computed without overflow, which is not always what real .NET computes.
     [<RequireQualifiedAccess>]
     type private Expected =
         /// Below the limit: PawPrint gives real .NET's answer, whether a size or a refusal to
@@ -51,7 +52,8 @@ module TestMarshalOversizeLayout =
         /// At or over the limit, but real .NET answers: CoreCLR multiplies one field's `SizeConst`,
         /// or an inline array's length, by the element size modulo 2^32, so that the size it
         /// reports is not the size of the type; and it does not apply the limit to a blittable
-        /// type, whose size it takes from the managed layout.
+        /// type, whose size it takes from the managed layout. Nor does it pad an inline array's
+        /// elements, whose product may then be below the limit where the padded extent is not.
         | Answered
 
     type private Shape =
@@ -282,6 +284,18 @@ module TestMarshalOversizeLayout =
                 Declaration =
                     $"""[InlineArray(8)] public struct InlineOver {{ %s{byValArray "byte" 0x10000000L "F"} }}"""
                 Expected = Expected.OutOfMemory
+            }
+            // Two unpadded elements are 0x7fffffea bytes, and two padded to their alignment 0x7ffffff0.
+            declare
+                "LayoutKind.Sequential, Size = 0x3ffffff5"
+                "struct"
+                "Unpadded"
+                Expected.Agree
+                [ "public long L;" ; byValArray "byte" 1L "B" ]
+            {
+                Name = "InlineUnpadded"
+                Declaration = "[InlineArray(2)] public struct InlineUnpadded { public Unpadded F; }"
+                Expected = Expected.Answered
             }
             {
                 Name = "InlineWraps"

@@ -4668,12 +4668,13 @@ and CliValueType =
                     roundUp alignment currentEnd
 
             if totalSize >= MAX_SIZE_FOR_INTEROP then
-                // Measured on real .NET, two kinds of type have an answer here all the same. One is a
-                // blittable type, sized by its managed layout, which only a declared `Size` can make
-                // this large. The other is an `[InlineArray]` type whose size wraps, since CoreCLR
-                // multiplies its element's size by its length modulo 2^32.
+                // Measured on real .NET, two kinds of type may have an answer here all the same. One is
+                // a blittable type, sized by its managed layout, which only a declared `Size` can make
+                // this large. The other is an `[InlineArray]` type: CoreCLR multiplies its element's
+                // native size by its length, modulo 2^32 and without padding between the elements, so
+                // the product may wrap, or be below the limit where the padded extent is not.
                 MarshalSizeError.NotImplemented
-                    $"the native layout of %s{typeName} takes %d{totalSize} bytes, and CoreCLR throws OutOfMemoryException for %d{MAX_SIZE_FOR_INTEROP} or more, unless the type is blittable or is an inline array whose size wraps modulo 2^32; PawPrint models none of these"
+                    $"the native layout of %s{typeName} takes %d{totalSize} bytes, and CoreCLR throws OutOfMemoryException for %d{MAX_SIZE_FOR_INTEROP} or more, unless the type is blittable or is an inline array, whose size it computes otherwise; PawPrint models none of these"
                 |> Result.Error
             else
 
