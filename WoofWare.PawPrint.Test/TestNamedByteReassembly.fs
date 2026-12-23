@@ -472,10 +472,14 @@ module TestNamedByteReassembly =
                     )
 
                 let! withPointer = Gen.elements [ true ; false ]
-                return stores, withPointer
+                let! pointee = Gen.elements [ ValueNone ; ValueSome (onTheStack 4) ]
+                return stores, withPointer, pointee
             }
 
-        let property (stores : (string * bool * byte) list, withPointer : bool) : unit =
+        let property
+            (stores : (string * bool * byte) list, withPointer : bool, pointee : NativeIntSource voption)
+            : unit
+            =
             let fresh =
                 explicitStruct
                     outerType
@@ -500,12 +504,96 @@ module TestNamedByteReassembly =
                 )
 
             let _, _, last = List.last stores
+            let expected = CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim last))
 
             for name in names do
                 CliValueType.DereferenceFieldById (FieldId.named name) value
-                |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim last)))
+                |> shouldEqual expected
+
+            // The same stores, `A` being a field of a struct which `B` overlaps.
+            let pointer =
+                match pointee with
+                | ValueNone -> leafZero Leaf.NativeInt
+                | ValueSome source -> CliType.Numeric (CliNumericType.NativeInt source)
+
+            let inner =
+                explicitStruct
+                    innerType
+                    16
+                    [
+                        field "Pointer" 0 (leafZero Leaf.NativeInt) (leafType Leaf.NativeInt)
+                        field "A" 8 (leafZero Leaf.Byte) (leafType Leaf.Byte)
+                    ]
+                |> CliValueType.WithFieldSetById (FieldId.named "Pointer") pointer
+
+            let whole = FieldId.named "Whole"
+
+            let nested =
+                (explicitStruct
+                    outerType
+                    16
+                    [
+                        field "Whole" 0 (CliType.ValueType inner) innerType
+                        field "B" 8 (leafZero Leaf.Byte) (leafType Leaf.Byte)
+                    ],
+                 stores)
+                ||> List.fold (fun value (name, signed, byte) ->
+                    let stored =
+                        if signed then
+                            CliNumericType.Int8 (Microsoft.FSharp.Core.Operators.sbyte<byte> byte)
+                        else
+                            CliNumericType.UInt8 (UInt8Source.Verbatim byte)
+
+                    if name = "B" then
+                        CliValueType.WithFieldSetById (FieldId.named "B") (CliType.Numeric stored) value
+                    else
+                        match CliValueType.DereferenceFieldById whole value with
+                        | CliType.ValueType current ->
+                            let updated =
+                                CliValueType.WithFieldSetById (FieldId.named "A") (CliType.Numeric stored) current
+
+                            CliValueType.WithFieldSetById whole (CliType.ValueType updated) value
+                        | other -> failwith $"expected a struct, got %O{other}"
+                )
+
+            CliValueType.DereferenceFieldById (FieldId.named "B") nested
+            |> shouldEqual expected
+
+            match CliValueType.DereferenceFieldById whole nested with
+            | CliType.ValueType inner ->
+                CliValueType.DereferenceFieldById (FieldId.named "A") inner
+                |> shouldEqual expected
+
+                CliValueType.DereferenceFieldById (FieldId.named "Pointer") inner
+                |> shouldEqual pointer
+            | other -> failwith $"expected a struct, got %O{other}"
 
         Check.One (config, Prop.forAll (Arb.fromGen gen) property)
+
+    /// Work which doubled at each level of nesting would not finish at this depth.
+    [<Test>]
+    let ``deeply nested overlapping structs are laid out, read and compared in reasonable time`` () : unit =
+        let rec nest (depth : int) (contents : CliType) : CliType =
+            if depth = 0 then
+                contents
+            else
+                [ field "Inner" 0 contents innerType ]
+                |> explicitStruct innerType 4
+                |> CliType.ValueType
+                |> nest (depth - 1)
+
+        let deep (value : int) : CliType =
+            CliType.Numeric (CliNumericType.Int32 value) |> nest 60
+
+        let value =
+            explicitStruct outerType 4 [ field "A" 0 (deep 0) innerType ; field "B" 0 (deep 0) innerType ]
+            |> CliValueType.WithFieldSetById (FieldId.named "A") (deep 5)
+
+        CliValueType.DereferenceFieldById (FieldId.named "B") value
+        |> CliType.ToBytes
+        |> shouldEqual [| 5uy ; 0uy ; 0uy ; 0uy |]
+
+        (deep 5 = deep 5) |> shouldEqual true
 
     /// A struct whose padding holds a name is still a struct. `UInt8SourceNotByteAddressable` is a
     /// cell that is a single byte, which a store may replace whole.

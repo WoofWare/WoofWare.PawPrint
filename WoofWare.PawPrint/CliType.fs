@@ -573,6 +573,14 @@ type CliType =
             failwith
                 $"CliType.MarshalFieldOffset: the native layout of %O{declaringType} places field %O{field} %d{matching.Length} times"
 
+    /// The zero of `value`'s shape, if the evaluation stack holds such a value as a single number,
+    /// pointer or reference: a primitive, or a value type which it holds as one, such as `IntPtr`
+    /// or an enum. `ValueNone` for any other struct.
+    static member internal TryScalarZero (value : CliType) : CliType voption =
+        match value with
+        | CliType.ValueType vt when vt._PrimitiveLikeKind.IsNone && not vt._IsEnum -> ValueNone
+        | _ -> ValueSome (CliType.ZeroLike value)
+
     static member ToBytes (t : CliType) : byte[] =
         match t with
         | CliType.Numeric n -> CliNumericType.ToBytes n
@@ -1684,10 +1692,11 @@ and CliConcreteField =
         {
             Name : string
             Contents : CliType
-            /// The zero of the field's type, in the CLI shape the field was laid out with. A store
+            /// The zero of the field's type, if that is a scalar (`CliType.TryScalarZero`). A store
             /// through a pointer to another type of the same size replaces `Contents` whole, so
-            /// that `Contents` need not be of this shape.
-            DeclaredZero : CliType
+            /// that `Contents` need not be of this shape. `ValueNone` for a struct, whose own
+            /// fields each say what they were declared as.
+            DeclaredScalar : CliType voption
             Offset : int
             Size : int
             Alignment : int
@@ -2175,7 +2184,7 @@ and CliValueType =
                     Id = field.Id
                     Name = field.Name
                     Contents = field.Contents
-                    DeclaredZero = CliType.ZeroLike field.Contents
+                    DeclaredScalar = CliType.TryScalarZero field.Contents
                     Offset = offset
                     Size = size.Size
                     Alignment = size.Alignment
@@ -2485,7 +2494,7 @@ and CliValueType =
                                 Id = field.Id
                                 Name = field.Name
                                 Contents = field.Contents
-                                DeclaredZero = CliType.ZeroLike field.Contents
+                                DeclaredScalar = CliType.TryScalarZero field.Contents
                                 Offset = alignedOffset
                                 Size = size.Size
                                 Alignment = size.Alignment
@@ -2550,7 +2559,7 @@ and CliValueType =
                             Id = field.Id
                             Name = field.Name
                             Contents = field.Contents
-                            DeclaredZero = CliType.ZeroLike field.Contents
+                            DeclaredScalar = CliType.TryScalarZero field.Contents
                             Offset = offset
                             Size = size.Size
                             Alignment = size.Alignment
@@ -3759,7 +3768,7 @@ and CliValueType =
                 winner.Offset = targetField.Offset
                 && winner.Size = targetField.Size
                 && winner.Type = targetField.Type
-                && CliType.ZeroLike winner.Contents = CliType.ZeroLike (CliValueType.ReadTemplate targetField)
+                && CliValueType.HoldsDeclaredType winner
             then
                 winner.Contents
             else
@@ -3812,17 +3821,38 @@ and CliValueType =
             failwith
                 $"%s{operation}: cannot read field %s{field.Name}, which other fields overlap: %s{refusal}. Value layout:\n%s{CliValueType.DescribeByteLayout None cvt}"
 
+    /// Whether `field`'s cell is of the shape its type was declared with, at every depth. It is not
+    /// after a store through a pointer to another type of the same size.
+    static member private HoldsDeclaredType (field : CliConcreteField) : bool =
+        let fieldsHoldDeclaredTypes (held : CliValueType) : bool =
+            match held._Storage with
+            | CliValueTypeStorage.RawBytes _ -> true
+            | CliValueTypeStorage.Fields storage -> storage.Fields |> List.forall CliValueType.HoldsDeclaredType
+
+        match field.DeclaredScalar, field.Contents with
+        | ValueSome (CliType.Numeric declared), CliType.Numeric held -> CliNumericType.SameKind declared held
+        | ValueSome (CliType.Bool _), CliType.Bool _
+        | ValueSome (CliType.Char _), CliType.Char _
+        | ValueSome (CliType.ObjectRef _), CliType.ObjectRef _
+        | ValueSome (CliType.RuntimePointer _), CliType.RuntimePointer _ -> true
+        | ValueSome (CliType.ValueType declared), CliType.ValueType held ->
+            declared._Declared = held._Declared && fieldsHoldDeclaredTypes held
+        | ValueNone, CliType.ValueType held -> held._Declared = field.Type && fieldsHoldDeclaredTypes held
+        | ValueNone, _
+        | ValueSome _, _ -> false
+
     /// A value of the shape which bytes are read as when they are read as `field`: that of its
-    /// declared type, whatever number a store through a pointer left in its cell. A number of
+    /// declared type, whatever scalar a store through a pointer left in its cell. A number of
     /// another type would otherwise be read back silently as that type's value.
     ///
-    /// A struct stored whole over the field is the exception. Accesses to the field as that struct
-    /// find it by the cell's holding one, and nothing mistakes a struct for a number.
+    /// A struct stored whole over a scalar, or the reverse, is the exception. Accesses to the field
+    /// as the type stored find it by the cell's holding one, and nothing mistakes a struct for a
+    /// scalar.
     static member private ReadTemplate (field : CliConcreteField) : CliType =
-        match field.Contents with
-        // Everything else that is held as a value type is a number to the evaluation stack.
-        | CliType.ValueType held when held._PrimitiveLikeKind.IsNone && not held._IsEnum -> field.Contents
-        | _ -> field.DeclaredZero
+        match field.DeclaredScalar with
+        | ValueSome declared when (CliType.TryScalarZero field.Contents).IsSome -> declared
+        | ValueSome _
+        | ValueNone -> field.Contents
 
     /// What `field`'s type makes of `bytes`, per `CliType.TryOfSymbolicBytesLike`.
     static member private TryReadField (field : CliConcreteField) (bytes : UInt8Source[]) : Result<CliType, string> =
@@ -5382,7 +5412,7 @@ and CliValueType =
                         let fieldBytes = Array.zeroCreate<byte> field.Size
                         Array.blit bytes field.Offset fieldBytes 0 field.Size
 
-                        let contents = cliTypeOfBytesLike field.Contents fieldBytes
+                        let contents = cliTypeOfBytesLike (CliValueType.ReadTemplate field) fieldBytes
 
                         { field with
                             Contents = contents

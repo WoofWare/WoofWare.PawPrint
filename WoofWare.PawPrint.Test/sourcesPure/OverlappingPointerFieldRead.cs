@@ -118,6 +118,22 @@ public static unsafe class Program
         public int J;
     }
 
+    private struct PointerAndByte
+    {
+        public int* Pointer;
+        public byte B;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    private struct NestedByteUnion
+    {
+        [FieldOffset(0)]
+        public PointerAndByte Whole;
+
+        [FieldOffset(8)]
+        public byte Alias;
+    }
+
     private sealed class Holder
     {
         public PointerUnion Pointers;
@@ -233,6 +249,20 @@ public static unsafe class Program
         if (((Halves*) &number.I)->High != 2) return 56;
         ((Halves*) &number.I)->Low = 5;
         if (number.J != 0x00020005) return 57;
+
+        // The same, for a field of a struct which another field overlaps.
+        int pointee = 13;
+        NestedByteUnion nested = default;
+        Unsafe.Write<sbyte>(&nested.Whole.B, -1);
+        if (nested.Whole.B != 255) return 58;
+
+        nested.Alias = 254;
+        if (nested.Whole.B != 254) return 59;
+
+        nested.Whole.Pointer = &pointee;
+        Unsafe.Write<sbyte>(&nested.Whole.B, -3);
+        if (nested.Alias != 253) return 60;
+        if (nested.Whole.B != 253 || *nested.Whole.Pointer != 13) return 61;
 
         return 0;
     }
