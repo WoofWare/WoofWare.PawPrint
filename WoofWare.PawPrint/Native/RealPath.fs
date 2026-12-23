@@ -270,7 +270,9 @@ module RealPath =
     /// has been removed, or its path is longer than PATH_MAX), it climbs to the root instead, and
     /// looks in each directory above for the one it came from. Its answer then depends on what it may
     /// read up there, so all of that is refused.
-    let private darwinGetcwd (calls : Calls) : Result<byte[], UnixError> =
+    ///
+    /// Beside the path is the directory's device.
+    let private darwinGetcwd (calls : Calls) : Result<byte[] * int64, UnixError> =
         let here = [| '.'B |]
 
         // Measured on Darwin 27.3 as an ordinary user, over the owner's permissions of the current
@@ -309,13 +311,28 @@ module RealPath =
         | Error error -> climbs $"the kernel cannot say where the current directory is (%O{error})"
         | Ok directory ->
             // The directories above must all be searchable too.
-            stat calls SymlinkPolicy.Follow directory |> Result.map (fun _ -> directory)
+            stat calls SymlinkPolicy.Follow directory
+            |> Result.map (fun status -> directory, status.DeviceId)
+
+    /// What `statfs(path)` leaves in errno, if it fails.
+    let private statfsErrno (calls : Calls) (path : byte[]) : UnixError option =
+        let answer =
+            refusing
+                calls
+                "statfs"
+                (fun () ->
+                    UnixPathResolution.statfs
+                        (calls.Kernel.Caller calls.Thread)
+                        (pathArgument calls path)
+                        (UserBuffer.Mapped KernelAddress.ByValue)
+                        calls.Kernel.System
+                )
+
+        match answer with
+        | FileSystemStatisticsAnswer.Reported _ -> None
+        | FileSystemStatisticsAnswer.Failed error -> Some error
 
     /// Darwin's `realpath$DARWIN_EXTSN`, which is the variant the shim links.
-    ///
-    /// Not modelled is what the C does on reaching another device: it takes the mount point's path
-    /// from `statfs`, for a volume whose own name differs from the directory it is mounted on. The
-    /// path walked here to reach a mount point is that same path.
     let private darwin (calls : Calls) (path : byte[]) : RealPathAnswer =
         // Every buffer in the C is this long, and holds a terminator.
         let pathMax = pathMax calls
@@ -324,9 +341,22 @@ module RealPath =
 
         let tooLong = RealPathAnswer.Failed UnixError.ENAMETOOLONG
 
-        let rec walk (resolved : byte[]) (left : byte[]) (links : int) : RealPathAnswer =
+        // The C asks `stat("/")` for this, which the kernel refuses to answer on an NFS root, having
+        // no size to give for a directory there.
+        let rootDevice = VirtualFileSystem.deviceId
+
+        // `device` is the one the last component looked up was on, and `errno` what the calls so far
+        // have left there.
+        let rec walk
+            (device : int64)
+            (errno : UnixError option)
+            (resolved : byte[])
+            (left : byte[])
+            (links : int)
+            : RealPathAnswer
+            =
             if left.Length = 0 then
-                RealPathAnswer.Resolved (ImmutableArray.CreateRange (trimmed resolved), None)
+                RealPathAnswer.Resolved (ImmutableArray.CreateRange (trimmed resolved), errno)
             else
 
             let part = Array.takeWhile (fun b -> b <> slash) left
@@ -341,7 +371,7 @@ module RealPath =
 
             match part with
             | [||]
-            | [| '.'B |] -> walk resolved left links
+            | [| '.'B |] -> walk device errno resolved left links
             | [| '.'B ; '.'B |] ->
                 let resolved =
                     if resolved.Length > 1 then
@@ -349,7 +379,7 @@ module RealPath =
                     else
                         resolved
 
-                walk resolved left links
+                walk device errno resolved left links
             | _ ->
 
             let candidate = Array.append resolved part
@@ -360,12 +390,25 @@ module RealPath =
 
             match stat calls SymlinkPolicy.NoFollowFinal candidate with
             | Error error -> RealPathAnswer.Failed error
-            // The C answers the entry's own spelling, which `getattrlist` gives it, since a lookup
-            // there can find an entry by another. The kernel refuses such a lookup.
-            | Ok status when status.Mode &&& 0o170000 <> 0o120000 -> walk candidate left links
-            | Ok _ ->
+            | Ok status ->
 
-            if links > maxLinks then
+            // On reaching another device the C asks `statfs` for the mount point, and takes its path
+            // as the answer so far. The path walked here to reach a mount point is that same path, so
+            // all that is left of this is the errno of a `statfs` that fails, which the C ignores. It
+            // follows a link that the walk may yet resolve in its own way.
+            let errno =
+                if status.DeviceId = device then
+                    errno
+                else
+                    statfsErrno calls candidate |> Option.orElse errno
+
+            let device = status.DeviceId
+
+            if status.Mode &&& 0o170000 <> 0o120000 then
+                // The C answers the entry's own spelling, which `getattrlist` gives it, since a lookup
+                // there can find an entry by another. The kernel refuses such a lookup.
+                walk device errno candidate left links
+            elif links > maxLinks then
                 RealPathAnswer.Failed UnixError.ELOOP
             else
 
@@ -374,10 +417,14 @@ module RealPath =
             | Ok [||] -> RealPathAnswer.Failed UnixError.ENOENT
             | Ok target ->
 
-            let resolved = if target.[0] = slash then [| slash |] else resolved
+            let resolved, device =
+                if target.[0] = slash then
+                    [| slash |], rootDevice
+                else
+                    resolved, device
 
             if not hadSlash then
-                walk resolved target (links + 1)
+                walk device errno resolved target (links + 1)
             elif Array.last target <> slash && target.Length + 1 >= pathMax then
                 tooLong
             else
@@ -387,7 +434,7 @@ module RealPath =
             if left.Length >= pathMax then
                 tooLong
             else
-                walk resolved left (links + 1)
+                walk device errno resolved left (links + 1)
 
         if path.Length = 0 then
             RealPathAnswer.Failed UnixError.ENOENT
@@ -395,17 +442,17 @@ module RealPath =
             if path.Length - 1 >= pathMax then
                 tooLong
             else
-                walk [| slash |] path.[1..] 0
+                walk rootDevice None [| slash |] path.[1..] 0
         else
 
         match darwinGetcwd calls with
         | Error error -> RealPathAnswer.Failed error
-        | Ok directory ->
+        | Ok (directory, device) ->
 
         if path.Length >= pathMax then
             tooLong
         else
-            walk directory path 0
+            walk device None directory path 0
 
     /// `realpath(path, NULL)` on `thread`, where `path` is the C string's bytes without its
     /// terminator.
