@@ -37,8 +37,8 @@ module NativeEnvironment =
                 // `Environment.ProcessorCount` is documented as always
                 // positive, and CoreLib callers (ThreadPool sizing,
                 // `Parallel` partitioning) divide by it.
-                // `UnixBootImage.withProcessorCount` refuses such a count, so
-                // this is an assertion: the guest must never observe a value
+                // No machine boots with such a count, so this is an assertion:
+                // the guest must never observe a value
                 // that the real property could not produce.
                 failwith
                     $"Environment.GetProcessorCount: kernel ProcessorCount is %d{processorCount}, which is not a legal value for Environment.ProcessorCount (must be at least 1)"
