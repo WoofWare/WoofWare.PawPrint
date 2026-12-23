@@ -836,6 +836,22 @@ module TestStoreWidthThroughFieldByref =
                         failwith
                             $"only %d{count} of 1000 cases store through %O{writer} over a %O{shape} pointer, same type %b{sameType}"
 
+    /// What a store refused for the storage it would write over says. An exception that says none of
+    /// these is a failure of the interpreter and not a refusal.
+    let private refusalDiagnostics : string list =
+        [
+            "refusing byte view"
+            "cannot preserve destination's existing"
+            "would write its bytes over a field declared"
+        ]
+
+    /// The state `store` leaves, or `None` when it refuses the store. Any other exception escapes.
+    let private servedOrRefused (store : unit -> IlMachineState) : IlMachineState option =
+        try
+            Some (store ())
+        with ex when refusalDiagnostics |> List.exists ex.Message.Contains ->
+            None
+
     /// What became of a store that real .NET performs.
     [<RequireQualifiedAccess>]
     type private Outcome =
@@ -863,11 +879,7 @@ module TestStoreWidthThroughFieldByref =
         let expected = containerImage case
         Array.blit stored 0 expected (storeAddress case) stored.Length
 
-        let written =
-            try
-                Some (write case state dest)
-            with _ ->
-                None
+        let written = servedOrRefused (fun () -> write case state dest)
 
         match written with
         | None -> Outcome.Refused
@@ -974,11 +986,7 @@ module TestStoreWidthThroughFieldByref =
             let expected = containerImage case
             Array.blit stored 0 expected (rootIndex case * size) stored.Length
 
-            let written =
-                try
-                    Some (write case state element)
-                with _ ->
-                    None
+            let written = servedOrRefused (fun () -> write case state element)
 
             match written with
             | None -> Outcome.Refused
@@ -1133,12 +1141,7 @@ module TestStoreWidthThroughFieldByref =
                             let state, dest = oneFieldInAnArgument fieldType contents
                             let stored = cellOf kind (GuestBytes.GetBytes 0x7ff8000000000000L)
 
-                            match
-                                try
-                                    storeThrough writer state dest stored |> Some
-                                with _ ->
-                                    None
-                            with
+                            match servedOrRefused (fun () -> storeThrough writer state dest stored) with
                             | None -> ()
                             | Some state ->
                                 let now = IlMachineState.readManagedByref bct state dest
