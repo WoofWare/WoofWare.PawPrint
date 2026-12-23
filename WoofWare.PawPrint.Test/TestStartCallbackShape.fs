@@ -119,8 +119,7 @@ module TestStartCallbackShape =
         let corelibPath = FrameworkUnderTest.requireCoreLibPathOf runtime
         let _, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
-        use stream = File.OpenRead corelibPath
-        let corelib = Assembly.read loggerFactory (Some corelibPath) stream
+        let corelib = Assembly.readFile loggerFactory corelibPath
 
         let expected =
             match runtime with

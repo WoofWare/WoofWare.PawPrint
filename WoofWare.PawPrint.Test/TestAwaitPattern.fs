@@ -747,7 +747,10 @@ module TestAwaitPattern =
         let mutable runtimeAsyncBodies = 0
 
         for path in Directory.GetFiles (frameworkDirectory, "*.dll") |> Array.sort do
-            let assembly = Assembly.readFile loggerFactory path
+            // Past the process-lifetime parse cache, which would keep the whole framework, and
+            // disposed before the next image is read.
+            use stream = File.OpenRead path
+            use assembly = Assembly.read loggerFactory (Some path) stream
             let named = frameworkNamed assembly
 
             for method in assembly.Methods.Values do

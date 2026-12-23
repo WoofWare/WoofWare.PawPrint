@@ -33,7 +33,7 @@
     <Compile Include="TestFrameworkLocatorRatchet.fs" />
     <Compile Include="TestGuestPublish.fs" />
     <Compile Include="TestDispatchFailureRatchet.fs" />
-    <Compile Include="PatchedCoreLib.fs" />
+    <Compile Include="StubCoreLib.fs" />
     <Compile Include="Roslyn.fs" />
     <Compile Include="TestNoHostReads.fs" />
     <Compile Include="TestRoslyn.fs" />

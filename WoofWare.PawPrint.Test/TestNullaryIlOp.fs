@@ -3,7 +3,6 @@ namespace WoofWare.PawPrint.Test
 open System
 open System.Collections.Generic
 open System.Collections.Immutable
-open System.IO
 open System.Reflection.Emit
 open System.Runtime.InteropServices
 open FsCheck
@@ -17,10 +16,8 @@ open WoofWare.PawPrint
 module TestNullaryIlOp =
 
     let private corelib : DumpedAssembly =
-        let corelibPath = HostImage.coreLibPath
         let _, loggerFactory = LoggerFactory.makeTest ()
-        use stream = File.OpenRead corelibPath
-        Assembly.read loggerFactory (Some corelibPath) stream
+        Assembly.readFile loggerFactory HostImage.coreLibPath
 
     let private baseClassTypes : BaseClassTypes<DumpedAssembly> =
         BaseClassTypes.ofCorelib corelib

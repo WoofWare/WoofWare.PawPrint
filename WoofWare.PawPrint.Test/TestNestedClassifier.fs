@@ -269,15 +269,15 @@ module TestNestedClassifier =
         TypeInfo.fullName get outerWithNestedBits |> shouldEqual "Probe.Outer"
 
     /// On compiler output the two facts agree, and the host CLR's `Type.IsNested` and
-    /// `Type.DeclaringType` are the outside oracle for what PawPrint reads off the table. The test
-    /// assembly is F# output, whose closures and nested modules give the sweep some shapes C# does
-    /// not emit.
+    /// `Type.DeclaringType` are the outside oracle for what PawPrint reads off the table.
+    /// `WoofWare.PawPrint.Domain` is F# output, whose closures and nested modules give the sweep some
+    /// shapes C# does not emit.
     [<Test>]
-    let ``IsNested and DeclaringType agree with host reflection over the test assembly`` () : unit =
-        let location = Reflection.Assembly.GetExecutingAssembly().Location
+    let ``IsNested and DeclaringType agree with host reflection over an F# assembly`` () : unit =
+        let hostAssembly = typeof<DumpedAssembly>.Assembly
         let _, loggerFactory = LoggerFactory.makeTest ()
-        let assembly = Assembly.readFile loggerFactory location
-        let hostModule = Reflection.Assembly.GetExecutingAssembly().ManifestModule
+        let assembly = Assembly.readFile loggerFactory hostAssembly.Location
+        let hostModule = hostAssembly.ManifestModule
 
         let disagreements =
             assembly.TypeDefs.Values
@@ -307,4 +307,8 @@ module TestNestedClassifier =
             |> Seq.toList
 
         disagreements |> shouldEqual []
-        assembly.TypeDefs.Count |> shouldBeGreaterThan 100
+
+        assembly.TypeDefs.Values
+        |> Seq.filter _.IsNested
+        |> Seq.length
+        |> shouldBeGreaterThan 500

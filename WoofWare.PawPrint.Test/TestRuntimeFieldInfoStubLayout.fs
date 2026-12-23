@@ -181,8 +181,7 @@ module TestRuntimeFieldInfoStubLayout =
     let private readCorelib (corelibPath : string) : DumpedAssembly =
         let _, loggerFactory = LoggerFactory.makeTest ()
         use _loggerFactoryResource = loggerFactory
-        use stream = File.OpenRead corelibPath
-        Assembly.read loggerFactory (Some corelibPath) stream
+        Assembly.readFile loggerFactory corelibPath
 
     /// The names of the fields `layout` classified, in the stub's declaration order, then the
     /// field of `RuntimeFieldHandleInternal`.
