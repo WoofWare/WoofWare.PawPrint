@@ -45,13 +45,12 @@ module TestStackShape =
                         IlOp.Switch (targets |> Seq.map (relative offset op) |> ImmutableArray.CreateRange)
                     | other -> other
 
-                op, offset
+                op
             )
 
         let instructions =
             {
-                Instructions = laidOut
-                Locations = laidOut |> List.map (fun (op, offset) -> offset, op) |> Map.ofList
+                Instructions = IlInstructions.ofOps laidOut
                 LocalsInit = true
                 LocalVars = None
                 ExceptionRegions = ImmutableArray.CreateRange regions

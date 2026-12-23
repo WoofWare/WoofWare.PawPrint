@@ -347,12 +347,12 @@ module TestRaces =
             && ty.Name = "Backoff"
             && frame.ExecutingMethod.Name = "Exponential"
             ->
-            match
-                MethodBody.tryIl frame.ExecutingMethod.Body
-                |> Option.bind (fun il -> Map.tryFind frame.IlOpIndex il.Locations)
-            with
-            | Some (IlOp.Nullary NullaryIlOp.Mul) -> true
-            | Some _
+            match MethodBody.tryIl frame.ExecutingMethod.Body with
+            | Some body ->
+                match body.Instructions.TryAtOffset frame.IlOpIndex with
+                | ValueSome (IlOp.Nullary NullaryIlOp.Mul) -> true
+                | ValueSome _
+                | ValueNone -> false
             | None -> false
         | Some _
         | None -> false

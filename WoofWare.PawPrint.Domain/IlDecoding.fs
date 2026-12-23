@@ -229,25 +229,24 @@ module IlDecoding =
         ConcurrentDictionary<NullaryIlOp, IlOp> ()
 
     /// <summary>
-    /// Decode a complete IL byte stream, returning each instruction paired with its offset
-    /// from the start of the stream. Offsets are exactly the branch targets and exception
-    /// region boundaries the same body's metadata uses, so they double as program counters.
+    /// Decode a complete IL byte stream, returning its instructions, each at its offset from the
+    /// start of the stream. Offsets are exactly the branch targets and exception region boundaries
+    /// the same body's metadata uses, so they double as program counters.
     /// </summary>
     /// <param name="universe">
     /// The token universe the body's metadata and string operands index into: an assembly's
     /// tables and heaps, or the `DynamicScope` of a method minted by `Reflection.Emit`.
     /// </param>
     /// <param name="ilBytes">The body's IL, with no header and no exception-handling data.</param>
-    let decodeInstructions (universe : IlTokenUniverse) (ilBytes : byte[]) : (IlOp * int) list =
+    let decodeInstructions (universe : IlTokenUniverse) (ilBytes : byte[]) : IlInstructions =
         // A zero-length body decodes to no instructions; `fixed` yields a null pointer for an
         // empty array, which `BlobReader` accepts precisely when the length is zero.
         use bytes = fixed ilBytes
         let mutable reader : BlobReader = BlobReader (bytes, ilBytes.Length)
+        let ops = ImmutableArray.CreateBuilder<IlOp> ()
 
-        let rec readInstructions acc =
-            if reader.Offset >= ilBytes.Length then
-                List.rev acc
-            else
+        let rec readInstructions () : unit =
+            if reader.Offset < ilBytes.Length then
                 let offset = reader.Offset
                 let opCode = readOpCode (&reader)
 
@@ -623,6 +622,14 @@ module IlDecoding =
                     | IlOp.Nullary op -> operandless.GetOrAdd (op, opCode)
                     | _ -> opCode
 
-                readInstructions ((opCode, offset) :: acc)
+                // `IlInstructions` places every instruction by the sizes of those before it, so a
+                // wrong size would put the rest of the body at offsets its branches do not mean.
+                if reader.Offset <> offset + IlOp.NumberOfBytes opCode then
+                    failwith
+                        $"BUG: decoding %O{opCode} at IL offset %i{offset} read %i{reader.Offset - offset} bytes, but IlOp.NumberOfBytes gives it %i{IlOp.NumberOfBytes opCode}"
 
-        readInstructions []
+                ops.Add opCode
+                readInstructions ()
+
+        readInstructions ()
+        IlInstructions.ofOps (ops.ToImmutable ())

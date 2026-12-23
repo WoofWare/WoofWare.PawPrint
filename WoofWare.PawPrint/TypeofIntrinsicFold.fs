@@ -123,17 +123,17 @@ module internal TypeofIntrinsicFold =
         =
         let instructions =
             match currentMethod.Body with
-            | MethodBody.Il instructions -> instructions
+            | MethodBody.Il body -> body.Instructions
             | other ->
                 failwith $"BUG: an ldtoken is executing in %O{currentMethod}, which has no IL body (Body=%A{other})"
 
         let ldtokenOffset = state.ThreadState.[thread].MethodState.IlOpIndex
-        let ldtokenOp = instructions.Locations.[ldtokenOffset]
+        let ldtokenOp = instructions.AtOffset ldtokenOffset
         let callOffset = ldtokenOffset + IlOp.NumberOfBytes ldtokenOp
 
-        match Map.tryFind callOffset instructions.Locations with
-        | None -> state, false
-        | Some callOp ->
+        match instructions.TryAtOffset callOffset with
+        | ValueNone -> state, false
+        | ValueSome callOp ->
 
         let state, isGetTypeFromHandle =
             callsCorelibSystemTypeMethod
@@ -152,9 +152,9 @@ module internal TypeofIntrinsicFold =
 
         let getterOffset = callOffset + IlOp.NumberOfBytes callOp
 
-        match Map.tryFind getterOffset instructions.Locations with
-        | None -> state, false
-        | Some getterOp ->
+        match instructions.TryAtOffset getterOffset with
+        | ValueNone -> state, false
+        | ValueSome getterOp ->
 
         let state, isGetter =
             callsCorelibSystemTypeMethod

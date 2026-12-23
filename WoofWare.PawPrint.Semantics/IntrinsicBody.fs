@@ -246,7 +246,7 @@ module IntrinsicBody =
             false
         else
             body.Instructions
-            |> List.exists (fun (op, _) ->
+            |> Seq.exists (fun struct (op, _) ->
                 match op with
                 | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, MetadataOperand.FromMetadata token)
                 | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Callvirt, MetadataOperand.FromMetadata token) ->
@@ -257,7 +257,7 @@ module IntrinsicBody =
     let private canReturn (body : MethodInstructions) : bool =
         StackFlow.reachable body
         |> Set.exists (fun offset ->
-            match body.Locations.[offset] with
+            match body.Instructions.AtOffset offset with
             | IlOp.Nullary NullaryIlOp.Ret -> true
             | _ -> false
         )
@@ -458,21 +458,27 @@ module IntrinsicBody =
 
         let definition = assembly.Methods.[method]
 
+        // The instructions of a body of exactly two.
+        let onlyTwo (body : MethodInstructions) : (IlOp * IlOp) option =
+            match body.Instructions |> Seq.truncate 3 |> List.ofSeq with
+            | [ struct (first, _) ; struct (second, _) ] -> Some (first, second)
+            | _ -> None
+
         match classify assembly method, definition.Body with
         | IntrinsicBody.JitExpansion expansion, MethodBody.Il body ->
             // `classify` found a call naming the method itself, and this body's only call is this one.
-            match expandSelfCall profile expansion, body.Instructions with
+            match expandSelfCall profile expansion, onlyTwo body with
             | SelfCallExpansion.Constant value,
-              [ IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, MetadataOperand.FromMetadata _), _
-                IlOp.Nullary NullaryIlOp.Ret, _ ] -> Some value
+              Some (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, MetadataOperand.FromMetadata _),
+                    IlOp.Nullary NullaryIlOp.Ret) -> Some value
             | _ -> None
         | IntrinsicBody.OwnIl, MethodBody.Il body ->
             // The VM marks a stub intrinsic, so that the JIT answers a call of it, only by the
             // stub's own `[Intrinsic]`: it honours its class's only on the architecture CoreLib was
             // built for (`fIsHardwareIntrinsic`, methodtablebuilder.cpp). Without it a call of the
             // stub is an ordinary call, whose branch the JIT compiles unless it inlines the stub.
-            match queryOf assembly method, body.Instructions with
-            | Some query, [ IlOp.Nullary NullaryIlOp.LdcI4_0, _ ; IlOp.Nullary NullaryIlOp.Ret, _ ] when
+            match queryOf assembly method, onlyTwo body with
+            | Some query, Some (IlOp.Nullary NullaryIlOp.LdcI4_0, IlOp.Nullary NullaryIlOp.Ret) when
                 MethodInfo.isJITIntrinsic (getMemberRefParentType assembly) assembly.Methods definition
                 && expandSelfCall profile query = SelfCallExpansion.Constant false
                 ->

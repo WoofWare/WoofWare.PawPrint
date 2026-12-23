@@ -457,7 +457,7 @@ module StackShapeTokens =
         : Map<int, TokenShape>
         =
         body.Instructions
-        |> List.choose (fun (instruction, offset) ->
+        |> Seq.choose (fun struct (instruction, offset) ->
             match instruction with
             | _ when not (offsets.Contains offset) -> None
             | IlOp.UnaryMetadataToken (op, MetadataOperand.FromMetadata sourced) ->
@@ -474,4 +474,4 @@ module StackShapeTokens =
             | IlOp.UnaryStringToken _
             | IlOp.Switch _ -> None
         )
-        |> Map.ofList
+        |> Map.ofSeq

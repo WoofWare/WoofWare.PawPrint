@@ -142,18 +142,17 @@ module GuestLocation =
         =
         match MethodInfo.tryIlBody method with
         | None -> None
-        | Some instructions ->
+        | Some body ->
 
         let candidate =
-            instructions.Locations
-            |> Map.toSeq
-            |> Seq.filter (fun (offset, _) -> offset < ilOffset)
+            body.Instructions
+            |> Seq.takeWhile (fun struct (_, offset) -> offset < ilOffset)
             |> Seq.tryLast
 
         match candidate with
-        | Some (offset, IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, _))
-        | Some (offset, IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Calli, _))
-        | Some (offset, IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Callvirt, _)) -> Some offset
+        | Some (struct (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, _), offset))
+        | Some (struct (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Calli, _), offset))
+        | Some (struct (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Callvirt, _), offset)) -> Some offset
         | Some _
         | None -> None
 

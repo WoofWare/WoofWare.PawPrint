@@ -66,13 +66,9 @@ module TestStackFrameCapture =
                 ImmutableArray.Empty
                 ctor.Signature
 
-        let ops : (IlOp * int) list =
-            [ IlOp.Nullary NullaryIlOp.Nop, 0 ; IlOp.Nullary NullaryIlOp.Ret, 1 ]
-
         let instructions : MethodInstructions =
             {
-                Instructions = ops
-                Locations = ops |> List.map (fun (op, offset) -> offset, op) |> Map.ofList
+                Instructions = IlInstructions.ofOps [ IlOp.Nullary NullaryIlOp.Nop ; IlOp.Nullary NullaryIlOp.Ret ]
                 LocalsInit = false
                 LocalVars = None
                 ExceptionRegions = ImmutableArray.Empty

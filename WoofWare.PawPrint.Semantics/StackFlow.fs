@@ -68,12 +68,12 @@ module StackFlow =
     let private stepOf
         (lattice : SlotLattice<'slot>)
         (inputs : StackEffectInputs)
-        (locations : Map<int, IlOp>)
+        (instructions : IlInstructions)
         (offset : int)
         (instruction : IlOp)
         : Result<int * ('slot list -> 'slot array -> 'slot) list, StackShapeError>
         =
-        match StackEffect.ofInstruction inputs locations offset instruction with
+        match StackEffect.ofInstruction inputs instructions offset instruction with
         | Error e -> Error e
         | Ok effect ->
             let rec computes (pushed : Pushed list) (acc : ('slot list -> 'slot array -> 'slot) list) =
@@ -237,8 +237,8 @@ module StackFlow =
     /// instruction control never reaches, which CoreCLR's importer still puts in its graph.
     let private flowGraphOf (body : MethodInstructions) : Map<int, int list> =
         body.Instructions
-        |> List.map (fun (instruction, offset) -> offset, targetsOf offset instruction)
-        |> Map.ofList
+        |> Seq.map (fun struct (instruction, offset) -> offset, targetsOf offset instruction)
+        |> Map.ofSeq
 
     /// The offsets at which the importer starts a basic block: the entry, every branch target,
     /// every handler entry, and the instruction after a conditional branch or `switch`. A value
@@ -246,7 +246,7 @@ module StackFlow =
     let private leadersOf (body : MethodInstructions) : Set<int> =
         let fromInstructions =
             body.Instructions
-            |> List.collect (fun (instruction, offset) ->
+            |> Seq.collect (fun struct (instruction, offset) ->
                 match ControlFlow.successorsOf offset instruction with
                 | Successors.None
                 | Successors.FallThrough -> []
@@ -254,6 +254,7 @@ module StackFlow =
                 | Successors.TargetsAndFallThrough targets -> (offset + IlOp.NumberOfBytes instruction) :: targets
                 | Successors.Leave target -> [ target ]
             )
+            |> List.ofSeq
 
         let handlerOffsets =
             body.ExceptionRegions
@@ -340,7 +341,7 @@ module StackFlow =
     /// of the whole body).
     let private modifiableArguments (body : MethodInstructions) : Set<int> =
         body.Instructions
-        |> List.choose (fun (instruction, _) ->
+        |> Seq.choose (fun struct (instruction, _) ->
             match instruction with
             | IlOp.UnaryConst (UnaryConstIlOp.Starg_s i)
             | IlOp.UnaryConst (UnaryConstIlOp.Ldarga_s i) -> Some (int i)
@@ -348,7 +349,7 @@ module StackFlow =
             | IlOp.UnaryConst (UnaryConstIlOp.Ldarga i) -> Some (int i)
             | _ -> None
         )
-        |> Set.ofList
+        |> Set.ofSeq
 
     /// The conditional branches and `switch`es whose every operand their basic block computes
     /// from values the importer may hold as constants: a literal, a static field (the importer
@@ -367,14 +368,14 @@ module StackFlow =
         : Set<int>
         =
         let leaders = leadersOf body
-        let locations = body.Locations
+        let instructions = body.Instructions
         let modifiable = modifiableArguments body
 
         // Whether each slot the block itself pushed, top first, may be a constant to the importer;
         // the block's entry stack lies below these and is none.
         let _, _, found =
-            ((([] : bool list), false, Set.empty), body.Instructions)
-            ||> List.fold (fun (stack, fallsIn, found) (instruction, offset) ->
+            ((([] : bool list), false, Set.empty), instructions)
+            ||> Seq.fold (fun (stack, fallsIn, found) struct (instruction, offset) ->
                 let stack =
                     if fallsIn && not (leaders.Contains offset) then
                         stack
@@ -393,7 +394,7 @@ module StackFlow =
                         found
 
                 let stack =
-                    match stepOf lattice inputs locations offset instruction with
+                    match stepOf lattice inputs instructions offset instruction with
                     | Error _ -> []
                     | Ok (pops, pushes) ->
                         let pushed = pushes.Length
@@ -478,13 +479,13 @@ module StackFlow =
     /// to them at any time after.
     let private addressedLocals (body : MethodInstructions) : Set<int> =
         body.Instructions
-        |> List.choose (fun (instruction, _) ->
+        |> Seq.choose (fun struct (instruction, _) ->
             match instruction with
             | IlOp.UnaryConst (UnaryConstIlOp.Ldloca_s index) -> Some (int index)
             | IlOp.UnaryConst (UnaryConstIlOp.Ldloca index) -> Some (int index)
             | _ -> None
         )
-        |> Set.ofList
+        |> Set.ofSeq
 
     /// The locals some `finally` or `fault` handler of the body stores to, which may run between a
     /// `leave` and its target.
@@ -502,13 +503,13 @@ module StackFlow =
             |> List.ofSeq
 
         body.Instructions
-        |> List.choose (fun (instruction, offset) ->
+        |> Seq.choose (fun struct (instruction, offset) ->
             if handlers |> List.exists (fun (start, stop) -> start <= offset && offset < stop) then
                 storedLocal instruction
             else
                 None
         )
-        |> Set.ofList
+        |> Set.ofSeq
 
     /// The offsets control can reach from the method's entry or a handler entry, following
     /// branches, fall-through and `leave` but not exceptions. A token on an instruction outside
@@ -518,7 +519,7 @@ module StackFlow =
         let worklist = System.Collections.Generic.Queue<int> ()
 
         let visit (offset : int) : unit =
-            if body.Locations.ContainsKey offset && seen.Add offset then
+            if body.Instructions.HasOffset offset && seen.Add offset then
                 worklist.Enqueue offset
 
         visit 0
@@ -534,7 +535,7 @@ module StackFlow =
 
         while worklist.Count > 0 do
             let offset = worklist.Dequeue ()
-            let instruction = body.Locations.[offset]
+            let instruction = body.Instructions.AtOffset offset
             let fallThrough = offset + IlOp.NumberOfBytes instruction
 
             match ControlFlow.successorsOf offset instruction with
@@ -609,7 +610,7 @@ module StackFlow =
         (body : MethodInstructions)
         : StackFlow<'slot>
         =
-        let locations = body.Locations
+        let instructions = body.Instructions
         let graph = flowGraphOf body
         let components = componentsOf graph
         let entry = System.Collections.Generic.Dictionary<int, Entry> ()
@@ -689,7 +690,7 @@ module StackFlow =
         /// the stack, and the `finally` and `fault` handlers it may run on the way may store to
         /// locals.
         let successors (offset : int) (delivery : Delivery<'slot>) : (int * Delivery<'slot>) list =
-            match ControlFlow.successorsOf offset locations.[offset] with
+            match ControlFlow.successorsOf offset (instructions.AtOffset offset) with
             | Successors.Leave target ->
                 let locals =
                     match delivery with
@@ -709,7 +710,7 @@ module StackFlow =
         /// Where `offset` sends control, and what it delivers there: the stack its instruction
         /// leaves.
         let deliveries (offset : int) : Result<(int * Delivery<'slot>) list, StackShapeError> =
-            let instruction = locations.[offset]
+            let instruction = instructions.AtOffset offset
 
             match entry.[offset] with
             | Entry.Unknown -> Ok (successors offset Delivery.Unknown)
@@ -718,7 +719,7 @@ module StackFlow =
             let stack = entryShapes offset depth
             let locals = localsAt.[offset]
 
-            match stepOf lattice inputs locations offset instruction with
+            match stepOf lattice inputs instructions offset instruction with
             | Error e -> Error e
             | Ok (pops, pushes) ->
 
@@ -739,7 +740,7 @@ module StackFlow =
 
             let targets = successors offset (Delivery.Known (pushed @ rest, locals))
 
-            match targets |> List.tryFind (fun (target, _) -> not (locations.ContainsKey target)) with
+            match targets |> List.tryFind (fun (target, _) -> not (instructions.HasOffset target)) with
             | Some (target, _) -> Error (StackShapeError.BranchOutsideBody (offset, target))
             | None -> Ok targets
 
@@ -756,7 +757,7 @@ module StackFlow =
             let arrivals =
                 targets
                 |> List.choose (fun (target, delivery) ->
-                    if not (locations.ContainsKey target) then
+                    if not (instructions.HasOffset target) then
                         None
                     else
                         match delivery with

@@ -89,7 +89,7 @@ module TestGenericParamOwnerRatchet =
                     if method.RelativeVirtualAddress <> 0 then
                         let body = image.GetMethodBody method.RelativeVirtualAddress
 
-                        for op, _ in
+                        for struct (op, _) in
                             IlDecoding.decodeInstructions (IlTokenUniverse.Metadata assembly) (body.GetILBytes ()) do
                             match op with
                             | IlOp.UnaryMetadataToken (_, MetadataOperand.FromMetadata operand) when

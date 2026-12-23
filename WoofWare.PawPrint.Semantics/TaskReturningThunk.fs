@@ -64,7 +64,7 @@ module VmStub =
     /// method's signature under its instantiation.
     let tokenShapes (corelib : DumpedAssembly) (asyncVariant : TokenShape) (stub : VmStub) : Map<int, TokenShape> =
         stub.Body.Instructions
-        |> List.choose (fun (instruction, offset) ->
+        |> Seq.choose (fun struct (instruction, offset) ->
             match instruction with
             | IlOp.UnaryMetadataToken ((UnaryMetadataTokenIlOp.Call | UnaryMetadataTokenIlOp.Callvirt),
                                        MetadataOperand.FromStubScope index) ->
@@ -98,7 +98,7 @@ module VmStub =
             | IlOp.UnaryStringToken _
             | IlOp.Switch _ -> None
         )
-        |> Map.ofList
+        |> Map.ofSeq
 
 /// <summary>
 /// The task-returning thunk CoreCLR's VM emits as the ordinary variant of a runtime-async method
