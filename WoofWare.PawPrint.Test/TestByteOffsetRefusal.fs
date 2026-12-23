@@ -5,8 +5,7 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// What PawPrint refuses to do with the `Unsafe.ByteOffset` between two storage containers, because it
-/// depends on where they are in memory.
+/// What PawPrint refuses to do with the `Unsafe.ByteOffset` between two storage containers.
 ///
 /// What a guest may do with such an offset is in `sourcesPure/UnsafeByteOffsetStackSlots.cs`, for two
 /// local variables or arguments, and `sourcesPure/CrossArrayOffsetEquality.cs`, for two arrays.

@@ -686,16 +686,19 @@ module NullaryIlOp =
 
     /// `conv.ovf.u` or `conv.ovf.i.un` of the byte offset between two storage containers. Each
     /// overflows on the bits with the top one set: they are a negative number to the first, and one
-    /// too big for a signed native int to the second.
-    let private convOvfChangingSignedness (offset : SyntheticCrossArrayOffset) : Result<NativeIntSource, unit> =
+    /// too big for a signed native int to the second. An offset with no distance is refused, because
+    /// either end could be the higher. `operation` names the opcode in that refusal.
+    let private convOvfChangingSignedness
+        (operation : string)
+        (offset : SyntheticCrossArrayOffset)
+        : Result<NativeIntSource, unit>
+        =
         match SyntheticCrossArrayOffset.tryDistance offset with
         | ValueSome distance when distance < 0L -> Error ()
         | ValueSome _ -> NativeIntSource.SyntheticCrossArrayOffset offset |> Ok
         | ValueNone ->
-            // PawPrint does not model which of the two containers is the higher, which is what decides
-            // whether this overflows. Passing the offset on is the same charity `Conv_I` and
-            // `Conv_ovf_i` extend to byrefs, and keeps later arithmetic refused.
-            NativeIntSource.SyntheticCrossArrayOffset offset |> Ok
+            failwith
+                $"%s{operation}: refusing to convert the byte offset from %O{SyntheticCrossArrayOffset.sourceRoot offset} to %O{SyntheticCrossArrayOffset.targetRoot offset}: whether it overflows depends on which of the two is lower in memory, which PawPrint does not model"
 
     /// The conversion performed by `conv.ovf.u`: treats the source value as
     /// signed and converts it to an unsigned native int, returning `Error ()`
@@ -719,7 +722,8 @@ module NullaryIlOp =
                 Error ()
             else
                 NativeIntSource.Verbatim i |> Ok
-        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset) -> convOvfChangingSignedness offset
+        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset) ->
+            convOvfChangingSignedness "Conv_ovf_u" offset
         | EvalStackValue.Int64 (Int64Source.WidenedNativeInt (src, _)) ->
             // Inversion of `Conv.U8` / `Conv.I8` followed by `Conv.ovf.u`. On a
             // 64-bit interpreter the widening is bit-preserving, so the
@@ -740,7 +744,7 @@ module NullaryIlOp =
                     Error ()
                 else
                     NativeIntSource.Verbatim n |> Ok
-            | NativeIntSource.SyntheticCrossArrayOffset offset -> convOvfChangingSignedness offset
+            | NativeIntSource.SyntheticCrossArrayOffset offset -> convOvfChangingSignedness "Conv_ovf_u" offset
             | NativeIntSource.ManagedPointer _ -> Ok src
             | NativeIntSource.OpaqueHashBits _ -> Ok src
             | NativeIntSource.FunctionPointer methodInfo ->
@@ -955,7 +959,8 @@ module NullaryIlOp =
             // uint32 fits in a signed 64-bit native int, so this cannot fail.
             NativeIntSource.Verbatim (int64<uint32> (uint32<int32> i)) |> Ok
         | EvalStackValue.Int64 (Int64Source.Verbatim i) -> fromUnsignedInt64 i
-        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset) -> convOvfChangingSignedness offset
+        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset) ->
+            convOvfChangingSignedness "Conv_ovf_i_un" offset
         | EvalStackValue.Int64 (Int64Source.WidenedNativeInt (src, _)) ->
             // Inversion of `Conv.I8` / `Conv.U8` followed by `Conv.ovf.i.un`. On
             // a 64-bit interpreter the widening is bit-preserving, so the
@@ -978,7 +983,7 @@ module NullaryIlOp =
         | EvalStackValue.NativeInt src ->
             match src with
             | NativeIntSource.Verbatim n -> fromUnsignedInt64 n
-            | NativeIntSource.SyntheticCrossArrayOffset offset -> convOvfChangingSignedness offset
+            | NativeIntSource.SyntheticCrossArrayOffset offset -> convOvfChangingSignedness "Conv_ovf_i_un" offset
             | NativeIntSource.ManagedPointer _ -> Ok src
             | NativeIntSource.OpaqueHashBits bits -> if bits < 0L then Error () else Ok src
             | NativeIntSource.FunctionPointer methodInfo ->

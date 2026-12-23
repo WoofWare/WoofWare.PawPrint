@@ -1519,8 +1519,8 @@ nothing else:
 
 * `mul` of the low 32 bits of a slot's address uses the bits it would have there. They are the same in
   each run with the same seed.
-* A comparison of `Unsafe.ByteOffset` between two slots of one thread uses the distance between them
-  there.
+* A comparison of `Unsafe.ByteOffset` between two slots of one thread, or a checked cast of it to
+  `nuint`, uses the distance between them there.
 
 It refuses any other arithmetic on either. Every slot is at a multiple of 8, where CoreCLR may put a slot
 smaller than 8 bytes at an address that is not. So two `int` locals that are next to each other are 8
