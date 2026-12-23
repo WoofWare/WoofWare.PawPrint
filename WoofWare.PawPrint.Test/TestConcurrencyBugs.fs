@@ -344,6 +344,16 @@ module TestConcurrencyBugs =
                         }
                 Seeds = defaultSeeds
             }
+
+            {
+                SourceName = "StolenWakeup.cs"
+                Description =
+                    "A consumer checks its condition with `if`, not `while`, round Monitor.Wait. "
+                    + "The thread that pulsed it releases the lock and takes it again before the consumer can, "
+                    + "and empties the queue, so the consumer wakes to an empty queue and Main returns 1."
+                Bad = BadOutcome.ExitCode 1
+                Seeds = defaultSeeds
+            }
         ]
 
     let private demonstrate (scenario : Scenario) : unit =
