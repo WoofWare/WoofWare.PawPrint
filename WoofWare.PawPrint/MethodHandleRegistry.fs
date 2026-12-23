@@ -50,33 +50,17 @@ type MetadataMethodIdentity =
 /// `initLocals`, because it is a property of the method's preparation rather than of its body.
 type MintedDynamicMethodBody =
     {
-        Instructions : (IlOp * int) list
-        Locations : Map<int, IlOp>
+        Instructions : IlInstructions
         LocalVars : ImmutableArray<TypeDefn> option
         ExceptionRegions : ImmutableArray<WoofWare.PawPrint.ExceptionRegion>
     }
 
 [<RequireQualifiedAccess>]
 module MintedDynamicMethodBody =
-    /// Everything about a dynamic method's body that reading its `DynamicResolver` establishes.
-    let make
-        (instructions : (IlOp * int) list)
-        (localVars : ImmutableArray<TypeDefn> option)
-        (exceptionRegions : ImmutableArray<WoofWare.PawPrint.ExceptionRegion>)
-        : MintedDynamicMethodBody
-        =
-        {
-            Instructions = instructions
-            Locations = instructions |> List.map (fun (a, b) -> b, a) |> Map.ofList
-            LocalVars = localVars
-            ExceptionRegions = exceptionRegions
-        }
-
     /// Complete the body with the `initLocals` that was latched at first execution.
     let withLocalsInit (localsInit : bool) (body : MintedDynamicMethodBody) : MethodInstructions =
         {
             Instructions = body.Instructions
-            Locations = body.Locations
             LocalsInit = localsInit
             LocalVars = body.LocalVars
             ExceptionRegions = body.ExceptionRegions

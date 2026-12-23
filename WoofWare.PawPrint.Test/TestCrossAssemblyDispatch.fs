@@ -52,7 +52,7 @@ module TestCrossAssemblyDispatch =
         | None -> failwith $"Expected {assembly.Name.Name}.{typeName}.{methodName} to have an IL body"
         | Some instructions ->
             instructions.Instructions
-            |> List.choose (fun (op, _offset) ->
+            |> Seq.choose (fun struct (op, _offset) ->
                 match op with
                 | IlOp.UnaryStringToken (UnaryStringTokenIlOp.Ldstr, StringOperand.FromMetadata token) ->
                     Some
@@ -65,6 +65,7 @@ module TestCrossAssemblyDispatch =
                     failwith "no assembly read from a PE image can contain a dynamic-scope operand"
                 | _ -> None
             )
+            |> List.ofSeq
 
     let private inspectLdstrByContents
         (assemblies : Map<string, DumpedAssembly>)

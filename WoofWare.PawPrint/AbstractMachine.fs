@@ -570,21 +570,21 @@ module AbstractMachine =
         | MethodBody.AsyncIl _ ->
             failwith
                 $"BUG: reached executeOneStep for {MethodOwner.describe instruction.ExecutingMethod.Owner}::{instruction.ExecutingMethod.Name}, whose frame carries runtime-async IL; IlMachineStateExecution.frameBody gives a frame that IL only as an IL body"
-        | MethodBody.Il instructions ->
+        | MethodBody.Il body ->
 
         let state = StackShapeOfMethod.beforeInstruction baseClassTypes thread state
 
-        match instructions.Locations.TryGetValue instruction.IlOpIndex with
-        | false, _ ->
+        match body.Instructions.TryAtOffset instruction.IlOpIndex with
+        | ValueNone ->
             failwith
                 $"Wanted to execute a nonexistent instruction in {MethodOwner.describe instruction.ExecutingMethod.Owner}.{instruction.ExecutingMethod.Name}"
-        | true, executingInstruction ->
+        | ValueSome executingInstruction ->
 
         // Everything this message needs stays behind the level check, because it runs once per
         // interpreted IL instruction: the assembly lookup is keyed by `AssemblyName` (whose
-        // `FullName` recomputes a public key token), `Map.maxKeyValue` walks the instruction
-        // map, and the parameterised `LogTrace` overload boxes each argument into an `obj[]`
-        // before any provider gets to decide whether it wants the message.
+        // `FullName` recomputes a public key token), and the parameterised `LogTrace` overload
+        // boxes each argument into an `obj[]` before any provider gets to decide whether it wants
+        // the message.
         if logger.IsEnabled LogLevel.Trace then
             // One lookup serves both the type name and the source location. The assembly is
             // resolved from the executing method's *declaring type*, which is what makes it the
@@ -606,7 +606,7 @@ module AbstractMachine =
                     | true, v -> v.Name
                     | false, _ -> "<unrecognised type>"
 
-            let maxIlOpIndex = Map.maxKeyValue instructions.Locations |> fst
+            let maxIlOpIndex = body.Instructions.LastOffset
 
             // The raw program counter, with none of the stepping-back `GuestLocation` does. That
             // exists because a *stuck* thread has already advanced past the call it is parked in;

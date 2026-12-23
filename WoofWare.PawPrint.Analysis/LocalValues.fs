@@ -72,7 +72,9 @@ module internal LocalValues =
         : LocalValues
         =
         let addressedLocals =
-            body.Instructions |> List.choose (fst >> addressed) |> Set.ofList
+            body.Instructions
+            |> Seq.choose (fun struct (op, _) -> addressed op)
+            |> Set.ofSeq
 
         let tracked =
             types
@@ -105,7 +107,7 @@ module internal LocalValues =
         // The locals whose address a `finally` or `fault` handler takes, which a `leave` may run.
         let addressedInHandlers =
             body.Instructions
-            |> List.choose (fun (op, offset) ->
+            |> Seq.choose (fun struct (op, offset) ->
                 if
                     handlerRanges
                     |> List.exists (fun (start, length) -> start <= offset && offset < start + length)
@@ -114,7 +116,7 @@ module internal LocalValues =
                 else
                     None
             )
-            |> Set.ofList
+            |> Set.ofSeq
 
         let everywhere (state : LocalState) : Map<int, LocalState> = tracked |> Map.map (fun _ _ -> state)
 
@@ -161,7 +163,7 @@ module internal LocalValues =
         let worklist = System.Collections.Generic.Queue<int> ()
 
         let arrive (offset : int) (state : Map<int, LocalState>) : unit =
-            if body.Locations.ContainsKey offset then
+            if body.Instructions.HasOffset offset then
                 match entry.TryGetValue offset with
                 | true, existing ->
                     let joined = Map.map (fun index local -> join local existing.[index]) state
@@ -202,7 +204,7 @@ module internal LocalValues =
 
         while worklist.Count > 0 do
             let offset = worklist.Dequeue ()
-            let op = body.Locations.[offset]
+            let op = body.Instructions.AtOffset offset
             let state = after offset op entry.[offset]
             let next = offset + IlOp.NumberOfBytes op
 

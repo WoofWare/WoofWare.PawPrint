@@ -1379,11 +1379,12 @@ public abstract class Shape
         // `SourcedMetadataToken`, whose `AssemblyName` has none. A body that decoded to anything
         // token-bearing here fails this test rather than silently comparing unequal.
         instructions.Instructions
-        |> List.map (fun (op, offset) ->
+        |> Seq.map (fun struct (op, offset) ->
             match op with
             | IlOp.Nullary op -> op, offset
             | other -> failwith $"expected only nullary instructions, got %O{other} at IL_%04x{offset}"
         )
+        |> List.ofSeq
         |> shouldEqual
             [
                 NullaryIlOp.LdArg0, 0
@@ -1392,9 +1393,8 @@ public abstract class Shape
                 NullaryIlOp.Ret, 3
             ]
 
-        instructions.Locations
-        |> Map.toList
-        |> List.map fst
+        [ 0..4 ]
+        |> List.filter instructions.Instructions.HasOffset
         |> shouldEqual [ 0 ; 1 ; 2 ; 3 ]
 
         // A LocalVarSig with a count of zero decodes to no locals, which is a different fact from
@@ -1622,8 +1622,7 @@ public abstract class Shape
     /// carries a `SourcedStringToken`, hence an `AssemblyName`, which has none. An `ldstr` that
     /// decoded to the metadata case here fails rather than silently comparing unequal.
     let private scopeStringOperands (body : MintedDynamicMethodBody) : int list =
-        body.Instructions
-        |> List.map fst
+        [ for struct (op, _) in body.Instructions -> op ]
         |> List.choose (fun op ->
             match op with
             | IlOp.UnaryStringToken (UnaryStringTokenIlOp.Ldstr, operand) ->
@@ -1724,8 +1723,7 @@ public abstract class Shape
     /// `AssemblyName`, which has no equality. A `newarr` that had decoded to the metadata case fails
     /// here rather than silently comparing unequal.
     let private scopeTypeOperands (body : MintedDynamicMethodBody) : int list =
-        body.Instructions
-        |> List.map fst
+        [ for struct (op, _) in body.Instructions -> op ]
         |> List.choose (fun op ->
             match op with
             | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Newarr, operand) ->
@@ -1742,8 +1740,7 @@ public abstract class Shape
     /// separate from it so that a `call` decoded as a metadata token fails here loudly rather than
     /// being silently dropped.
     let private scopeMethodOperands (body : MintedDynamicMethodBody) : int list =
-        body.Instructions
-        |> List.map fst
+        [ for struct (op, _) in body.Instructions -> op ]
         |> List.choose (fun op ->
             match op with
             | IlOp.UnaryMetadataToken ((UnaryMetadataTokenIlOp.Call | UnaryMetadataTokenIlOp.Callvirt | UnaryMetadataTokenIlOp.Newobj),
@@ -1831,8 +1828,7 @@ public abstract class Shape
     /// The `DynamicScope` index every `ldsfld` in a body names. The sibling of
     /// `scopeTypeOperands`, and separate for the same reason.
     let private scopeFieldOperands (body : MintedDynamicMethodBody) : int list =
-        body.Instructions
-        |> List.map fst
+        [ for struct (op, _) in body.Instructions -> op ]
         |> List.choose (fun op ->
             match op with
             | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Ldsfld, operand) ->
@@ -1910,8 +1906,7 @@ public abstract class Shape
     /// The `DynamicScope` index every `ldtoken` in a body names. The sibling of
     /// `scopeTypeOperands`, and separate for the same reason.
     let private scopeLdtokenOperands (body : MintedDynamicMethodBody) : int list =
-        body.Instructions
-        |> List.map fst
+        [ for struct (op, _) in body.Instructions -> op ]
         |> List.choose (fun op ->
             match op with
             | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Ldtoken, operand) ->
@@ -2145,8 +2140,7 @@ public abstract class Shape
             ]
 
         let scopeOperands (body : MintedDynamicMethodBody) : int list =
-            body.Instructions
-            |> List.map fst
+            [ for struct (op, _) in body.Instructions -> op ]
             |> List.choose (fun op ->
                 match op with
                 | IlOp.UnaryMetadataToken (_, MetadataOperand.FromDynamicScope index)
@@ -3135,11 +3129,12 @@ public abstract class Shape
         // Unwrapped to the nullary payload for the same reason as `the body is read back from the
         // resolver`: `IlOp` carries a `SourcedMetadataToken` and so has no equality.
         (definition.GetBody ()).Instructions
-        |> List.map (fun (op, offset) ->
+        |> Seq.map (fun struct (op, offset) ->
             match op with
             | IlOp.Nullary op -> op, offset
             | other -> failwith $"expected only nullary instructions, got %O{other} at IL_%04x{offset}"
         )
+        |> List.ofSeq
         |> shouldEqual
             [
                 NullaryIlOp.LdcI4_1, 0

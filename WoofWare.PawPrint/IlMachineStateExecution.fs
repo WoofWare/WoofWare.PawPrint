@@ -374,10 +374,10 @@ module IlMachineStateExecution =
         let methodState = state.ThreadState.[currentThread].MethodState
 
         match methodState.ExecutingMethod.Body with
-        | MethodBody.Il instructions ->
-            match instructions.Locations.TryGetValue methodState.IlOpIndex with
-            | true, op -> OpcodeFaults.ofIlOp op
-            | false, _ ->
+        | MethodBody.Il body ->
+            match body.Instructions.TryAtOffset methodState.IlOpIndex with
+            | ValueSome op -> OpcodeFaults.ofIlOp op
+            | ValueNone ->
                 failwith
                     $"logic error: %s{MethodOwner.describe methodState.ExecutingMethod.Owner}::%s{methodState.ExecutingMethod.Name} is positioned at IL_%04X{methodState.IlOpIndex}, which is not an instruction offset in that body"
         | body ->
@@ -1098,9 +1098,9 @@ module IlMachineStateExecution =
                         // widens the slots beneath (`StackShapeOfMethod`).
                         let callSite =
                             match activeMethodState.ExecutingMethod.Body with
-                            | MethodBody.Il instructions when advanceProgramCounterOfCaller ->
+                            | MethodBody.Il body when advanceProgramCounterOfCaller ->
                                 Some (
-                                    instructions.Locations.[activeMethodState.IlOpIndex],
+                                    body.Instructions.AtOffset activeMethodState.IlOpIndex,
                                     MethodState.peekNextInstruction activeMethodState
                                 )
                             | _ -> None

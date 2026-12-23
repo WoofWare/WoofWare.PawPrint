@@ -82,7 +82,7 @@ module ControlFlow =
     let landedOn (body : MethodInstructions) : Set<int> =
         let fromInstructions =
             body.Instructions
-            |> List.collect (fun (instruction, offset) ->
+            |> Seq.collect (fun struct (instruction, offset) ->
                 match successorsOf offset instruction with
                 | Successors.None
                 | Successors.FallThrough -> []
@@ -90,6 +90,7 @@ module ControlFlow =
                 | Successors.TargetsAndFallThrough targets -> targets
                 | Successors.Leave target -> [ target ]
             )
+            |> List.ofSeq
 
         let fromHandlers =
             body.ExceptionRegions |> Seq.collect (entries >> snd) |> List.ofSeq
@@ -127,9 +128,9 @@ module ControlFlow =
         |> Map.toSeq
         |> Seq.choose (fun (offset, value) ->
             let instruction =
-                match body.Locations.TryFind offset with
-                | Some instruction -> instruction
-                | None -> invalidArg (nameof constants) $"No instruction starts at offset %d{offset}"
+                match body.Instructions.TryAtOffset offset with
+                | ValueSome instruction -> instruction
+                | ValueNone -> invalidArg (nameof constants) $"No instruction starts at offset %d{offset}"
 
             match successorsOf offset instruction with
             | Successors.FallThrough -> ()
@@ -174,7 +175,7 @@ module ControlFlow =
         let worklist = System.Collections.Generic.Queue<int> ()
 
         let visit (offset : int) : unit =
-            if body.Locations.ContainsKey offset && seen.Add offset then
+            if body.Instructions.HasOffset offset && seen.Add offset then
                 worklist.Enqueue offset
 
         visit 0
@@ -182,7 +183,7 @@ module ControlFlow =
         while worklist.Count > 0 do
             let offset = worklist.Dequeue ()
 
-            for next in successors offset body.Locations.[offset] do
+            for next in successors offset (body.Instructions.AtOffset offset) do
                 visit next
 
             // A handler runs only when something in its protected block has.

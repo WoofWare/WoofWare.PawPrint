@@ -153,7 +153,7 @@ module TestUnsafeStubs =
 
                 let il = method.GetILGenerator ()
 
-                for instruction, _ in stub.Instructions do
+                for struct (instruction, _) in stub.Instructions do
                     emit il generics instruction
 
                 emitted <- emitted + 1

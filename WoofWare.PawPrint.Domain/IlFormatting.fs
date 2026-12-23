@@ -525,7 +525,7 @@ module IlFormatting =
 
             let instructionLines =
                 instructions.Instructions
-                |> List.map (fun (ilOp, offset) -> formatIlOp assembly scope ilOp offset)
+                |> Seq.map (fun struct (ilOp, offset) -> formatIlOp assembly scope ilOp offset)
 
             [
                 yield header

@@ -219,8 +219,12 @@ public static class Entry
             )
             |> TypeMethodSignature.make
 
-        let body =
-            MintedDynamicMethodBody.make [ IlOp.Nullary NullaryIlOp.Ret, 0 ] None ImmutableArray.Empty
+        let body : MintedDynamicMethodBody =
+            {
+                Instructions = IlInstructions.ofOps [ IlOp.Nullary NullaryIlOp.Ret ]
+                LocalVars = None
+                ExceptionRegions = ImmutableArray.Empty
+            }
 
         // `mintDynamicMethod` allocates the `RuntimeMethodInfoStub` through the caller's allocator,
         // so the machine state threads through as the allocation state.

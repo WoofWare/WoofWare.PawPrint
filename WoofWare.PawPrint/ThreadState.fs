@@ -788,8 +788,8 @@ type ThreadState =
     /// `AbstractMachine.executeOneStep` but without the side-effecting machinery.
     ///
     /// Returns:
-    ///   - `Some op` when the active frame has an `Il` body and the current
-    ///     `IlOpIndex` is in its `Locations` map. This is the only case the
+    ///   - `Some op` when the active frame has an `Il` body and an instruction
+    ///     of it starts at the current `IlOpIndex`. This is the only case the
     ///     classifier can reason about; every other case carries no IL.
     ///   - `None` when the active frame's body is `InternalCall`, `PInvoke`,
     ///     or `RuntimeProvided _`. These dispatch through native handlers that
@@ -805,7 +805,7 @@ type ThreadState =
     ///   - the body is `Abstract` — virtual dispatch should already have
     ///     resolved to a concrete override, so reaching this here mirrors
     ///     `AbstractMachine.executeOneStep`'s own BUG path for the same case.
-    ///   - the body is `Il` but the `IlOpIndex` is missing from `Locations`
+    ///   - the body is `Il` but no instruction of it starts at the `IlOpIndex`
     ///     — same invariant the dispatch path asserts; surfacing it here
     ///     means a corrupted PC, not a missing IL handler.
     static member peekNextOp (state : ThreadState) : IlOp option =
@@ -816,12 +816,12 @@ type ThreadState =
         let frame = state.MethodState
 
         match frame.ExecutingMethod.Body with
-        | MethodBody.Il instr ->
-            match instr.Locations.TryGetValue frame.IlOpIndex with
-            | true, op -> Some op
-            | false, _ ->
+        | MethodBody.Il body ->
+            match body.Instructions.TryAtOffset frame.IlOpIndex with
+            | ValueSome op -> Some op
+            | ValueNone ->
                 failwith
-                    $"ThreadState.peekNextOp: IlOpIndex %d{frame.IlOpIndex} is not in Locations for method %s{MethodOwner.describe frame.ExecutingMethod.Owner}.%s{frame.ExecutingMethod.Name}; the PC is corrupt."
+                    $"ThreadState.peekNextOp: no instruction of method %s{MethodOwner.describe frame.ExecutingMethod.Owner}.%s{frame.ExecutingMethod.Name} starts at IlOpIndex %d{frame.IlOpIndex}; the PC is corrupt."
         | MethodBody.InternalCall
         | MethodBody.PInvoke
         | MethodBody.RuntimeProvided _ -> None

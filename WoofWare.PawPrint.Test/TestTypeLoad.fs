@@ -1137,7 +1137,7 @@ public class MissingMethodArgumentBeforeGoneStatic : Provider.KeptGeneric<Missin
             match method.Body with
             | MethodBody.Il body ->
                 body.Instructions
-                |> List.pick (fun (op, _) ->
+                |> Seq.pick (fun struct (op, _) ->
                     match op with
                     | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Ldtoken, MetadataOperand.FromMetadata token) ->
                         Some token.Token

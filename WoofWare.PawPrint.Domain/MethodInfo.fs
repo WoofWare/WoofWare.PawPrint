@@ -128,16 +128,9 @@ type ExceptionRegion =
 type MethodInstructions =
     {
         /// <summary>
-        /// The IL instructions that compose the method body, along with their offset positions.
-        /// Each tuple contains the instruction and its offset in the method body.
+        /// The IL instructions that compose the method body, each at its offset in it.
         /// </summary>
-        Instructions : (IlOp * int) list
-
-        /// <summary>
-        /// A map from instruction offset (program counter) to the corresponding IL operation.
-        /// This is the inverse of Instructions for efficient lookup.
-        /// </summary>
-        Locations : Map<int, IlOp>
+        Instructions : IlInstructions
 
         /// <summary>
         /// Whether local variables in this method should be initialized to their default values.
@@ -159,11 +152,8 @@ type MethodInstructions =
 [<RequireQualifiedAccess>]
 module MethodInstructions =
     let onlyRet () : MethodInstructions =
-        let op = IlOp.Nullary NullaryIlOp.Ret
-
         {
-            Instructions = [ op, 0 ]
-            Locations = Map.empty |> Map.add 0 op
+            Instructions = IlInstructions.ofOps [ IlOp.Nullary NullaryIlOp.Ret ]
             LocalsInit = false
             LocalVars = None
             ExceptionRegions = ImmutableArray.Empty
@@ -1194,7 +1184,7 @@ module MethodInfo =
 
     type private RawMethodBody =
         {
-            Instructions : (IlOp * int) list
+            Instructions : IlInstructions
             LocalInit : bool
             LocalSig : ImmutableArray<TypeDefn> option
             MaxStackSize : int
@@ -1598,7 +1588,6 @@ module MethodInfo =
                     let instructions =
                         {
                             MethodInstructions.Instructions = raw.Instructions
-                            Locations = raw.Instructions |> List.map (fun (a, b) -> b, a) |> Map.ofList
                             LocalsInit = raw.LocalInit
                             LocalVars = raw.LocalSig
                             ExceptionRegions = raw.ExceptionRegions

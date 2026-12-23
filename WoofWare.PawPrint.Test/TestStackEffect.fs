@@ -148,8 +148,9 @@ module TestStackEffect =
 
             match
                 IlDecoding.decodeInstructions (IlTokenUniverse.Metadata (Reflection.AssemblyName "Oracle")) bytes
+                |> List.ofSeq
             with
-            | [ instruction, 0 ] -> row, instruction
+            | [ struct (instruction, 0) ] -> row, instruction
             | other -> failwith $"%s{row.Name} decoded to %A{other}"
         )
 
@@ -162,7 +163,7 @@ module TestStackEffect =
             [
                 for row, instruction in decoded do
                     let effect =
-                        match StackEffect.ofInstruction inputs (Map.ofList [ 0, instruction ]) 0 instruction with
+                        match StackEffect.ofInstruction inputs (IlInstructions.ofOps [ instruction ]) 0 instruction with
                         | Ok effect -> effect
                         | Error e -> failwith $"%s{row.Name}: %O{e}"
 
@@ -195,7 +196,7 @@ module TestStackEffect =
     [<Test>]
     let ``what a value is made from is what the opcode pops`` () : unit =
         for row, instruction in decoded () do
-            match StackEffect.ofInstruction inputs (Map.ofList [ 0, instruction ]) 0 instruction with
+            match StackEffect.ofInstruction inputs (IlInstructions.ofOps [ instruction ]) 0 instruction with
             | Error e -> failwith $"%s{row.Name}: %O{e}"
             | Ok effect ->
                 for pushed in effect.Pushes do
@@ -234,7 +235,7 @@ module TestStackEffect =
                     match
                         StackEffect.ofInstruction
                             (callee arguments returns)
-                            (Map.ofList [ 0, instruction ])
+                            (IlInstructions.ofOps [ instruction ])
                             0
                             instruction
                     with
@@ -259,7 +260,7 @@ module TestStackEffect =
                         { inputs with
                             Callees = Map.empty
                         }
-                        (Map.ofList [ 0, instruction ])
+                        (IlInstructions.ofOps [ instruction ])
                         0
                         instruction
                 with

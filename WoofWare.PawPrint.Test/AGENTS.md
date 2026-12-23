@@ -53,7 +53,7 @@ A test that reads a file from the repository at run time must name it in a `Foot
 
 The test host runs with its GC heap capped at 8 GiB (`System.GC.HeapHardLimit` in both test `.fsproj`s, asserted by each project's `TestGcHeapHardLimit.fs`). Unbounded, the suite's peak RSS exceeds what a 16 GB CI runner has, and the OOM killer reaps the test host mid-run, which reports only "Test host process crashed" with no stderr. The cap is absolute rather than a fraction of the machine so that several concurrent test runs on one machine stay bounded too.
 
-What fills that heap is mostly parsed images. `Assembly.readFile` keeps every parse it makes until the test host exits, and a parse is many times the size of its image: one of CoreLib takes hundreds of megabytes. So read an image through it only if other fixtures read the same one:
+What fills that heap is mostly parsed images. `Assembly.readFile` keeps every parse it makes until the test host exits, and a parse is many times the size of its image: one of CoreLib takes over a hundred megabytes. So read an image through it only if other fixtures read the same one:
 
 * A test that sweeps many images reads each with `Assembly.read` and disposes it before the next.
 * A test that needs an image nobody else reads makes a small one. `StubCoreLib` is for a test that needs a CoreLib only for its name and version.

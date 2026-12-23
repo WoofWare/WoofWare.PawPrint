@@ -2592,8 +2592,12 @@ public static class TypicalHolder<T>
             )
             |> TypeMethodSignature.make
 
-        let body =
-            MintedDynamicMethodBody.make [ IlOp.Nullary NullaryIlOp.Ret, 0 ] None ImmutableArray.Empty
+        let body : MintedDynamicMethodBody =
+            {
+                Instructions = IlInstructions.ofOps [ IlOp.Nullary NullaryIlOp.Ret ]
+                LocalVars = None
+                ExceptionRegions = ImmutableArray.Empty
+            }
 
         let stubAddr, registry, state =
             MethodHandleRegistry.mintDynamicMethod
