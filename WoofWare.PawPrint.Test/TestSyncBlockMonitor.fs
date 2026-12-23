@@ -176,6 +176,12 @@ module TestSyncBlockMonitor =
                 State = state
             }
 
+        // A call which returns nothing, and leaves no state if it throws.
+        let returnsNothing (state : IlMachineState option) : Subject * Answer =
+            match state with
+            | Some state -> withState state, Answer.Nothing
+            | None -> subject, Answer.Threw
+
         match op with
         | Op.FastPath (thread, timeoutMs) ->
             let entered, state =
@@ -186,18 +192,15 @@ module TestSyncBlockMonitor =
             SyncBlockMonitor.enter (ThreadId thread) addr timeoutMs subject.State
             |> progress thread
         | Op.Wait (thread, timeoutMs) ->
-            SyncBlockMonitor.wait (ThreadId thread) addr timeoutMs subject.State
-            |> progress thread
+            match SyncBlockMonitor.wait (ThreadId thread) addr timeoutMs subject.State with
+            | Some begun -> progress thread begun
+            | None -> subject, Answer.Threw
         | Op.Run thread ->
             SyncBlockMonitor.resume (ThreadId thread) addr subject.Sleeps.[thread] subject.State
             |> progress thread
-        | Op.Exit thread ->
-            match SyncBlockMonitor.exit (ThreadId thread) addr subject.State with
-            | Some state -> withState state, Answer.Nothing
-            | None -> subject, Answer.Threw
-        | Op.Pulse thread -> SyncBlockMonitor.pulse (ThreadId thread) addr subject.State |> withState, Answer.Nothing
-        | Op.PulseAll thread ->
-            SyncBlockMonitor.pulseAll (ThreadId thread) addr subject.State |> withState, Answer.Nothing
+        | Op.Exit thread -> SyncBlockMonitor.exit (ThreadId thread) addr subject.State |> returnsNothing
+        | Op.Pulse thread -> SyncBlockMonitor.pulse (ThreadId thread) addr subject.State |> returnsNothing
+        | Op.PulseAll thread -> SyncBlockMonitor.pulseAll (ThreadId thread) addr subject.State |> returnsNothing
         | Op.Tick ticks ->
             let now = subject.State.Kernel.VirtualClockTicks + ticks
 
@@ -218,6 +221,16 @@ module TestSyncBlockMonitor =
             )
 
         syncBlockOf addr subject.State, answers
+
+    /// The calls that throw if `thread` does not hold the monitor.
+    let private callsForTheHolder (thread : int) : Op list =
+        [
+            Op.Exit thread
+            Op.Wait (thread, None)
+            Op.Wait (thread, Some 0)
+            Op.Pulse thread
+            Op.PulseAll thread
+        ]
 
     let private heldBy (thread : int) (depth : int) : SyncBlockLock =
         SyncBlockLock.Held
@@ -733,6 +746,20 @@ module TestSyncBlockMonitor =
                     failwith
                         $"CoreCLR gives %A{expected} and leaves %A{expectedView}\nbut PawPrint gives %A{actual} and leaves %A{actualView}\nafter %A{Seq.toList trace}"
 
+                // `ObjHeader`'s `Wait`, `Pulse` and `PulseAll`, and `Monitor_Exit_Slowpath`, throw for every thread
+                // but the holder, and change nothing. So try them in every state that the schedule reaches.
+                for KeyValue (thread, frame) in expectedModel.Frames do
+                    if
+                        frame = AwareLockModel.Frame.Managed
+                        && thread <> expectedModel.m_HoldingThreadId
+                    then
+                        for call in callsForTheHolder thread do
+                            let _, answer = apply addr call actualSubject
+
+                            if answer <> Answer.Threw then
+                                failwith
+                                    $"%A{call}, by a thread that does not hold the monitor, gives %A{answer}\nafter %A{Seq.toList trace}"
+
                 let startedAt =
                     match op with
                     | Op.Enter (thread, Some timeoutMs) -> startedAt |> Map.add thread (model.NowTicks, timeoutMs)
@@ -932,19 +959,13 @@ module TestSyncBlockMonitor =
     // -------------------------------------------------------------------
 
     [<Test>]
-    let ``Wait, Pulse and PulseAll fail loudly for a thread that does not hold the monitor`` () : unit =
-        for name, op in [ "Wait", Op.Wait (2, None) ; "Pulse", Op.Pulse 2 ; "PulseAll", Op.PulseAll 2 ] do
-            let heldByAnother =
-                Assert.Throws<System.Exception> (fun () -> run 2 [ Op.Enter (1, None) ; op ] |> ignore)
+    let ``Exit, Wait, Pulse and PulseAll throw for a thread that does not hold the monitor`` () : unit =
+        for call in callsForTheHolder 2 do
+            for ops in [ [ call ] ; [ Op.Enter (1, None) ; call ] ] do
+                let answer = run 2 ops |> snd |> List.last
 
-            heldByAnother.Message |> shouldContainText $"Monitor.%s{name} on object"
-            heldByAnother.Message |> shouldContainText "does not own"
-
-            let heldByNobody =
-                Assert.Throws<System.Exception> (fun () -> run 2 [ op ] |> ignore)
-
-            heldByNobody.Message |> shouldContainText $"Monitor.%s{name} on object"
-            heldByNobody.Message |> shouldContainText "Free"
+                if answer <> Answer.Threw then
+                    failwith $"the last of %A{ops} gives %A{answer}"
 
     [<Test>]
     let ``a thread nothing has woken cannot carry on its call`` () : unit =

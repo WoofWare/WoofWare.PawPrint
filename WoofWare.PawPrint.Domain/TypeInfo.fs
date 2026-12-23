@@ -390,9 +390,9 @@ type BaseClassTypes<'corelib> =
         /// wrapper ever sees a return value.
         DuplicateWaitObjectException : TypeInfo<GenericParamFromMetadata, TypeDefn>
         /// `System.Threading.SynchronizationLockException`. Raised by the runtime — not the BCL —
-        /// when a thread releases a monitor it does not own: on .NET 10 CoreCLR's
-        /// `Monitor_Exit_Slowpath` QCall throws it once `Monitor.Exit_FastPath` has reported the
-        /// release an error.
+        /// when a thread releases, waits on or pulses a monitor it does not own: on .NET 10 CoreCLR's
+        /// `Monitor_Exit_Slowpath`, `Monitor_Wait`, `Monitor_Pulse` and `Monitor_PulseAll` QCalls
+        /// throw it.
         SynchronizationLockException : TypeInfo<GenericParamFromMetadata, TypeDefn>
         /// `System.Security.VerificationException`. Raised by the runtime — not the BCL — when a
         /// generic method is instantiated with a type argument its type parameter's constraints
