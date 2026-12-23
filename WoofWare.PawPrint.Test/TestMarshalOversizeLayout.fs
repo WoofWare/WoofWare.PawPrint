@@ -251,6 +251,14 @@ module TestMarshalOversizeLayout =
             // PawPrint does not size.
             sequential "HoldsClassOver" Expected.OutOfMemory [ "public Base7ffffff0 F;" ]
             sequential "HoldsClassOverAndIllegal" Expected.OutOfMemory [ "public Base7ffffff0 F;" ; illegal ]
+            sequential
+                "HoldsClassOverAsStructAndIllegal"
+                Expected.OutOfMemory
+                [ "[MarshalAs(UnmanagedType.Struct)] public Base7ffffff0 F;" ; illegal ]
+            sequential
+                "HoldsClassOverIllegally"
+                Expected.Agree
+                [ "[MarshalAs(UnmanagedType.LPStruct)] public Base7ffffff0 F;" ; illegal ]
             // A field PawPrint does not size, but which is no larger than a pointer.
             sequential "StringAndIllegal" Expected.Agree [ "public string S;" ; illegal ]
             // Real .NET places a struct holding a reference by auto layout, which disregards the size it
@@ -291,6 +299,21 @@ module TestMarshalOversizeLayout =
             // field.
             declare "LayoutKind.Sequential, Size = 65536" "struct" "Fieldless" Expected.Agree []
             sequential "HoldsFieldlessAndIllegal" Expected.Agree [ "public Fieldless F;" ; illegal ]
+
+            // It takes one byte beside an illegal field, not 65536.
+            packed
+                "HoldsFieldlessAndIllegalAndBuffer"
+                Expected.Agree
+                [ "public Fieldless F;" ; byValArray "long" 0xffffffdL "L" ; illegal ]
+            packed
+                "HoldsFieldlessAndIllegalAndLargerBuffer"
+                Expected.OutOfMemory
+                [
+                    "public Fieldless F;"
+                    byValArray "long" 0xffffffdL "L"
+                    byValArray "byte" 6L "B"
+                    illegal
+                ]
 
             // Each is laid out exactly at the limit, or just below it, with a field PawPrint does not
             // size: by its declared size, and by fields that overlap.
@@ -337,6 +360,12 @@ module TestMarshalOversizeLayout =
             {
                 Name = "InlineUnpadded"
                 Declaration = "[InlineArray(2)] public struct InlineUnpadded { public Unpadded F; }"
+                Expected = Expected.Answered
+            }
+            {
+                Name = "InlineOverWraps"
+                Declaration =
+                    $"""[InlineArray(2)] public struct InlineOverWraps {{ %s{byValArray "long" 0x10000001L "F"} }}"""
                 Expected = Expected.Answered
             }
             {

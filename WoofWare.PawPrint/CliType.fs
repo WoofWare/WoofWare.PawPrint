@@ -4244,7 +4244,7 @@ and CliValueType =
             |> Result.Error
         elif size >= MAX_SIZE_FOR_INTEROP then
             MarshalSizeError.NotImplemented
-                $"an inline buffer of %d{count} elements of %d{element.Size} bytes takes %d{size} bytes, and CoreCLR throws OutOfMemoryException for a type of %d{MAX_SIZE_FOR_INTEROP} native bytes or more; PawPrint does not raise it"
+                $"an inline buffer of %d{count} elements of %d{element.Size} bytes takes %d{size} bytes, and CoreCLR throws OutOfMemoryException for a type of %d{MAX_SIZE_FOR_INTEROP} native bytes or more, unless it is an inline array whose size wraps modulo 2^32; PawPrint models neither"
             |> Result.Error
         else
             Result.Ok
@@ -4290,6 +4290,10 @@ and CliValueType =
         | _, CliType.Char _
         | _, CliType.ObjectRef _
         | _, CliType.RuntimePointer _ -> None
+
+    /// Whether CoreCLR's `MarshalInfo` refuses `vt` as a field for its managed size
+    /// (`IDS_EE_STRUCTTOOCOMPLEX`, mlinfo.cpp:1872). It asks before it computes a native layout.
+    static member private ExceedsMarshalInfoLimit (vt : CliValueType) : bool = (CliValueType.SizeOf vt).Size > 0xfff0
 
     /// What a single field contributes to its containing type's native image, consulting its
     /// `[MarshalAs(...)]` descriptor and the containing type's `CharSet`. An enum-typed field is
@@ -4344,9 +4348,9 @@ and CliValueType =
             else
                 CliValueType.TryComputeNativeLayout concreteTypes assemblies corelib vt
                 |> Result.bind (fun layout ->
-                    let managedSize = (CliValueType.SizeOf vt).Size
+                    if CliValueType.ExceedsMarshalInfoLimit vt then
+                        let managedSize = (CliValueType.SizeOf vt).Size
 
-                    if managedSize > 0xfff0 then
                         MarshalSizeError.NotImplemented
                             $"a value-type field of %d{managedSize} managed bytes, over the 0xfff0 that CoreCLR's MarshalInfo refuses in a struct that is not blittable; PawPrint does not model struct blittability"
                         |> Result.Error
@@ -4832,15 +4836,17 @@ and CliValueType =
                 |> Result.mapError _.Reason
         | _, contents ->
 
-        // A class with layout is embedded whole. Without `FEATURE_COMINTEROP`, any other reference is
-        // a pointer if it can be marshalled at all.
-        let isLayoutClass =
-            match contents, field.Type with
-            | CliType.ObjectRef _, ConcreteTypeHandle.Concrete _ ->
-                not (CliValueType.IsAutoLayoutHandle concreteTypes assemblies field.Type)
-            | _, _ -> false
+        // A class with layout is embedded whole, by default or as `UnmanagedType.Struct`
+        // (mlinfo.cpp:1540-1570). Without `FEATURE_COMINTEROP`, any other reference is a pointer if it
+        // can be marshalled at all.
+        let isEmbeddedClass =
+            match field.MarshallingDescriptor, contents, field.Type with
+            | (None | Some (FieldMarshalDescriptor.Other UnmanagedType.Struct)),
+              CliType.ObjectRef _,
+              ConcreteTypeHandle.Concrete _ -> not (CliValueType.IsAutoLayoutHandle concreteTypes assemblies field.Type)
+            | _, _, _ -> false
 
-        if isLayoutClass then
+        if isEmbeddedClass then
             native
         else
             Result.Ok (MarshalFieldNative.Leaf (CliType.SizeOf contents))
@@ -4872,10 +4878,19 @@ and CliValueType =
             let largest =
                 levels
                 |> List.map (fun (level, fields) ->
+                    // A type with an illegal field is not blittable, so CoreCLR asks `MarshalInfo`
+                    // about its other fields.
+                    let isConverted = (CliValueType.FirstIllegalField fields).IsSome
+
                     level,
                     fields
                     |> List.map (fun (field, native) ->
-                        field, CliValueType.LargestNative concreteTypes assemblies corelib field native
+                        match native, field.Contents with
+                        | Result.Error reason, CliType.ValueType vt when
+                            isConverted && CliValueType.ExceedsMarshalInfoLimit vt
+                            ->
+                            field, Result.Ok (MarshalFieldNative.Illegal reason)
+                        | _, _ -> field, CliValueType.LargestNative concreteTypes assemblies corelib field native
                     )
                 )
 
