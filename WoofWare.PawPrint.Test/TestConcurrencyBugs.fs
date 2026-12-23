@@ -1,8 +1,6 @@
 namespace WoofWare.PawPrint.Test
 
 open System.Collections.Concurrent
-open System.Collections.Immutable
-open System.IO
 open NUnit.Framework
 open WoofWare.PawPrint
 
@@ -107,25 +105,6 @@ module TestConcurrencyBugs =
         | Aborted of code : FatalErrorCode * message : string
         | Signal of string
 
-    let private assy = typeof<RunResult>.Assembly
-
-    let private dotnetRuntimes : ImmutableArray<string> =
-        FrameworkUnderTest.assembliesFor
-            (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
-            GuestApplication.InMemory
-
-    /// Everything about the simulated process except which of its schedules
-    /// we are exploring. `Program.runToFirstFork` takes this rather than a
-    /// `HostConfig` so that no seed can reach the shared prefix.
-    let private guestConfig : GuestConfig = GuestConfig.Default dotnetRuntimes
-
-    /// Compile the guest once per scenario. PCT sweeps reuse the resulting
-    /// image across all seeds; recompiling per seed would dominate the
-    /// test duration without changing semantics.
-    let private compileImage (sourceName : string) : byte[] =
-        let source = Assembly.getEmbeddedResourceAsString sourceName assy
-        Roslyn.compile [ source ]
-
     /// Read the fully-qualified type name of the guest exception object from the
     /// host's `AllConcreteTypes` registry. The exception object's runtime type is
     /// what we want to match against, not its statically-declared `catch` type,
@@ -171,32 +150,6 @@ module TestConcurrencyBugs =
         | RunEnd.Ended (RunOutcome.Aborted (_, _, fatal, _)) ->
             RunSummary.Aborted (fatal.Code, Option.defaultValue "<no message>" fatal.Message)
         | RunEnd.Ended (RunOutcome.SignalTerminated (_, signal, _)) -> RunSummary.Signal (sprintf "%O" signal)
-
-    /// Compute the part of a run that every seed in the sweep shares: everything
-    /// up to the guest's first *contended* scheduling decision.
-    ///
-    /// Every non-forking outcome is a test failure rather than a sweep of size
-    /// one. A guest with no fork point has no schedule
-    /// space at all, so "PCT exhibits the bad interleaving" would be vacuous
-    /// even if that single forced run happened to match the scenario's
-    /// `BadOutcome` — nothing chose anything, so PCT cannot have found
-    /// anything. Failing here says how that one run finished.
-    let private forkOf
-        (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
-        (scenario : Scenario)
-        (image : byte[])
-        : Program.ForkSnapshot
-        =
-        use peImage = new MemoryStream (image)
-
-        match Program.runToFirstFork loggerFactory (Some scenario.SourceName) peImage guestConfig with
-        | Program.PrefixOutcome.ForkedAt snapshot -> snapshot
-        | Program.PrefixOutcome.NeverForked runEnd ->
-            // Collapsed to a `RunSummary` rather than rendered directly: a
-            // `RunEnd` carries an entire `IlMachineState`, so `%A` on it
-            // would render a large chunk of the guest heap into the message.
-            failwith
-                $"%s{scenario.SourceName}: the run finished (%A{classifyRunEnd runEnd}) without ever having two threads Runnable at the same tick, so every seed finishes the same way, no seed can explore anything, and the scenario tests nothing. A concurrency-bug guest must start a thread whose lifetime overlaps another's."
 
     /// Resume the shared prefix under one PCT seed, returning a host-level
     /// summary of where the run ended up.
@@ -269,6 +222,9 @@ module TestConcurrencyBugs =
     //   3. Append a record to `scenarios` below referencing the file and
     //      picking the matching `BadOutcome`. Use `defaultSeeds` unless
     //      a wider sweep is necessary.
+    //
+    //   4. Add the file to `TestScheduleFork.forkingGuests`. A scenario whose
+    //      guest is not there fails.
     // -------------------------------------------------------------------
 
     let scenarios : Scenario list =
@@ -357,13 +313,11 @@ module TestConcurrencyBugs =
         ]
 
     let private demonstrate (scenario : Scenario) : unit =
-        let image = compileImage scenario.SourceName
-
         // Scoped to the whole sweep, not to the prefix computation:
         // `Program.resumeFork` documents that the prefix's factory must outlive
         // every resume, because the loaded assemblies and `BaseClassTypes` were
         // built against it. Honouring that is cheap and the alternative is
-        // silent: disposing it right after `forkOf` was measured (with
+        // silent: disposing it right after `firstFork` was measured (with
         // `PAWPRINT_LOG_DIR` set, so the file sinks really are closed) not to
         // fault any seed, because `resumeFork` rebinds the machine's own sink
         // and nothing the prefix captured logs again afterwards. So this is a
@@ -379,9 +333,15 @@ module TestConcurrencyBugs =
         // once, under the randomness-free round-robin policy, and each seed resumes
         // from that snapshot. `Program.resumeFork` makes a resumed run bit-identical
         // to the from-scratch `PctSeed = Some s` run it replaces, which
-        // `TestScheduleFork` pins over this exact guest corpus. The prefix is 74-94%
-        // of a run's instructions on these guests.
-        let snapshot = forkOf prefixLoggerFactory scenario image
+        // `TestScheduleFork` pins for every guest that it gives a snapshot of.
+        //
+        // A guest that never has such a tick fails here rather than answering the
+        // sweep in one run. It has no schedule space at all, so "PCT exhibits the
+        // bad interleaving" would be vacuous even if its one run happened to match
+        // the scenario's `BadOutcome`: nothing chose anything, so PCT cannot have
+        // found anything.
+        let snapshot =
+            TestScheduleFork.firstFork prefixLoggerFactory TestScheduleFork.Machine.Default scenario.SourceName
 
         // Sweep seeds lazily and stop at the first match. The wider the
         // default sweep grows (currently 4096), the more important this
