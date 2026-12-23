@@ -271,32 +271,108 @@ type EvpBlockCipherContext =
         Progress : EvpCipherProgress
     }
 
-/// How far one `EVP_CIPHER_CTX` for AES-GCM has got.
 [<RequireQualifiedAccess>]
-type EvpGcmPhase =
-    | AwaitingKey
-    /// Has a key, but no nonce to use it with.
-    | AwaitingNonce of AesKey
-    /// Part of the way through a message. A decryption may have been given the tag to check.
-    | Running of AesGcmState * expectedTag : ImmutableArray<byte> option
-    /// After `EVP_CipherFinal_ex`, with the whole tag if it was encrypting. A nonce is good for one
-    /// message, so nothing more can be fed until there is another.
-    | Finalised of AesKey * tag : ImmutableArray<byte> option
+[<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
+module AeadCipher =
+    /// Bytes in a key.
+    let keySize (cipher : AeadCipher) : int =
+        match cipher with
+        | AeadCipher.AesGcm size -> AesKeySize.bytes size
+
+    /// Bytes in a nonce: for every cipher here, the only length CoreLib uses.
+    [<Literal>]
+    let NonceSize = 12
+
+    /// Bytes in a whole tag, for every cipher here. It may be truncated.
+    [<Literal>]
+    let TagSize = 16
+
+/// A key for an `AeadCipher`, prepared for use.
+[<RequireQualifiedAccess>]
+type AeadKey = | AesGcm of AesKey
 
 [<RequireQualifiedAccess>]
-module EvpGcmPhase =
-    let key (phase : EvpGcmPhase) : AesKey option =
+[<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
+module AeadKey =
+    /// `key` must be as long as `AeadCipher.keySize`.
+    let expand (cipher : AeadCipher) (key : ImmutableArray<byte>) : AeadKey =
+        let expected = AeadCipher.keySize cipher
+
+        if key.Length <> expected then
+            invalidArg (nameof key) $"the key for %O{cipher} is %d{expected} bytes, not %d{key.Length}"
+
+        match cipher with
+        | AeadCipher.AesGcm _ -> AeadKey.AesGcm (AesBlockCipher.expandKey key)
+
+/// A running computation of an `AeadCipher` under one nonce: the associated data is fed first, then the
+/// text.
+[<RequireQualifiedAccess>]
+type AeadMessage = | AesGcm of AesGcmState
+
+[<RequireQualifiedAccess>]
+[<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
+module AeadMessage =
+    /// A computation that has been fed nothing. `nonce` must be `AeadCipher.NonceSize` bytes.
+    let create (direction : EvpCipherDirection) (key : AeadKey) (nonce : ImmutableArray<byte>) : AeadMessage =
+        match key with
+        | AeadKey.AesGcm key -> AeadMessage.AesGcm (AesGcmState.create direction key nonce)
+
+    let key (message : AeadMessage) : AeadKey =
+        match message with
+        | AeadMessage.AesGcm state -> AeadKey.AesGcm (AesGcmState.key state)
+
+    let direction (message : AeadMessage) : EvpCipherDirection =
+        match message with
+        | AeadMessage.AesGcm state -> AesGcmState.direction state
+
+    /// Whether any text has been fed, after which there can be no more associated data.
+    let hasText (message : AeadMessage) : bool =
+        match message with
+        | AeadMessage.AesGcm state -> AesGcmState.hasText state
+
+    /// Feed associated data, in any chunking. Must precede the text.
+    let associate (bytes : ImmutableArray<byte>) (message : AeadMessage) : AeadMessage =
+        match message with
+        | AeadMessage.AesGcm state -> AeadMessage.AesGcm (AesGcmState.associate bytes state)
+
+    /// Feed text, in any chunking, and the output for it, which is as long.
+    let update (bytes : ImmutableArray<byte>) (message : AeadMessage) : ImmutableArray<byte> * AeadMessage =
+        match message with
+        | AeadMessage.AesGcm state ->
+            let output, state = AesGcmState.update bytes state
+            output, AeadMessage.AesGcm state
+
+    /// The whole tag for everything fed so far, in either direction.
+    let tag (message : AeadMessage) : ImmutableArray<byte> =
+        match message with
+        | AeadMessage.AesGcm state -> AesGcmState.tag state
+
+/// How far one `EVP_CIPHER_CTX` for an `AeadCipher` has got.
+[<RequireQualifiedAccess>]
+type EvpAeadPhase =
+    | AwaitingKey
+    /// Has a key, but no nonce to use it with.
+    | AwaitingNonce of AeadKey
+    /// Part of the way through a message. A decryption may have been given the tag to check.
+    | Running of AeadMessage * expectedTag : ImmutableArray<byte> option
+    /// After `EVP_CipherFinal_ex`, with the whole tag if it was encrypting. A nonce is good for one
+    /// message, so nothing more can be fed until there is another.
+    | Finalised of AeadKey * tag : ImmutableArray<byte> option
+
+[<RequireQualifiedAccess>]
+module EvpAeadPhase =
+    let key (phase : EvpAeadPhase) : AeadKey option =
         match phase with
-        | EvpGcmPhase.AwaitingKey -> None
-        | EvpGcmPhase.AwaitingNonce key
-        | EvpGcmPhase.Finalised (key, _) -> Some key
-        | EvpGcmPhase.Running (message, _) -> Some (AesGcmState.key message)
+        | EvpAeadPhase.AwaitingKey -> None
+        | EvpAeadPhase.AwaitingNonce key
+        | EvpAeadPhase.Finalised (key, _) -> Some key
+        | EvpAeadPhase.Running (message, _) -> Some (AeadMessage.key message)
 
 /// What one `EVP_CIPHER_CTX` holds.
 [<RequireQualifiedAccess>]
 type EvpCipherContext =
     | Block of EvpBlockCipherContext
-    | AesGcm of AesKeySize * EvpGcmPhase
+    | Aead of AeadCipher * EvpAeadPhase
 
 /// Every live `EVP_CIPHER_CTX`, keyed by the handle the guest holds.
 type EvpCipherRegistry = OpenSslObjectTable<EvpCipherCtxHandle, EvpCipherContext>

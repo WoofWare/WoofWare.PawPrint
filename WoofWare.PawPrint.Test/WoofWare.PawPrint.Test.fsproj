@@ -358,7 +358,7 @@
     <Compile Include="TestHmacState.fs" />
     <Compile Include="TestPbkdf2.fs" />
     <Compile Include="TestBlockCipherState.fs" />
-    <Compile Include="TestAesGcmState.fs" />
+    <Compile Include="TestAeadMessage.fs" />
     <Compile Include="TestEvpDigestRegistry.fs" />
     <Compile Include="TestSocketCreation.fs" />
     <Compile Include="TestEmulatedKernelCurrentDirectory.fs" />
