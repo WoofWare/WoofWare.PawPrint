@@ -107,7 +107,7 @@ One PR each, unless a stage says otherwise.
 2. **`inflate`**: `InflateInit2_`, `Inflate`, `InflateReset2_`, `InflateEnd`. Every decompressing stream except
    Brotli's, and reading any zip archive. It records in `docs/divergences.md` that PawPrint leaves the unused part of
    the output buffer alone.
-3. **Widen the pinned checkout** to the shim and to `src/native/external`'s compression libraries, so that the stages
+3. **Widen the pinned checkout** (done) to the shim and to `src/native/external`'s compression libraries, so that the stages
    below are written and reviewed against the pinned source.
 4. **`deflate`**, as a stack: the block writer and Huffman trees with level 0 and the Huffman-only, run-length and fixed
    strategies; then levels 1 and 2; then 3 to 6, which hold the default; then 7 to 9. A level not yet implemented is

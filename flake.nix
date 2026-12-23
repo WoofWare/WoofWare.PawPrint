@@ -57,7 +57,7 @@
           sdk = pkgs.dotnetCorePackages.sdk_10_0;
           expectedRuntimeVersion = "10.0.15";
           sourceRev = "a3788b71495457354b64ca8040b6ded5ff6ca4f9"; # v10.0.15
-          sourceHash = "sha256-CFb8Lf/w2zUGaR7yHLBodSYxJMgVk0dBa+a9XKj92e4=";
+          sourceHash = "sha256-VOLPnIYFoh4IqIAGc1XgDnyMSk8DQCfaAFAleWeBn3E=";
           frameworkPackTfm = "net10.0";
           linuxFrameworkHash = "sha256-T0gFGriVdZmfQmNAZl8foPdUWCmzMZAqnZk9UT/kozg=";
           osxFrameworkHash = "sha256-5GTo7TgSTBxVw7YKHF5oIBU+I2ZEBhcSJfui9gCkbO4=";
@@ -67,7 +67,7 @@
           sdk = pkgs.dotnetCorePackages.sdk_11_0;
           expectedRuntimeVersion = "11.0.0";
           sourceRev = "deae2e32bf0e018e09d64597b7c59b62b73bb3ce"; # v11.0.0
-          sourceHash = "sha256-vGsGHrqJ7dF3XewpRTmcLx5RMv0f8F5sdAJFou5u8vk=";
+          sourceHash = "sha256-tmiPphFSFEYHm4TdFrmoXuoNh580rVJx5cHAJwLwdb8=";
           frameworkPackTfm = "net11.0";
           linuxFrameworkHash = "sha256-RY8Kfg3hB+TAiz83W5IM2UJ7u1RjhwGHtfiv/w64Zk8=";
           osxFrameworkHash = "sha256-uik93ADpwsDFAAXBTeHHQg3CCxt3DQzQGJyncvIHvlI=";
@@ -175,6 +175,17 @@
             "src/native/libs/System.Security.Cryptography.Native"
             "src/libraries/System.Security.Cryptography/src"
             "src/libraries/Common/src/System/Security/Cryptography"
+            # The `CompressionNative_*` and Brotli boundary, which `Native/NativeCompression.fs`
+            # reimplements: the C shim, the managed code that calls it, and the libraries that are
+            # built into the shim from this tree. Those libraries, and not the machine's, are what
+            # decides each answer. zstd is in .NET 11's tree only.
+            "src/native/libs/System.IO.Compression.Native"
+            "src/native/external/zlib-ng"
+            "src/native/external/brotli"
+            "src/native/external/zstd"
+            "src/libraries/System.IO.Compression/src"
+            "src/libraries/System.IO.Compression.Brotli/src"
+            "src/libraries/Common/src/System/IO/Compression"
             "eng"
           ];
         };
