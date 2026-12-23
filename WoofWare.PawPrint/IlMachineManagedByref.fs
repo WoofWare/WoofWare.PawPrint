@@ -2738,17 +2738,18 @@ module IlMachineManagedByref =
 
         go rootValue projs newValue
 
-    /// What a run of zero bytes does to an array element that has no byte image.
+    /// What a store of bytes takes an array element it reaches to be.
     [<RequireQualifiedAccess>]
-    type private ZeroBytesOverNoByteImage =
-        /// Each cell the run covers becomes the zero of what it holds: the null reference, the null
-        /// pointer. This takes what a cell holds for its type.
-        | ClearWhatTheCellHolds
-        /// The store is refused, as a store of any other bytes over such an element is.
-        | Refuse
+    type private ArrayElementTakenFor =
+        /// What it holds. A run of zero bytes over an element with no byte image makes it the zero
+        /// of that: the null reference, the null pointer.
+        | WhatItHolds
+        /// What the array declares, which what an element holds does not say. An element with no
+        /// byte image is refused whatever the bytes.
+        | WhatTheArrayDeclares
 
     let private writeArrayBytes
-        (zeroBytes : ZeroBytesOverNoByteImage)
+        (elementTakenFor : ArrayElementTakenFor)
         (state : IlMachineState)
         (arr : ManagedHeapAddress)
         (index : int)
@@ -2803,9 +2804,9 @@ module IlMachineManagedByref =
             // A run of zero bytes is the one byte-level write that is meaningful against
             // storage with no byte rendering.
             let clears : bool =
-                match zeroBytes with
-                | ZeroBytesOverNoByteImage.ClearWhatTheCellHolds -> cellBytes |> Array.forall (fun b -> b = 0uy)
-                | ZeroBytesOverNoByteImage.Refuse -> false
+                match elementTakenFor with
+                | ArrayElementTakenFor.WhatItHolds -> cellBytes |> Array.forall (fun b -> b = 0uy)
+                | ArrayElementTakenFor.WhatTheArrayDeclares -> false
 
             let updated =
                 if clears then
@@ -3263,7 +3264,7 @@ module IlMachineManagedByref =
     /// caller arrives here with a PE range (every PE write is refused as read-only well
     /// before this point).
     let private tryWriteThroughContainer
-        (zeroBytes : ZeroBytesOverNoByteImage)
+        (elementTakenFor : ArrayElementTakenFor)
         (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
         (state : IlMachineState)
         (projs : ByrefProjection list)
@@ -3284,7 +3285,7 @@ module IlMachineManagedByref =
 
             match container with
             | ByteStorageIdentity.Array arr ->
-                Some (writeArrayBytes zeroBytes state arr 0 offset (CliType.ToBytes newValue))
+                Some (writeArrayBytes elementTakenFor state arr 0 offset (CliType.ToBytes newValue))
             | ByteStorageIdentity.HeapObject addr ->
                 let bytes = CliType.ToBytes newValue
                 refuseBytesIntoAFieldHoldingAnotherType baseClassTypes state addr offset bytes.Length
@@ -3374,11 +3375,11 @@ module IlMachineManagedByref =
                         ValueSome newValue
                     | _, _ -> ValueNone
 
-    /// `zeroBytes` is what a run of zero bytes does to an array element with no byte image, for a
-    /// byref that reaches the element as a byte view or names it bare. A chain of `Field` steps is
-    /// refused there whatever it says.
+    /// `elementTakenFor` is what an array element the bytes reach is taken to be, for a byref that
+    /// reaches the element as a byte view or names it bare. A chain of `Field` steps takes it for
+    /// what the array declares, whatever this says.
     let private writeManagedByrefBytesOrTypedCellCore
-        (zeroBytes : ZeroBytesOverNoByteImage)
+        (elementTakenFor : ArrayElementTakenFor)
         (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
         (state : IlMachineState)
         (src : AddressedByref)
@@ -3683,7 +3684,7 @@ module IlMachineManagedByref =
         | {
               Root = ByrefRoot.ArrayElement (arr, index)
               Projections = []
-          } -> writeArrayBytes zeroBytes state arr index 0 bytes
+          } -> writeArrayBytes elementTakenFor state arr index 0 bytes
         | {
               Root = outerRoot
               Projections = outerProjs
@@ -3813,7 +3814,8 @@ module IlMachineManagedByref =
                 // Same reasoning as the StackMemoryByte case above, but
                 // routed through the global NativeMemoryPool.
                 writeNativeMemoryAt state block (rootRelativeByteOffset outerProjs rootByteOffset byteOffset) newValue
-            | ByrefRoot.ArrayElement (arr, index), [] -> writeArrayBytes zeroBytes state arr index byteOffset bytes
+            | ByrefRoot.ArrayElement (arr, index), [] ->
+                writeArrayBytes elementTakenFor state arr index byteOffset bytes
             | ByrefRoot.StringCharAt (str, charIndex), [] -> writeStringBytes state str charIndex byteOffset bytes
             | ByrefRoot.HeapValue addr, [] -> writeHeapValueBytes state addr byteOffset bytes
             | _, prefixProjs ->
@@ -3878,15 +3880,15 @@ module IlMachineManagedByref =
                 // A chain of `Field` steps says no type to take a cell's zero from, here as where
                 // the store fits the root: a `double` field that holds a pointer would be cleared
                 // to a null pointer, and stay one.
-                let zeroBytes =
+                let elementTakenFor =
                     if isFieldNavigationAlone then
-                        ZeroBytesOverNoByteImage.Refuse
+                        ArrayElementTakenFor.WhatTheArrayDeclares
                     else
-                        zeroBytes
+                        elementTakenFor
 
                 match
                     tryWriteThroughContainer
-                        zeroBytes
+                        elementTakenFor
                         baseClassTypes
                         state
                         outerProjs
@@ -3911,12 +3913,7 @@ module IlMachineManagedByref =
         // byte-view suffix, so the metadata-light shapes `[ReinterpretAs T]` and
         // `[ReinterpretAs T; ByteOffset n]` flow through `writeManagedByrefCore` with `None`
         // without forcing BCT lookups.
-        writeManagedByrefBytesOrTypedCellCore
-            ZeroBytesOverNoByteImage.ClearWhatTheCellHolds
-            (Some baseClassTypes)
-            state
-            src
-            newValue
+        writeManagedByrefBytesOrTypedCellCore ArrayElementTakenFor.WhatItHolds (Some baseClassTypes) state src newValue
 
     /// Copy `bytes` over the whole of the cell `dest` names, as a C store or `memcpy` of exactly
     /// that cell's width does: the cell keeps its type and takes the bytes, and what it held
@@ -4597,7 +4594,7 @@ module IlMachineManagedByref =
                 match CliType.ByteAddressability newValue with
                 | CliByteAddressability.ByteAddressable ->
                     writeManagedByrefBytesOrTypedCellCore
-                        ZeroBytesOverNoByteImage.Refuse
+                        ArrayElementTakenFor.WhatTheArrayDeclares
                         baseClassTypes
                         state
                         src
@@ -4623,7 +4620,7 @@ module IlMachineManagedByref =
 
                 if storesBytes then
                     writeManagedByrefBytesOrTypedCellCore
-                        ZeroBytesOverNoByteImage.Refuse
+                        ArrayElementTakenFor.WhatTheArrayDeclares
                         baseClassTypes
                         state
                         src
@@ -4744,12 +4741,7 @@ module IlMachineManagedByref =
                 // (used by primitive/external boundaries that don't carry type
                 // metadata) work here because the core never consults BCT
                 // unless a `Field` appears in the byte-view suffix.
-                writeManagedByrefBytesOrTypedCellCore
-                    ZeroBytesOverNoByteImage.ClearWhatTheCellHolds
-                    baseClassTypes
-                    state
-                    src
-                    newValue
+                writeManagedByrefBytesOrTypedCellCore ArrayElementTakenFor.WhatItHolds baseClassTypes state src newValue
             | ValueSome ([], _), false when isTransparentWrapperStructuralWrite () -> useStructuralWriter ()
             | ValueSome ([], _), false ->
                 // Non-byte-renderable empty-prefix peel: the bytes-or-typed-cell
@@ -4766,7 +4758,7 @@ module IlMachineManagedByref =
                 | ByrefRoot.ArrayElement _
                 | ByrefRoot.StringCharAt _ ->
                     writeManagedByrefBytesOrTypedCellCore
-                        ZeroBytesOverNoByteImage.ClearWhatTheCellHolds
+                        ArrayElementTakenFor.WhatItHolds
                         baseClassTypes
                         state
                         src
@@ -4811,7 +4803,7 @@ module IlMachineManagedByref =
 
                 if valueIsByteRenderable then
                     writeManagedByrefBytesOrTypedCellCore
-                        ZeroBytesOverNoByteImage.Refuse
+                        ArrayElementTakenFor.WhatTheArrayDeclares
                         baseClassTypes
                         state
                         src
