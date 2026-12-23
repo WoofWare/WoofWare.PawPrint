@@ -142,11 +142,12 @@ the refusal where that is PawPrint's to say. Keep that shape: a refusal a user
 can act on names the knob they set.
 
 Where an exception cannot say which knob it was, the kernel answers the refusal
-as a value instead, and PawPrint calls that form. A launch's settings are
-checked only when the process is launched, so `UnixBootImage.tryBoot` and
-`UnixSystem.tryLaunch` answer an opaque refusal whose `LaunchRefusal.setting`
-names the setting; `EmulatedKernel.failLaunch` maps it to the knob and fails
-through `KernelRefusal.failDescribed` with the refusal's `describe`.
+as a value instead, and PawPrint calls that form. A machine's settings and a
+launch's are checked only when the machine boots or the process is launched, so
+`UnixBootImage.tryBoot` and `UnixSystem.tryLaunch` answer an opaque refusal, and
+`BootRefusal.setting` or `LaunchRefusal.setting` names the setting.
+`EmulatedKernel.bootSystem` and `EmulatedKernel.failLaunch` map it to the knob,
+and fail through `KernelRefusal.failDescribed` with the refusal's `describe`.
 
 Before concluding a modelled constant has **no guest observer**, enumerate the
 interpreter's own limits that are *arithmetic in that constant*: a byte-offset

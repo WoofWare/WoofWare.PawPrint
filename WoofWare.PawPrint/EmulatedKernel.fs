@@ -1175,8 +1175,9 @@ module EmulatedKernel =
         =
         let flavour = SimulatedUnixPlatform.flavour platform
 
-        let neverSet (what : string) : string * string =
-            $"%s{knobs}: %s{what}, which PawPrint never sets (this is a bug in PawPrint)", ""
+        // Only a caller that configured the image itself can have set it.
+        let withoutKnob (setter : string) : string * string =
+            $"%s{knobs} has no field for what UnixBootImage.%s{setter} set", ""
 
         let knob, advice =
             match setting with
@@ -1198,9 +1199,7 @@ module EmulatedKernel =
                 $"%s{knobs}.MacOsProductVersion",
                 "Configure a version only on a Darwin platform, or None for the kernel's default."
             | MachineSetting.EphemeralPortRange -> $"%s{knobs}.EphemeralPortRange", ""
-            | MachineSetting.BootTime ->
-                $"%s{knobs}.WallClockEpochMs passed PawPrint's own range check, but the kernel refused it as a boot time (this is a bug in PawPrint)",
-                ""
+            | MachineSetting.BootTime -> $"%s{knobs}.WallClockEpochMs", ""
             | MachineSetting.LocalIpv4Addresses -> $"%s{knobs}.LocalIpv4Addresses and %s{knobs}.LocalRoutes", ""
             | MachineSetting.Mount ->
                 $"%s{knobs}.Mount", $"Pass None to take %O{flavour}'s own default, or pick a type that flavour mounts."
@@ -1227,13 +1226,13 @@ module EmulatedKernel =
                     | SimulatedUnixFlavour.Linux -> "Configure a positive size, or None for the default."
 
                 $"%s{knobs}.TcpSendSpaceMax", remedy
-            | MachineSetting.DeviceFileSystem -> neverSet "the contents of /dev"
-            | MachineSetting.EntropySeed -> neverSet "the entropy pool's seed"
-            | MachineSetting.UnprivilegedPortStart -> neverSet "the first unprivileged port"
-            | MachineSetting.PipeDevice -> neverSet "the device number of a pipe"
-            | MachineSetting.InotifyLimits -> neverSet "the inotify limits"
-            | MachineSetting.Ipv6OnlyByDefault -> neverSet "the default of IPV6_V6ONLY"
-            | MachineSetting.UdpReceiveSpace -> neverSet "the UDP receive space"
+            | MachineSetting.DeviceFileSystem -> withoutKnob "withDeviceFileSystem"
+            | MachineSetting.EntropySeed -> withoutKnob "withEntropySeed"
+            | MachineSetting.UnprivilegedPortStart -> withoutKnob "withUnprivilegedPortStart"
+            | MachineSetting.PipeDevice -> withoutKnob "withPipeDevice"
+            | MachineSetting.InotifyLimits -> withoutKnob "withInotifyLimits"
+            | MachineSetting.Ipv6OnlyByDefault -> withoutKnob "withIpv6OnlyByDefault"
+            | MachineSetting.UdpReceiveSpace -> withoutKnob "withUdpReceiveSpace"
 
         KernelRefusal.failDescribed knob refusal advice
 
@@ -2666,21 +2665,30 @@ module MachineConfig =
             config.FileSystemOwner
             |> Option.defaultValue (InodeOwner.ofProcess (UnixSystem.defaultCredentials flavour))
 
-        let withOption
-            (set : 'T -> UnixBootImage -> UnixBootImage)
+        // Every other refusal waits for the boot, but a setter throws at once for
+        // a forged value, without knowing which knob held it.
+        let set
+            (knob : string)
+            (setter : 'T -> UnixBootImage -> UnixBootImage)
+            (value : 'T)
+            (image : UnixBootImage)
+            : UnixBootImage
+            =
+            try
+                setter value image
+            with :? System.ArgumentException as e ->
+                KernelRefusal.fail $"%s{knobs}.%s{knob}" e
+
+        let setIfSome
+            (knob : string)
+            (setter : 'T -> UnixBootImage -> UnixBootImage)
             (value : 'T option)
             (image : UnixBootImage)
             : UnixBootImage
             =
             match value with
             | None -> image
-            | Some value -> set value image
-
-        let processId =
-            try
-                ProcessId.assertValid $"%s{knobs}.ProcessId" config.ProcessId
-            with :? System.ArgumentException as e ->
-                KernelRefusal.fail $"%s{knobs}.ProcessId" e
+            | Some value -> set knob setter value image
 
         let withLeaderThreadId (image : UnixBootImage) : UnixBootImage =
             match flavour, config.LeaderThreadId with
@@ -2693,27 +2701,28 @@ module MachineConfig =
                 UnixBootImage.withLeaderThreadId id image
 
         UnixSystem.initial platform
-        |> UnixBootImage.withProcessorCount config.ProcessorCount
-        |> withOption UnixBootImage.withUserAddressLimit config.UserAddressLimit
+        |> set "ProcessorCount" UnixBootImage.withProcessorCount config.ProcessorCount
+        |> setIfSome "UserAddressLimit" UnixBootImage.withUserAddressLimit config.UserAddressLimit
         |> EmulatedKernel.machineWithWallClockEpochMs config.WallClockEpochMs
-        |> UnixBootImage.withMount config.Mount
-        |> UnixBootImage.withFileSystem
-            (UnixTimestamp.ofMillisecondsSinceEpoch config.WallClockEpochMs)
-            owner
+        |> set "Mount" UnixBootImage.withMount config.Mount
+        |> set
+            "FileSystem"
+            (UnixBootImage.withFileSystem (UnixTimestamp.ofMillisecondsSinceEpoch config.WallClockEpochMs) owner)
             config.FileSystem
-        |> UnixBootImage.withEphemeralPortRange (
-            config.EphemeralPortRange
-            |> Option.defaultValue (UnixSystem.defaultEphemeralPortRange flavour)
-        )
-        |> UnixBootImage.withSoMaxConn config.SoMaxConn
-        |> withOption UnixBootImage.withHostName config.HostName
-        |> withOption UnixBootImage.withMacOsProductVersion config.MacOsProductVersion
-        |> UnixBootImage.withTcpSendSpace config.TcpSendSpace
-        |> UnixBootImage.withTcpReceiveSpace config.TcpReceiveSpace
-        |> UnixBootImage.withTcpSendSpaceMax config.TcpSendSpaceMax
-        |> UnixBootImage.withProtectedFiles config.ProtectedFiles
+        |> set
+            "EphemeralPortRange"
+            UnixBootImage.withEphemeralPortRange
+            (config.EphemeralPortRange
+             |> Option.defaultValue (UnixSystem.defaultEphemeralPortRange flavour))
+        |> set "SoMaxConn" UnixBootImage.withSoMaxConn config.SoMaxConn
+        |> setIfSome "HostName" UnixBootImage.withHostName config.HostName
+        |> setIfSome "MacOsProductVersion" UnixBootImage.withMacOsProductVersion config.MacOsProductVersion
+        |> set "TcpSendSpace" UnixBootImage.withTcpSendSpace config.TcpSendSpace
+        |> set "TcpReceiveSpace" UnixBootImage.withTcpReceiveSpace config.TcpReceiveSpace
+        |> set "TcpSendSpaceMax" UnixBootImage.withTcpSendSpaceMax config.TcpSendSpaceMax
+        |> set "ProtectedFiles" UnixBootImage.withProtectedFiles config.ProtectedFiles
         |> UnixBootImage.withLocalIpv4Addresses config.LocalIpv4Addresses config.LocalRoutes
-        |> UnixBootImage.withProcessId processId
+        |> set "ProcessId" UnixBootImage.withProcessId config.ProcessId
         |> withLeaderThreadId
 
     /// The machine `machine` describes, booted with its first process launched

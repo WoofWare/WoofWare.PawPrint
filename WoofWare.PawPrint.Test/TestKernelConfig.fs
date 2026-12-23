@@ -130,9 +130,10 @@ module TestKernelConfig =
         (Assert.Throws<Exception> (TestDelegate darwin)).Message
         |> shouldContainText "KernelConfig.ProtectedFiles: "
 
-    /// The machine's boot setters refuse rather than throw, and each says why
-    /// without knowing what the host called the value; `toKernel` is what
-    /// names the knob, so a host is told which field to change.
+    /// The kernel refuses a machine's setting as it boots, or as it is set where
+    /// the value is a forged one, and says why without knowing what the host
+    /// called it; `toKernel` is what names the knob, so a host is told which
+    /// field to change.
     [<Test>]
     let ``a machine setting the library refuses fails toKernel naming its knob`` () : unit =
         let darwin =
@@ -185,6 +186,39 @@ module TestKernelConfig =
                 "KernelConfig.TcpSendSpace: ",
                 { darwin with
                     TcpSendSpace = Some Int32.MaxValue
+                }
+                "KernelConfig.TcpReceiveSpace: ",
+                { darwin with
+                    TcpReceiveSpace = Some 0
+                }
+                "KernelConfig.TcpSendSpaceMax: ",
+                { KernelConfig.Default with
+                    TcpSendSpaceMax = Some 0
+                }
+                "KernelConfig.MacOsProductVersion: ",
+                { KernelConfig.Default with
+                    MacOsProductVersion = MacOsProductVersion.defaultFor SimulatedUnixPlatform.macOsArm64
+                }
+                // Forged values, which a setter throws for.
+                "KernelConfig.HostName: ",
+                { KernelConfig.Default with
+                    HostName = Some Unchecked.defaultof<UnixByteString>
+                }
+                "KernelConfig.ProtectedFiles: ",
+                { KernelConfig.Default with
+                    ProtectedFiles = Unchecked.defaultof<ProtectedFiles>
+                }
+                "KernelConfig.Mount: ",
+                { KernelConfig.Default with
+                    Mount = Some Unchecked.defaultof<EmulatedMount>
+                }
+                "KernelConfig.FileSystem: ",
+                { KernelConfig.Default with
+                    FileSystem = Map.ofList [ Unchecked.defaultof<DirectoryEntryName>, SeedEntry.directory Map.empty ]
+                }
+                "KernelConfig.ProcessId: ",
+                { KernelConfig.Default with
+                    ProcessId = Unchecked.defaultof<ProcessId>
                 }
             ]
 
