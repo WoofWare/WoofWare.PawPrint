@@ -1074,8 +1074,8 @@ module NullaryIlOp =
     /// bytes at the cell's address, rather than read the cell and coerce it?
     ///
     /// A load reads as many bytes as its opcode says and gives them the opcode's type; what the
-    /// storage was declared as has no say. Reading the typed cell is therefore right only when
-    /// the cell already is a value of the load's kind, and every other load reads bytes:
+    /// storage was declared as has no say. Reading the typed cell is therefore right when the
+    /// cell already is a value of the load's kind, and a load of anything else reads bytes:
     ///
     /// * Another kind at the same width: `ldind.r4` over an `int` cell is the float with the
     ///   int's bits, and `ldind.i` over a `long` cell the native int with the long's.
@@ -1096,6 +1096,9 @@ module NullaryIlOp =
     /// the load: it answers `false`, and the coercion that follows gives a pointer cell to
     /// `ldind.i` as the pointer and refuses every other load of either.
     ///
+    /// One load of another kind is read typed as well: `ldind.i` over an `int64` that starts a
+    /// struct, which the coercion converts to a native int whatever the `int64` carries.
+    ///
     /// Primitive-like single-field wrappers (`IntPtr`, `RuntimeTypeHandle`, enums) are
     /// unwrapped first, because this predicate's contract is "classify what
     /// `EvalStackValue.ofCliType` will hand to `toCliTypeCoerced`", and that function
@@ -1110,16 +1113,19 @@ module NullaryIlOp =
         // width is always of another kind, and this one test covers all three cases above.
         | CliType.Numeric c -> not (CliNumericType.SameKind target c)
         | CliType.ValueType vt ->
-            let targetSize = CliNumericType.SizeOf target
-
-            // The coercion serves a struct by stepping to the field that starts it and exactly
-            // covers the load (`viewValueTypeAsPrimitive`, through `DereferenceFieldAt 0`), so
-            // the struct is classified by that field: the load reads it typed when it is of the
-            // load's kind, which keeps provenance a byte rendering cannot carry, and when it is a
-            // pointer or a reference. A struct with no such field has no typed answer, which
-            // takes in every struct narrower than the load.
-            not (CliValueType.TryFieldsAt 0 vt |> List.exists (fun f -> f.Size = targetSize))
-            || ldindNeedsByteView target (CliValueType.DereferenceFieldAt 0 targetSize vt)
+            // The coercion serves a struct by stepping to the cell that starts it and holds exactly
+            // the bytes the load reads (`viewValueTypeAsPrimitive`, through `DereferenceFieldAt 0`),
+            // so the struct is classified by that cell.
+            match CliValueType.TryCellExactlyAt 0 (CliNumericType.SizeOf target) vt, target with
+            // No one cell holds those bytes, so there is no typed answer: the struct is narrower
+            // than the load, its leading field is narrower or wider, or a write to an overlapping
+            // field has replaced part of the field that would have.
+            | None, _ -> true
+            // The coercion converts an `int64` that starts a struct to a native int itself, with
+            // whatever the `int64` carries: a widened pointer, or an offset between two storage
+            // containers, neither of which has bytes to read.
+            | Some (CliType.Numeric (CliNumericType.Int64 _)), CliNumericType.NativeInt _ -> false
+            | Some leading, _ -> ldindNeedsByteView target leading
         // One byte and two: a load of either's own width, or of a narrower one, reads the
         // cell, whose coercion is that load.
         | CliType.Bool _

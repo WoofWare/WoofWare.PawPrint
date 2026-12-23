@@ -3026,10 +3026,46 @@ module TestNullaryIlOp =
             let int64Cell =
                 CliType.Numeric (CliNumericType.Int64 (Int64Source.WidenedNativeInt (source, true)))
 
-            match runLdindThroughByref NullaryIlOp.Ldind_i8 nativeIntCell [] with
-            | Choice1Of2 (EvalStackValue.Int64 (Int64Source.WidenedNativeInt (widened, _))) ->
-                widened |> shouldEqual source
-            | other -> failwith $"ldind.i8 over a native int holding %O{source} gave %A{other}"
+            // The native int on its own, as the `IntPtr` a field of type `nint` is stored as, and
+            // as the first thing in a struct, alone and with more after it, in an `IntPtr` and not.
+            let intPtr = handleOf baseClassTypes.IntPtr
+
+            let wrapped =
+                [ namedField "_value" intPtr nativeIntCell ]
+                |> structOf intPtr
+                |> CliType.ValueType
+
+            let alone =
+                [ namedField "F0" intPtr wrapped ]
+                |> structOf structStandIns.[0]
+                |> CliType.ValueType
+
+            let leading =
+                [
+                    namedField "F0" intPtr wrapped
+                    namedField
+                        "F1"
+                        (handleOf baseClassTypes.Int64)
+                        (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 5L)))
+                ]
+                |> structOf structStandIns.[0]
+                |> CliType.ValueType
+
+            for shape, slot in
+                [
+                    "on its own", nativeIntCell
+                    "in an IntPtr", wrapped
+                    "alone in a struct", alone
+                    "alone in a struct, with no IntPtr about it",
+                    [ namedField "F0" intPtr nativeIntCell ]
+                    |> structOf structStandIns.[0]
+                    |> CliType.ValueType
+                    "first in a struct", leading
+                ] do
+                match runLdindThroughByref NullaryIlOp.Ldind_i8 slot [] with
+                | Choice1Of2 (EvalStackValue.Int64 (Int64Source.WidenedNativeInt (widened, _))) ->
+                    widened |> shouldEqual source
+                | other -> failwith $"ldind.i8 over a native int holding %O{source}, %s{shape}, gave %A{other}"
 
             match runLdindThroughByref NullaryIlOp.Ldind_i int64Cell [] with
             | Choice1Of2 (EvalStackValue.NativeInt narrowed) -> narrowed |> shouldEqual source
@@ -3101,6 +3137,222 @@ module TestNullaryIlOp =
                 refusals <- refusals + 1
 
         (pointerLoads, refusals) |> shouldEqual (4, 20)
+
+    /// A field at a stated offset, for a struct of explicit layout.
+    let private fieldAt (name : string) (ty : ConcreteTypeHandle) (contents : CliType) (offset : int) : CliField =
+        { namedField name ty contents with
+            Offset = Some (uint32 offset)
+        }
+
+    /// A struct of explicit layout, `size` bytes, whose fields may overlap.
+    let private unionOf (declared : ConcreteTypeHandle) (size : int) (fields : CliField list) : CliValueType =
+        fields
+        |> SynthesisedLayoutKind.ofFields
+            baseClassTypes
+            concreteTypes
+            declared
+            (Layout.Custom (size = size, packingSize = 0))
+            CharSet.Ansi
+
+    /// `slot` as a whole argument slot, and as a field after the first of a struct in one: each
+    /// with the byref that names it.
+    let private asSlotAndAsField (slot : CliType) : (string * CliType * ByrefProjection list) list =
+        let holder =
+            [
+                namedField
+                    "Before"
+                    (handleOf baseClassTypes.Int64)
+                    (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L)))
+                namedField "F" structStandIns.[2] slot
+            ]
+            |> structOf (handleOf baseClassTypes.UInt64)
+            |> CliType.ValueType
+
+        [
+            "a whole slot", slot, []
+            "a field", holder, [ ByrefProjection.Field (FieldId.named "F") ]
+        ]
+
+    /// An `int64` can hold what has no bytes to read: a pointer widened into it, or the offset
+    /// between two storage containers. `ldind.i` over one that starts a struct gives the native
+    /// int it was, whether the struct is the `int64` alone, has more after it, nests it, or is a
+    /// union whose `int64` member was written last.
+    [<Test>]
+    let ``ldind.i over an int64 that starts a struct keeps what the int64 carries`` () : unit =
+        let pointer =
+            NativeIntSource.ManagedPointer
+                {
+                    Root = ByrefRoot.HeapValue (ManagedHeapAddress.ManagedHeapAddress 7)
+                    Projections = []
+                }
+
+        let offset =
+            SyntheticCrossArrayOffset.make
+                (ByteStorageIdentity.Array (ManagedHeapAddress.ManagedHeapAddress 1))
+                0L
+                (ByteStorageIdentity.Array (ManagedHeapAddress.ManagedHeapAddress 2))
+                0L
+
+        let carried : (Int64Source * NativeIntSource) list =
+            [
+                Int64Source.WidenedNativeInt (pointer, true), pointer
+                Int64Source.SyntheticCrossArrayOffset offset, NativeIntSource.SyntheticCrossArrayOffset offset
+            ]
+
+        let int64 = handleOf baseClassTypes.Int64
+        let double = handleOf baseClassTypes.Double
+        let mutable loads = 0
+
+        for source, expected in carried do
+            let cell = CliType.Numeric (CliNumericType.Int64 source)
+            let alone = [ namedField "F0" int64 cell ] |> structOf structStandIns.[0]
+
+            let leading =
+                [
+                    namedField "F0" int64 cell
+                    namedField "F1" int64 (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 5L)))
+                ]
+                |> structOf structStandIns.[0]
+
+            let nested =
+                [ namedField "G0" structStandIns.[0] (CliType.ValueType alone) ]
+                |> structOf structStandIns.[1]
+
+            let union =
+                [
+                    fieldAt "AsLong" int64 (CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L))) 0
+                    fieldAt "AsDouble" double (CliType.Numeric (CliNumericType.Float64 2.5)) 0
+                ]
+                |> unionOf structStandIns.[0] 8
+                |> CliValueType.WithFieldSetById (FieldId.named "AsLong") cell
+
+            for shape, value in
+                [
+                    "alone", alone
+                    "first of two fields", leading
+                    "nested", nested
+                    "a union member written last", union
+                ] do
+                for storage, slot, projections in asSlotAndAsField (CliType.ValueType value) do
+                    match runLdindThroughByref NullaryIlOp.Ldind_i slot projections with
+                    | Choice1Of2 (EvalStackValue.NativeInt loaded) ->
+                        loaded |> shouldEqual expected
+                        loads <- loads + 1
+                    | other ->
+                        failwith $"ldind.i over an int64 holding %O{source} (%s{shape}, %s{storage}) gave %A{other}"
+
+        loads |> shouldEqual 16
+
+    /// In a union, the bytes at an address are those of whichever member was written last. A load
+    /// reads them even when the member a load of that width would name is another one, and when
+    /// the member written last is wider than the load and holds a pointer further in.
+    [<Test>]
+    let ``ldind over a union reads the bytes of the member written last`` () : unit =
+        let int32Type = handleOf baseClassTypes.Int32
+        let int64Type = handleOf baseClassTypes.Int64
+        let doubleType = handleOf baseClassTypes.Double
+
+        let int32Cell (value : int32) : CliType =
+            CliType.Numeric (CliNumericType.Int32 value)
+
+        let int64Cell (value : int64) : CliType =
+            CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim value))
+
+        let pointer =
+            CliType.RuntimePointer (
+                CliRuntimePointer.Managed (
+                    ManagedPointerSource.Byref
+                        {
+                            Root = ByrefRoot.HeapValue (ManagedHeapAddress.ManagedHeapAddress 7)
+                            Projections = []
+                        }
+                )
+            )
+
+        // A long and a double at the same address, the double written last.
+        let doubleBits = BitConverter.DoubleToInt64Bits 2.5
+
+        let longAndDouble =
+            [
+                fieldAt "AsLong" int64Type (int64Cell 1L) 0
+                fieldAt "AsDouble" doubleType (CliType.Numeric (CliNumericType.Float64 0.0)) 0
+            ]
+            |> unionOf structStandIns.[0] 8
+            |> CliValueType.WithFieldSetById (FieldId.named "AsDouble") (CliType.Numeric (CliNumericType.Float64 2.5))
+            |> CliType.ValueType
+
+        // Two ints, or one long, at the same address as a struct of a long and then a pointer,
+        // that struct written last.
+        let wideLong = 0x0102030405060708L
+
+        let wide =
+            [
+                namedField "W0" int64Type (int64Cell wideLong)
+                namedField "W1" (handleOf baseClassTypes.IntPtr) pointer
+            ]
+            |> structOf structStandIns.[1]
+            |> CliType.ValueType
+
+        let twoInts =
+            [
+                namedField "I0" int32Type (int32Cell 0x11223344)
+                namedField "I1" int32Type (int32Cell 0x55667788)
+            ]
+            |> structOf structStandIns.[2]
+            |> CliType.ValueType
+
+        let underWide (name : string) (ty : ConcreteTypeHandle) (narrow : CliType) : CliType =
+            [ fieldAt name ty narrow 0 ; fieldAt "Wide" structStandIns.[1] wide 0 ]
+            |> unionOf structStandIns.[0] 16
+            |> CliValueType.WithFieldSetById (FieldId.named "Wide") wide
+            |> CliType.ValueType
+
+        let int64Value (value : int64) : EvalStackValue =
+            EvalStackValue.Int64 (Int64Source.Verbatim value)
+
+        let nativeIntValue (value : int64) : EvalStackValue =
+            EvalStackValue.NativeInt (NativeIntSource.Verbatim value)
+
+        let int32Value (value : int32) : EvalStackValue =
+            EvalStackValue.Int32 (Int32Source.Verbatim value)
+
+        let cases : (string * CliType * (NullaryIlOp * EvalStackValue) list) list =
+            [
+                "a long and a double, the double written last",
+                longAndDouble,
+                [
+                    NullaryIlOp.Ldind_i8, int64Value doubleBits
+                    NullaryIlOp.Ldind_i, nativeIntValue doubleBits
+                    NullaryIlOp.Ldind_r8, EvalStackValue.Float (EvalStackFloat.Double 2.5)
+                ]
+                "two ints under a wider struct written last",
+                underWide "Ints" structStandIns.[2] twoInts,
+                [
+                    NullaryIlOp.Ldind_i8, int64Value wideLong
+                    NullaryIlOp.Ldind_i, nativeIntValue wideLong
+                    NullaryIlOp.Ldind_r8,
+                    EvalStackValue.Float (EvalStackFloat.Double (BitConverter.Int64BitsToDouble wideLong))
+                    NullaryIlOp.Ldind_i4, int32Value (int32 wideLong)
+                ]
+                "a long under a wider struct written last",
+                underWide "AsLong" int64Type (int64Cell 1L),
+                [
+                    NullaryIlOp.Ldind_i8, int64Value wideLong
+                    NullaryIlOp.Ldind_i, nativeIntValue wideLong
+                    NullaryIlOp.Ldind_i4, int32Value (int32 wideLong)
+                ]
+            ]
+
+        let mutable loads = 0
+
+        for what, union, expectations in cases do
+            for storage, slot, projections in asSlotAndAsField union do
+                for op, expected in expectations do
+                    match runLdindThroughByref op slot projections with
+                    | Choice1Of2 actual when samePushedValue expected actual -> loads <- loads + 1
+                    | other -> failwith $"%O{op} over %s{what} (%s{storage}) gave %A{other}, not %A{expected}"
+
+        loads |> shouldEqual 20
 
     // ---------------------------------------------------------------------
     // `And` over an array-element byref.
