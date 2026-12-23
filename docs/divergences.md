@@ -398,7 +398,7 @@ handler reading the type's statics sees them initialised.
 It also has a handler for one assembly call into another that the same `newobj` loaded, which must
 by then have been announced. `sourcesPure/AssemblyLoadHandlerThrowIsSwallowed.cs` is parked on the
 swallowed exception, and `TestAssemblyLoadEvent` pins the refusal in its place; it likewise runs
-`sourcesImpure/AssemblyLoadEventDynamic.cs`, asserting that real .NET announces a dynamic assembly
+`sourcesOwnTest/AssemblyLoadEventDynamic.cs`, asserting that real .NET announces a dynamic assembly
 once before `DefineDynamicAssembly` returns and that PawPrint refuses it.
 
 **Where this lives in code**: `AssemblyLoadEvent.announceBeforeStep`, called from

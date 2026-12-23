@@ -202,7 +202,7 @@ module IlMachineStateExecution =
     ///
     /// Keyed on the call site rather than the callee because the same method admits both:
     /// `sourcesPure/UnmanagedCallersOnlyFunctionPointer.cs` and
-    /// `sourcesImpure/UnmanagedCallersOnlyManagedCalli.cs` are exactly that pair.
+    /// `sourcesOwnTest/UnmanagedCallersOnlyManagedCalli.cs` are exactly that pair.
     [<RequireQualifiedAccess>]
     type CallSiteTransition =
         /// The thread leaves cooperative mode before the callee runs. A `calli` through a
@@ -321,7 +321,7 @@ module IlMachineStateExecution =
     /// rather than inside `callMethodWithCommitment`: a frame the VM installs directly is entered
     /// without any call instruction. Every caller must apply it before anything the callee could
     /// observe — real .NET refuses the entry *without* running the declaring type's static
-    /// constructor, which `sourcesImpure/UnmanagedCallersOnlyCctorNotRun.cs` pins.
+    /// constructor, which `sourcesOwnTest/UnmanagedCallersOnlyCctorNotRun.cs` pins.
     ///
     /// The places a method gets entered, and what each does with this:
     /// <list type="bullet">
@@ -329,7 +329,7 @@ module IlMachineStateExecution =
     /// reflective invoke passes through — applies it. A thread's delegate arrives this way too: the
     /// worker's bottom frame is CoreLib's <c>Thread.StartCallback</c>, whose
     /// <c>StartHelper.RunWorker</c> invokes the delegate with an ordinary <c>callvirt</c>, and
-    /// <c>sourcesImpure/UnmanagedCallersOnlyThreadStart.cs</c> is that route;</item>
+    /// <c>sourcesOwnTest/UnmanagedCallersOnlyThreadStart.cs</c> is that route;</item>
     /// <item>the guest's entry point, installed by <c>Program</c> — does not. Roslyn refuses to
     /// attribute one (CS8899), so no guest compiled from C# can present the shape; an image handed
     /// to PawPrint directly could, and what CoreCLR does with it is unmeasured. See
@@ -611,7 +611,7 @@ module IlMachineStateExecution =
         // Keyed on the call site, not on the target alone -- the target is perfectly legal to
         // enter. `sourcesPure/UnmanagedCallersOnlyFunctionPointer.cs` calls this very method
         // through a `delegate* unmanaged<int, int>` and must keep working, and
-        // `sourcesImpure/UnmanagedCallersOnlyManagedCalli.cs` is the same method reached by a
+        // `sourcesOwnTest/UnmanagedCallersOnlyManagedCalli.cs` is the same method reached by a
         // *managed* `calli`, which must not. When `Marshal.GetDelegateForFunctionPointer` lands, a
         // delegate wrapping such a method's native pointer is likewise a host-initiated entry and
         // must be given a transitioning call site rather than arriving here as cooperative.
