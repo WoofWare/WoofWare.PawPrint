@@ -73,6 +73,20 @@ module TestImpureCases =
                 )
         }
 
+    /// `BootTimeTicks.cs` under `platform`: 0 on Linux and 100 on Darwin.
+    let private bootTimeTicksCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        { ImpureCase.make "BootTimeTicks.cs" OraclePolicy.WhenHostMatchesEmulatedFlavour with
+            ExpectedReturnCode =
+                match SimulatedUnixPlatform.flavour platform with
+                | SimulatedUnixFlavour.Linux -> 0
+                | SimulatedUnixFlavour.Darwin -> 100
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    WallClockEpochMs = 1_699_920_000_123L
+                }
+        }
+
     /// The seed `ForeignOwnedSeed.cs` reads: a root-owned `etc/` holding a
     /// root-owned `passwd`, and three files of root's in the process's
     /// effective group (1500), one of its supplementary groups (3000), and a
@@ -4483,6 +4497,8 @@ module TestImpureCases =
             inotifyRawCase SimulatedUnixPlatform.macOsArm64
             fileTimesRawCase "FileTimesLinuxRaw.cs" SimulatedUnixPlatform.linuxX64
             fileTimesRawCase "FileTimesDarwinRaw.cs" SimulatedUnixPlatform.macOsArm64
+            bootTimeTicksCase SimulatedUnixPlatform.linuxX64
+            bootTimeTicksCase SimulatedUnixPlatform.macOsArm64
             pipeBrokenRawCase SimulatedUnixPlatform.linuxX64
             pipeBrokenRawCase SimulatedUnixPlatform.macOsArm64
             mkFifoCase SimulatedUnixPlatform.linuxX64

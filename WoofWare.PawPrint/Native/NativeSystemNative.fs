@@ -3578,6 +3578,22 @@ module NativeSystemNative =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "long ()"
 
+    let private getBootTimeTicks (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int64_t SystemNative_GetBootTimeTicks(void)` (pal_time.c). System.Diagnostics.Process
+        // calls it on Linux, to turn a process's start since boot into a `DateTime`.
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
+            let ticks =
+                ClockPal.bootTimeTicks (state.Kernel.Caller ctx.Thread) state.Kernel.System
+
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int64 (Int64Source.Verbatim ticks)) ctx.Thread
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "long ()"
+
     let private getUnixRelease (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -11485,6 +11501,7 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetUInt64OSThreadId"), getUInt64OSThreadId
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetTimestamp"), getTimestamp
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSystemTimeAsTicks"), getSystemTimeAsTicks
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetBootTimeTicks"), getBootTimeTicks
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetUnixRelease"), getUnixRelease
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetProcessPath"), getProcessPath
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetCwd"), getCwd
