@@ -4499,7 +4499,7 @@ module TestImpureCases =
             inotifyRawCase SimulatedUnixPlatform.linuxX64
             inotifyRawCase SimulatedUnixPlatform.macOsArm64
             fileTimesRawCase "FileTimesLinuxRaw.cs" SimulatedUnixPlatform.linuxX64
-            fileTimesRawCase "UTimensatDarwinRaw.cs" SimulatedUnixPlatform.macOsArm64
+            fileTimesRawCase "FileTimesDarwinRaw.cs" SimulatedUnixPlatform.macOsArm64
             pipeBrokenRawCase SimulatedUnixPlatform.linuxX64
             pipeBrokenRawCase SimulatedUnixPlatform.macOsArm64
             socketUnconnectedTransferCase SimulatedUnixPlatform.linuxX64
