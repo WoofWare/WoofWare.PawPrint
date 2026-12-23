@@ -3040,21 +3040,67 @@ module TestNullaryIlOp =
                 | Choice2Of2 e -> e.Message |> shouldContainText "refusing byte view"
                 | Choice1Of2 value -> failwith $"ldind.r8 over %O{cell} gave %O{value}, forging the bits of a pointer"
 
-    /// A cell declared a pointer is read whole by `ldind.i`, as the pointer it holds.
+    /// A cell that is a pointer or an object reference has no bytes for a load to read. `ldind.i`
+    /// gives a pointer cell as the pointer it holds, and every other load of the cell's width is
+    /// refused, wherever the cell is.
     [<Test>]
-    let ``ldind.i over a pointer cell is the pointer`` () : unit =
+    let ``an equal-width ldind over a pointer or reference cell is the pointer, or is refused`` () : unit =
         let target : AddressedByref =
             {
                 Root = ByrefRoot.HeapValue (ManagedHeapAddress.ManagedHeapAddress 7)
                 Projections = []
             }
 
-        let cell =
+        let pointer =
             CliType.RuntimePointer (CliRuntimePointer.Managed (ManagedPointerSource.Byref target))
 
-        match runLdindThroughByref NullaryIlOp.Ldind_i cell [] with
-        | Choice1Of2 (EvalStackValue.NativeInt (NativeIntSource.ManagedPointer loaded)) -> loaded |> shouldEqual target
-        | other -> failwith $"ldind.i over a pointer cell gave %A{other}"
+        let reference = CliType.ObjectRef (Some (ManagedHeapAddress.ManagedHeapAddress 7))
+
+        let int64 = handleOf baseClassTypes.Int64
+        let zero = CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L))
+
+        // The cell as a whole slot, as the only field of a struct, as the first field of one, and
+        // as a field after the first; each with the byref that names it.
+        let storagesOf (ty : ConcreteTypeHandle) (cell : CliType) : (string * CliType * ByrefProjection list) list =
+            let structIn (declared : ConcreteTypeHandle) (fields : CliField list) : CliType =
+                fields |> structOf declared |> CliType.ValueType
+
+            [
+                "a whole slot", cell, []
+                "the only field of a struct", structIn structStandIns.[0] [ namedField "F0" ty cell ], []
+                "the first field of a struct",
+                structIn structStandIns.[0] [ namedField "F0" ty cell ; namedField "F1" int64 zero ],
+                []
+                "a later field of a struct",
+                structIn structStandIns.[1] [ namedField "Before" int64 zero ; namedField "F" ty cell ],
+                [ ByrefProjection.Field (FieldId.named "F") ]
+            ]
+
+        let mustRefuse (op : NullaryIlOp) (what : string) (slot : CliType) (projections : ByrefProjection list) : unit =
+            match runLdindThroughByref op slot projections with
+            | Choice2Of2 _ -> ()
+            | Choice1Of2 value -> failwith $"%O{op} over %s{what} gave %A{value}"
+
+        let mutable pointerLoads = 0
+        let mutable refusals = 0
+
+        for storage, slot, projections in storagesOf (handleOf baseClassTypes.IntPtr) pointer do
+            match runLdindThroughByref NullaryIlOp.Ldind_i slot projections with
+            | Choice1Of2 (EvalStackValue.NativeInt (NativeIntSource.ManagedPointer loaded)) ->
+                loaded |> shouldEqual target
+                pointerLoads <- pointerLoads + 1
+            | other -> failwith $"ldind.i over a pointer that is %s{storage} gave %A{other}"
+
+            for op in [ NullaryIlOp.Ldind_i8 ; NullaryIlOp.Ldind_r8 ] do
+                mustRefuse op $"a pointer that is %s{storage}" slot projections
+                refusals <- refusals + 1
+
+        for storage, slot, projections in storagesOf (handleOf baseClassTypes.Object) reference do
+            for op in [ NullaryIlOp.Ldind_i ; NullaryIlOp.Ldind_i8 ; NullaryIlOp.Ldind_r8 ] do
+                mustRefuse op $"an object reference that is %s{storage}" slot projections
+                refusals <- refusals + 1
+
+        (pointerLoads, refusals) |> shouldEqual (4, 20)
 
     // ---------------------------------------------------------------------
     // `And` over an array-element byref.
