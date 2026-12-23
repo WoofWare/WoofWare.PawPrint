@@ -613,6 +613,7 @@
     <Compile Include="TestPbkdf2Natives.fs" />
     <Compile Include="TestEvpCipherNatives.fs" />
     <Compile Include="TestEvpGcmNatives.fs" />
+    <Compile Include="TestOpenSslVersion.fs" />
     <Compile Include="TestCryptoNativeRandom.fs" />
     <Compile Include="TestInlineArrayLayout.fs" />
     <Compile Include="TestReinterpretCellAccess.fs" />

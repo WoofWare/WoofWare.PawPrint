@@ -19,9 +19,9 @@ accessors whose handler only refuses by name (MD5, SHA-1, SHA-384, SHA-512, thre
 
 ## What an answer depends on (read)
 
-The shim (`src/native/libs/System.Security.Cryptography.Native`) loads whichever OpenSSL the machine has, and
-`NativeCryptoNative` models no version of it. `opensslshim.h` sorts OpenSSL's functions into `REQUIRED_FUNCTION`, which
-every OpenSSL the shim loads must have, and `LIGHTUP_FUNCTION`, which may be missing. That gives three groups:
+The shim (`src/native/libs/System.Security.Cryptography.Native`) loads whichever OpenSSL the machine has.
+`opensslshim.h` sorts OpenSSL's functions into `REQUIRED_FUNCTION`, which every OpenSSL the shim loads must have, and
+`LIGHTUP_FUNCTION`, which may be missing. That gives three groups:
 
 1. **Every OpenSSL has it, and its output is a function of its input.** MD5, SHA-1, SHA-256, SHA-384 and SHA-512; HMAC;
    PBKDF2 (`PKCS5_PBKDF2_HMAC`); AES in CBC, ECB, CFB, GCM and CCM; 3DES.
@@ -139,7 +139,7 @@ One PR each, unless a stage says otherwise.
 8. **AES** in CBC, ECB and CFB, then **AES-GCM**, then **AES-CCM**, then 3DES. CoreLib always pads for itself, so OpenSSL's own
    padding, which is on until turned off, is refused. So is an output buffer that partly overlaps the input, on which
    OpenSSL's versions differ.
-9. **The OpenSSL version**, then SHA-3 and SHAKE, HKDF and ChaCha20-Poly1305.
+9. **The OpenSSL version** (`KernelConfig.OpenSslVersion`, done), then SHA-3 and SHAKE, HKDF and ChaCha20-Poly1305.
 10. **RSA, then elliptic curves.** Needs a plan of its own.
 11. **The Apple shim** for the same algorithms. A guest reaches it only on an emulated Darwin kernel, and the
     implementations are shared, so each part can follow its OpenSSL counterpart whenever a guest needs it.
