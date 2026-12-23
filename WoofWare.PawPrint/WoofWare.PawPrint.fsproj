@@ -222,6 +222,7 @@
     <Compile Include="Native\LinuxGetRandom.fs" />
     <Compile Include="Native\MinipalRandom.fs" />
     <Compile Include="Native\TempName.fs" />
+    <Compile Include="Native\RealPath.fs" />
     <Compile Include="Native\NativeCall.fs" />
     <Compile Include="Native\NativeLibc.fs" />
     <Compile Include="Native\NativeGc.fs" />
