@@ -15,6 +15,9 @@ module EvpDigestAlgorithm =
         | EvpDigestAlgorithm.Sha256 -> Sha256.DigestSize
         | EvpDigestAlgorithm.Sha384 -> Sha384.DigestSize
         | EvpDigestAlgorithm.Sha512 -> Sha512.DigestSize
+        | EvpDigestAlgorithm.Sha3_256 -> Sha3.digestSize Sha3Size.Bits256
+        | EvpDigestAlgorithm.Sha3_384 -> Sha3.digestSize Sha3Size.Bits384
+        | EvpDigestAlgorithm.Sha3_512 -> Sha3.digestSize Sha3Size.Bits512
 
     /// `EVP_MD_get_block_size`: the byte length of the blocks the algorithm divides a message into.
     let blockSize (algorithm : EvpDigestAlgorithm) : int =
@@ -24,6 +27,9 @@ module EvpDigestAlgorithm =
         | EvpDigestAlgorithm.Sha256 -> 64
         | EvpDigestAlgorithm.Sha384
         | EvpDigestAlgorithm.Sha512 -> 128
+        | EvpDigestAlgorithm.Sha3_256 -> Sha3.blockSize Sha3Size.Bits256
+        | EvpDigestAlgorithm.Sha3_384 -> Sha3.blockSize Sha3Size.Bits384
+        | EvpDigestAlgorithm.Sha3_512 -> Sha3.blockSize Sha3Size.Bits512
 
 /// A running digest computation: the algorithm and its state, kept together so that they
 /// cannot disagree.
@@ -34,6 +40,7 @@ type EvpDigestState =
     | Sha256 of Sha256State
     | Sha384 of Sha384State
     | Sha512 of Sha512State
+    | Sha3 of Sha3State
 
 [<RequireQualifiedAccess>]
 module EvpDigestState =
@@ -45,6 +52,9 @@ module EvpDigestState =
         | EvpDigestAlgorithm.Sha256 -> EvpDigestState.Sha256 Sha256.empty
         | EvpDigestAlgorithm.Sha384 -> EvpDigestState.Sha384 Sha384.empty
         | EvpDigestAlgorithm.Sha512 -> EvpDigestState.Sha512 Sha512.empty
+        | EvpDigestAlgorithm.Sha3_256 -> EvpDigestState.Sha3 (Sha3.empty Sha3Size.Bits256)
+        | EvpDigestAlgorithm.Sha3_384 -> EvpDigestState.Sha3 (Sha3.empty Sha3Size.Bits384)
+        | EvpDigestAlgorithm.Sha3_512 -> EvpDigestState.Sha3 (Sha3.empty Sha3Size.Bits512)
 
     let algorithm (state : EvpDigestState) : EvpDigestAlgorithm =
         match state with
@@ -53,6 +63,11 @@ module EvpDigestState =
         | EvpDigestState.Sha256 _ -> EvpDigestAlgorithm.Sha256
         | EvpDigestState.Sha384 _ -> EvpDigestAlgorithm.Sha384
         | EvpDigestState.Sha512 _ -> EvpDigestAlgorithm.Sha512
+        | EvpDigestState.Sha3 sha ->
+            match Sha3.size sha with
+            | Sha3Size.Bits256 -> EvpDigestAlgorithm.Sha3_256
+            | Sha3Size.Bits384 -> EvpDigestAlgorithm.Sha3_384
+            | Sha3Size.Bits512 -> EvpDigestAlgorithm.Sha3_512
 
     /// `EVP_DigestUpdate`.
     let update (bytes : ImmutableArray<byte>) (state : EvpDigestState) : EvpDigestState =
@@ -62,6 +77,7 @@ module EvpDigestState =
         | EvpDigestState.Sha256 sha -> EvpDigestState.Sha256 (Sha256.update bytes sha)
         | EvpDigestState.Sha384 sha -> EvpDigestState.Sha384 (Sha384.update bytes sha)
         | EvpDigestState.Sha512 sha -> EvpDigestState.Sha512 (Sha512.update bytes sha)
+        | EvpDigestState.Sha3 sha -> EvpDigestState.Sha3 (Sha3.update bytes sha)
 
     /// The digest of everything fed so far, of length `EvpDigestAlgorithm.digestSize`. Pure:
     /// whether the context may continue is the context's business, not the computation's.
@@ -72,6 +88,7 @@ module EvpDigestState =
         | EvpDigestState.Sha256 sha -> Sha256.finish sha
         | EvpDigestState.Sha384 sha -> Sha384.finish sha
         | EvpDigestState.Sha512 sha -> Sha512.finish sha
+        | EvpDigestState.Sha3 sha -> Sha3.finish sha
 
 /// What one `EVP_MD_CTX` is doing.
 [<RequireQualifiedAccess>]

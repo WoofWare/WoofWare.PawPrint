@@ -88,6 +88,9 @@ type EvpDigestAlgorithm =
     | Sha256
     | Sha384
     | Sha512
+    | Sha3_256
+    | Sha3_384
+    | Sha3_512
 
     override this.ToString () =
         match this with
@@ -96,6 +99,9 @@ type EvpDigestAlgorithm =
         | EvpDigestAlgorithm.Sha256 -> "SHA-256"
         | EvpDigestAlgorithm.Sha384 -> "SHA-384"
         | EvpDigestAlgorithm.Sha512 -> "SHA-512"
+        | EvpDigestAlgorithm.Sha3_256 -> "SHA3-256"
+        | EvpDigestAlgorithm.Sha3_384 -> "SHA3-384"
+        | EvpDigestAlgorithm.Sha3_512 -> "SHA3-512"
 
 /// A value of the Objective-C runtime that `libobjc`'s entry points hand to the guest, which
 /// holds it as an `IntPtr` (see `NativeIntSource.ObjcPtr`) and hands it back to `objc_msgSend`.

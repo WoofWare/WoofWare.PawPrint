@@ -23,7 +23,7 @@ module TestEvpDigestState =
             DigestSize : int
             /// Bytes in a block, to which the message is padded.
             BlockSize : int
-            /// Bytes the message length takes at the end of the padding.
+            /// Bytes the message length takes at the end of the padding, which for SHA-3 is none.
             LengthSize : int
             /// Messages and digests from the algorithm's standard.
             KnownAnswers : (string * string) list
@@ -115,6 +115,49 @@ module TestEvpDigestState =
                         "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"
                     ]
             }
+        | EvpDigestAlgorithm.Sha3_256 ->
+            {
+                Host = SHA3_256.HashData
+                DigestSize = 32
+                BlockSize = 136
+                LengthSize = 0
+                // NIST's FIPS 202 examples, and "abc" as real .NET gives it.
+                KnownAnswers =
+                    [
+                        "", "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"
+                        "abc", "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+                    ]
+            }
+        | EvpDigestAlgorithm.Sha3_384 ->
+            {
+                Host = SHA3_384.HashData
+                DigestSize = 48
+                BlockSize = 104
+                LengthSize = 0
+                // NIST's FIPS 202 examples, and "abc" as real .NET gives it.
+                KnownAnswers =
+                    [
+                        "",
+                        "0c63a75b845e4f7d01107d852e4c2485c51a50aaaa94fc61995e71bbee983a2ac3713831264adb47fb6bd1e058d5f004"
+                        "abc",
+                        "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25"
+                    ]
+            }
+        | EvpDigestAlgorithm.Sha3_512 ->
+            {
+                Host = SHA3_512.HashData
+                DigestSize = 64
+                BlockSize = 72
+                LengthSize = 0
+                // NIST's FIPS 202 examples, and "abc" as real .NET gives it.
+                KnownAnswers =
+                    [
+                        "",
+                        "a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26"
+                        "abc",
+                        "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
+                    ]
+            }
 
     /// Every case of the union, so that an algorithm cannot be modelled without being tested.
     let private algorithms : EvpDigestAlgorithm list =
@@ -140,7 +183,8 @@ module TestEvpDigestState =
             |> digest
             |> shouldEqual answer
 
-            oracle algorithm bytes |> shouldEqual answer
+            if HostDigest.isSupported algorithm then
+                oracle algorithm bytes |> shouldEqual answer
 
     [<TestCaseSource(nameof algorithms)>]
     let ``a state knows its algorithm, whose sizes are the standard's`` (algorithm : EvpDigestAlgorithm) =
@@ -257,6 +301,7 @@ module TestEvpDigestState =
         (algorithm : EvpDigestAlgorithm)
         : unit
         =
+        HostDigest.require algorithm
         let expected = expected algorithm
 
         let property (cover : DigestPath -> unit) (bytes : byte[], chunks : int list) : unit =
@@ -281,7 +326,10 @@ module TestEvpDigestState =
         // multi-block compressions; these bounds sit far below the counts of the fixed sample
         // they are asserted over.
         coverage.Count DigestPath.Straddling |> shouldBeGreaterThan 300
-        coverage.Count DigestPath.TwoBlockPadding |> shouldBeGreaterThan 60
+
+        if expected.LengthSize > 0 then
+            coverage.Count DigestPath.TwoBlockPadding |> shouldBeGreaterThan 60
+
         coverage.Count DigestPath.MultiBlock |> shouldBeGreaterThan 300
 
     /// `digest` is a pure function of the state: taking it after any prefix of the chunks gives
@@ -290,6 +338,8 @@ module TestEvpDigestState =
     /// copy.
     [<TestCaseSource(nameof algorithms)>]
     let ``taking the digest of a prefix does not disturb the computation`` (algorithm : EvpDigestAlgorithm) : unit =
+        HostDigest.require algorithm
+
         let property (bytes : byte[], chunks : int list) : unit =
             let states = feed algorithm bytes chunks
 
@@ -306,6 +356,7 @@ module TestEvpDigestState =
     /// A state is a value: two continuations from one state are independent of each other.
     [<TestCaseSource(nameof algorithms)>]
     let ``a state can be continued in two directions independently`` (algorithm : EvpDigestAlgorithm) : unit =
+        HostDigest.require algorithm
         let genMessage = genLength (expected algorithm) >>= genBytes
 
         let property (prefix : byte[], left : byte[], right : byte[]) : unit =

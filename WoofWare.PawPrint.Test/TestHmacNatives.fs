@@ -59,7 +59,7 @@ module TestHmacNatives =
 
     /// The guest for one algorithm: `ALGORITHM` stands for the digest's name. It writes each MAC to
     /// stdout.
-    let private guestSource =
+    let guestSource =
         """
 using System;
 using System.IO;
