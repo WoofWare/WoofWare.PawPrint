@@ -843,6 +843,7 @@ module TestStoreWidthThroughFieldByref =
             "refusing byte view"
             "cannot preserve destination's existing"
             "would write its bytes over a field declared"
+            "which holds a cell of another type than it declares"
         ]
 
     /// The state `store` leaves, or `None` when it refuses the store. Any other exception escapes.
@@ -1194,3 +1195,120 @@ module TestStoreWidthThroughFieldByref =
                     with
                     | CliType.Numeric (CliNumericType.NativeInt held) when held = source -> ()
                     | other -> failwith $"%O{stored} stored through %O{writer} left %O{other}"
+
+    /// Which of an object's three fields an earlier store, exactly as wide as the field, left holding
+    /// a cell of another type. The wide store covers the first two.
+    [<RequireQualifiedAccess>]
+    type private Retyped =
+        | Neither
+        | First
+        | Second
+        | Both
+        | Third
+
+    /// A store of a field's own width through a bare byref to an object's field replaces what the
+    /// field holds, type and all (`TestNarrowByrefAccess`). A later store wider than its own field
+    /// that reaches such a field must not put its bytes into the cell of the other type, where they
+    /// would be read back as a value they are not the bytes of. It is refused, or it leaves each
+    /// field it covers a cell of the type the field declares; and where it reaches no retyped
+    /// field it is served.
+    [<Test>]
+    let ``a store wider than an object's field over a field holding another type is exact or refused`` () : unit =
+        // The fields' kind, the kind of the equal-size store that retypes one, and the kinds of a
+        // store as wide as two of the fields together.
+        let shapes : (Kind * Kind * Kind list) list =
+            [
+                Kind.Single, Kind.Int32, [ Kind.Int64 ; Kind.Double ]
+                Kind.Int32, Kind.Single, [ Kind.Int64 ; Kind.Double ]
+                Kind.Int16, Kind.UInt16, [ Kind.Int32 ; Kind.Single ]
+                Kind.Byte, Kind.SByte, [ Kind.Int16 ; Kind.UInt16 ; Kind.Char ]
+            ]
+
+        let failures : string list =
+            [
+                for fieldKind, otherKind, wideKinds in shapes do
+                    for retyped in
+                        [
+                            Retyped.Neither
+                            Retyped.First
+                            Retyped.Second
+                            Retyped.Both
+                            Retyped.Third
+                        ] do
+                        for wideKind in wideKinds do
+                            for writer in [ Writer.Stobj ; Writer.Stind ; Writer.WriteUnaligned ] do
+                                let _, loggerFactory = LoggerFactory.makeTest ()
+
+                                let state =
+                                    let initialState =
+                                        IlMachineState.initial
+                                            loggerFactory
+                                            ImmutableArray.Empty
+                                            HostImage.nativeRuntime
+                                            corelib
+
+                                    { initialState with
+                                        TypeSystem =
+                                            { initialState.TypeSystem with
+                                                ConcreteTypes = concreteTypes
+                                            }
+                                    }
+
+                                let fieldWidth = width fieldKind
+
+                                let zeroField (name : string) : CliField =
+                                    field name (kindHandle fieldKind) (cellOf fieldKind (Array.zeroCreate fieldWidth))
+
+                                let addr, state =
+                                    IlMachineState.allocateManagedObject
+                                        outerDeclared
+                                        (synthesise outerDeclared [ zeroField "X" ; zeroField "Y" ; zeroField "Z" ])
+                                        state
+
+                                let fieldOf (name : string) : AddressedByref =
+                                    {
+                                        Root = ByrefRoot.HeapObjectField (addr, FieldId.named name)
+                                        Projections = []
+                                    }
+
+                                let retype (name : string) (state : IlMachineState) : IlMachineState =
+                                    IlMachineState.writeManagedByrefWithBase
+                                        bct
+                                        state
+                                        (fieldOf name)
+                                        (cellOf otherKind (Array.zeroCreate fieldWidth))
+
+                                let state =
+                                    match retyped with
+                                    | Retyped.Neither -> state
+                                    | Retyped.First -> retype "X" state
+                                    | Retyped.Second -> retype "Y" state
+                                    | Retyped.Both -> state |> retype "X" |> retype "Y"
+                                    | Retyped.Third -> retype "Z" state
+
+                                let bytes = Array.init (2 * fieldWidth) (fun i -> byte<int> (0x11 * (i + 1)))
+
+                                let what =
+                                    $"%O{wideKind} through %O{writer} over two of three %O{fieldKind} fields, %O{retyped} holding %O{otherKind}"
+
+                                match
+                                    servedOrRefused (fun () ->
+                                        storeThrough writer state (fieldOf "X") (cellOf wideKind bytes)
+                                    )
+                                with
+                                | None ->
+                                    match retyped with
+                                    | Retyped.Neither
+                                    | Retyped.Third -> yield $"%s{what}: refused"
+                                    | Retyped.First
+                                    | Retyped.Second
+                                    | Retyped.Both -> ()
+                                | Some state ->
+                                    for name, at in [ "X", 0 ; "Y", fieldWidth ] do
+                                        let now = IlMachineState.readManagedByref bct state (fieldOf name)
+
+                                        if bytesOfKind fieldKind now <> Some bytes.[at .. at + fieldWidth - 1] then
+                                            yield $"%s{what}: left %s{name} as %O{now}"
+            ]
+
+        failures |> shouldEqual []
