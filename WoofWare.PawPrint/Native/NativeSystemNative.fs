@@ -5674,7 +5674,12 @@ module NativeSystemNative =
             allowed
         else
 
-        let array = requireStorage operation "vectors" vectors
+        let array =
+            match BufferPointer.dereferenceable vectors with
+            | Some storage -> storage
+            | None ->
+                failwith
+                    $"%s{operation}: `vectors` is %O{vectors}, which names no storage, with a vectorCount of %d{vectorCount}. Darwin's shim reads each vector's length itself, screening nothing, so a real run would fault; PawPrint does not model that fault. Pass a real array."
 
         let rec within (index : int) (total : uint64) : int =
             if index = allowed then
@@ -5769,12 +5774,12 @@ module NativeSystemNative =
 
                     match vector.VectorBase with
                     | UserBuffer.Mapped (KernelAddress.Guest storage) ->
-                        writeBytesThrough
-                            ctx
-                            operation
-                            (ManagedPointerSource.Byref storage)
-                            (CopyOutBytes.range stored taken bytes)
-                            state,
+                        let destination = ManagedPointerSource.Byref storage
+
+                        // Before the range is built, as `writeCopiedOutThrough` has it.
+                        requireBufferRoom ctx operation BufferTransfer.Into destination taken state
+
+                        writeBytesThrough ctx operation destination (CopyOutBytes.range stored taken bytes) state,
                         stored + taken
                     | other ->
                         failwith
