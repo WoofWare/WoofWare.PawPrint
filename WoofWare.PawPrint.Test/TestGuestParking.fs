@@ -414,7 +414,7 @@ module TestGuestParking =
         )
 
     [<Test>]
-    let ``Every impure case names an impure source`` () : unit =
+    let ``The impure cases on every runtime name exactly the guests in sourcesImpure`` () : unit =
         let prefix = "WoofWare.PawPrint.Test.sourcesImpure."
 
         let sources =
@@ -423,16 +423,23 @@ module TestGuestParking =
             |> Seq.map (fun name -> name.Substring prefix.Length)
             |> Set.ofSeq
 
-        [
-            for runtime in everyRuntime do
-                let cases = TestImpureCases.onRuntime runtime
-                yield! cases.Run
-                yield! List.map fst cases.Parked
-        ]
-        |> List.map (fun case -> case.FileName)
-        |> List.filter (fun name -> not (sources.Contains name))
-        |> List.distinct
-        |> shouldEqual []
+        for runtime in everyRuntime do
+            let cases = TestImpureCases.onRuntime runtime
+
+            let named =
+                cases.Run @ List.map fst cases.Parked
+                |> List.map (fun case -> case.FileName)
+                |> Set.ofList
+
+            let unregistered = Set.difference sources named
+            let missing = Set.difference named sources
+
+            if not unregistered.IsEmpty then
+                failwith
+                    $"%O{runtime}: no case runs or parks these guests in sourcesImpure; register each, or, if a test of its own runs it, move it to sourcesOwnTest: %A{Set.toList unregistered}"
+
+            if not missing.IsEmpty then
+                failwith $"%O{runtime}: cases name guests that are not in sourcesImpure: %A{Set.toList missing}"
 
     [<Test>]
     let ``The inline-array sweep and its carve-out split the combinations on every runtime`` () : unit =

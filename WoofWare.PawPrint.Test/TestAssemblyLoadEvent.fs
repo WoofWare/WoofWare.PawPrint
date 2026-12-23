@@ -61,7 +61,7 @@ module TestAssemblyLoadEvent =
     [<Test>]
     let ``creating a dynamic assembly with AssemblyLoad subscribed is refused`` () : unit =
         let name = "AssemblyLoadEventDynamic.cs"
-        let image = Roslyn.compile [ source "sourcesImpure" name ]
+        let image = Roslyn.compile [ source "sourcesOwnTest" name ]
 
         match RealRuntime.executeWithRealRuntime [||] image with
         | RealRuntimeResult.NormalExit exitCode -> exitCode |> shouldEqual 0

@@ -17,9 +17,8 @@ open WoofWare.PosixKernel
 /// "Invalid Program: attempted to call a UnmanagedCallersOnly method from managed code."
 ///
 /// That is a fatal error, not an exception: no `catch` sees it and no handler search runs. So these
-/// guests, though they live in `sourcesImpure/`, cannot be *registered* impure cases —
-/// `ImpureCase.run` treats a fatal outcome as a test failure — and are driven here against
-/// the real runtime as oracle instead.
+/// guests cannot be registered impure cases — `ImpureCase.run` treats a fatal outcome as a test
+/// failure — and are driven here against the real runtime as oracle instead.
 ///
 /// The five are five *arrivals* at one refusal, not five refusals: a delegate, plain reflection,
 /// reflection through CoreLib's emitted invoke stub, a managed `calli` over the method's address,
