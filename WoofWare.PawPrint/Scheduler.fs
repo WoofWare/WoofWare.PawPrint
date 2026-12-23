@@ -486,8 +486,7 @@ module Scheduler =
     ///
     /// Caller is responsible for advancing the program counter past the
     /// `Sleep` call site before parking (so the wake resumes after the
-    /// call), matching the contract used by every other QCall handler that
-    /// blocks.
+    /// call), as the callers of `blockOnJoin` do.
     let blockOnSleep (blocked : ThreadId) (deadlineTicks : int64 option) (state : IlMachineState) : IlMachineState =
         { state with
             ThreadState =
@@ -519,7 +518,7 @@ module Scheduler =
     /// thread out of this status. A parking syscall that *does* take a timeout
     /// puts its deadline in its record.
     ///
-    /// Unlike every other blocking helper here, the caller must *not* advance the
+    /// Unlike the other blocking helpers here, the caller must *not* advance the
     /// program counter past the call site before parking: the wake has to
     /// re-enter the handler so that it can write the call's results through the
     /// caller's own pointer arguments, which is only possible from the caller's
@@ -661,7 +660,7 @@ module Scheduler =
     /// back to `Runnable` so the scheduler can resume the thread.
     ///
     /// Unlike `fireJoinTimeout` / `WaitHandle.fireTimeout` /
-    /// `LowLevelMonitor.fireTimeout` / `SyncBlockMonitor.fireWaitTimeout`,
+    /// `LowLevelMonitor.fireTimeout`,
     /// there is no optimistic-push to rewrite: `Thread.Sleep(int)` returns
     /// `void`, so the call site advanced past itself without leaving an
     /// eval-stack slot behind. The wake therefore only needs to flip the
@@ -788,8 +787,8 @@ module Scheduler =
 
         // Same contract for managed SyncBlocks (Monitor.Enter / `lock`): a terminating
         // thread must not still hold any SyncBlock, because any thread parked in
-        // BlockedOnSyncBlockAcquire on that object would wait forever for ownership
-        // transfer from a dead owner. Mirrors the LowLevelMonitor check above —
+        // BlockedOnSyncBlockAcquire on that object would wait forever for a release
+        // by a dead owner. Mirrors the LowLevelMonitor check above —
         // RAII-style release is the guest's responsibility, and a loud failure is far
         // easier to diagnose than a silent deadlock.
         let orphanedSyncBlocks = ManagedHeap.syncBlocksHeldBy terminated state.ManagedHeap

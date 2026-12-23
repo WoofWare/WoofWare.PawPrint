@@ -272,8 +272,8 @@ class HoldsAnUnstartedThread
     /// A guest that blocks by calling a native handler *directly*, so its own frame is the active
     /// one when the thread parks.
     ///
-    /// Every blocking QCall advances the caller's program counter past the call site before
-    /// parking, and `dispatchNative` then pops the native frame — so the raw PC names the
+    /// This native, like most that block, advances the caller's program counter past the call site
+    /// before parking, and `dispatchNative` then pops the native frame — so the raw PC names the
     /// statement after the one that blocked. Nothing further out can correct for it here: `Main`
     /// is the outermost guest frame, so if the active frame is misattributed the diagnostic is
     /// simply wrong.

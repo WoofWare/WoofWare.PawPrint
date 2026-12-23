@@ -177,13 +177,9 @@ module internal RunningProgram =
     type private FiredDeadline =
         | WaitHandle of handle : WaitHandleId
         | MonitorWait of monitor : LowLevelMonitorId
-        | SyncBlockWait of lockObject : ManagedHeapAddress
-        /// `Monitor.TryEnter(obj, ms)` slowpath park on a contended
-        /// SyncBlock with a finite positive timeout. The waiter sits on
-        /// the SyncBlock's `AcquireQueue` (not its `WaitQueue`), and
-        /// `SyncBlockMonitor.fireAcquireTimeout` dequeues + rewrites the
-        /// optimistic `Int32 1` push to `Int32 0`.
-        | SyncBlockAcquire of lockObject : ManagedHeapAddress
+        /// A sleep on an object's monitor: in `Monitor.Wait(obj, ms)`, or in the
+        /// queue for the monitor in `Monitor.TryEnter(obj, ms)`.
+        | SyncBlock of lockObject : ManagedHeapAddress
         /// `Thread.Join(int)` with a positive finite timeout. Carries no
         /// payload because there is no per-primitive wait queue to
         /// reference: the joiner is identified by the outer `(tid, kind)`
@@ -229,9 +225,9 @@ module internal RunningProgram =
         | ThreadStatus.BlockedOnMonitorWait (monitor, Some deadline) ->
             dueBy cutoff deadline (fun () -> FiredDeadline.MonitorWait monitor)
         | ThreadStatus.BlockedOnSyncBlockWait (lockObject, Some deadline) ->
-            dueBy cutoff deadline (fun () -> FiredDeadline.SyncBlockWait lockObject)
+            dueBy cutoff deadline (fun () -> FiredDeadline.SyncBlock lockObject)
         | ThreadStatus.BlockedOnSyncBlockAcquire (lockObject, Some deadline) ->
-            dueBy cutoff deadline (fun () -> FiredDeadline.SyncBlockAcquire lockObject)
+            dueBy cutoff deadline (fun () -> FiredDeadline.SyncBlock lockObject)
         | ThreadStatus.BlockedOnJoin (_, Some deadline) -> dueBy cutoff deadline (fun () -> FiredDeadline.JoinTimeout)
         | ThreadStatus.BlockedOnSleep (Some deadline) -> dueBy cutoff deadline (fun () -> FiredDeadline.SleepTimeout)
         | ThreadStatus.BlockedOnWaitHandles (_, _, Some deadline) ->
@@ -267,20 +263,15 @@ module internal RunningProgram =
     /// the handle's wait queue and rewrites `WAIT_OBJECT_0 → WAIT_TIMEOUT`;
     /// LowLevelMonitor moves the waiter from `WaitQueue` to `AcquireQueue`
     /// — granting ownership directly if the monitor is unowned — and
-    /// rewrites `Int32 1 → Int32 0`; `SyncBlockMonitor.fireWaitTimeout`
-    /// does the same against the managed-heap object's SyncBlock,
-    /// preserving the snapshot reentrancy depth carried in `WaitQueue`;
-    /// `SyncBlockMonitor.fireAcquireTimeout` dequeues a slowpath
-    /// `TryEnter(obj, ms)` waiter from the SyncBlock's `AcquireQueue`
-    /// and rewrites `Int32 1 → Int32 0` without changing ownership).
+    /// rewrites `Int32 1 → Int32 0`; `SyncBlockMonitor.fireTimeout` only
+    /// wakes the thread, whose own handler ends the call).
     ///
-    /// Fire order matters for `LowLevelMonitor` and `SyncBlockMonitor`
-    /// wait-timeout fires. When two waiters on the same primitive expire
-    /// in the same tick, the fire grants ownership to whichever fires
-    /// first against the unowned primitive, so the head of the owning
-    /// primitive's queue fires first, matching the FIFO contract enforced
-    /// everywhere else in the state machines (release, signalRelease,
-    /// pulse/pulseAll, applySpuriousWakeups AlwaysAll).
+    /// Fire order matters for `LowLevelMonitor` fires. When two waiters on
+    /// the same monitor expire in the same tick, the fire grants ownership
+    /// to whichever fires first against the unowned monitor, so the head of
+    /// the monitor's queue fires first, matching the FIFO contract enforced
+    /// everywhere else in that state machine (release, signalRelease,
+    /// applySpuriousWakeups AlwaysAll).
     let fireExpiredDeadlines (now : int64) (state : IlMachineState) : IlMachineState =
         // `Map.foldBack` visits keys in descending order, so the resulting list is sorted by
         // thread ID.
@@ -301,50 +292,25 @@ module internal RunningProgram =
                 failwith
                     $"fireExpiredDeadlines: thread %O{thread} has BlockedOnMonitorWait status against monitor #%i{mid} but is not in its WaitQueue %A{monitor.WaitQueue}; structural invariant violated."
 
-        let syncBlockWaitQueuePosition (addr : ManagedHeapAddress) (thread : ThreadId) : int =
-            let block = IlMachineState.getSyncBlock addr state
-
-            match List.tryFindIndex (fun (t, _) -> t = thread) block.WaitQueue with
-            | Some i -> i
-            | None ->
-                failwith
-                    $"fireExpiredDeadlines: thread %O{thread} has BlockedOnSyncBlockWait status against object %O{addr} but is not in its WaitQueue %A{block.WaitQueue}; structural invariant violated."
-
-        let syncBlockAcquireQueuePosition (addr : ManagedHeapAddress) (thread : ThreadId) : int =
-            let block = IlMachineState.getSyncBlock addr state
-
-            match block.Lock with
-            | SyncBlockLock.Free ->
-                failwith
-                    $"fireExpiredDeadlines: thread %O{thread} has BlockedOnSyncBlockAcquire status against object %O{addr} but its SyncBlock is Free; structural invariant violated (acquire queue only exists when Held)."
-            | SyncBlockLock.Held locked ->
-                match List.tryFindIndex (fun (t, _) -> t = thread) locked.AcquireQueue with
-                | Some i -> i
-                | None ->
-                    failwith
-                        $"fireExpiredDeadlines: thread %O{thread} has BlockedOnSyncBlockAcquire status against object %O{addr} but is not in its AcquireQueue %A{locked.AcquireQueue}; structural invariant violated."
-
         // Iterating `state.ThreadState` (a Map keyed on ThreadId) would let a
-        // later-parked waiter with a smaller thread id steal the lock from the
-        // FIFO head, so entries are sorted by their position in the owning
-        // primitive's `WaitQueue` (or `AcquireQueue`, for acquire-timeouts).
-        // Cross-primitive ordering is irrelevant — each fire touches a
-        // disjoint primitive/thread — so `WaitHandle` entries are ordered
-        // last and by ThreadId, which is deterministic; order is
-        // unobservable for that subsystem.
+        // later-parked waiter with a smaller thread id steal a LowLevelMonitor
+        // from the FIFO head, so its entries are sorted by their position in
+        // the monitor's `WaitQueue`. Cross-primitive ordering is irrelevant —
+        // each fire touches a disjoint primitive/thread.
         // Queue positions are computed against the input state, before any
         // fires mutate `WaitQueue`s.
         //
         // Sort key: LowLevelMonitor entries first (group=0), then
-        // SyncBlock wait entries (group=1), then SyncBlock acquire
-        // entries (group=2), then WaitHandle entries (group=3), then
-        // Join entries (group=4), then Sleep entries (group=5). Within
+        // SyncBlock entries (group=1), then WaitHandle entries (group=2),
+        // then Join entries (group=3), then Sleep entries (group=4), then
+        // multiple-WaitHandle entries (group=5). Within
         // each subsystem-group, entries are keyed first by their
         // primitive id (so distinct primitives are ordered
-        // deterministically but independently) and then by FIFO position
-        // in the primitive's queue (so the head of any contested
-        // primitive fires before its successors). For WaitHandle, queue
-        // order is unobservable for timeout fires, so ThreadId is used
+        // deterministically but independently), and LowLevelMonitor
+        // entries then by FIFO position in the monitor's queue (so the
+        // head fires before its successors). For SyncBlock and
+        // WaitHandle, the order of timeout fires is unobservable, so
+        // ThreadId is used
         // as a stable deterministic break. Join and Sleep have no
         // per-primitive queue (the "primitive" is the target thread's
         // status for Join, and the virtual clock itself for Sleep), so
@@ -354,25 +320,23 @@ module internal RunningProgram =
             | FiredDeadline.MonitorWait monitorId ->
                 let (LowLevelMonitorId mid) = monitorId
                 0, mid, monitorQueuePosition monitorId tid
-            | FiredDeadline.SyncBlockWait addr ->
+            | FiredDeadline.SyncBlock addr ->
                 let (ManagedHeapAddress aid) = addr
-                1, aid, syncBlockWaitQueuePosition addr tid
-            | FiredDeadline.SyncBlockAcquire addr ->
-                let (ManagedHeapAddress aid) = addr
-                2, aid, syncBlockAcquireQueuePosition addr tid
+                let (ThreadId t) = tid
+                1, aid, t
             | FiredDeadline.WaitHandle handleId ->
                 let (WaitHandleId hid) = handleId
                 let (ThreadId t) = tid
-                3, hid, t
+                2, hid, t
             | FiredDeadline.JoinTimeout ->
                 let (ThreadId t) = tid
-                4, t, 0
+                3, t, 0
             | FiredDeadline.SleepTimeout ->
                 let (ThreadId t) = tid
-                5, t, 0
+                4, t, 0
             | FiredDeadline.WaitHandlesTimeout ->
                 let (ThreadId t) = tid
-                6, t, 0
+                5, t, 0
 
         let expired = expired |> List.sortBy sortKey
 
@@ -384,8 +348,7 @@ module internal RunningProgram =
                     | FiredDeadline.WaitHandle handleId -> WaitHandle.fireTimeout tid handleId s
                     | FiredDeadline.WaitHandlesTimeout -> WaitHandle.fireMultipleTimeout tid s
                     | FiredDeadline.MonitorWait monitorId -> LowLevelMonitor.fireTimeout tid monitorId s
-                    | FiredDeadline.SyncBlockWait addr -> SyncBlockMonitor.fireWaitTimeout tid addr s
-                    | FiredDeadline.SyncBlockAcquire addr -> SyncBlockMonitor.fireAcquireTimeout tid addr s
+                    | FiredDeadline.SyncBlock addr -> SyncBlockMonitor.fireTimeout tid addr s
                     | FiredDeadline.JoinTimeout -> Scheduler.fireJoinTimeout tid s
                     | FiredDeadline.SleepTimeout -> Scheduler.fireSleepTimeout tid s
                 )

@@ -31,16 +31,10 @@ namespace HelloWorldApp
             // releases (rather than waiting out the full timeout).
             //
             // Worker takes `locker`, signals `barrier`, then releases. Main
-            // calls TryEnter with a 10s timeout; the worker's Exit transfers
-            // ownership directly to Main via the ownership-transfer path on
-            // the SyncBlock's AcquireQueue. Main observes `true` from
-            // TryEnter without the deadline firing.
-            //
-            // This exercises the slowpath's success leg: the optimistic
-            // `Int32 1` pushed by `TryEnter_Slowpath` survives because the
-            // deadline never fires; `Exit_FastPath`'s ownership-transfer
-            // dequeues Main and flips it to Runnable with the optimistic 1
-            // intact.
+            // calls TryEnter with a 10s timeout. If it has to queue, the
+            // worker's Exit wakes it, and it then takes the lock, which
+            // nobody else wants. Main observes `true` from TryEnter without
+            // the deadline firing.
             Thread worker = new Thread(Worker);
 
             // Acquire `barrier` *before* starting the worker so the worker
@@ -59,8 +53,7 @@ namespace HelloWorldApp
             }
 
             // Worker now holds `locker` momentarily, then releases.
-            // TryEnter with a generous timeout must succeed via ownership
-            // transfer.
+            // TryEnter with a generous timeout must succeed.
             if (!Monitor.TryEnter(locker, 10000))
             {
                 // Timeout fired before the worker released — that would

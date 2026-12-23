@@ -457,6 +457,13 @@ module TestManagedHeap =
             Elements = Seq.replicate length int32Zero |> PersistentVector.ofSeq
         }
 
+    /// That of a monitor's queue, for tests to which it makes no difference.
+    let private starvation : QueueStarvation =
+        {
+            SinceMs = 1u
+            MonitorReserved = false
+        }
+
     /// A placeholder non-array object whose payload is never inspected by the
     /// sync-block machinery. Constructed as `Unchecked.defaultof<_>` because
     /// minting a real `CliValueType` needs `BaseClassTypes` plumbing that is
@@ -472,7 +479,7 @@ module TestManagedHeap =
     let ``a freshly allocated array has an empty sync block`` () : unit =
         let addr, heap = ManagedHeap.allocateArray (stubArray 3) ManagedHeap.empty
 
-        ManagedHeap.getSyncBlock addr heap |> shouldEqual SyncBlock.Empty
+        ManagedHeap.getSyncBlock addr heap |> shouldEqual SyncBlock.empty
 
     [<Test>]
     let ``setSyncBlock then getSyncBlock round-trips on an array`` () : unit =
@@ -485,9 +492,16 @@ module TestManagedHeap =
                         {
                             LockingThread = ThreadId 7
                             ReentrancyCount = 2
-                            AcquireQueue = [ ThreadId 9, None ]
                         }
-                WaitQueue = [ ThreadId 11, 1 ]
+                AcquireQueue = [ ThreadId 9 ]
+                WaitQueue = [ ThreadId 11 ]
+                Woken = Map.ofList [ ThreadId 13, MonitorWake.Pulsed ]
+                Starvation =
+                    Some
+                        {
+                            SinceMs = 17u
+                            MonitorReserved = true
+                        }
             }
 
         let heap = ManagedHeap.setSyncBlock addr held heap
@@ -501,22 +515,20 @@ module TestManagedHeap =
         let objAddr, heap = ManagedHeap.allocateNonArray stubNonArray heap
 
         let held : SyncBlock =
-            {
+            { SyncBlock.empty with
                 Lock =
                     SyncBlockLock.Held
                         {
                             LockingThread = ThreadId 1
                             ReentrancyCount = 1
-                            AcquireQueue = []
                         }
-                WaitQueue = []
             }
 
         let heap = ManagedHeap.setSyncBlock addr1 held heap
 
         ManagedHeap.getSyncBlock addr1 heap |> shouldEqual held
-        ManagedHeap.getSyncBlock addr2 heap |> shouldEqual SyncBlock.Empty
-        ManagedHeap.getSyncBlock objAddr heap |> shouldEqual SyncBlock.Empty
+        ManagedHeap.getSyncBlock addr2 heap |> shouldEqual SyncBlock.empty
+        ManagedHeap.getSyncBlock objAddr heap |> shouldEqual SyncBlock.empty
 
     [<Test>]
     let ``getSyncBlock fails loudly for an address that was never allocated`` () : unit =
@@ -531,7 +543,7 @@ module TestManagedHeap =
     let ``setSyncBlock fails loudly for an address that was never allocated`` () : unit =
         let exn =
             Assert.Throws<System.Exception> (fun () ->
-                ManagedHeap.setSyncBlock (ManagedHeapAddress 42) SyncBlock.Empty ManagedHeap.empty
+                ManagedHeap.setSyncBlock (ManagedHeapAddress 42) SyncBlock.empty ManagedHeap.empty
                 |> ignore
             )
 
@@ -553,15 +565,16 @@ module TestManagedHeap =
             IlMachineState.allocateArray arrayHandle (fun () -> zero) 2 state
 
         let held : SyncBlock =
-            {
+            { SyncBlock.empty with
                 Lock =
                     SyncBlockLock.Held
                         {
                             LockingThread = ThreadId 3
                             ReentrancyCount = 4
-                            AcquireQueue = [ ThreadId 5, None ]
                         }
-                WaitQueue = [ ThreadId 6, 2 ]
+                AcquireQueue = [ ThreadId 5 ]
+                WaitQueue = [ ThreadId 6 ]
+                Starvation = Some starvation
             }
 
         let state = IlMachineState.setSyncBlock source held state
@@ -570,7 +583,7 @@ module TestManagedHeap =
 
         clone |> shouldNotEqual source
         IlMachineState.getSyncBlock source state |> shouldEqual held
-        IlMachineState.getSyncBlock clone state |> shouldEqual SyncBlock.Empty
+        IlMachineState.getSyncBlock clone state |> shouldEqual SyncBlock.empty
 
     [<Test>]
     let ``every live heap address has exactly one sync block`` () : unit =
@@ -600,7 +613,7 @@ module TestManagedHeap =
             && live.Count = ops.Length
             && live
                |> Set.forall (fun addr ->
-                   ManagedHeap.getSyncBlock addr heap = SyncBlock.Empty
+                   ManagedHeap.getSyncBlock addr heap = SyncBlock.empty
                    && ManagedHeap.getHeaderWord addr heap = 0
                )
 
@@ -799,7 +812,7 @@ module TestManagedHeap =
         readInt32Field fieldA bystander heap |> shouldEqual 3
         readInt32Field fieldB bystander heap |> shouldEqual 4
         // The store must not disturb the object header either.
-        ManagedHeap.getSyncBlock bystander heap |> shouldEqual SyncBlock.Empty
+        ManagedHeap.getSyncBlock bystander heap |> shouldEqual SyncBlock.empty
 
     [<Test>]
     let ``setFieldById fails loudly for an address that was never allocated`` () : unit =
@@ -1339,34 +1352,41 @@ module TestManagedHeap =
         addrs, heap
 
     let private heldBy (thread : ThreadId) : SyncBlock =
-        {
+        { SyncBlock.empty with
             Lock =
                 SyncBlockLock.Held
                     {
                         LockingThread = thread
                         ReentrancyCount = 1
-                        AcquireQueue = []
                     }
-            WaitQueue = []
         }
 
     [<Test>]
     let ``syncBlocksHeldBy selects only that thread's held locks, in address order`` () : unit =
-        // The three non-matching shapes are all present at once: a block held by another
-        // thread, a `Free` block, and (via the `waiting` entry) a block with a waiter but
-        // no owner — `Monitor.Wait` releases the lock, so "someone is queued here" must
-        // not be mistaken for "this thread owns it".
+        // The non-matching shapes are all present at once: a block held by another thread, a
+        // `Free` block, a block with a waiter but no owner — `Monitor.Wait` releases the lock,
+        // so "someone is queued here" must not be mistaken for "this thread owns it" — and one
+        // that is reserved for the thread, which has yet to take it.
         let t0 = ThreadId 0
         let t1 = ThreadId 1
 
         let waiting =
-            {
-                Lock = SyncBlockLock.Free
-                WaitQueue = [ t0, 3 ]
+            { SyncBlock.empty with
+                WaitQueue = [ t0 ]
+            }
+
+        let reserved =
+            { SyncBlock.empty with
+                Woken = Map.ofList [ t0, MonitorWake.Released ]
+                Starvation =
+                    Some
+                        { starvation with
+                            MonitorReserved = true
+                        }
             }
 
         let addrs, heap =
-            heapWithSyncBlocks [ heldBy t1 ; heldBy t0 ; SyncBlock.Empty ; waiting ; heldBy t0 ]
+            heapWithSyncBlocks [ heldBy t1 ; heldBy t0 ; SyncBlock.empty ; waiting ; heldBy t0 ; reserved ]
 
         let held = ManagedHeap.syncBlocksHeldBy t0 heap
 
@@ -1393,18 +1413,16 @@ module TestManagedHeap =
         let t2 = ThreadId 2
 
         let first =
-            {
-                Lock = SyncBlockLock.Free
-                WaitQueue = [ t1, 1 ]
+            { SyncBlock.empty with
+                WaitQueue = [ t1 ]
             }
 
         let second =
-            {
-                Lock = SyncBlockLock.Free
-                WaitQueue = [ t2, 1 ; t0, 4 ]
+            { SyncBlock.empty with
+                WaitQueue = [ t2 ; t0 ]
             }
 
-        let addrs, heap = heapWithSyncBlocks [ first ; SyncBlock.Empty ; second ]
+        let addrs, heap = heapWithSyncBlocks [ first ; SyncBlock.empty ; second ]
 
         ManagedHeap.syncBlockWaiters heap
         |> shouldEqual [ addrs.[0], t1 ; addrs.[2], t2 ; addrs.[2], t0 ]
@@ -1417,20 +1435,37 @@ module TestManagedHeap =
         let owner = ThreadId 0
 
         let contended =
-            {
+            { SyncBlock.empty with
                 Lock =
                     SyncBlockLock.Held
                         {
                             LockingThread = owner
                             ReentrancyCount = 2
-                            AcquireQueue = [ ThreadId 1, None ; ThreadId 2, Some 3 ]
                         }
-                WaitQueue = []
+                AcquireQueue = [ ThreadId 1 ; ThreadId 2 ]
+                Starvation = Some starvation
             }
 
         let _, heap = heapWithSyncBlocks [ contended ]
 
         ManagedHeap.syncBlockWaiters heap |> shouldEqual []
+
+    [<Test>]
+    let ``syncBlockWaiters leaves out a waiter its timeout has already woken`` () : unit =
+        // Such a thread stays in the wait queue, where a pulse can still reach it, until it runs. It
+        // is not asleep, so nothing can spuriously wake it.
+        let timedOut = ThreadId 1
+        let asleep = ThreadId 2
+
+        let block =
+            { SyncBlock.empty with
+                WaitQueue = [ timedOut ; asleep ]
+                Woken = Map.ofList [ timedOut, MonitorWake.TimedOut ]
+            }
+
+        let addrs, heap = heapWithSyncBlocks [ block ]
+
+        ManagedHeap.syncBlockWaiters heap |> shouldEqual [ addrs.[0], asleep ]
 
     [<Test>]
     let ``tryGetStringDataOffset answers None rather than failing, and getStringDataOffset still fails`` () : unit =
