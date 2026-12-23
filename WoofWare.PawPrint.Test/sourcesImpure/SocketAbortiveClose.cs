@@ -44,7 +44,8 @@ class Program
     }
 
     // Waits for something to read, as a real Darwin kernel's loopback
-    // delivers on a thread of its own.
+    // delivers on a thread of its own. Data and the reset after it are
+    // delivered separately, so each needs a wait.
     static bool Readable(Socket socket) => socket.Poll(5_000_000, SelectMode.SelectRead);
 
     static bool ReceiveThrowsReset(Socket socket, byte[] buffer)
@@ -93,7 +94,7 @@ class Program
 
         if (!Readable(server)) return 2;
         if (server.Receive(buffer) != 100) return 3;
-        if (!ReceiveThrowsReset(server, buffer)) return 4;
+        if (!Readable(server) || !ReceiveThrowsReset(server, buffer)) return 4;
         if (server.Receive(buffer) != 0) return 5;
         if (!SendThrows(server)) return 6;
 
