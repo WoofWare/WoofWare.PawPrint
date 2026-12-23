@@ -4099,6 +4099,26 @@ module TestImpureCases =
             AssertTerminalState = None
         }
 
+    /// `SetEffectiveUserId.cs` as `user`, who owns the file it reads.
+    let private setEffectiveUserIdCase (user : uint32) : EndToEndTestCase =
+        { ImpureCase.make "SetEffectiveUserId.cs" OraclePolicy.Never with
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = SimulatedUnixPlatform.linuxX64
+                    UserId = Some user
+                    FileSystem =
+                        Map.ofList
+                            [
+                                DirectoryEntryName.parseOrFail "test seed" "s",
+                                SeedEntry.File (
+                                    ImmutableArray.CreateRange "secret"B,
+                                    PermissionBits.parseOrFail "test seed" 0o600,
+                                    None
+                                )
+                            ]
+                }
+        }
+
     /// `VectoredFilesRaw.cs` under `platform`: 0 for Linux's answers and 100 for Darwin's.
     let private vectoredFilesRawCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
         let name (s : string) : DirectoryEntryName =
@@ -4415,6 +4435,9 @@ module TestImpureCases =
             // high bit set and neither fits in sixteen bits, which is what
             // makes a truncating or sign-confusing handler visible at all.
             effectiveUserIdCase 4294967294u 4294967293u
+            setEffectiveUserIdCase 1000u
+            setEffectiveUserIdCase 0u
+            ImpureCase.make "SetEffectiveUserIdUnchanged.cs" OraclePolicy.WhenHostMatchesEmulatedFlavour
             // A Linux process on a filesystem it does not own: EACCES on
             // writing and on creating, and CoreLib's read-only check through
             // `GetEGid` and `GetGroups`. The guest echoes the effective group
