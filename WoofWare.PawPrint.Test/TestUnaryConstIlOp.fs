@@ -82,8 +82,7 @@ module TestUnaryConstIlOp =
 
         let instructions : MethodInstructions =
             { MethodInstructions.onlyRet () with
-                Instructions = [ op, 0 ]
-                Locations = Map.empty |> Map.add 0 op
+                Instructions = IlInstructions.ofOps [ op ]
             }
 
         let method =

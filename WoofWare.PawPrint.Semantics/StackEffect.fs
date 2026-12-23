@@ -174,7 +174,7 @@ module StackEffect =
     let private nullaryEffect
         (inputs : StackEffectInputs)
         (offset : int)
-        (next : IlOp option)
+        (next : IlOp voption)
         (op : NullaryIlOp)
         : Result<StackEffect, StackShapeError>
         =
@@ -297,7 +297,7 @@ module StackEffect =
             // the next opcode is `conv.r4` (`CEE_CONV_R_UN` in importer.cpp). The `conv.r4` that
             // follows then finds a float32 and leaves it single.
             match next with
-            | Some (IlOp.Nullary NullaryIlOp.Conv_R4) -> Ok (effect 1 (number StackNumber.Float32))
+            | ValueSome (IlOp.Nullary NullaryIlOp.Conv_R4) -> Ok (effect 1 (number StackNumber.Float32))
             | _ -> Ok (effect 1 (number StackNumber.Float64))
         | NullaryIlOp.Endfilter -> Ok (pops 1)
         | NullaryIlOp.Endfinally
@@ -483,18 +483,18 @@ module StackEffect =
         | UnaryMetadataTokenIlOp.Sizeof -> Ok (effect 0 (number StackNumber.Int32))
         | UnaryMetadataTokenIlOp.Constrained -> Ok (effect 0 [])
 
-    /// What the instruction at `offset` does to the stack, where `locations` maps every offset of
-    /// the body to its instruction. Only `conv.r.un` looks at the instruction after it.
+    /// What `instruction`, which is at `offset` among `instructions`, does to the stack. Only
+    /// `conv.r.un` looks at the instruction after it.
     let ofInstruction
         (inputs : StackEffectInputs)
-        (locations : Map<int, IlOp>)
+        (instructions : IlInstructions)
         (offset : int)
         (instruction : IlOp)
         : Result<StackEffect, StackShapeError>
         =
         match instruction with
         | IlOp.Nullary op ->
-            nullaryEffect inputs offset (Map.tryFind (offset + IlOp.NumberOfBytes instruction) locations) op
+            nullaryEffect inputs offset (instructions.TryAtOffset (offset + IlOp.NumberOfBytes instruction)) op
         | IlOp.UnaryConst op -> unaryConstEffect inputs offset op
         | IlOp.UnaryMetadataToken (op, _) -> tokenEffect inputs offset instruction op
         | IlOp.UnaryStringToken (UnaryStringTokenIlOp.Ldstr, _) -> Ok (effect 0 [ Pushed.String ])

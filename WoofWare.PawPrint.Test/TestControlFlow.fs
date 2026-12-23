@@ -73,7 +73,7 @@ module TestControlFlow =
             steps
             |> List.mapi (fun index step ->
                 let next = at.[index] + widths.[index]
-                opWith (fun target -> at.[target] - next) step, at.[index]
+                opWith (fun target -> at.[target] - next) step
             )
 
         let region (r : Region) : ExceptionRegion =
@@ -93,8 +93,7 @@ module TestControlFlow =
             | RegionKind.Fault -> ExceptionRegion.Fault offsets
 
         {
-            Instructions = ops
-            Locations = ops |> List.map (fun (op, offset) -> offset, op) |> Map.ofList
+            Instructions = IlInstructions.ofOps ops
             LocalsInit = false
             LocalVars = None
             ExceptionRegions = regions |> List.map region |> ImmutableArray.CreateRange

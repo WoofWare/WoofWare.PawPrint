@@ -93,7 +93,7 @@ module TestAwaitPattern =
         (body : MethodInstructions)
         : Expected
         =
-        let instructions = List.toArray body.Instructions
+        let instructions = [| for struct (op, offset) in body.Instructions -> op, offset |]
 
         // The instruction before the one at `index`, where both are in one block.
         let before (index : int) : (int * IlOp * int) option =
@@ -247,7 +247,7 @@ module TestAwaitPattern =
         : unit
         =
         let expected = reference named starts body
-        let instructions = List.toArray body.Instructions
+        let instructions = [| for struct (op, offset) in body.Instructions -> op, offset |]
 
         // What the reference would read if no block started within the body.
         let unsplit = reference named Set.empty body
@@ -292,7 +292,7 @@ module TestAwaitPattern =
                 match confirmedAwait with
                 | None -> ()
                 | Some follower ->
-                    for _, inner in body.Instructions do
+                    for struct (_, inner) in body.Instructions do
                         if inner > offset && inner <= follower.AwaitOffset && starts.Contains inner then
                             failwith
                                 $"%s{description}: the await read from the call at %d{offset} spans the block starting at %d{inner}"
@@ -574,8 +574,8 @@ module TestAwaitPattern =
                     - (brtrueOffset + IlOp.NumberOfBytes (IlOp.UnaryConst (UnaryConstIlOp.Brtrue 0)))
 
                 [
-                    IlOp.Nullary NullaryIlOp.LdcI4_0, offset
-                    IlOp.UnaryConst (UnaryConstIlOp.Brtrue delta), brtrueOffset
+                    IlOp.Nullary NullaryIlOp.LdcI4_0
+                    IlOp.UnaryConst (UnaryConstIlOp.Brtrue delta)
                 ]
             )
             |> List.concat
@@ -606,16 +606,15 @@ module TestAwaitPattern =
         let instructions =
             branches
             @ (placed
-               |> List.choose (fun (item, offset) ->
+               |> List.choose (fun (item, _) ->
                    match item with
-                   | Item.Op op -> Some (op, offset)
+                   | Item.Op op -> Some op
                    | _ -> None
                ))
 
         let body =
             {
-                Instructions = instructions
-                Locations = instructions |> List.map (fun (op, offset) -> offset, op) |> Map.ofList
+                Instructions = IlInstructions.ofOps instructions
                 LocalsInit = false
                 LocalVars = None
                 ExceptionRegions = ImmutableArray.CreateRange regions
@@ -635,7 +634,7 @@ module TestAwaitPattern =
             // The generator's own record of where blocks start is `BoxPattern`'s.
             BoxPattern.blockStarts body |> shouldEqual starts
 
-            check generatedNamed generatedKey starts tally $"%A{body.Instructions}" body
+            check generatedNamed generatedKey starts tally $"%A{List.ofSeq body.Instructions}" body
 
         Check.One (Config.QuickThrowOnFailure.WithMaxTest 3000, Prop.forAll (Arb.fromGen genItems) property)
 
@@ -821,7 +820,7 @@ module TestAwaitPattern =
                 $"%s{ns}.%s{ty}::%s{name}"
             | other -> failwith $"unexpected operand %O{other}"
 
-        match body.Locations.[0x45] with
+        match body.Instructions.AtOffset 0x45 with
         | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, callee) ->
             describe callee |> shouldEqual "System.IO.StreamReader::ReadBufferAsync"
         | other -> failwith $"expected a call at IL_0045, got %O{other}"
@@ -1033,7 +1032,7 @@ public static class Shapes
                 // the constructor or `AsTask` a shape ends with; each method holds one shape at most.
                 let tailCalls =
                     body.Instructions
-                    |> List.choose (fun (op, offset) ->
+                    |> Seq.choose (fun struct (op, offset) ->
                         match op with
                         | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, MetadataOperand.FromMetadata callee) ->
                             match callee.Token with
@@ -1043,6 +1042,7 @@ public static class Shapes
                             | _ -> None
                         | _ -> None
                     )
+                    |> List.ofSeq
 
                 let await =
                     match tailCalls with

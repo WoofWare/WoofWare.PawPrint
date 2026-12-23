@@ -191,6 +191,7 @@
     <Compile Include="TestFrameStackShapeCache.fs" />
     <Compile Include="TestNullaryIlOp.fs" />
     <Compile Include="TestByrefAlignmentAgainstHost.fs" />
+    <Compile Include="TestIlInstructions.fs" />
     <Compile Include="TestIlDecoding.fs" />
     <Compile Include="TestStackMemoryPool.fs" />
     <Compile Include="TestNativeMemoryPool.fs" />

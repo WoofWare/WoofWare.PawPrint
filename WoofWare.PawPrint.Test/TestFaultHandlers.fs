@@ -58,18 +58,14 @@ module TestFaultHandlers =
                 ImmutableArray.Empty
                 objectConstructor.Signature
 
-        let ops : (IlOp * int) list =
-            [
-                IlOp.Nullary NullaryIlOp.Nop, 0
-                IlOp.Nullary NullaryIlOp.Nop, 1
-                IlOp.Nullary NullaryIlOp.Endfinally, 10
-                IlOp.Nullary NullaryIlOp.Ret, 11
-            ]
+        // The `endfinally` is at offset 10, where `faultOffset` has its handler.
+        let ops : IlOp list =
+            List.replicate 10 (IlOp.Nullary NullaryIlOp.Nop)
+            @ [ IlOp.Nullary NullaryIlOp.Endfinally ; IlOp.Nullary NullaryIlOp.Ret ]
 
         let instructions : MethodInstructions =
             {
-                Instructions = ops
-                Locations = ops |> List.map (fun (op, offset) -> offset, op) |> Map.ofList
+                Instructions = IlInstructions.ofOps ops
                 LocalsInit = false
                 LocalVars = None
                 ExceptionRegions = regions |> ImmutableArray.CreateRange

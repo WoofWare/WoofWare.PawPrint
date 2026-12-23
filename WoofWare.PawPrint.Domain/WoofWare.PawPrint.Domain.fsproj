@@ -27,6 +27,7 @@
         <Compile Include="ComparableTypeReferenceHandle.fs" />
     <Compile Include="TypeRef.fs" />
         <Compile Include="IlOp.fs" />
+        <Compile Include="IlInstructions.fs" />
         <Compile Include="IlDecoding.fs" />
         <Compile Include="AssemblyDefinition.fs" />
         <Compile Include="AssemblyReference.fs" />

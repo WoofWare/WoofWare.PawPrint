@@ -64,9 +64,9 @@ class CallsUnmintedCallee
         | Some threadState ->
             match MethodBody.tryIl threadState.MethodState.ExecutingMethod.Body with
             | None -> false
-            | Some instructions ->
-                match instructions.Locations.TryGetValue threadState.MethodState.IlOpIndex with
-                | true, IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, MetadataOperand.FromDynamicScope _) ->
+            | Some body ->
+                match body.Instructions.TryAtOffset threadState.MethodState.IlOpIndex with
+                | ValueSome (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, MetadataOperand.FromDynamicScope _)) ->
                     true
                 | _ -> false
 

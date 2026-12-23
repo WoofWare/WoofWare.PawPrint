@@ -590,7 +590,7 @@ public static class Uses
             match method.Body with
             | MethodBody.Il body ->
                 body.Instructions
-                |> List.pick (fun (op, _) ->
+                |> Seq.pick (fun struct (op, _) ->
                     match op with
                     | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Ldsfld,
                                                MetadataOperand.FromMetadata {

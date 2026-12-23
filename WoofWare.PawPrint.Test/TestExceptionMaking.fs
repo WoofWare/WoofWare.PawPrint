@@ -274,13 +274,14 @@ static class Program
         | None -> failwith $"the guest's %s{methodName} has no IL body"
         | Some body ->
             body.Instructions
-            |> List.choose (fun (op, _) ->
+            |> Seq.choose (fun struct (op, _) ->
                 match OpcodeFaults.ofIlOp op with
                 | OpcodeFaults.Raises (faults, _) when List.contains fault faults ->
                     Some (ExceptionMaking.ofOpcodeFault op fault)
                 | OpcodeFaults.Raises _
                 | OpcodeFaults.Unmodelled -> None
             )
+            |> List.ofSeq
 
     /// How `ExceptionMaking` says the runtime makes `fault`'s exception where the guest's method of
     /// this name raises it: at the one instruction of the method that raises it by itself.

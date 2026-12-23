@@ -495,7 +495,7 @@ module StackShapeOfMethod =
         // is recorded as untyped, and what happens when it executes is its own business.
         let tokens =
             body.Instructions
-            |> List.choose (fun (instruction, offset) ->
+            |> Seq.choose (fun struct (instruction, offset) ->
                 match instruction with
                 | IlOp.UnaryMetadataToken _ when not (reachable.Contains offset) -> None
                 | IlOp.UnaryMetadataToken (op, MetadataOperand.FromDynamicScope index) ->
@@ -518,7 +518,7 @@ module StackShapeOfMethod =
                 | IlOp.UnaryStringToken _
                 | IlOp.Switch _ -> None
             )
-            |> Map.ofList
+            |> Map.ofSeq
 
         // A dynamic method is always static.
         StackShape.analyse

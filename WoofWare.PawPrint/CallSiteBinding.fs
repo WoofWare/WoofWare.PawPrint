@@ -205,7 +205,7 @@ module internal CallSiteBinding =
 
     /// The IL of the method running on `thread`, for `UnboundTypeVariableParameter.check`: `None`
     /// for a body that is not plain IL.
-    let callerBody (thread : ThreadId) (state : IlMachineState) : (IlOp * int) list option =
+    let callerBody (thread : ThreadId) (state : IlMachineState) : IlInstructions option =
         MethodBody.tryIl state.ThreadState.[thread].MethodState.ExecutingMethod.Body
         |> Option.map _.Instructions
 

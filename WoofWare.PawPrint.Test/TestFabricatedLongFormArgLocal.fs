@@ -163,7 +163,7 @@ module TestFabricatedLongFormArgLocal =
                 let instructions =
                     IlDecoding.decodeInstructions (IlTokenUniverse.Metadata (AssemblyName "Wide")) (body.GetILBytes ())
 
-                for instruction, _ in instructions do
+                for struct (instruction, _) in instructions do
                     match instruction with
                     | IlOp.UnaryConst (UnaryConstIlOp.Ldarg _ as op)
                     | IlOp.UnaryConst (UnaryConstIlOp.Ldarga _ as op)

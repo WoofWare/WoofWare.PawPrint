@@ -124,7 +124,7 @@ module TestParseSharing =
     let ``every occurrence of an instruction with no operand is one object`` () : unit =
         seq {
             for body in bodies (corelib ()) do
-                for op, _ in body.Instructions do
+                for struct (op, _) in body.Instructions do
                     match op with
                     | IlOp.Nullary opcode -> yield opcode, op
                     | _ -> ()
@@ -137,7 +137,7 @@ module TestParseSharing =
         let mutable tokens = 0
 
         for body in bodies corelib do
-            for op, _ in body.Instructions do
+            for struct (op, _) in body.Instructions do
                 match op with
                 | IlOp.UnaryMetadataToken (_, MetadataOperand.FromMetadata sourced) ->
                     tokens <- tokens + 1

@@ -147,16 +147,16 @@ module AwaitPattern =
     /// The instruction after the one at `offset` in `body`, with its offset, where it is in the same
     /// basic block.
     let private nextInBlock (body : MethodInstructions) (starts : Set<int>) (offset : int) : (IlOp * int) option =
-        let next = offset + IlOp.NumberOfBytes body.Locations.[offset]
+        let next = offset + IlOp.NumberOfBytes (body.Instructions.AtOffset offset)
 
-        match body.Locations.TryFind next with
-        | Some op when not (starts.Contains next) -> Some (op, next)
+        match body.Instructions.TryAtOffset next with
+        | ValueSome op when not (starts.Contains next) -> Some (op, next)
         | _ -> None
 
     let private requireCall (body : MethodInstructions) (callOffset : int) : unit =
-        match body.Locations.TryFind callOffset with
-        | Some (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, _))
-        | Some (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Callvirt, _)) -> ()
+        match body.Instructions.TryAtOffset callOffset with
+        | ValueSome (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, _))
+        | ValueSome (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Callvirt, _)) -> ()
         | other ->
             invalidArg
                 (nameof callOffset)

@@ -697,7 +697,7 @@ module TestOpcodeFaults =
                             if not (OpcodeFaults.mayRaise fault (OpcodeFaults.ofIlOp op)) then
                                 yield $"%O{op} needs operands to raise %O{fault}, which it does not list"
 
-                            match StackEffect.ofInstruction inputs (Map.ofList [ 0, op ]) 0 op with
+                            match StackEffect.ofInstruction inputs (IlInstructions.ofOps [ op ]) 0 op with
                             | Ok effect ->
                                 for requirement in required do
                                     if requirement.FromTop < 0 || requirement.FromTop >= effect.Pops then

@@ -246,7 +246,7 @@ module IntrinsicBody =
             false
         else
             body.Instructions
-            |> List.exists (fun (op, _) ->
+            |> Seq.exists (fun struct (op, _) ->
                 match op with
                 | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, MetadataOperand.FromMetadata token)
                 | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Callvirt, MetadataOperand.FromMetadata token) ->
@@ -257,7 +257,7 @@ module IntrinsicBody =
     let private canReturn (body : MethodInstructions) : bool =
         StackFlow.reachable body
         |> Set.exists (fun offset ->
-            match body.Locations.[offset] with
+            match body.Instructions.AtOffset offset with
             | IlOp.Nullary NullaryIlOp.Ret -> true
             | _ -> false
         )
@@ -461,18 +461,18 @@ module IntrinsicBody =
         match classify assembly method, definition.Body with
         | IntrinsicBody.JitExpansion expansion, MethodBody.Il body ->
             // `classify` found a call naming the method itself, and this body's only call is this one.
-            match expandSelfCall profile expansion, body.Instructions with
+            match expandSelfCall profile expansion, List.ofSeq body.Instructions with
             | SelfCallExpansion.Constant value,
-              [ IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, MetadataOperand.FromMetadata _), _
-                IlOp.Nullary NullaryIlOp.Ret, _ ] -> Some value
+              [ struct (IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call, MetadataOperand.FromMetadata _), _)
+                struct (IlOp.Nullary NullaryIlOp.Ret, _) ] -> Some value
             | _ -> None
         | IntrinsicBody.OwnIl, MethodBody.Il body ->
             // The VM marks a stub intrinsic, so that the JIT answers a call of it, only by the
             // stub's own `[Intrinsic]`: it honours its class's only on the architecture CoreLib was
             // built for (`fIsHardwareIntrinsic`, methodtablebuilder.cpp). Without it a call of the
             // stub is an ordinary call, whose branch the JIT compiles unless it inlines the stub.
-            match queryOf assembly method, body.Instructions with
-            | Some query, [ IlOp.Nullary NullaryIlOp.LdcI4_0, _ ; IlOp.Nullary NullaryIlOp.Ret, _ ] when
+            match queryOf assembly method, List.ofSeq body.Instructions with
+            | Some query, [ struct (IlOp.Nullary NullaryIlOp.LdcI4_0, _) ; struct (IlOp.Nullary NullaryIlOp.Ret, _) ] when
                 MethodInfo.isJITIntrinsic (getMemberRefParentType assembly) assembly.Methods definition
                 && expandSelfCall profile query = SelfCallExpansion.Constant false
                 ->
