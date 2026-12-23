@@ -48,6 +48,8 @@ using System.Runtime.InteropServices;
 
 struct Quad {{ public byte A; public byte B; public byte C; public byte D; }}
 
+unsafe struct IOVector {{ public byte* Base; public UIntPtr Count; }}
+
 class Boxed {{ public byte A; public byte B; public byte C; public byte D; }}
 
 class Program
@@ -57,6 +59,15 @@ class Program
 
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_PRead", SetLastError = true)]
     static extern unsafe int PRead(IntPtr fd, byte* buffer, int bufferSize, long offset);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_PReadV", SetLastError = true)]
+    static extern unsafe long PReadV(IntPtr fd, IOVector* vectors, int vectorCount, long fileOffset);
+
+    static unsafe long ReadVector(IntPtr fd, byte* buffer, int count)
+    {{
+        var vector = new IOVector {{ Base = buffer, Count = (UIntPtr)count }};
+        return PReadV(fd, &vector, 1, 0);
+    }}
 
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_Read", SetLastError = true)]
     static extern unsafe int Read(IntPtr fd, byte* buffer, int bufferSize);
@@ -342,6 +353,7 @@ class Program
     /// refused without the host building the ~2 GiB the read would move.
     [<TestCase("PRead(f, small, int.MaxValue, 0)", "SystemNative_PRead")>]
     [<TestCase("Read(f, small, int.MaxValue)", "SystemNative_Read")>]
+    [<TestCase("ReadVector(f, small, int.MaxValue)", "SystemNative_PReadV")>]
     let ``a large read into a small buffer is refused before its bytes are built``
         (call : string, entryPoint : string)
         =
