@@ -719,21 +719,36 @@ public unsafe struct Nest
         pointers model
         |> List.filter (fun (start, _) -> start < address + size && address < start + accessSize Access.Pointer)
 
-    /// What the model says a load of `access` at `address` does: `None` when it is refused. A
-    /// pointer's bytes have no values, so a load is of the model's bytes exactly when it reaches
-    /// none of them, and the only load that reaches any is a load of the pointer itself.
+    /// What the model says a load of `access` at `address` does: `None` when it is refused. A load
+    /// is of the bytes it reaches, which for a pointer are as `PointerByteModel` says, except that a
+    /// load of a pointer is only ever of a whole one.
     let private expectedLoad
         (model : Model)
         (address : int)
         (access : Access)
-        : Choice<byte[], CliRuntimePointer> option
+        : Choice<UInt8Source[], CliRuntimePointer> option
         =
         let size = accessSize access
 
         match pointersReached model address size, access with
-        | [], _ -> Some (Choice1Of2 model.Image.[address .. address + size - 1])
         | [ start, pointer ], Access.Pointer when start = address -> Some (Choice2Of2 pointer)
-        | _ -> None
+        | _ :: _, Access.Pointer -> None
+        | reached, _ ->
+
+        let bytes =
+            model.Image.[address .. address + size - 1] |> Array.map UInt8Source.Verbatim
+
+        for start, pointer in reached do
+            PointerByteModel.bytesOf pointer
+            |> Array.iteri (fun i b ->
+                let at = start + i - address
+
+                if 0 <= at && at < size then
+                    bytes.[at] <- b
+            )
+
+        PointerByteModel.load (template access) bytes
+        |> Option.map (fun _ -> Choice1Of2 bytes)
 
     let private config : Config = Config.QuickThrowOnFailure.WithMaxTest 1500
 
@@ -833,7 +848,9 @@ public unsafe struct Nest
                 | None, None -> ()
                 | None, Some v -> failwith $"expected a refusal at %d{a} for %O{access}, got %O{v}"
                 | Some expected, None -> failwith $"expected %A{expected} at %d{a} for %O{access}, got a refusal"
-                | Some (Choice1Of2 bytes), Some v -> CliType.ToBytes v |> shouldEqual bytes
+                | Some (Choice1Of2 bytes), Some v ->
+                    CliType.sizeOf v |> shouldEqual bytes.Length
+                    CliType.TryNamedBytesAt 0 bytes.Length v |> shouldEqual (Ok bytes)
                 | Some (Choice2Of2 pointer), Some v -> v |> shouldEqual (CliType.RuntimePointer pointer)
 
             // A pointer read from bytes that hold no pointer has no model answer.

@@ -1320,6 +1320,12 @@ class Program
                 expectKind "index" JsonValueKind.Number
                 expectKind "bits" JsonValueKind.Number
                 checkNativeSource $"%s{path}.source" (prop "source")
+            | "referenceByte" ->
+                expectKind "index" JsonValueKind.Number
+                expectKind "bits" JsonValueKind.Number
+                expectKind "address" JsonValueKind.Number
+                expectStringOrNull "type"
+                []
             | "widenedNativeInt" ->
                 (prop "signedConversion").GetBoolean () |> ignore<bool>
                 checkNativeSource $"%s{path}.source" (prop "source")
