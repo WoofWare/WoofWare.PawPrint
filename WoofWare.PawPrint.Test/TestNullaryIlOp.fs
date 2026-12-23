@@ -2847,13 +2847,19 @@ module TestNullaryIlOp =
             |> IlMachineState.setArgument thread frame 0us slot
             |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptr) thread
 
-        try
-            match NullaryIlOp.execute loggerFactory baseClassTypes state thread op with
-            | ExecutionResult.Stepped (state, WhatWeDid.Executed, _) ->
-                IlMachineState.popEvalStack thread state |> fst |> Choice1Of2
-            | other -> failwith $"Expected %O{op} to step, got %O{other}"
-        with e ->
-            Choice2Of2 e
+        let executed =
+            try
+                NullaryIlOp.execute loggerFactory baseClassTypes state thread op |> Choice1Of2
+            with e ->
+                Choice2Of2 e
+
+        // Only an exception out of the load itself is a refusal. A load that does not step, or
+        // that steps and pushes nothing, is raised from here instead.
+        match executed with
+        | Choice1Of2 (ExecutionResult.Stepped (state, WhatWeDid.Executed, _)) ->
+            IlMachineState.popEvalStack thread state |> fst |> Choice1Of2
+        | Choice1Of2 other -> failwith $"Expected %O{op} to step, got %O{other}"
+        | Choice2Of2 e -> Choice2Of2 e
 
     /// Where the cell a load is aimed at sits.
     [<RequireQualifiedAccess>]
@@ -3112,9 +3118,23 @@ module TestNullaryIlOp =
                 [ ByrefProjection.Field (FieldId.named "F") ]
             ]
 
-        let mustRefuse (op : NullaryIlOp) (what : string) (slot : CliType) (projections : ByrefProjection list) : unit =
+        // A refusal has to be about the cell: its message says the storage is a reference, or
+        // names the pointer or reference that the coercion was handed.
+        let mustRefuse
+            (naming : string)
+            (op : NullaryIlOp)
+            (what : string)
+            (slot : CliType)
+            (projections : ByrefProjection list)
+            : unit
+            =
             match runLdindThroughByref op slot projections with
-            | Choice2Of2 _ -> ()
+            | Choice2Of2 e when
+                e.Message.Contains "the storage there is a reference"
+                || e.Message.Contains naming
+                ->
+                ()
+            | Choice2Of2 e -> failwith $"%O{op} over %s{what} failed, but not by refusing the cell: %s{e.Message}"
             | Choice1Of2 value -> failwith $"%O{op} over %s{what} gave %A{value}"
 
         let mutable pointerLoads = 0
@@ -3128,12 +3148,12 @@ module TestNullaryIlOp =
             | other -> failwith $"ldind.i over a pointer that is %s{storage} gave %A{other}"
 
             for op in [ NullaryIlOp.Ldind_i8 ; NullaryIlOp.Ldind_r8 ] do
-                mustRefuse op $"a pointer that is %s{storage}" slot projections
+                mustRefuse "Pointer(" op $"a pointer that is %s{storage}" slot projections
                 refusals <- refusals + 1
 
         for storage, slot, projections in storagesOf (handleOf baseClassTypes.Object) reference do
             for op in [ NullaryIlOp.Ldind_i ; NullaryIlOp.Ldind_i8 ; NullaryIlOp.Ldind_r8 ] do
-                mustRefuse op $"an object reference that is %s{storage}" slot projections
+                mustRefuse "ObjectRef" op $"an object reference that is %s{storage}" slot projections
                 refusals <- refusals + 1
 
         (pointerLoads, refusals) |> shouldEqual (4, 20)

@@ -3705,12 +3705,14 @@ and CliValueType =
         | CliValueTypeStorage.RawBytes _ -> []
         | CliValueTypeStorage.Fields storage -> storage.Fields
 
-    /// The cell that holds exactly the `size` bytes at `offset`, when one field's cell does: a
-    /// field of that extent whose bytes no overlapping field has been written over since. `None`
-    /// when no field has that extent, when a later write to an overlapping field (explicit layout)
-    /// replaced any of its bytes, and for a raw-bytes-backed value type. Never fails, and never
-    /// renders a field as bytes.
-    static member TryCellExactlyAt (offset : int) (size : int) (cvt : CliValueType) : CliType option =
+    /// The field of exactly the extent `[offset, offset + size)` whose bytes no overlapping field
+    /// has been written over since, if there is one.
+    static member private TryFieldOwningExactly
+        (offset : int)
+        (size : int)
+        (cvt : CliValueType)
+        : CliConcreteField option
+        =
         match cvt._Storage with
         | CliValueTypeStorage.RawBytes _ -> None
         | CliValueTypeStorage.Fields storage ->
@@ -3734,18 +3736,25 @@ and CliValueType =
                 // last-declared field is the one whose bytes land on top.
                 |> List.sortBy _.EditedAtTime
                 |> List.tryLast
-                |> Option.bind (fun winner ->
-                    if winner.Offset = offset && winner.Size = size then
-                        Some winner.Contents
-                    else
-                        None
-                )
+                |> Option.filter (fun winner -> winner.Offset = offset && winner.Size = size)
             else
                 None
 
+    /// The cell that holds exactly the `size` bytes at `offset`, when one field's cell does: a
+    /// field of that extent, holding a value of that size, whose bytes no overlapping field has
+    /// been written over since. `None` when no field has that extent, when a later write to an
+    /// overlapping field (explicit layout) replaced any of its bytes, and for a raw-bytes-backed
+    /// value type. Never fails, and never renders a field as bytes.
+    static member TryCellExactlyAt (offset : int) (size : int) (cvt : CliValueType) : CliType option =
+        CliValueType.TryFieldOwningExactly offset size cvt
+        // `WithFieldSetById` replaces a field's contents without recomputing its recorded size,
+        // so the two can disagree, and a cell of another size is not the cell asked for.
+        |> Option.filter (fun field -> CliType.SizeOf(field.Contents).Size = size)
+        |> Option.map _.Contents
+
     static member DereferenceFieldAt (offset : int) (size : int) (cvt : CliValueType) : CliType =
-        match CliValueType.TryCellExactlyAt offset size cvt with
-        | Some cell -> cell
+        match CliValueType.TryFieldOwningExactly offset size cvt with
+        | Some field -> field.Contents
         | None ->
 
         let candidates = CliValueType.FieldsAt offset cvt
