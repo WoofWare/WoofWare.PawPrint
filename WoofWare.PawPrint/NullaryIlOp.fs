@@ -392,8 +392,7 @@ module NullaryIlOp =
             | EvalStackValue.NativeInt (NativeIntSource.EventPipeEventPtr _)
             | EvalStackValue.NativeInt (NativeIntSource.LowLevelMonitorPtr _)
             | EvalStackValue.NativeInt (NativeIntSource.WaitHandlePtr _)
-            | EvalStackValue.NativeInt (NativeIntSource.EvpMdPtr _)
-            | EvalStackValue.NativeInt (NativeIntSource.EvpMdCtxPtr _)
+            | EvalStackValue.NativeInt (NativeIntSource.OpenSslPtr _)
             | EvalStackValue.NativeInt (NativeIntSource.AssemblyBinderPtr _)
             | EvalStackValue.NativeInt (NativeIntSource.ObjcPtr _) ->
                 failwith $"Localloc: refusing to use pointer-like value %O{value} as a byte count"
@@ -631,8 +630,7 @@ module NullaryIlOp =
             | NativeIntSource.LowLevelMonitorPtr id ->
                 failwith $"Neg: refusing to negate low-level monitor handle %O{id}"
             | NativeIntSource.WaitHandlePtr id -> failwith $"Neg: refusing to negate wait handle %O{id}"
-            | NativeIntSource.EvpMdPtr algorithm -> failwith $"Neg: refusing to negate EVP_MD for %O{algorithm}"
-            | NativeIntSource.EvpMdCtxPtr handle -> failwith $"Neg: refusing to negate %O{handle}"
+            | NativeIntSource.OpenSslPtr pointer -> failwith $"Neg: refusing to negate %O{pointer}"
             | NativeIntSource.AssemblyBinderPtr binder -> failwith $"Neg: refusing to negate %O{binder}"
             | NativeIntSource.ObjcPtr handle -> failwith $"Neg: refusing to negate %O{handle}"
             | NativeIntSource.OpaqueHashBits bits ->
@@ -767,10 +765,8 @@ module NullaryIlOp =
                 failwith $"Conv_ovf_u: refusing to convert low-level monitor handle %O{id} to unsigned native int"
             | NativeIntSource.WaitHandlePtr id ->
                 failwith $"Conv_ovf_u: refusing to convert wait handle %O{id} to unsigned native int"
-            | NativeIntSource.EvpMdPtr algorithm ->
-                failwith $"Conv_ovf_u: refusing to convert EVP_MD for %O{algorithm} to unsigned native int"
-            | NativeIntSource.EvpMdCtxPtr handle ->
-                failwith $"Conv_ovf_u: refusing to convert %O{handle} to unsigned native int"
+            | NativeIntSource.OpenSslPtr pointer ->
+                failwith $"Conv_ovf_u: refusing to convert %O{pointer} to unsigned native int"
             | NativeIntSource.AssemblyBinderPtr binder ->
                 failwith $"Conv_ovf_u: refusing to convert %O{binder} to unsigned native int"
             | NativeIntSource.ObjcPtr handle ->
@@ -869,10 +865,8 @@ module NullaryIlOp =
                 failwith $"Conv_ovf_i: refusing to convert low-level monitor handle %O{id} to signed native int"
             | NativeIntSource.WaitHandlePtr id ->
                 failwith $"Conv_ovf_i: refusing to convert wait handle %O{id} to signed native int"
-            | NativeIntSource.EvpMdPtr algorithm ->
-                failwith $"Conv_ovf_i: refusing to convert EVP_MD for %O{algorithm} to signed native int"
-            | NativeIntSource.EvpMdCtxPtr handle ->
-                failwith $"Conv_ovf_i: refusing to convert %O{handle} to signed native int"
+            | NativeIntSource.OpenSslPtr pointer ->
+                failwith $"Conv_ovf_i: refusing to convert %O{pointer} to signed native int"
             | NativeIntSource.AssemblyBinderPtr binder ->
                 failwith $"Conv_ovf_i: refusing to convert %O{binder} to signed native int"
             | NativeIntSource.ObjcPtr handle ->
@@ -1021,10 +1015,8 @@ module NullaryIlOp =
                 failwith $"Conv_ovf_i_un: refusing to convert low-level monitor handle %O{id} to signed native int"
             | NativeIntSource.WaitHandlePtr id ->
                 failwith $"Conv_ovf_i_un: refusing to convert wait handle %O{id} to signed native int"
-            | NativeIntSource.EvpMdPtr algorithm ->
-                failwith $"Conv_ovf_i_un: refusing to convert EVP_MD for %O{algorithm} to signed native int"
-            | NativeIntSource.EvpMdCtxPtr handle ->
-                failwith $"Conv_ovf_i_un: refusing to convert %O{handle} to signed native int"
+            | NativeIntSource.OpenSslPtr pointer ->
+                failwith $"Conv_ovf_i_un: refusing to convert %O{pointer} to signed native int"
             | NativeIntSource.AssemblyBinderPtr binder ->
                 failwith $"Conv_ovf_i_un: refusing to convert %O{binder} to signed native int"
             | NativeIntSource.ObjcPtr handle ->

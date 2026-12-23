@@ -62,8 +62,7 @@ module NativeIntSourceComparison =
         | NativeIntSource.EventPipeEventPtr f1, NativeIntSource.EventPipeEventPtr f2 -> f1 = f2
         | NativeIntSource.LowLevelMonitorPtr f1, NativeIntSource.LowLevelMonitorPtr f2 -> f1 = f2
         | NativeIntSource.WaitHandlePtr f1, NativeIntSource.WaitHandlePtr f2 -> f1 = f2
-        | NativeIntSource.EvpMdPtr f1, NativeIntSource.EvpMdPtr f2 -> f1 = f2
-        | NativeIntSource.EvpMdCtxPtr f1, NativeIntSource.EvpMdCtxPtr f2 -> f1 = f2
+        | NativeIntSource.OpenSslPtr f1, NativeIntSource.OpenSslPtr f2 -> f1 = f2
         | NativeIntSource.AssemblyBinderPtr f1, NativeIntSource.AssemblyBinderPtr f2 -> f1 = f2
         | NativeIntSource.ObjcPtr f1, NativeIntSource.ObjcPtr f2 -> f1 = f2
         | NativeIntSource.Verbatim f1, NativeIntSource.Verbatim f2 -> f1 = f2
@@ -124,10 +123,8 @@ module NativeIntSourceComparison =
         | (NativeIntSource.LowLevelMonitorPtr _ as handle), NativeIntSource.OpaqueHashBits bits
         | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.WaitHandlePtr _ as handle)
         | (NativeIntSource.WaitHandlePtr _ as handle), NativeIntSource.OpaqueHashBits bits
-        | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.EvpMdPtr _ as handle)
-        | (NativeIntSource.EvpMdPtr _ as handle), NativeIntSource.OpaqueHashBits bits
-        | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.EvpMdCtxPtr _ as handle)
-        | (NativeIntSource.EvpMdCtxPtr _ as handle), NativeIntSource.OpaqueHashBits bits
+        | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.OpenSslPtr _ as handle)
+        | (NativeIntSource.OpenSslPtr _ as handle), NativeIntSource.OpaqueHashBits bits
         | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.AssemblyBinderPtr _ as handle)
         | (NativeIntSource.AssemblyBinderPtr _ as handle), NativeIntSource.OpaqueHashBits bits
         | NativeIntSource.OpaqueHashBits bits, (NativeIntSource.ObjcPtr _ as handle)
@@ -268,10 +265,8 @@ module NativeIntSourceComparison =
         | _, NativeIntSource.LowLevelMonitorPtr _
         | NativeIntSource.WaitHandlePtr _, _
         | _, NativeIntSource.WaitHandlePtr _
-        | NativeIntSource.EvpMdPtr _, _
-        | _, NativeIntSource.EvpMdPtr _
-        | NativeIntSource.EvpMdCtxPtr _, _
-        | _, NativeIntSource.EvpMdCtxPtr _
+        | NativeIntSource.OpenSslPtr _, _
+        | _, NativeIntSource.OpenSslPtr _
         | NativeIntSource.AssemblyBinderPtr _, _
         | _, NativeIntSource.AssemblyBinderPtr _
         | NativeIntSource.ObjcPtr _, _

@@ -37,8 +37,7 @@ type CanonicalPointerKey =
     | EventPipeEvent of int64
     | LowLevelMonitor of LowLevelMonitorId
     | WaitHandle of WaitHandleId
-    | EvpMd of EvpDigestAlgorithm
-    | EvpMdCtx of EvpMdCtxHandle
+    | OpenSsl of OpenSslPointer
     | AssemblyBinder of AssemblyBinder
     | AssemblyHandle of string
     | ModuleHandle of string
@@ -213,8 +212,7 @@ module PointerHashSynthesis =
         | NativeIntSource.EventPipeEventPtr id -> CanonicalPointerKey.EventPipeEvent id
         | NativeIntSource.LowLevelMonitorPtr id -> CanonicalPointerKey.LowLevelMonitor id
         | NativeIntSource.WaitHandlePtr id -> CanonicalPointerKey.WaitHandle id
-        | NativeIntSource.EvpMdPtr algorithm -> CanonicalPointerKey.EvpMd algorithm
-        | NativeIntSource.EvpMdCtxPtr handle -> CanonicalPointerKey.EvpMdCtx handle
+        | NativeIntSource.OpenSslPtr pointer -> CanonicalPointerKey.OpenSsl pointer
         | NativeIntSource.AssemblyBinderPtr binder -> CanonicalPointerKey.AssemblyBinder binder
         | NativeIntSource.ObjcPtr handle ->
             // CoreLib's one consumer, `Interop.libobjc.GetOperatingSystemVersion`, only compares
