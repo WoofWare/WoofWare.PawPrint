@@ -128,20 +128,8 @@ module TestClockJitterFindsBugs =
         let _messages, prefixLoggerFactory = LoggerFactory.makeTest ()
         use _prefixLoggerFactoryResource = prefixLoggerFactory
 
-        use peImage = new MemoryStream (guest.Image)
-
         let snapshot =
-            match
-                Program.runToFirstFork
-                    prefixLoggerFactory
-                    (Some guest.SourceName)
-                    peImage
-                    (GuestConfig.Default (dotnetRuntimes ()))
-            with
-            | Program.PrefixOutcome.ForkedAt snapshot -> snapshot
-            | other ->
-                failwith
-                    $"%s{guest.SourceName} was expected to reach a fork point (it starts a worker and waits on it), but: %A{other}"
+            TestScheduleFork.firstFork prefixLoggerFactory TestScheduleFork.Machine.Default guest.SourceName guest.Image
 
         let observed = ConcurrentBag<uint64 * Ending> ()
 

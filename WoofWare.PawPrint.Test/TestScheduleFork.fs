@@ -2,7 +2,9 @@ namespace WoofWare.PawPrint.Test
 
 open System.Collections.Immutable
 open System.IO
+open System.Text.RegularExpressions
 open FsUnitTyped
+open Microsoft.Extensions.Logging.Abstractions
 open NUnit.Framework
 open WoofWare.PawPrint
 open WoofWare.PosixKernel
@@ -27,12 +29,43 @@ module TestScheduleFork =
 
     let private assy = typeof<RunResult>.Assembly
 
-    let private dotnetRuntimes : ImmutableArray<string> =
-        FrameworkUnderTest.assembliesFor
-            (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
-            GuestApplication.InMemory
+    /// The simulated machine a guest runs on.
+    [<RequireQualifiedAccess>]
+    type Machine =
+        /// `KernelConfig.Default`.
+        | Default
+        /// The default machine, but with a Darwin kernel, and so with CoreLib's Darwin flavour.
+        | Darwin
+        /// The default machine, but with four processors.
+        | FourProcessors
 
-    let private guestConfig : GuestConfig = GuestConfig.Default dotnetRuntimes
+    /// How a guest on `machine` is run. Where the host has no CoreLib for that machine, the calling
+    /// test is ignored.
+    let private guestConfigOf (machine : Machine) : GuestConfig =
+        let kernel =
+            match machine with
+            | Machine.Default -> KernelConfig.Default
+            | Machine.Darwin ->
+                // Outside the Nix devshell, only a Darwin host has a Darwin CoreLib. A Linux one will
+                // not do: its thread pool waits on a futex, which a Darwin kernel has not got.
+                if HostPlatform.flavour () <> Some SimulatedUnixFlavour.Darwin then
+                    FrameworkUnderTest.requireFrameworkPackDirectory SimulatedUnixFlavour.Darwin
+                    |> ignore<string>
+
+                { KernelConfig.Default with
+                    UnixPlatform = SimulatedUnixPlatform.macOsArm64
+                }
+            | Machine.FourProcessors ->
+                { KernelConfig.Default with
+                    ProcessorCount = 4
+                }
+
+        let dotnetRuntimes : ImmutableArray<string> =
+            FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf kernel.UnixPlatform) GuestApplication.InMemory
+
+        { GuestConfig.Default dotnetRuntimes with
+            Kernel = kernel
+        }
 
     let private compile (sourceName : string) : byte[] =
         Assembly.getEmbeddedResourceAsString sourceName assy
@@ -169,6 +202,7 @@ module TestScheduleFork =
     /// The left-hand side of the square: an ordinary whole-program run under `seed`.
     let private fromScratch
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
+        (machine : Machine)
         (sourceName : string)
         (image : byte[])
         (seed : uint64 option)
@@ -178,48 +212,41 @@ module TestScheduleFork =
 
         let hostConfig =
             {
-                Guest = guestConfig
+                Guest = guestConfigOf machine
                 PctSeed = seed
             }
 
         match Program.prepare loggerFactory (Some sourceName) peImage hostConfig with
         | Program.ProgramStartResult.Ready prepared -> traceFrom loggerFactory prepared
 
-    /// Compute the shared prefix once, failing the test if the guest does not actually fork —
-    /// which would make every commuting-square assertion below vacuously true.
-    let private forkOf
-        (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
-        (sourceName : string)
-        (image : byte[])
-        : Program.ForkSnapshot
-        =
-        use peImage = new MemoryStream (image)
-
-        match Program.runToFirstFork loggerFactory (Some sourceName) peImage guestConfig with
-        | Program.PrefixOutcome.ForkedAt snapshot -> snapshot
-        | other -> failwith $"%s{sourceName} was expected to reach a fork point, but: %A{other}"
-
     /// A guest that reaches a fork point.
     type ForkingGuest =
         {
             SourceName : string
+            Machine : Machine
             /// The ending this guest is in the corpus to bring, if it is one that a run reaches only
             /// under some schedules. A sweep of the guest must reach it.
             Brings : EndingKind option
         }
 
-        override this.ToString () : string = this.SourceName
+        override this.ToString () : string =
+            match this.Machine with
+            | Machine.Default -> this.SourceName
+            | Machine.Darwin -> $"%s{this.SourceName} on Darwin"
+            | Machine.FourProcessors -> $"%s{this.SourceName} on four processors"
 
-    /// Guests that reach a fork point, each chosen for a distinct shape of prefix — plus the
-    /// whole `sourcesConcurrencyBugs` corpus, because `TestConcurrencyBugs` and `TestRaces`
-    /// fan their seed sweeps out from a fork snapshot rather than re-running the guest per seed.
-    /// Those sweeps cannot check the fanout themselves: they assert only that *some* seed finds
-    /// the bug, which a resume exploring a subtly different schedule space would still satisfy.
-    /// So the commuting square has to be pinned here, over exactly the guests they sweep.
+    /// Guests that reach a fork point. Some are here for a distinct shape of prefix each. The rest
+    /// are guests that other fixtures sweep, fanning the seeds out from a fork snapshot rather than
+    /// re-running the guest per seed. Those sweeps cannot check the fanout themselves: one that
+    /// asserts only that *some* seed finds a bug, say, would still pass if a resume explored a
+    /// subtly different schedule space. So the commuting square has to be pinned here, over every
+    /// guest they sweep, on the machine they sweep it on. `firstFork`, which gives them their
+    /// snapshots, refuses any other.
     let private forkingGuests : ForkingGuest list =
         let guest (sourceName : string) : ForkingGuest =
             {
                 SourceName = sourceName
+                Machine = Machine.Default
                 Brings = None
             }
 
@@ -244,22 +271,71 @@ module TestScheduleFork =
             guest "LostUpdate.cs"
             guest "JustABoolNotAMutex.cs"
             guest "TwoCountersSeparated.cs"
-            {
-                SourceName = "SimultaneousCounter.cs"
+            { guest "SimultaneousCounter.cs" with
                 Brings = Some EndingKind.UnhandledException
             }
-            {
-                SourceName = "InvertedMonitorDeadlock.cs"
+            { guest "InvertedMonitorDeadlock.cs" with
                 Brings = Some EndingKind.Deadlock
             }
             guest "QueueIsNotThreadSafe.cs"
+            guest "StolenWakeup.cs"
 
-            // Swept the same way by `TestClockJitterFindsBugs`, whose negative half — that no
+            // Swept by `TestRaces`, as `ReadWriteRace.cs` and `NewobjCctorRace.cs` are.
+            guest "CyclicCctorAcrossThreads.cs"
+            guest "PipeWriteMeetsSigtermAndClosedReader.cs"
+            guest "AcceptMeetsSigterm.cs"
+            { guest "AcceptMeetsSigterm.cs" with
+                Machine = Machine.Darwin
+            }
+            { guest "ContendedMonitor.cs" with
+                Machine = Machine.FourProcessors
+            }
+            { guest "ContendedThreadPool.cs" with
+                Machine = Machine.FourProcessors
+            }
+            guest "LockRetakenByItsOwner.cs"
+            guest "PulsedThreadAgainstQueuedThread.cs"
+            guest "QueueForALock.cs"
+            guest "PulseAsAWaitTimesOut.cs"
+
+            // Swept by `TestClockJitterFindsBugs`, whose negative half — that no
             // schedule reaches its bug — is a claim about the whole schedule space and so rests
             // on the fanout being faithful.
             guest "JoinTimeoutIgnored.cs"
             guest "LeaseOutlivedByWait.cs"
         ]
+
+    /// The snapshot from which a sweep resumes each of its seeds: `sourceName`, of which `image` is
+    /// the compiled guest, run on `machine` up to its first scheduling choice. `loggerFactory` must
+    /// outlive every run resumed from it.
+    ///
+    /// Fails unless this fixture checks that guest on that machine: a sweep cannot itself tell that
+    /// its resumed runs are the runs from scratch. Fails too if the guest finishes with no scheduling
+    /// choice ever made, because a sweep of it would explore nothing.
+    let firstFork
+        (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
+        (machine : Machine)
+        (sourceName : string)
+        (image : byte[])
+        : Program.ForkSnapshot
+        =
+        let isChecked =
+            forkingGuests
+            |> List.exists (fun guest -> guest.SourceName = sourceName && guest.Machine = machine)
+
+        if not isChecked then
+            failwith
+                $"TestScheduleFork.forkingGuests does not list %s{sourceName} on Machine.%O{machine}, so nothing checks that a run of it resumed from a fork snapshot is the run from scratch, and no test may rely on that. Add it there."
+
+        use peImage = new MemoryStream (image)
+
+        match Program.runToFirstFork loggerFactory (Some sourceName) peImage (guestConfigOf machine) with
+        | Program.PrefixOutcome.ForkedAt snapshot -> snapshot
+        | Program.PrefixOutcome.NeverForked runEnd ->
+            let ending = describeOutcome runEnd
+
+            failwith
+                $"%s{sourceName} on Machine.%O{machine} finished (%O{ending.Kind}: %s{ending.Detail}) without ever having two threads Runnable at the same tick, so every seed gives this same run, and a sweep of it explores nothing. It must start a thread whose lifetime overlaps another's."
 
     /// Fixed rather than randomly generated, so a failure is reproducible without a shrink
     /// report, but drawn from across the whole `uint64` range rather than from 0..n: the RNG is
@@ -314,7 +390,7 @@ module TestScheduleFork =
         use _loggerFactoryResource = loggerFactory
 
         let image = compile sourceName
-        let snapshot = forkOf loggerFactory sourceName image
+        let snapshot = firstFork loggerFactory guest.Machine sourceName image
         let forkAt = snapshot.State.Kernel.StepCounter
 
         // A fork point is a choice, so at least two threads contend for it — and the list
@@ -348,7 +424,7 @@ module TestScheduleFork =
         let endings =
             sweep
             |> List.map (fun seed ->
-                let expected = fromScratch loggerFactory sourceName image (Some seed)
+                let expected = fromScratch loggerFactory guest.Machine sourceName image (Some seed)
 
                 let resumed =
                     traceFrom loggerFactory (Program.resumeFork loggerFactory (Some seed) snapshot)
@@ -405,10 +481,10 @@ module TestScheduleFork =
         use _loggerFactoryResource = loggerFactory
 
         let image = compile sourceName
-        let snapshot = forkOf loggerFactory sourceName image
+        let snapshot = firstFork loggerFactory guest.Machine sourceName image
         let forkAt = snapshot.State.Kernel.StepCounter
 
-        let expected = fromScratch loggerFactory sourceName image None
+        let expected = fromScratch loggerFactory guest.Machine sourceName image None
 
         let resumed =
             traceFrom loggerFactory (Program.resumeFork loggerFactory None snapshot)
@@ -433,7 +509,7 @@ module TestScheduleFork =
         use _loggerFactoryResource = loggerFactory
 
         let image = compile sourceName
-        let snapshot = forkOf loggerFactory sourceName image
+        let snapshot = firstFork loggerFactory Machine.Default sourceName image
 
         // Compare whole traces rather than just how each run ended. Corruption of shared state
         // under concurrent reads would most likely show up as a schedule that diverges and then
@@ -464,14 +540,15 @@ module TestScheduleFork =
         use peImage = new MemoryStream (image)
 
         let ending =
-            match Program.runToFirstFork loggerFactory (Some sourceName) peImage guestConfig with
+            match Program.runToFirstFork loggerFactory (Some sourceName) peImage (guestConfigOf Machine.Default) with
             | Program.PrefixOutcome.NeverForked runEnd -> endOf runEnd
             | other -> failwith $"%s{sourceName} is single-threaded and must never fork, but: %A{other}"
 
         // Whole traces, not just endings: "every seed gets the same answer" is the claim, and a
         // guest whose schedule diverged mid-run but reconverged on the same exit code would
         // satisfy an ending-only check while falsifying it.
-        let reference = fromScratch loggerFactory sourceName image (Some (List.head seeds))
+        let reference =
+            fromScratch loggerFactory Machine.Default sourceName image (Some (List.head seeds))
 
         { reference with
             Steps = []
@@ -479,7 +556,8 @@ module TestScheduleFork =
         |> shouldEqual ending
 
         for seed in List.tail seeds do
-            fromScratch loggerFactory sourceName image (Some seed) |> shouldEqual reference
+            fromScratch loggerFactory Machine.Default sourceName image (Some seed)
+            |> shouldEqual reference
 
     /// One guest wedges in `Main`'s body and one in the entry type's static constructor, which
     /// `Main`'s prologue runs.
@@ -498,12 +576,12 @@ module TestScheduleFork =
         let image = compile sourceName
         use peImage = new MemoryStream (image)
 
-        match Program.runToFirstFork loggerFactory (Some sourceName) peImage guestConfig with
+        match Program.runToFirstFork loggerFactory (Some sourceName) peImage (guestConfigOf Machine.Default) with
         | Program.PrefixOutcome.NeverForked (RunEnd.Deadlocked (_, stuck) as runEnd) ->
             // The one thread there is, stuck exactly as a seeded run from scratch gets stuck.
             stuck |> List.map _.Thread |> shouldEqual [ ThreadId 0 ]
 
-            { fromScratch loggerFactory sourceName image (Some (List.head seeds)) with
+            { fromScratch loggerFactory Machine.Default sourceName image (Some (List.head seeds)) with
                 Steps = []
             }
             |> shouldEqual (endOf runEnd)
@@ -531,7 +609,9 @@ module TestScheduleFork =
         use _loggerFactoryResource = loggerFactory
         let logger = loggerFactory.CreateLogger "TestScheduleFork"
 
-        let snapshot = forkOf loggerFactory sourceName (compile sourceName)
+        let snapshot =
+            firstFork loggerFactory Machine.Default sourceName (compile sourceName)
+
         let prepared = Program.resumeFork loggerFactory None snapshot
 
         // Park the higher-numbered contender on a deadline the virtual clock is already past, so
@@ -589,8 +669,82 @@ module TestScheduleFork =
         use _loggerFactoryResource = loggerFactory
 
         let image = compile sourceName
-        let snapshot = forkOf loggerFactory sourceName image
-        let total = (fromScratch loggerFactory sourceName image (Some 0UL)).FinalStepCounter
+        let snapshot = firstFork loggerFactory Machine.Default sourceName image
+
+        let total =
+            (fromScratch loggerFactory Machine.Default sourceName image (Some 0UL)).FinalStepCounter
 
         let sharedFraction = double snapshot.State.Kernel.StepCounter / double total
         (sharedFraction > 0.5) |> shouldEqual true
+
+/// `TestScheduleFork` says of the guests it lists, and of no others, that a run resumed from a fork
+/// snapshot is the run from scratch. So a test that sweeps seeds from a snapshot must take it from
+/// `TestScheduleFork.firstFork`, which refuses a guest that is not listed. The exception is a test
+/// whose subject is a sweep that takes its own, as the user guide's does.
+///
+/// That no other test takes one elsewhere is checked by a scan of the text of every file the test
+/// project compiles, comments included. It sees names, not values: of the assemblies the tests
+/// reference, it knows only the library and the user guide's sweep to take a snapshot.
+[<TestFixture>]
+[<Parallelizable(ParallelScope.All)>]
+module TestForkSweepsAreChecked =
+
+    [<Test>]
+    let ``a guest is swept only on a machine that TestScheduleFork checks it on`` () : unit =
+        let refused : (TestScheduleFork.Machine * string) list =
+            [
+                // Never forks, so is not listed at all.
+                TestScheduleFork.Machine.Default, "DeadlockBeforeFork.cs"
+                // Listed on another machine only.
+                TestScheduleFork.Machine.Default, "ContendedMonitor.cs"
+                TestScheduleFork.Machine.Darwin, "ReadWriteRace.cs"
+            ]
+
+        for machine, sourceName in refused do
+            let exn =
+                // Refused before the image is read.
+                Assert.Throws<exn> (fun () ->
+                    TestScheduleFork.firstFork NullLoggerFactory.Instance machine sourceName [||]
+                    |> ignore<Program.ForkSnapshot>
+                )
+
+            exn.Message
+            |> shouldContainText $"TestScheduleFork.forkingGuests does not list %s{sourceName} on Machine.%O{machine}"
+
+    /// The files among `sources` (file name, text) that name something which takes a fork snapshot.
+    let private takingSnapshots (sources : (string * string) list) : Set<string> =
+        let takers =
+            [
+                nameof Program.runToFirstFork
+                nameof Program.runToNextFork
+                $"UserGuide.%s{nameof UserGuide.sweep}"
+            ]
+            |> List.map Regex.Escape
+            |> String.concat "|"
+
+        let pattern = Regex $@"\b(%s{takers})\b"
+
+        sources
+        |> List.filter (fun (_, text) -> pattern.IsMatch text)
+        |> List.map fst
+        |> Set.ofList
+
+    [<Test>]
+    let ``no test takes a fork snapshot to sweep from but through TestScheduleFork.firstFork`` () : unit =
+        TestFrameworkLocatorRatchet.compiledSources ()
+        |> takingSnapshots
+        |> shouldEqual (
+            Set.ofList
+                [
+                    "TestScheduleFork.fs"
+                    // Its subject is the user guide's sweep.
+                    "TestUserGuideSweeps.fs"
+                ]
+        )
+
+    [<TestCase "match Program.runToFirstFork loggerFactory None peImage config with">]
+    [<TestCase "Program.runToNextFork loggerFactory logger prepared">]
+    [<TestCase "let endings = UserGuide.sweep loggerFactory dll guest seeds">]
+    let ``a snapshot taken elsewhere is caught`` (planted : string) : unit =
+        takingSnapshots [ "TestPlanted.fs", planted ; "TestInnocent.fs", "TestScheduleFork.firstFork" ]
+        |> shouldEqual (Set.singleton "TestPlanted.fs")
