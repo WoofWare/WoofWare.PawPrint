@@ -78,6 +78,8 @@ type RuntimeHandles =
         /// Every live `BrotliDecoderState` the compression natives have handed out to the guest, keyed by the native
         /// block whose address the guest holds.
         BrotliDecoders : ImmutableDictionary<NativeMemoryBlockId, BrotliDecoderState>
+        /// Every live `ZSTD_DCtx`, likewise.
+        ZstandardDecoders : ImmutableDictionary<NativeMemoryBlockId, ZstandardDecoderState>
         GcHandles : GcHandleRegistry
         /// Every live `EVP_MD_CTX` the OpenSSL digest natives have handed out to the guest.
         EvpDigests : EvpDigestRegistry
@@ -300,6 +302,9 @@ type IlMachineState =
 
     member this.BrotliDecoders : ImmutableDictionary<NativeMemoryBlockId, BrotliDecoderState> =
         this.Handles.BrotliDecoders
+
+    member this.ZstandardDecoders : ImmutableDictionary<NativeMemoryBlockId, ZstandardDecoderState> =
+        this.Handles.ZstandardDecoders
 
     member this.GcHandles : GcHandleRegistry = this.Handles.GcHandles
     member this.EvpDigests : EvpDigestRegistry = this.Handles.EvpDigests

@@ -6,7 +6,7 @@ open System.Collections.Immutable
 
 /// `libSystem.IO.Compression.Native`, the shim `System.IO.Compression` calls: zlib's entry points
 /// (`CompressionNative_*`, `pal_zlib.c`), and those of Brotli's decoder, which the shim exports as Brotli defines
-/// them.
+/// them. `NativeZstandard` has Zstandard's.
 ///
 /// Unlike OpenSSL's, the libraries under this shim are facts about the runtime rather than about the
 /// machine: Microsoft's builds of it link the zlib-ng and the Brotli in the runtime's own source tree, which are
@@ -101,79 +101,33 @@ module NativeCompression =
     [<Literal>]
     let private PalStreamBytes = 40
 
-    /// A guest's `PAL_ZStream`.
-    type private PalStream =
-        {
-            Operation : string
-            Address : AddressedByref
-            /// The zero value of the struct by which the guest declares it.
-            Shape : CliValueType
-        }
-
-    /// The field of `stream` at `offset`. Found by where it is, because that is all the shim goes by, and a
-    /// guest's own declaration may call it anything.
-    let private fieldAt (stream : PalStream) (offset : int) : CliConcreteField =
-        let size = if offset < AvailableInOffset then 8 else 4
-
-        match
-            CliValueType.FieldsAt offset stream.Shape
-            |> List.filter (fun field -> field.Size = size)
-        with
-        | [ field ] -> field
-        | found ->
-            failwith
-                $"%s{stream.Operation}: refusing a stream declared with %d{List.length found} fields of %d{size} bytes at offset %d{offset}, where the shim's PAL_ZStream has one. A guest's own declaration must be laid out as CoreLib's ZLibNative.ZStream is."
-
-    // Each field is reached by its own address, as the guest's `ldflda` gives it. A pointer has no bytes here for a
-    // byte offset to address, and the struct cannot be read whole if some of it has never been written.
-    let private loadField
-        (ctx : NativeCallContext)
-        (stream : PalStream)
-        (offset : int)
-        (state : IlMachineState)
-        : CliType
-        =
-        stream.Address
-        |> AddressedByref.appendProjection (ByrefProjection.Field (fieldAt stream offset).Id)
-        |> IlMachineState.readManagedByref ctx.BaseClassTypes state
-
-    let private storeField
-        (ctx : NativeCallContext)
-        (stream : PalStream)
-        (state : IlMachineState)
-        (offset : int, value : EvalStackValue)
-        : IlMachineState
-        =
-        let field = fieldAt stream offset
-
-        IlMachineState.writeManagedByrefWithBase
-            ctx.BaseClassTypes
-            state
-            (AddressedByref.appendProjection (ByrefProjection.Field field.Id) stream.Address)
-            (EvalStackValue.toCliTypeCoerced field.Contents value)
+    let private fieldSize (offset : int) : int =
+        if offset < AvailableInOffset then 8 else 4
 
     let private loadPointer
         (ctx : NativeCallContext)
-        (stream : PalStream)
+        (stream : GuestStruct)
         (offset : int)
         (name : string)
         (state : IlMachineState)
         : BufferPointer
         =
-        loadField ctx stream offset state
+        GuestStruct.load ctx stream offset (fieldSize offset) state
         |> NativeSystemNative.bufferPointerArgument stream.Operation name
 
     let private loadUInt32
         (ctx : NativeCallContext)
-        (stream : PalStream)
+        (stream : GuestStruct)
         (offset : int)
         (state : IlMachineState)
         : uint32
         =
-        let bytes = loadField ctx stream offset state |> CliType.ToBytes
+        let bytes =
+            GuestStruct.load ctx stream offset (fieldSize offset) state |> CliType.ToBytes
+
         BinaryPrimitives.ReadUInt32LittleEndian (ReadOnlySpan<byte> bytes)
 
-    let private pointerValue (pointer : ManagedPointerSource) : EvalStackValue =
+    let internal pointerValue (pointer : ManagedPointerSource) : EvalStackValue =
         EvalStackValue.NativeInt (NativeIntSource.ofManagedPointer pointer)
 
     let private uint32Value (value : uint32) : EvalStackValue =
@@ -188,14 +142,15 @@ module NativeCompression =
         }
 
     /// The block whose address is at offset 0 of `pointer`, which `operation` allocated.
-    let private blockOf (operation : string) (pointer : ManagedPointerSource) : NativeMemoryBlockId =
+    let internal blockOf (operation : string) (pointer : ManagedPointerSource) : NativeMemoryBlockId =
         match NativeCall.tryResolveNativeHeapFreeTarget pointer with
         | Ok (Some block) -> block
         | Ok None
         | Error _ -> failwith $"BUG: %s{operation} allocated a native block, and got %O{pointer}"
 
-    /// What the shim stores as `msg` when zlib's own says `message`, which is null if there is nothing to say.
-    let private messageValue
+    /// The address of a message that this library has as a constant, such as what the shim stores as a stream's `msg`.
+    /// Null if there is none.
+    let internal messageValue
         (operation : string)
         (message : string option)
         (state : IlMachineState)
@@ -227,20 +182,22 @@ module NativeCompression =
     /// Store `values` in the guest's stream, and `message` as its `msg`.
     let private storeOutcome
         (ctx : NativeCallContext)
-        (stream : PalStream)
+        (stream : GuestStruct)
         (message : string option)
         (values : (int * EvalStackValue) list)
         (state : IlMachineState)
         : IlMachineState
         =
         let message, state = messageValue stream.Operation message state
-        (MessageOffset, message) :: values |> List.fold (storeField ctx stream) state
+
+        (state, (MessageOffset, message) :: values)
+        ||> List.fold (fun state (offset, value) -> GuestStruct.store ctx stream offset (fieldSize offset) value state)
 
     /// The `z_stream` that the guest's `stream` holds as its `internalState`. Refuses one that names no `z_stream`,
     /// because the shim dereferences it without a check.
     let private streamOf
         (ctx : NativeCallContext)
-        (stream : PalStream)
+        (stream : GuestStruct)
         (state : IlMachineState)
         : NativeMemoryBlockId * ZLibStream
         =
@@ -268,27 +225,20 @@ module NativeCompression =
         (operation : string)
         (declared : ConcreteTypeHandle)
         (argument : CliType)
-        : PalStream * IlMachineState
+        : GuestStruct * IlMachineState
         =
-        let zero, state =
-            IlMachineState.cliTypeZeroOfHandle ctx.State ctx.BaseClassTypes declared
+        GuestStruct.ofArgument
+            ctx
+            operation
+            "stream"
+            "the shim's PAL_ZStream"
+            "ZLibNative.ZStream"
+            PalStreamBytes
+            declared
+            argument
+            ctx.State
 
-        match zero with
-        | CliType.ValueType shape when CliType.sizeOf zero = PalStreamBytes ->
-            {
-                Operation = operation
-                Shape = shape
-                Address =
-                    NativeSystemNative.bufferPointerArgument operation "stream" argument
-                    |> NativeSystemNative.requireUnscreenedStorage operation "stream"
-                    |> ManagedPointerSource.requireAddressed
-            },
-            state
-        | _ ->
-            failwith
-                $"%s{operation}: refusing a stream declared as something of %d{CliType.sizeOf zero} bytes, where the shim's PAL_ZStream is a struct of %d{PalStreamBytes}. A guest's own declaration must be laid out as CoreLib's ZLibNative.ZStream is."
-
-    let private isNull (pointer : BufferPointer) : bool =
+    let internal isNull (pointer : BufferPointer) : bool =
         match pointer with
         | BufferPointer.RawAddress 0UL -> true
         | BufferPointer.RawAddress _
@@ -298,7 +248,7 @@ module NativeCompression =
 
     /// Whether some byte is in both of two ranges, each its first byte and its length. True also of ranges of one
     /// container that PawPrint cannot tell apart.
-    let private mayOverlap
+    let internal mayOverlap
         (ctx : NativeCallContext)
         (state : IlMachineState)
         (first : ManagedPointerSource, firstLength : int64)
@@ -339,7 +289,7 @@ module NativeCompression =
             failwith
                 $"%s{operation}: refusing input that the output overwrites, or that PawPrint cannot tell apart from it. zlib writes output before it has read all its input, so the answer would depend on how far ahead it reads. The input is %d{inputLength} bytes at %O{input}, and the output buffer %d{outputLength} bytes at %O{output}."
 
-    let private answer (code : int) (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult =
+    let internal answer (code : int) (ctx : NativeCallContext) (state : IlMachineState) : NativeHandlerResult =
         state
         |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim code)) ctx.Thread
         |> NativeHandlerResult.completed
@@ -430,12 +380,12 @@ module NativeCompression =
             state
             |> IlMachineState.freeNativeMemory block
             |> withRegistry (ZLibStreamRegistry.remove block state.ZLibStreams)
-            |> fun state -> storeField ctx stream state (InternalStateOffset, pointerValue ManagedPointerSource.Null)
+            |> GuestStruct.store ctx stream InternalStateOffset 8 (pointerValue ManagedPointerSource.Null)
             |> answer code ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (ZStream*)"
 
     /// How many bytes there are from `pointer` to the end of the storage it names, or `None` if PawPrint cannot tell.
-    let private roomAt (ctx : NativeCallContext) (pointer : BufferPointer) (state : IlMachineState) : int64 option =
+    let internal roomAt (ctx : NativeCallContext) (pointer : BufferPointer) (state : IlMachineState) : int64 option =
         match pointer with
         | BufferPointer.RawAddress _
         | BufferPointer.Symbolic _
@@ -629,9 +579,11 @@ module NativeCompression =
         BinaryPrimitives.WriteUInt64LittleEndian (Span<byte> bytes, value)
         NativeSystemNative.writeBytesThrough ctx operation cell (ImmutableArray.CreateRange bytes) state
 
-    /// Refuses ranges of the guest's memory of which two overlap, or may. Brotli stores to its size and pointer cells, and
-    /// to the output, while it still has input to read, so the answer would depend on the order in which it does so.
-    let private requireApart
+    /// Refuses ranges of the guest's memory of which two overlap, or may. `library` stores to its size and pointer
+    /// cells, and to the output, while it still has input to read, so the answer would depend on the order in which it
+    /// does so.
+    let internal requireApart
+        (library : string)
         (ctx : NativeCallContext)
         (operation : string)
         (ranges : (string * ManagedPointerSource * int64) list)
@@ -642,7 +594,7 @@ module NativeCompression =
             for second, secondPointer, secondLength in List.skip (index + 1) ranges do
                 if mayOverlap ctx state (firstPointer, firstLength) (secondPointer, secondLength) then
                     failwith
-                        $"%s{operation}: refusing a call whose %s{first} (%d{firstLength} bytes at %O{firstPointer}) overlaps %s{second} (%d{secondLength} bytes at %O{secondPointer}), or that PawPrint cannot tell apart from it. The answer would depend on the order in which Brotli reads and writes them."
+                        $"%s{operation}: refusing a call whose %s{first} (%d{firstLength} bytes at %O{firstPointer}) overlaps %s{second} (%d{secondLength} bytes at %O{secondPointer}), or that PawPrint cannot tell apart from it. The answer would depend on the order in which %s{library} reads and writes them."
 
     /// The bytes of a `size_t` or a pointer that the guest passes the address of.
     let private cellRange (name : string, cell : ManagedPointerSource) : string * ManagedPointerSource * int64 =
@@ -703,7 +655,7 @@ module NativeCompression =
                     int64<int> outcome.Output.Length
             ]
 
-        requireApart ctx operation ranges state
+        requireApart "Brotli" ctx operation ranges state
 
         if outcome.Output.IsEmpty then
             outcome, state
@@ -891,7 +843,7 @@ module NativeCompression =
                     yield! Option.toList totalOutCell
                 ]
 
-            requireApart ctx operation (List.map cellRange cells) state
+            requireApart "Brotli" ctx operation (List.map cellRange cells) state
 
             let nextOut =
                 match nextOutCell with

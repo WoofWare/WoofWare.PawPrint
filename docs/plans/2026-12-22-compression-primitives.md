@@ -1,7 +1,7 @@
 # Implement the compression primitives behind System.IO.Compression
 
-Status: stages 1, 2 and 6 done. The decisions listed under "Open decisions" are Patrick's, and the stages that need them wait for
-them.
+Status: stages 1, 2, 3 and 6 done, and the first part of 7. Decision A, under "Decisions for Patrick", is open, and stage 4 waits
+for it.
 
 Written 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
 pins (v10.0.15 and v11.0.0). Neither the shim's C nor the vendored libraries are in the pinned sparse checkout, so they
@@ -78,7 +78,26 @@ A `z_stream`, a Brotli decoder and the rest are allocated by the shim, and the g
 2. **A transcription of zlib-ng's two loops and lookup tables.** Closer to the C, but the second loop exists only for
    speed.
 
-## Open decisions
+### How the Zstandard decoder is written
+
+*Read*: the C has more than one decoder for most things, and picks by the sizes involved and by the CPU. On valid data they agree.
+On corrupted data they do not: the fast Huffman loop does not check that each of four streams ends where the next begins, so
+it accepts some data that the careful one rejects.
+
+1. **Follow the C wherever a guest could tell (chosen).** The same reader of bits, which decides what is read once they
+   have run out; the same choice between the two kinds of Huffman table; the fast loop's rounds; the sizes of the buffers, which
+   decide some errors, and where output begins again. What a failed call leaves behind is kept too, because a guest may call
+   again.
+2. **Write it from RFC 8878.** Shorter, and right for every valid frame. A corrupted one could get another answer, and a program's
+   tests of its error handling are where corrupted frames turn up.
+
+The machine is one with BMI2, or a 64-bit Arm one, which take the same path. An x64 machine without BMI2 uses only the careful loop.
+
+Refused, because the answer would depend on bytes that the C leaves in its buffers: a match from further back than the
+frame's window, if the C may have written over that part of its buffer; and, decoding a frame at once, a block of more than
+64 KiB of literals that outputs more than a block may.
+
+## Decisions for Patrick
 
 ### A. Where the large encoders live
 
@@ -95,8 +114,8 @@ before its dictionary trainer.
 
 ### B. Whether to do the Brotli and Zstandard encoders at all
 
-They are the largest pieces and the least often reached by a program under test. The recommendation is to do both
-decoders, and to leave these two encoders refusing by name until a guest needs one.
+Decided on 2026-12-23: not for now. They are the largest pieces and the least often reached by a program under test. Both
+decoders are done, and these two encoders refuse by name until a guest needs one.
 
 ## Stages
 
@@ -117,8 +136,13 @@ One PR each, unless a stage says otherwise.
    1.2.1 differs from the runtime's 1.1.0 in one case, a metablock with only one type of block that has more elements
    than a block can hold. 1.2.1 answers that with an error, and 1.1.0 can loop for ever, or carry on, depending on how
    much input it has. PawPrint refuses it, and the host is the oracle otherwise.
-7. **The Zstandard decoder**, for .NET 11.
-8. **The Brotli and Zstandard encoders**, if decision B says so, each with a plan of its own.
+7. **The Zstandard decoder**, for .NET 11, in two parts.
+   1. (done) Decoding with no dictionary: `ZSTD_createDCtx`, `freeDCtx`, `DCtx_reset`, `DCtx_setParameter`, `decompressStream`,
+      `decompress` and `decompressBound`, and what `ZstandardUtils` asks about results and levels.
+   2. Dictionaries and prefixes: `ZSTD_DCtx_refPrefix`, `createDDict_byReference`, `DCtx_refDDict` and
+      `decompress_usingDDict`. *Read*: `ZstandardDictionary.Create` makes a compression dictionary as well, before the other, and
+      fails if it cannot. So this needs as much of `ZSTD_createCDict_byReference` as decides whether it succeeds.
+8. **The Brotli and Zstandard encoders**, each with a plan of its own, if decision B is changed.
 
 ## Tests
 
@@ -126,6 +150,8 @@ One PR each, unless a stage says otherwise.
   parameters and call boundaries, with coverage bounds on the paths that matter (every block type, every refill
   boundary, every error). A decoder is also given corrupted streams, and must fail where the host does with the same
   input consumed.
+* **.NET 11's library is loaded from its own directory** to test Zstandard, because the test process runs on .NET 10, which has
+  none. *Measured*: nixpkgs' .NET 11 has the runtime's own Zstandard linked in, so it is an oracle for both directions.
 * **The Brotli encoder needs another oracle than the devshell's .NET**, which links a different Brotli (above).
   Microsoft's runtime packs, which `flake.nix` already fetches for their managed assemblies, carry the native library
   too.
