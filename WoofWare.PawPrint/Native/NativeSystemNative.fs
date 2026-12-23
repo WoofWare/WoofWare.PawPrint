@@ -9040,6 +9040,164 @@ module NativeSystemNative =
             | BytesAvailableAnswer.Reported count -> state |> store count |> complete UnixErrorPal.palSuccess
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, int*), which may return an enum over int"
 
+    /// A `SystemNative_*` socket entry point's return: `palError`, with 0 for success.
+    let private returnPalError
+        (ctx : NativeCallContext)
+        (palError : int)
+        (state : IlMachineState)
+        : NativeHandlerResult
+        =
+        state
+        |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim palError)) ctx.Thread
+        |> NativeHandlerResult.completed
+
+    /// `setsockopt(fd, level, name, value, optionLength)`, where `level` and `name` are the
+    /// platform's own numbers and `optionLength` is not negative, and then the shim's return.
+    let private setsockoptAt
+        (ctx : NativeCallContext)
+        (operation : string)
+        (fd : int)
+        (level : int)
+        (name : int)
+        (valueArgument : BufferPointer)
+        (optionLength : int)
+        : NativeHandlerResult
+        =
+        let state = ctx.State
+        let platform = state.Kernel.UnixPlatform
+        let complete = returnPalError ctx
+        let unix = state.Kernel.System
+        let value = BufferPointer.toUserBuffer valueArgument
+
+        let answer =
+            try
+                match
+                    UnixSocket.setsockopt
+                        (state.Kernel.Caller ctx.Thread)
+                        fd
+                        level
+                        name
+                        value
+                        (uint32 optionLength)
+                        unix
+                with
+                | CallProgress.Answered answer -> answer
+                | CallProgress.NeedsCopyIn paused ->
+                    let storage =
+                        match BufferPointer.dereferenceable valueArgument with
+                        | Some storage -> storage
+                        | None ->
+                            failwith
+                                $"%s{operation}: `optionValue` is %O{valueArgument}, which names no storage, yet the library reached the copy rather than answering EFAULT. This is an interpreter bug."
+
+                    let range = PausedSetSockOpt.copyRange paused
+
+                    UnixSocket.setsockoptWithValue
+                        (readBytesThrough
+                            ctx
+                            operation
+                            (bufferFieldAt ctx operation storage range.FirstByte state)
+                            range.ByteCount
+                            state)
+                        paused
+            with :? UnmodelledException as e ->
+                KernelRefusal.failAdvising $"%s{operation}: fd %d{fd}" (BufferPointer.unmodelledHint valueArgument) e
+
+        match answer with
+        | SetSockOptAnswer.Set, unix ->
+            state.MapKernel (EmulatedKernel.withUnix unix)
+            |> complete UnixErrorPal.palSuccess
+        | SetSockOptAnswer.Failed error, unix ->
+            let errno =
+                UnixError.toRawErrnoUnder (SimulatedUnixPlatform.rawErrnoNumbering platform) error
+
+            state.MapKernel (
+                EmulatedKernel.withUnix unix
+                >> EmulatedKernel.withLastSystemError ctx.Thread errno
+            )
+            |> complete (UnixErrorPal.toPal error)
+
+    /// `getsockopt(fd, level, name, value, &declared)`, where `level` and `name` are the platform's
+    /// own numbers and `declared` is what `lengthCell` holds, and then the shim's return. On success
+    /// the length the kernel gives goes to `lengthCell`, and otherwise nothing does.
+    let private getsockoptAt
+        (ctx : NativeCallContext)
+        (operation : string)
+        (fd : int)
+        (level : int)
+        (name : int)
+        (valueArgument : BufferPointer)
+        (lengthCell : ManagedPointerSource)
+        (declared : int)
+        : NativeHandlerResult
+        =
+        let state = ctx.State
+        let platform = state.Kernel.UnixPlatform
+        let complete = returnPalError ctx
+        let unix = state.Kernel.System
+        let value = BufferPointer.toUserBuffer valueArgument
+
+        // The length cell is the shim's own `socklen_t`, so it is real
+        // storage holding what the caller's held.
+        let answer =
+            try
+                match
+                    UnixSocket.getsockopt
+                        (state.Kernel.Caller ctx.Thread)
+                        fd
+                        level
+                        name
+                        value
+                        (UserBuffer.Mapped KernelAddress.ByValue)
+                        unix
+                with
+                | CallProgress.Answered answer -> answer
+                | CallProgress.NeedsCopyIn paused -> UnixSocket.getsockoptWithLength (uint32 declared) paused
+            with :? UnmodelledException as e ->
+                KernelRefusal.failAdvising $"%s{operation}: fd %d{fd}" (BufferPointer.unmodelledHint valueArgument) e
+
+        match answer with
+        | GetSockOptAnswer.Failed (error, _lengthOverwritten), unix ->
+            // The shim copies its `socklen_t` back only on success, so
+            // whatever the kernel left in it dies on the shim's stack.
+            let errno =
+                UnixError.toRawErrnoUnder (SimulatedUnixPlatform.rawErrnoNumbering platform) error
+
+            state.MapKernel (
+                EmulatedKernel.withUnix unix
+                >> EmulatedKernel.withLastSystemError ctx.Thread errno
+            )
+            |> complete (UnixErrorPal.toPal error)
+        | GetSockOptAnswer.Reported stores, unix ->
+
+        // The kernel's length store lands in the shim's own `socklen_t`,
+        // which no guest buffer overlaps, and the shim copies it to
+        // `optionLen` only after the call; so the order of the kernel's
+        // two stores changes nothing the guest sees.
+        let copied =
+            match stores with
+            | GetSockOptStores.ValueThenLength copied
+            | GetSockOptStores.LengthThenValue copied -> copied
+
+        let state = state.MapKernel (EmulatedKernel.withUnix unix)
+
+        let state =
+            if copied.IsEmpty then
+                state
+            else
+                match BufferPointer.dereferenceable valueArgument with
+                | Some storage -> writeBytesThrough ctx operation storage copied state
+                | None ->
+                    failwith
+                        $"%s{operation}: `optionValue` is %O{valueArgument}, which names no storage, yet the library answered with %d{copied.Length} bytes to write rather than EFAULT. This is an interpreter bug."
+
+        let length = Array.zeroCreate<byte> 4
+        BinaryPrimitives.WriteInt32LittleEndian (System.Span<byte> length, copied.Length)
+
+        state
+        |> writeBytesThrough ctx operation lengthCell (ImmutableArray.CreateRange length)
+        |> complete UnixErrorPal.palSuccess
+
     let private setSockOpt (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -9112,59 +9270,7 @@ module NativeSystemNative =
             | ShimSocketOption.Kernel option ->
 
             let level, name = SocketOptionPal.numbered platform option
-            let unix = state.Kernel.System
-            let value = BufferPointer.toUserBuffer valueArgument
-
-            let answer =
-                try
-                    match
-                        UnixSocket.setsockopt
-                            (state.Kernel.Caller ctx.Thread)
-                            fd
-                            level
-                            name
-                            value
-                            (uint32 optionLength)
-                            unix
-                    with
-                    | CallProgress.Answered answer -> answer
-                    | CallProgress.NeedsCopyIn paused ->
-                        let storage =
-                            match BufferPointer.dereferenceable valueArgument with
-                            | Some storage -> storage
-                            | None ->
-                                failwith
-                                    $"%s{operation}: `optionValue` is %O{valueArgument}, which names no storage, yet the library reached the copy rather than answering EFAULT. This is an interpreter bug."
-
-                        let range = PausedSetSockOpt.copyRange paused
-
-                        UnixSocket.setsockoptWithValue
-                            (readBytesThrough
-                                ctx
-                                operation
-                                (bufferFieldAt ctx operation storage range.FirstByte state)
-                                range.ByteCount
-                                state)
-                            paused
-                with :? UnmodelledException as e ->
-                    KernelRefusal.failAdvising
-                        $"%s{operation}: fd %d{fd}"
-                        (BufferPointer.unmodelledHint valueArgument)
-                        e
-
-            match answer with
-            | SetSockOptAnswer.Set, unix ->
-                state.MapKernel (EmulatedKernel.withUnix unix)
-                |> complete UnixErrorPal.palSuccess
-            | SetSockOptAnswer.Failed error, unix ->
-                let errno =
-                    UnixError.toRawErrnoUnder (SimulatedUnixPlatform.rawErrnoNumbering platform) error
-
-                state.MapKernel (
-                    EmulatedKernel.withUnix unix
-                    >> EmulatedKernel.withLastSystemError ctx.Thread errno
-                )
-                |> complete (UnixErrorPal.toPal error)
+            setsockoptAt ctx operation fd level name valueArgument optionLength
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
@@ -9249,72 +9355,89 @@ module NativeSystemNative =
             | ShimSocketOption.Kernel option ->
 
             let level, name = SocketOptionPal.numbered platform option
-            let unix = state.Kernel.System
-            let value = BufferPointer.toUserBuffer valueArgument
+            getsockoptAt ctx operation fd level name valueArgument lengthCell declared
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (nint socket, int socketOptionLevel, int socketOptionName, byte* optionValue, int* optionLen), which may return an enum over int, and where socketOptionLevel and socketOptionName may each be an enum over int"
 
-            // The length cell is the shim's own `socklen_t`, so it is real
-            // storage holding what the caller's held.
-            let answer =
-                try
-                    match
-                        UnixSocket.getsockopt
-                            (state.Kernel.Caller ctx.Thread)
-                            fd
-                            level
-                            name
-                            value
-                            (UserBuffer.Mapped KernelAddress.ByValue)
-                            unix
-                    with
-                    | CallProgress.Answered answer -> answer
-                    | CallProgress.NeedsCopyIn paused -> UnixSocket.getsockoptWithLength (uint32 declared) paused
-                with :? UnmodelledException as e ->
-                    KernelRefusal.failAdvising
-                        $"%s{operation}: fd %d{fd}"
-                        (BufferPointer.unmodelledHint valueArgument)
-                        e
+    let private setRawSockOpt (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-            match answer with
-            | GetSockOptAnswer.Failed (error, _lengthOverwritten), unix ->
-                // The shim copies its `socklen_t` back only on success, so
-                // whatever the kernel left in it dies on the shim's stack.
-                let errno =
-                    UnixError.toRawErrnoUnder (SimulatedUnixPlatform.rawErrnoNumbering platform) error
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_SetRawSockOpt(intptr_t socket, int32_t socketOptionLevel,
+        // int32_t socketOptionName, uint8_t* optionValue, int32_t optionLen)` (pal_networking.c):
+        // the shim's screens, then `setsockopt(2)` of the caller's own numbers.
+        // `Socket.SetRawSocketOption` calls it.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
+            ConcretePointer _
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            let operation = "SystemNative_SetRawSockOpt"
+            let level = NativeCall.int32Argument operation instruction.Arguments.[1]
+            let name = NativeCall.int32Argument operation instruction.Arguments.[2]
 
-                state.MapKernel (
-                    EmulatedKernel.withUnix unix
-                    >> EmulatedKernel.withLastSystemError ctx.Thread errno
-                )
-                |> complete (UnixErrorPal.toPal error)
-            | GetSockOptAnswer.Reported stores, unix ->
+            let valueArgument =
+                bufferPointerArgument operation "optionValue" instruction.Arguments.[3]
 
-            // The kernel's length store lands in the shim's own `socklen_t`,
-            // which no guest buffer overlaps, and the shim copies it to
-            // `optionLen` only after the call; so the order of the kernel's
-            // two stores changes nothing the guest sees.
-            let copied =
-                match stores with
-                | GetSockOptStores.ValueThenLength copied
-                | GetSockOptStores.LengthThenValue copied -> copied
+            let optionLength = NativeCall.int32Argument operation instruction.Arguments.[4]
 
-            let state = state.MapKernel (EmulatedKernel.withUnix unix)
+            // The shim's own screen, ahead of the descriptor: no syscall, so no
+            // errno.
+            match valueArgument with
+            | BufferPointer.RawAddress 0UL -> returnPalError ctx (UnixErrorPal.toPal UnixError.EFAULT) state
+            | _ when optionLength < 0 -> returnPalError ctx (UnixErrorPal.toPal UnixError.EFAULT) state
+            | _ ->
 
-            let state =
-                if copied.IsEmpty then
-                    state
-                else
-                    match BufferPointer.dereferenceable valueArgument with
-                    | Some storage -> writeBytesThrough ctx operation storage copied state
-                    | None ->
-                        failwith
-                            $"%s{operation}: `optionValue` is %O{valueArgument}, which names no storage, yet the library answered with %d{copied.Length} bytes to write rather than EFAULT. This is an interpreter bug."
+            let fd = fdArgument operation instruction.Arguments.[0]
+            setsockoptAt ctx operation fd level name valueArgument optionLength
+        | _ ->
+            NativeCall.refuseDeclaration
+                ctx
+                "int (nint socket, int socketOptionLevel, int socketOptionName, byte* optionValue, int optionLen), which may return an enum over int, and where socketOptionLevel, socketOptionName and optionLen may each be an enum over int"
 
-            let length = Array.zeroCreate<byte> 4
-            BinaryPrimitives.WriteInt32LittleEndian (System.Span<byte> length, copied.Length)
+    let private getRawSockOpt (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
 
-            state
-            |> writeBytesThrough ctx operation lengthCell (ImmutableArray.CreateRange length)
-            |> complete UnixErrorPal.palSuccess
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_GetRawSockOpt(intptr_t socket, int32_t socketOptionLevel,
+        // int32_t socketOptionName, uint8_t* optionValue, int32_t* optionLen)` (pal_networking.c):
+        // the shim's screens, then `getsockopt(2)` of the caller's own numbers.
+        // `Socket.GetRawSocketOption` calls it.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
+            NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePointer _ ],
+          MethodReturnType.Returns (NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32) ->
+            let operation = "SystemNative_GetRawSockOpt"
+            let level = NativeCall.int32Argument operation instruction.Arguments.[1]
+            let name = NativeCall.int32Argument operation instruction.Arguments.[2]
+
+            let valueArgument =
+                bufferPointerArgument operation "optionValue" instruction.Arguments.[3]
+
+            match bufferPointerArgument operation "optionLen" instruction.Arguments.[4] with
+            | BufferPointer.RawAddress 0UL -> returnPalError ctx (UnixErrorPal.toPal UnixError.EFAULT) state
+            | lengthArgument ->
+
+            let lengthCell = requireStorage operation "optionLen" lengthArgument
+
+            let declared =
+                BinaryPrimitives.ReadInt32LittleEndian ((readBytesThrough ctx operation lengthCell 4 state).AsSpan ())
+
+            if declared < 0 then
+                returnPalError ctx (UnixErrorPal.toPal UnixError.EFAULT) state
+            else
+
+            let fd = fdArgument operation instruction.Arguments.[0]
+            getsockoptAt ctx operation fd level name valueArgument lengthCell declared
         | _ ->
             NativeCall.refuseDeclaration
                 ctx
@@ -11634,6 +11757,8 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetBytesAvailable"), getBytesAvailable
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetSockOpt"), setSockOpt
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetSockOpt"), getSockOpt
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetRawSockOpt"), setRawSockOpt
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetRawSockOpt"), getRawSockOpt
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetLingerOption"), setLingerOption
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetLingerOption"), getLingerOption
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_CreateSocketEventPort"), createSocketEventPort
