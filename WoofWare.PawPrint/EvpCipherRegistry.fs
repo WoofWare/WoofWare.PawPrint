@@ -13,82 +13,127 @@ module AesKeySize =
 
 [<RequireQualifiedAccess>]
 [<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
-module AesMode =
-    /// The length in bytes of the initialisation vector, which is 0 for a mode that takes none.
-    let ivLength (mode : AesMode) : int =
+module BlockCipher =
+    /// Bytes in a key.
+    let keySize (cipher : BlockCipher) : int =
+        match cipher with
+        | BlockCipher.Aes size -> AesKeySize.bytes size
+
+    /// Bytes in a block.
+    let blockSize (cipher : BlockCipher) : int =
+        match cipher with
+        | BlockCipher.Aes _ -> AesBlockCipher.BlockSize
+
+    /// The length in bytes of the initialisation vector that `mode` takes over this cipher, which is 0
+    /// for a mode that takes none.
+    let ivLength (mode : BlockCipherMode) (cipher : BlockCipher) : int =
         match mode with
-        | AesMode.Ecb -> 0
-        | AesMode.Cbc
-        | AesMode.Cfb8
-        | AesMode.Cfb128 -> AesBlockCipher.BlockSize
+        | BlockCipherMode.Ecb -> 0
+        | BlockCipherMode.Cbc
+        | BlockCipherMode.Cfb8
+        | BlockCipherMode.CfbBlock -> blockSize cipher
+
+/// A block cipher's key, prepared for use.
+[<RequireQualifiedAccess>]
+type private BlockCipherKey = | Aes of AesKey
+
+[<RequireQualifiedAccess>]
+[<CompilationRepresentation(CompilationRepresentationFlags.ModuleSuffix)>]
+module private BlockCipherKey =
+    let expand (cipher : BlockCipher) (key : ImmutableArray<byte>) : BlockCipherKey =
+        let expected = BlockCipher.keySize cipher
+
+        if key.Length <> expected then
+            invalidArg (nameof key) $"the key for %O{cipher} is %d{expected} bytes, not %d{key.Length}"
+
+        match cipher with
+        | BlockCipher.Aes _ -> BlockCipherKey.Aes (AesBlockCipher.expandKey key)
+
+    let encryptBlock (key : BlockCipherKey) (block : byte[]) : byte[] =
+        match key with
+        | BlockCipherKey.Aes key -> AesBlockCipher.encryptBlock key block
+
+    let decryptBlock (key : BlockCipherKey) (block : byte[]) : byte[] =
+        match key with
+        | BlockCipherKey.Aes key -> AesBlockCipher.decryptBlock key block
 
 /// What a mode of operation (NIST SP 800-38A) carries from one byte or block to the next.
 [<RequireQualifiedAccess>]
-type private AesChain =
+type private BlockCipherChain =
     | Ecb
     /// The previous block of ciphertext.
     | Cbc of ImmutableArray<byte>
-    /// The previous 16 bytes of ciphertext.
+    /// The previous block's length of ciphertext.
     | Cfb8 of ImmutableArray<byte>
     /// The first `used` bytes are ciphertext, and the rest is keystream still to be used.
-    | Cfb128 of register : ImmutableArray<byte> * used : int
+    | CfbBlock of register : ImmutableArray<byte> * used : int
 
-/// A running AES computation without padding: the key, the direction, and how far it has got.
-type AesState =
+/// A running computation of a block cipher in some mode, without padding: the key, the direction, and
+/// how far it has got.
+type BlockCipherState =
     private
         {
-            Key : AesKey
+            Cipher : BlockCipher
+            Key : BlockCipherKey
             Direction : EvpCipherDirection
-            Chain : AesChain
+            Chain : BlockCipherChain
             /// Input since the last whole block, for the modes that work by the block: always fewer
             /// bytes than one.
             Pending : ImmutableArray<byte>
         }
 
 [<RequireQualifiedAccess>]
-module AesState =
-    let private initialChain (mode : AesMode) (iv : ImmutableArray<byte>) : AesChain =
-        let requireIvLength (expected : int) : unit =
-            if iv.Length <> expected then
-                invalidArg
-                    (nameof iv)
-                    $"the initialisation vector for %O{mode} is %d{expected} bytes, not %d{iv.Length}"
+module BlockCipherState =
+    let private initialChain
+        (cipher : BlockCipher)
+        (mode : BlockCipherMode)
+        (iv : ImmutableArray<byte>)
+        : BlockCipherChain
+        =
+        let expected = BlockCipher.ivLength mode cipher
 
-        requireIvLength (AesMode.ivLength mode)
+        if iv.Length <> expected then
+            invalidArg
+                (nameof iv)
+                $"the initialisation vector for %O{cipher}-%O{mode} is %d{expected} bytes, not %d{iv.Length}"
 
         match mode with
-        | AesMode.Ecb -> AesChain.Ecb
-        | AesMode.Cbc -> AesChain.Cbc iv
-        | AesMode.Cfb8 -> AesChain.Cfb8 iv
-        | AesMode.Cfb128 -> AesChain.Cfb128 (iv, AesBlockCipher.BlockSize)
+        | BlockCipherMode.Ecb -> BlockCipherChain.Ecb
+        | BlockCipherMode.Cbc -> BlockCipherChain.Cbc iv
+        | BlockCipherMode.Cfb8 -> BlockCipherChain.Cfb8 iv
+        | BlockCipherMode.CfbBlock -> BlockCipherChain.CfbBlock (iv, iv.Length)
 
-    /// A computation that has been fed nothing. `key` must be a legal length, and `iv` as long as the
-    /// mode's `AesMode.ivLength`.
+    /// A computation that has been fed nothing. `key` must be as long as `BlockCipher.keySize`, and `iv`
+    /// as long as `BlockCipher.ivLength`.
     let create
-        (mode : AesMode)
+        (cipher : BlockCipher)
+        (mode : BlockCipherMode)
         (direction : EvpCipherDirection)
         (key : ImmutableArray<byte>)
         (iv : ImmutableArray<byte>)
-        : AesState
+        : BlockCipherState
         =
         {
-            Key = AesBlockCipher.expandKey key
+            Cipher = cipher
+            Key = BlockCipherKey.expand cipher key
             Direction = direction
-            Chain = initialChain mode iv
+            Chain = initialChain cipher mode iv
             Pending = ImmutableArray<byte>.Empty
         }
 
-    let mode (state : AesState) : AesMode =
-        match state.Chain with
-        | AesChain.Ecb -> AesMode.Ecb
-        | AesChain.Cbc _ -> AesMode.Cbc
-        | AesChain.Cfb8 _ -> AesMode.Cfb8
-        | AesChain.Cfb128 _ -> AesMode.Cfb128
+    let cipher (state : BlockCipherState) : BlockCipher = state.Cipher
 
-    /// The same key, mode and direction, fed nothing, from a new initialisation vector.
-    let restart (iv : ImmutableArray<byte>) (state : AesState) : AesState =
+    let mode (state : BlockCipherState) : BlockCipherMode =
+        match state.Chain with
+        | BlockCipherChain.Ecb -> BlockCipherMode.Ecb
+        | BlockCipherChain.Cbc _ -> BlockCipherMode.Cbc
+        | BlockCipherChain.Cfb8 _ -> BlockCipherMode.Cfb8
+        | BlockCipherChain.CfbBlock _ -> BlockCipherMode.CfbBlock
+
+    /// The same cipher, key, mode and direction, fed nothing, from a new initialisation vector.
+    let restart (iv : ImmutableArray<byte>) (state : BlockCipherState) : BlockCipherState =
         { state with
-            Chain = initialChain (mode state) iv
+            Chain = initialChain state.Cipher (mode state) iv
             Pending = ImmutableArray<byte>.Empty
         }
 
@@ -97,6 +142,7 @@ module AesState =
     /// Runs `step` over each whole block of the pending bytes and `bytes`, threading the previous
     /// block of ciphertext through it.
     let private byBlock
+        (blockSize : int)
         (step : byte[] -> byte[] -> struct (byte[] * byte[]))
         (initial : byte[])
         (bytes : ImmutableArray<byte>)
@@ -104,59 +150,61 @@ module AesState =
         : ImmutableArray<byte> * byte[] * ImmutableArray<byte>
         =
         let input = pending.AddRange bytes
-        let whole = input.Length - input.Length % AesBlockCipher.BlockSize
+        let whole = input.Length - input.Length % blockSize
         let output = Array.zeroCreate<byte> whole
         let mutable previous = initial
 
-        for at in 0 .. AesBlockCipher.BlockSize .. whole - 1 do
-            let block = Array.zeroCreate<byte> AesBlockCipher.BlockSize
-            input.CopyTo (at, block, 0, AesBlockCipher.BlockSize)
+        for at in 0..blockSize .. whole - 1 do
+            let block = Array.zeroCreate<byte> blockSize
+            input.CopyTo (at, block, 0, blockSize)
             let struct (result, next) = step previous block
-            Array.blit result 0 output at AesBlockCipher.BlockSize
+            Array.blit result 0 output at blockSize
             previous <- next
 
         ImmutableArray.CreateRange output, previous, input.Slice (whole, input.Length - whole)
 
     /// Feed `bytes`, in any chunking, and the output they allow. The modes that work by the block give
     /// output only for whole blocks, holding back what is left; the CFB modes give a byte for a byte.
-    let update (bytes : ImmutableArray<byte>) (state : AesState) : ImmutableArray<byte> * AesState =
+    let update (bytes : ImmutableArray<byte>) (state : BlockCipherState) : ImmutableArray<byte> * BlockCipherState =
+        let blockSize = BlockCipher.blockSize state.Cipher
+
         match state.Chain with
-        | AesChain.Ecb ->
+        | BlockCipherChain.Ecb ->
             let run =
                 match state.Direction with
-                | EvpCipherDirection.Encrypt -> AesBlockCipher.encryptBlock state.Key
-                | EvpCipherDirection.Decrypt -> AesBlockCipher.decryptBlock state.Key
+                | EvpCipherDirection.Encrypt -> BlockCipherKey.encryptBlock state.Key
+                | EvpCipherDirection.Decrypt -> BlockCipherKey.decryptBlock state.Key
 
             let output, _, pending =
-                byBlock (fun previous block -> struct (run block, previous)) Array.empty bytes state.Pending
+                byBlock blockSize (fun previous block -> struct (run block, previous)) Array.empty bytes state.Pending
 
             output,
             { state with
                 Pending = pending
             }
-        | AesChain.Cbc previous ->
+        | BlockCipherChain.Cbc previous ->
             let step (previous : byte[]) (block : byte[]) : struct (byte[] * byte[]) =
                 match state.Direction with
                 | EvpCipherDirection.Encrypt ->
-                    let ciphertext = AesBlockCipher.encryptBlock state.Key (xor block previous)
+                    let ciphertext = BlockCipherKey.encryptBlock state.Key (xor block previous)
                     struct (ciphertext, ciphertext)
                 | EvpCipherDirection.Decrypt ->
-                    struct (xor (AesBlockCipher.decryptBlock state.Key block) previous, block)
+                    struct (xor (BlockCipherKey.decryptBlock state.Key block) previous, block)
 
             let output, previous, pending =
-                byBlock step (Seq.toArray previous) bytes state.Pending
+                byBlock blockSize step (Seq.toArray previous) bytes state.Pending
 
             output,
             { state with
-                Chain = AesChain.Cbc (ImmutableArray.CreateRange previous)
+                Chain = BlockCipherChain.Cbc (ImmutableArray.CreateRange previous)
                 Pending = pending
             }
-        | AesChain.Cfb8 register ->
+        | BlockCipherChain.Cfb8 register ->
             let register = Seq.toArray register
             let output = Array.zeroCreate<byte> bytes.Length
 
             for i = 0 to bytes.Length - 1 do
-                output.[i] <- bytes.[i] ^^^ (AesBlockCipher.encryptBlock state.Key register).[0]
+                output.[i] <- bytes.[i] ^^^ (BlockCipherKey.encryptBlock state.Key register).[0]
                 Array.blit register 1 register 0 (register.Length - 1)
 
                 register.[register.Length - 1] <-
@@ -166,16 +214,16 @@ module AesState =
 
             ImmutableArray.CreateRange output,
             { state with
-                Chain = AesChain.Cfb8 (ImmutableArray.CreateRange register)
+                Chain = BlockCipherChain.Cfb8 (ImmutableArray.CreateRange register)
             }
-        | AesChain.Cfb128 (register, used) ->
+        | BlockCipherChain.CfbBlock (register, used) ->
             let mutable register = Seq.toArray register
             let mutable used = used
             let output = Array.zeroCreate<byte> bytes.Length
 
             for i = 0 to bytes.Length - 1 do
-                if used = AesBlockCipher.BlockSize then
-                    register <- AesBlockCipher.encryptBlock state.Key register
+                if used = blockSize then
+                    register <- BlockCipherKey.encryptBlock state.Key register
                     used <- 0
 
                 output.[i] <- bytes.[i] ^^^ register.[used]
@@ -189,16 +237,16 @@ module AesState =
 
             ImmutableArray.CreateRange output,
             { state with
-                Chain = AesChain.Cfb128 (ImmutableArray.CreateRange register, used)
+                Chain = BlockCipherChain.CfbBlock (ImmutableArray.CreateRange register, used)
             }
 
     /// How many bytes of input have been held back because they do not make up a block.
-    let heldBack (state : AesState) : int = state.Pending.Length
+    let heldBack (state : BlockCipherState) : int = state.Pending.Length
 
     /// Whether the input so far ends on a boundary at which the mode can stop without padding.
-    let isComplete (state : AesState) : bool = heldBack state = 0
+    let isComplete (state : BlockCipherState) : bool = heldBack state = 0
 
-/// How far one `EVP_CIPHER_CTX` for AES without authentication has got.
+/// How far one `EVP_CIPHER_CTX` for a block cipher without authentication has got.
 [<RequireQualifiedAccess>]
 type EvpCipherProgress =
     /// Accepts updates.
@@ -207,10 +255,10 @@ type EvpCipherProgress =
     /// only a re-initialisation.
     | Finalised
 
-/// An `EVP_CIPHER_CTX` for AES in one of the `AesMode`s.
-type EvpAesContext =
+/// An `EVP_CIPHER_CTX` for a block cipher in one of the `BlockCipherMode`s.
+type EvpBlockCipherContext =
     {
-        State : AesState
+        State : BlockCipherState
         /// Whether OpenSSL applies PKCS#7 padding itself, as it does until told not to.
         Padding : bool
         Progress : EvpCipherProgress
@@ -240,7 +288,7 @@ module EvpGcmPhase =
 /// What one `EVP_CIPHER_CTX` holds.
 [<RequireQualifiedAccess>]
 type EvpCipherContext =
-    | Aes of EvpAesContext
+    | Block of EvpBlockCipherContext
     | AesGcm of AesKeySize * EvpGcmPhase
 
 /// Every live `EVP_CIPHER_CTX`, keyed by the handle the guest holds.

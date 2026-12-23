@@ -943,9 +943,14 @@ module NativeCryptoNative =
                 $"%s{operation}: %s{argName} is a null EVP_CIPHER. CoreLib never passes one, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model."
 
     /// The context, for an operation CoreLib uses only on AES without authentication.
-    let private aesContext (operation : string) (handle : EvpCipherCtxHandle) (state : IlMachineState) : EvpAesContext =
+    let private blockCipherContext
+        (operation : string)
+        (handle : EvpCipherCtxHandle)
+        (state : IlMachineState)
+        : EvpBlockCipherContext
+        =
         match OpenSslObjectTable.get operation handle state.EvpCiphers with
-        | EvpCipherContext.Aes context -> context
+        | EvpCipherContext.Block context -> context
         | EvpCipherContext.AesGcm (keySize, _) ->
             failwith
                 $"%s{operation}: %O{handle} is for %O{EvpCipherAlgorithm.AesGcm keySize}. CoreLib does not use this on one, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
@@ -956,9 +961,9 @@ module NativeCryptoNative =
         (operation : string)
         (handle : EvpCipherCtxHandle)
         (state : IlMachineState)
-        : EvpAesContext
+        : EvpBlockCipherContext
         =
-        let context = aesContext operation handle state
+        let context = blockCipherContext operation handle state
 
         match context.Progress with
         | EvpCipherProgress.Finalised ->
@@ -999,19 +1004,19 @@ module NativeCryptoNative =
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.IntPtr) ->
             let operation = "CryptoNative_EvpCipherCreate2"
 
-            let keySize, mode =
+            let cipher, mode =
                 match algorithmOfEvpCipher operation "type" instruction.Arguments.[0] with
-                | EvpCipherAlgorithm.Aes (keySize, mode) -> keySize, mode
+                | EvpCipherAlgorithm.Block (cipher, mode) -> cipher, mode
                 | EvpCipherAlgorithm.AesGcm _ as algorithm ->
                     failwith
                         $"%s{operation}: type is %O{algorithm}. CoreLib makes a context for that with CryptoNative_EvpCipherCreatePartial, so this is a hand-rolled P/Invoke, and PawPrint does not model it."
 
-            let keyBytes = AesKeySize.bytes keySize
+            let keyBytes = BlockCipher.keySize cipher
             let keyLength = NativeCall.int32Argument operation instruction.Arguments.[2]
 
             if keyLength <> 8 * keyBytes then
                 failwith
-                    $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Aes (keySize, mode)} takes %d{8 * keyBytes} bits. CoreLib chooses the cipher by the length of the key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+                    $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Block (cipher, mode)} takes %d{8 * keyBytes} bits. CoreLib chooses the cipher by the length of the key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
 
             let direction =
                 match NativeCall.int32Argument operation instruction.Arguments.[4] with
@@ -1031,15 +1036,15 @@ module NativeCryptoNative =
                     "iv"
                     instruction.Arguments.[3]
                     "the cipher's IV length"
-                    (AesMode.ivLength mode)
+                    (BlockCipher.ivLength mode cipher)
                     state
 
             let handle, registry =
                 OpenSslObjectTable.add
                     EvpCipherCtxHandle
-                    (EvpCipherContext.Aes
+                    (EvpCipherContext.Block
                         {
-                            State = AesState.create mode direction key iv
+                            State = BlockCipherState.create cipher mode direction key iv
                             Padding = true
                             Progress = EvpCipherProgress.Running
                         })
@@ -1083,11 +1088,13 @@ module NativeCryptoNative =
             let padding = NativeCall.int32Argument operation instruction.Arguments.[1]
 
             let context =
-                { aesContext operation handle state with
+                { blockCipherContext operation handle state with
                     Padding = padding <> 0
                 }
 
-            withCiphers (OpenSslObjectTable.set operation handle (EvpCipherContext.Aes context) state.EvpCiphers) state
+            withCiphers
+                (OpenSslObjectTable.set operation handle (EvpCipherContext.Block context) state.EvpCiphers)
+                state
             |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, int)"
 
@@ -1106,7 +1113,7 @@ module NativeCryptoNative =
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             let operation = "CryptoNative_EvpCipherReset"
             let handle = cipherCtx operation "ctx" instruction.Arguments.[0]
-            let context = aesContext operation handle state
+            let context = blockCipherContext operation handle state
 
             // A null `pIv` for a mode that takes one is refused here: OpenSSL then starts again from the
             // first one, but does not document it.
@@ -1117,16 +1124,18 @@ module NativeCryptoNative =
                     "pIv"
                     instruction.Arguments.[1]
                     "the cipher's IV length"
-                    (AesMode.ivLength (AesState.mode context.State))
+                    (BlockCipher.ivLength (BlockCipherState.mode context.State) (BlockCipherState.cipher context.State))
                     state
 
             let context =
                 { context with
-                    State = AesState.restart iv context.State
+                    State = BlockCipherState.restart iv context.State
                     Progress = EvpCipherProgress.Running
                 }
 
-            withCiphers (OpenSslObjectTable.set operation handle (EvpCipherContext.Aes context) state.EvpCiphers) state
+            withCiphers
+                (OpenSslObjectTable.set operation handle (EvpCipherContext.Block context) state.EvpCiphers)
+                state
             |> pushInt32 1 ctx
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int)"
 
@@ -1173,7 +1182,7 @@ module NativeCryptoNative =
         =
         match OpenSslObjectTable.get operation handle state.EvpCiphers with
         | EvpCipherContext.AesGcm (keySize, phase) -> keySize, phase
-        | EvpCipherContext.Aes _ ->
+        | EvpCipherContext.Block _ ->
             failwith
                 $"%s{operation}: %O{handle} is not an AES-GCM context. CoreLib uses this only on one, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
 
@@ -1239,7 +1248,7 @@ module NativeCryptoNative =
             let operation = "CryptoNative_EvpCipherCreatePartial"
 
             match algorithmOfEvpCipher operation "type" instruction.Arguments.[0] with
-            | EvpCipherAlgorithm.Aes _ as algorithm ->
+            | EvpCipherAlgorithm.Block _ as algorithm ->
                 failwith
                     $"%s{operation}: type is %O{algorithm}. CoreLib makes a context for that with CryptoNative_EvpCipherCreate2, so this is a hand-rolled P/Invoke, and PawPrint does not model it."
             | EvpCipherAlgorithm.AesGcm keySize ->
@@ -1474,16 +1483,16 @@ module NativeCryptoNative =
             // was still holding.
             let context, output, written, heldBack =
                 match OpenSslObjectTable.get operation handle state.EvpCiphers with
-                | EvpCipherContext.Aes _ ->
+                | EvpCipherContext.Block _ ->
                     let context = runningCipher operation handle state
-                    let output, cipher = AesState.update input context.State
+                    let output, cipher = BlockCipherState.update input context.State
 
                     let updated =
                         { context with
                             State = cipher
                         }
 
-                    EvpCipherContext.Aes updated, output, output.Length, AesState.heldBack context.State
+                    EvpCipherContext.Block updated, output, output.Length, BlockCipherState.heldBack context.State
                 | EvpCipherContext.AesGcm (keySize, phase) ->
                     let message, expectedTag = gcmMessage operation handle phase
 
@@ -1550,7 +1559,7 @@ module NativeCryptoNative =
                 state |> writeLength ctx operation outl 0 |> pushInt32 1 ctx
 
             match OpenSslObjectTable.get operation handle state.EvpCiphers with
-            | EvpCipherContext.Aes _ ->
+            | EvpCipherContext.Block _ ->
                 let context = runningCipher operation handle state
 
                 let finalised =
@@ -1560,10 +1569,10 @@ module NativeCryptoNative =
 
                 let state =
                     withCiphers
-                        (OpenSslObjectTable.set operation handle (EvpCipherContext.Aes finalised) state.EvpCiphers)
+                        (OpenSslObjectTable.set operation handle (EvpCipherContext.Block finalised) state.EvpCiphers)
                         state
 
-                if AesState.isComplete context.State then
+                if BlockCipherState.isComplete context.State then
                     succeeded state
                 else
                     pushInt32 0 ctx state
@@ -1704,29 +1713,29 @@ module NativeCryptoNative =
             hmacOneShot
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_Pbkdf2"), pbkdf2
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes128Ecb"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes128, AesMode.Ecb))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes128, BlockCipherMode.Ecb))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes128Cbc"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes128, AesMode.Cbc))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes128, BlockCipherMode.Cbc))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes128Cfb8"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes128, AesMode.Cfb8))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes128, BlockCipherMode.Cfb8))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes128Cfb128"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes128, AesMode.Cfb128))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes128, BlockCipherMode.CfbBlock))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes192Ecb"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes192, AesMode.Ecb))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes192, BlockCipherMode.Ecb))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes192Cbc"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes192, AesMode.Cbc))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes192, BlockCipherMode.Cbc))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes192Cfb8"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes192, AesMode.Cfb8))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes192, BlockCipherMode.Cfb8))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes192Cfb128"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes192, AesMode.Cfb128))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes192, BlockCipherMode.CfbBlock))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes256Ecb"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes256, AesMode.Ecb))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes256, BlockCipherMode.Ecb))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes256Cbc"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes256, AesMode.Cbc))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes256, BlockCipherMode.Cbc))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes256Cfb8"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes256, AesMode.Cfb8))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes256, BlockCipherMode.Cfb8))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes256Cfb128"),
-            evpCipher (EvpCipherAlgorithm.Aes (AesKeySize.Aes256, AesMode.Cfb128))
+            evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes256, BlockCipherMode.CfbBlock))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherCreate2"),
             evpCipherCreate2
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpCipherDestroy"),
