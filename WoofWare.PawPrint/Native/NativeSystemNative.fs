@@ -3970,6 +3970,47 @@ module NativeSystemNative =
             |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "uint ()"
 
+    let private setEUid (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t SystemNative_SetEUid(uint32_t euid)` (pal_uid.c), which is
+        // `return seteuid(euid);`. System.IO.Pipes calls it for `RunAsClient`.
+        | [ ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.UInt32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "SystemNative_SetEUid"
+            let euid = NativeCall.uint32Argument operation instruction.Arguments.[0]
+
+            let complete (returned : int) (state : IlMachineState) : NativeHandlerResult =
+                state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim returned)) ctx.Thread
+                |> NativeHandlerResult.completed
+
+            match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+            | SimulatedUnixFlavour.Darwin ->
+                failwith
+                    $"%s{operation}: a guest asked for effective user ID %d{euid}, and the kernel does not model Darwin's seteuid(2). Run this under a Linux KernelConfig.UnixPlatform."
+            | SimulatedUnixFlavour.Linux ->
+
+            // glibc's `seteuid` is `setresuid(-1, euid, -1)`, and answers EINVAL itself for the ID
+            // which that would take to mean "leave it alone".
+            match UserId.parse euid with
+            | None -> withErrnoOnly ctx UnixError.EINVAL state |> complete -1
+            | Some euid ->
+
+            let answer, system =
+                try
+                    UnixCredentials.setresuid (state.Kernel.Caller ctx.Thread) None (Some euid) None state.Kernel.System
+                with :? UnmodelledException as e ->
+                    KernelRefusal.fail $"%s{operation}: effective user ID %d{UserId.toUInt32 euid}" e
+
+            match answer with
+            | SyscallAnswer.Completed _ -> withAnswered system state |> complete 0
+            | SyscallAnswer.Failed error -> withErrno ctx error system state |> complete -1
+        | _ -> NativeCall.refuseDeclaration ctx "int (uint euid)"
+
     let private getEGid (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -4543,9 +4584,10 @@ module NativeSystemNative =
         // `Environment.GetFolderPath`, which asks R_OK of the folder it is
         // about to return unless told not to verify it, and from reading the
         // XDG `user-dirs.dirs` file. `access(2)` checks with the real IDs where
-        // every other call uses the effective ones; this process has one ID of
-        // each kind (`KernelConfig.UserId` and `GroupId` become real, effective
-        // and saved alike), so here the two never differ.
+        // every other call uses the effective ones. The process starts with the
+        // two the same (`KernelConfig.UserId` and `GroupId` become real,
+        // effective and saved alike), and `SystemNative_SetEUid` changes only
+        // the effective user.
         // CoreLib declares the mode as its `Interop.Sys.AccessMode` enum.
         | [ ConcretePointer _ ; NativeCall.PrimitiveOrEnumOver ctx PrimitiveType.Int32 ],
           MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
@@ -11512,6 +11554,7 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetPid"), getPid
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Kill"), kill
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetEUid"), getEUid
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_SetEUid"), setEUid
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetEGid"), getEGid
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_GetGroups"), getGroups
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Stat"), stat
