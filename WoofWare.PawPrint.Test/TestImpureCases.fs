@@ -3882,6 +3882,34 @@ module TestImpureCases =
                 )
         }
 
+    /// `MkFifo.cs` under `platform`: 0 for Linux's answers and 100 for Darwin's.
+    /// Compared against the real runtime on a host of the same flavour: the
+    /// guest observes no mode that depends on what the umask is.
+    let private mkFifoCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        {
+            FileName = "MkFifo.cs"
+            ExpectedReturnCode =
+                match SimulatedUnixPlatform.flavour platform with
+                | SimulatedUnixFlavour.Linux -> 0
+                | SimulatedUnixFlavour.Darwin -> 100
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    FileSystem =
+                        Map.ofList
+                            [
+                                DirectoryEntryName.parseOrFail "test seed" "g",
+                                SeedEntry.file (ImmutableArray.CreateRange "hello"B)
+                                DirectoryEntryName.parseOrFail "test seed" "dang",
+                                SeedEntry.Symlink (SymlinkTarget.parseOrFail "test seed" "nx", None)
+                            ]
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
     /// `SocketUnconnectedTransfer.cs` under `platform`: 0 for Linux's answers
     /// and 100 for Darwin's. Compared against the real runtime on a host of the
     /// same flavour, since the guest asserts nothing but errnos.
@@ -4540,6 +4568,8 @@ module TestImpureCases =
             fileTimesRawCase "FileTimesDarwinRaw.cs" SimulatedUnixPlatform.macOsArm64
             pipeBrokenRawCase SimulatedUnixPlatform.linuxX64
             pipeBrokenRawCase SimulatedUnixPlatform.macOsArm64
+            mkFifoCase SimulatedUnixPlatform.linuxX64
+            mkFifoCase SimulatedUnixPlatform.macOsArm64
             socketUnconnectedTransferCase SimulatedUnixPlatform.linuxX64
             socketUnconnectedTransferCase SimulatedUnixPlatform.macOsArm64
             socketSendReceiveCase SimulatedUnixPlatform.linuxX64
