@@ -1635,3 +1635,206 @@ module TestStoreWidthThroughFieldByref =
             | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim held)) ->
                 GuestBytes.GetBytes held |> shouldEqual seed.[8..15]
             | other -> failwith $"a Decimal stored through %O{writer} left the pointer field holding %O{other}"
+
+    /// Where the storage of the next test is.
+    [<RequireQualifiedAccess>]
+    type private Placed =
+        /// The struct is an argument.
+        | InAnArgument
+        /// The struct is the second field of an object, after an `int`.
+        | InAnObject
+        /// Two of the struct are the elements of an array.
+        | InAnArray
+
+    /// The cells of `{ X : int ; G : Guid ; Y : int }` in layout order, each by the fields that
+    /// lead to it and its kind. They leave no gap: the struct is 24 bytes.
+    let private placedStructCells : (string list * Kind) list =
+        let guid = structTypes |> List.find (fun ty -> ty.Name = "Guid")
+
+        [
+            yield [ "X" ], Kind.Int32
+            for name, kind in guid.Fields do
+                yield [ "G" ; name ], kind
+            yield [ "Y" ], Kind.Int32
+        ]
+
+    /// A kind as wide as `kind` that is another type.
+    let private anotherKindOfTheSameWidth (kind : Kind) : Kind =
+        match kind with
+        | Kind.Int32 -> Kind.Single
+        | Kind.Int16 -> Kind.UInt16
+        | Kind.Byte -> Kind.SByte
+        | other -> failwith $"no kind chosen to retype a %O{other} cell as"
+
+    /// The struct of `placedStructCells`, zero, the cell at `retyped` holding another type than it
+    /// is declared.
+    let private placedStruct (retyped : int option) : CliValueType =
+        let guid = structTypes |> List.find (fun ty -> ty.Name = "Guid")
+
+        let cell (index : int) : CliType option =
+            if retyped = Some index then
+                let kind = snd placedStructCells.[index]
+                Some (cellOf (anotherKindOfTheSameWidth kind) (Array.zeroCreate (width kind)))
+            else
+                None
+
+        let outerInt (index : int) : CliType =
+            cell index |> Option.defaultValue (cellOf Kind.Int32 (Array.zeroCreate 4))
+
+        let nested : CliType =
+            (guid.Zero, List.indexed guid.Fields)
+            ||> List.fold (fun nested (index, (name, _)) ->
+                match cell (index + 1) with
+                | Some retyped -> CliType.withFieldSet name retyped nested
+                | None -> nested
+            )
+
+        [
+            field "X" (kindHandle Kind.Int32) (outerInt 0)
+            field "G" guid.Declared nested
+            field "Y" (kindHandle Kind.Int32) (outerInt (placedStructCells.Length - 1))
+        ]
+        |> synthesise outerDeclared
+
+    /// The storage `placed` names, zero but for the cell at `retyped`, which holds another type
+    /// than it is declared: the state, and a byref to each cell with the cell's kind, in the order
+    /// of their addresses. The cells leave no gap.
+    let private placedCells (placed : Placed) (retyped : int option) : IlMachineState * (AddressedByref * Kind) list =
+        let throughFields (root : ByrefRoot) (leading : ByrefProjection list) : (AddressedByref * Kind) list =
+            placedStructCells
+            |> List.map (fun (names, kind) ->
+                {
+                    Root = root
+                    Projections =
+                        leading
+                        @ (names |> List.map (fun name -> ByrefProjection.Field (FieldId.named name)))
+                },
+                kind
+            )
+
+        match placed with
+        | Placed.InAnArgument ->
+            let state, thread =
+                methodFrame (ImmutableArray.Create (CliType.ValueType (placedStruct retyped))) (freshState ())
+
+            state, throughFields (ByrefRoot.Argument (thread, state.ThreadState.[thread].ActiveMethodState, 0us)) []
+        | Placed.InAnObject ->
+            let pad : CliType =
+                cellOf (if retyped = Some 0 then Kind.Single else Kind.Int32) (Array.zeroCreate 4)
+
+            let contents : CliValueType =
+                [
+                    field "Pad" (kindHandle Kind.Int32) pad
+                    field
+                        "S"
+                        outerDeclared
+                        (CliType.ValueType (placedStruct (retyped |> Option.map (fun index -> index - 1))))
+                ]
+                |> synthesise outerDeclared
+
+            let addr, state =
+                IlMachineState.allocateManagedObject outerDeclared contents (freshState ())
+
+            let padCell : AddressedByref =
+                {
+                    Root = ByrefRoot.HeapObjectField (addr, FieldId.named "Pad")
+                    Projections = []
+                }
+
+            state,
+            (padCell, Kind.Int32)
+            :: throughFields (ByrefRoot.HeapObjectField (addr, FieldId.named "S")) []
+        | Placed.InAnArray ->
+            let count = placedStructCells.Length
+
+            let arr, state =
+                IlMachineState.allocateArray
+                    (ConcreteTypeHandle.OneDimArrayZero outerDeclared)
+                    (fun () -> CliType.ValueType (placedStruct None))
+                    2
+                    (freshState ())
+
+            let state =
+                match retyped with
+                | None -> state
+                | Some index ->
+                    IlMachineState.setArrayValue
+                        arr
+                        (CliType.ValueType (placedStruct (Some (index % count))))
+                        (index / count)
+                        state
+
+            state,
+            [ 0 ; 1 ]
+            |> List.collect (fun element -> throughFields (ByrefRoot.ArrayElement (arr, element)) [])
+
+    /// A store wider than the field it is made through is refused for a cell of another type than
+    /// declared only where the cell is among the bytes it writes: not for one that ends where the
+    /// store begins, or begins where it ends. The cells are an `int`, the eleven fields of a `Guid`
+    /// and an `int`, so a store lands in the struct, in the struct nested in it at an offset, or
+    /// across both; the struct is an argument, a field of an object after another field, or an
+    /// array element whose neighbour the store reaches. Every store that covers whole cells is
+    /// made, with no cell retyped and with each cell it covers and each neighbour of those.
+    [<Test>]
+    let ``a wide store is refused for a cell of another type only among the bytes it writes`` () : unit =
+        let failures : string list =
+            [
+                for placed in [ Placed.InAnArgument ; Placed.InAnObject ; Placed.InAnArray ] do
+                    let kinds : Kind list = placedCells placed None |> snd |> List.map snd
+                    let offsets : int list = kinds |> List.map width |> List.scan (+) 0
+
+                    for start in 0 .. kinds.Length - 1 do
+                        for wideKind in [ Kind.Int16 ; Kind.Single ; Kind.Int64 ] do
+                            let storeWidth = width wideKind
+
+                            // The cells the store covers, when it ends where one of them does.
+                            let covered : int list option =
+                                let after =
+                                    [ start .. kinds.Length - 1 ]
+                                    |> List.takeWhile (fun index -> offsets.[index] < offsets.[start] + storeWidth)
+
+                                if offsets.[List.last after + 1] = offsets.[start] + storeWidth then
+                                    Some after
+                                else
+                                    None
+
+                            match covered with
+                            | Some covered when storeWidth > width kinds.[start] ->
+                                let neighbours : int list =
+                                    [ start - 1 ; List.last covered + 1 ]
+                                    |> List.filter (fun index -> index >= 0 && index < kinds.Length)
+
+                                for retyped in None :: (covered @ neighbours |> List.map Some) do
+                                    for writer in everyWriter do
+                                        let state, cells = placedCells placed retyped
+                                        let bytes = Array.init storeWidth (fun i -> byte<int> (0x11 * (i + 1)))
+
+                                        let what =
+                                            $"%O{wideKind} through %O{writer} at cell %d{start} of %O{placed}, cell %O{retyped} retyped"
+
+                                        let isCovered : bool =
+                                            match retyped with
+                                            | Some index -> List.contains index covered
+                                            | None -> false
+
+                                        match
+                                            servedOrRefused (fun () ->
+                                                storeThrough writer state (fst cells.[start]) (cellOf wideKind bytes)
+                                            )
+                                        with
+                                        | None ->
+                                            if not isCovered then
+                                                yield $"%s{what}: refused"
+                                        | Some state ->
+                                            for index in covered do
+                                                let now = IlMachineState.readManagedByref bct state (fst cells.[index])
+                                                let from = offsets.[index] - offsets.[start]
+                                                let expected = bytes.[from .. from + width kinds.[index] - 1]
+
+                                                if bytesOfKind kinds.[index] now <> Some expected then
+                                                    yield $"%s{what}: left cell %d{index} as %O{now}"
+                            | Some _
+                            | None -> ()
+            ]
+
+        failures |> shouldEqual []
