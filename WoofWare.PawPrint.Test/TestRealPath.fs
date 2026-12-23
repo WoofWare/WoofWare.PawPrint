@@ -318,55 +318,94 @@ module TestRealPath =
                     agree kernel path
             )
 
-    /// A process of an ordinary user whose current directory, `/paw/pawC`, has mode `mode`.
-    let private inDirectoryOfMode (flavour : SimulatedUnixFlavour) (mode : int) : EmulatedKernel =
-        let name (s : string) : DirectoryEntryName =
-            DirectoryEntryName.parseOrFail "test seed" s
-
-        let held =
-            SeedEntry.Directory (
-                Map.ofList [ name "pawK", SeedEntry.directory Map.empty ],
-                PermissionBits.parseOrFail "test seed" mode,
-                None
-            )
+    /// A process of an ordinary user whose current directory is `/pawG/pawP/pawC`, where those three
+    /// directories have the modes `grandparent`, `parent` and `current`.
+    let private inDirectoryOfMode
+        (flavour : SimulatedUnixFlavour)
+        (grandparent : int, parent : int, current : int)
+        : EmulatedKernel
+        =
+        let directory (mode : int) (name : string) (held : Map<DirectoryEntryName, SeedEntry>) =
+            Map.ofList
+                [
+                    DirectoryEntryName.parseOrFail "test seed" name,
+                    SeedEntry.Directory (held, PermissionBits.parseOrFail "test seed" mode, None)
+                ]
 
         let config =
             { KernelConfig.Default with
                 UnixPlatform = HostPlatform.platformOf flavour
                 UserId = Some 1000u
-                CurrentDirectory = AbsoluteUnixPath.parseOrFail "test" "/paw/pawC"
-                FileSystem = Map.ofList [ name "paw", SeedEntry.directory (Map.ofList [ name "pawC", held ]) ]
+                CurrentDirectory = AbsoluteUnixPath.parseOrFail "test" "/pawG/pawP/pawC"
+                FileSystem =
+                    directory 0o755 "pawK" Map.empty
+                    |> directory current "pawC"
+                    |> directory parent "pawP"
+                    |> directory grandparent "pawG"
             }
 
         KernelConfig.toKernel config
 
+    // EACCES is 13 on both.
+    let private barred : string option * int = None, 13
+
     [<Test>]
-    let ``a current directory that may not be searched fails every relative path on Darwin alone`` () : unit =
-        // Measured with a C program on Darwin 27.3 and on Linux 6.18.5 with glibc 2.36, whose
-        // `realpath` is 2.41's.
+    let ``the current directory's permissions fail a relative path as measured`` () : unit =
+        // Measured with a C program on Darwin 27.3, and on Linux 6.18.5 with glibc 2.36, whose
+        // `realpath` is 2.41's, for each owner's mode.
         for mode in 0o000..0o100..0o700 do
             let searchable = mode &&& 0o100 <> 0
 
             for path, resolved, looksInside in
                 [
-                    ".", "/paw/pawC", false
-                    "..", "/paw", false
-                    "../pawC", "/paw/pawC", false
-                    "pawK", "/paw/pawC/pawK", true
-                    "pawK/..", "/paw/pawC", true
+                    ".", "/pawG/pawP/pawC", false
+                    "..", "/pawG/pawP", false
+                    "../pawC", "/pawG/pawP/pawC", false
+                    "pawK", "/pawG/pawP/pawC/pawK", true
+                    "pawK/..", "/pawG/pawP/pawC", true
                 ] do
-                let expected (barred : bool) : string option = if barred then None else Some resolved
+                let resolves (flavour : SimulatedUnixFlavour) (expected : bool) : unit =
+                    let answer = inModel path (inDirectoryOfMode flavour (0o755, 0o755, mode))
 
-                let darwin = inModel path (inDirectoryOfMode SimulatedUnixFlavour.Darwin mode)
+                    if expected then
+                        fst answer |> shouldEqual (Some resolved)
+                    else
+                        answer |> shouldEqual barred
 
-                let linux = inModel path (inDirectoryOfMode SimulatedUnixFlavour.Linux mode)
-                fst darwin |> shouldEqual (expected (not searchable))
-                fst linux |> shouldEqual (expected (not searchable && looksInside))
+                resolves SimulatedUnixFlavour.Darwin searchable
+                resolves SimulatedUnixFlavour.Linux (searchable || not looksInside)
 
-                // EACCES is 13 on both.
-                for path, errno in [ darwin ; linux ] do
-                    if path.IsNone then
-                        errno |> shouldEqual 13
+    [<Test>]
+    let ``the permissions of the directories above fail the current one as measured`` () : unit =
+        // As above, for every combination of these modes. On Darwin these are all that resolve.
+        let modes = [ 0o000 ; 0o100 ; 0o400 ; 0o500 ]
+
+        let darwinResolves =
+            Set.ofList
+                [
+                    0o100, 0o100, 0o500
+                    0o100, 0o500, 0o500
+                    0o500, 0o500, 0o100
+                    0o500, 0o100, 0o500
+                    0o500, 0o500, 0o500
+                ]
+
+        for grandparent in modes do
+            for parent in modes do
+                for current in modes do
+                    let directories = grandparent, parent, current
+                    let resolved : string option * int = Some "/pawG/pawP/pawC", 0
+
+                    inModel "." (inDirectoryOfMode SimulatedUnixFlavour.Linux directories)
+                    |> shouldEqual resolved
+
+                    inModel "." (inDirectoryOfMode SimulatedUnixFlavour.Darwin directories)
+                    |> shouldEqual (
+                        if darwinResolves.Contains directories then
+                            resolved
+                        else
+                            barred
+                    )
 
     [<Test>]
     let ``a current directory longer than Linux will report is refused`` () : unit =

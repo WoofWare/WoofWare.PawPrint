@@ -263,6 +263,57 @@ module RealPath =
 
     // ------------------------------------------------------------------ Darwin
 
+    /// Whether a directory can be opened for reading. The descriptor is not kept: the C closes it
+    /// before it returns.
+    let private readable (calls : Calls) (directory : byte[]) : Result<unit, UnixError> =
+        let opened, _ =
+            refusing
+                calls
+                "open"
+                (fun () ->
+                    UnixNamespace.openPath
+                        (calls.Kernel.Caller calls.Thread)
+                        (pathArgument calls directory)
+                        (OpenFlagsPal.directoryStream calls.Kernel.UnixPlatform)
+                        0
+                        calls.Kernel.System
+                )
+
+        match opened with
+        | OpenOutcome.Answered (DescriptorAnswer.Returned _) -> Ok ()
+        | OpenOutcome.Answered (DescriptorAnswer.Failed error) -> Error error
+        | OpenOutcome.WouldBlock condition ->
+            failwith
+                $"%s{calls.Operation}: opening a directory would sleep until %A{condition} (this is a bug in the kernel library)."
+
+    /// Whether Darwin's `getcwd` can find out that the current directory is `directory`, which is
+    /// where the kernel says it is. The kernel's `getcwd` does not look at permissions.
+    ///
+    /// The C opens the current directory and asks where the descriptor is. If it cannot open it, it
+    /// climbs to the root instead, and looks in each directory above for the one it came from.
+    let private currentDirectoryKnown (calls : Calls) (directory : byte[]) : Result<unit, UnixError> =
+        // Measured on Darwin 27.3 as an ordinary user, over the owner's read and search permissions
+        // of the current directory and the two above it: `TestRealPath` has the results. Every
+        // directory above must be searchable, and so must the current one.
+        match stat calls SymlinkPolicy.Follow [| '.'B |], stat calls SymlinkPolicy.Follow directory with
+        | Error error, _
+        | _, Error error -> Error error
+        | Ok _, Ok _ ->
+
+        match readable calls [| '.'B |] with
+        | Ok () -> Ok ()
+        | Error _ ->
+
+        let rec climb (below : byte[]) : Result<unit, UnixError> =
+            if below.Length = 1 then
+                Ok ()
+            else
+
+            let above = trimmed (directoryOf below)
+            readable calls above |> Result.bind (fun () -> climb above)
+
+        climb directory
+
     /// Darwin's `realpath$DARWIN_EXTSN`, which is the variant the shim links.
     ///
     /// Not modelled is what the C does on reaching another device: it takes the mount point's path
@@ -354,23 +405,14 @@ module RealPath =
         | Error error -> RealPathAnswer.Failed error
         | Ok directory ->
 
-        let found (path : byte[]) : Result<unit, UnixError> =
-            stat calls SymlinkPolicy.Follow path |> Result.map ignore<FileStatus>
-
-        // Measured on Darwin 27.3 for every owner's mode: `getcwd` answers EACCES for a directory the
-        // process may not search, which the kernel's does not. A lookup of `.` in it is refused too.
-        match found [| '.'B |] with
+        match currentDirectoryKnown calls directory with
         | Error error -> RealPathAnswer.Failed error
         | Ok () ->
 
         if path.Length >= pathMax then
             tooLong
         else
-
-        // The C asks which device it is on, and fails if it cannot.
-        match (if directory.Length > 1 then found directory else Ok ()) with
-        | Error error -> RealPathAnswer.Failed error
-        | Ok () -> walk directory path 0
+            walk directory path 0
 
     /// `realpath(path, NULL)` on `thread`, where `path` is the C string's bytes without its
     /// terminator.
