@@ -1,6 +1,6 @@
 # Implement the compression primitives behind System.IO.Compression
 
-Status: stages 1 and 2 done. The decisions listed under "Open decisions" are Patrick's, and the stages that need them wait for
+Status: stages 1, 2 and 6 done. The decisions listed under "Open decisions" are Patrick's, and the stages that need them wait for
 them.
 
 Written 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
@@ -113,7 +113,10 @@ One PR each, unless a stage says otherwise.
    strategies; then levels 1 and 2; then 3 to 6, which hold the default; then 7 to 9. A level not yet implemented is
    refused by name. Needs decision A.
 5. **.NET 11's `DeflateReset` and `CompressBound`.**
-6. **The Brotli decoder**, with its 122,784-byte static dictionary.
+6. **The Brotli decoder**, with its 122,784-byte static dictionary. *Read and measured*: the decoder of the devshell's
+   1.2.1 differs from the runtime's 1.1.0 in one case, a metablock with only one type of block that has more elements
+   than a block can hold. 1.2.1 answers that with an error, and 1.1.0 can loop for ever, or carry on, depending on how
+   much input it has. PawPrint refuses it, and the host is the oracle otherwise.
 7. **The Zstandard decoder**, for .NET 11.
 8. **The Brotli and Zstandard encoders**, if decision B says so, each with a plan of its own.
 

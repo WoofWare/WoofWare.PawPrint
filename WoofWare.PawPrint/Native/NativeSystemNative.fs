@@ -612,22 +612,22 @@ module NativeSystemNative =
                 $"%s{operation}: expected verbatim IntPtr file descriptor, got tagged native-int source %O{source} (fd integers should arrive as plain numeric values across the SystemNative boundary)"
         | other -> failwith $"%s{operation}: expected IntPtr file descriptor, got %O{other}"
 
-    /// The bits of an `nuint`-shaped allocation size argument.
+    /// The bits of an `nuint`-shaped size argument.
     ///
     /// Fails on a synthetic cross-storage subtraction value, which the interpreter cannot translate
     /// to a concrete `size_t`.
-    let private allocationSizeBits (operation : string) (arg : CliType) : uint64 =
+    let internal sizeArgument (operation : string) (arg : CliType) : uint64 =
         match CliType.unwrapPrimitiveLikeDeep arg with
         | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim count)) -> uint64<int64> count
         | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.SyntheticCrossArrayOffset count)) ->
             failwith
-                $"%s{operation}: allocation size came from synthetic cross-storage pointer subtraction %O{count}, which is not a valid UIntPtr length"
+                $"%s{operation}: size came from synthetic cross-storage pointer subtraction %O{count}, which is not a valid UIntPtr length"
         | CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim count)) -> uint64<int64> count
         | CliType.Numeric (CliNumericType.Int64 (Int64Source.SyntheticCrossArrayOffset count)) ->
             failwith
-                $"%s{operation}: allocation size came from synthetic cross-storage pointer subtraction %O{count}, which is not a valid UIntPtr length"
+                $"%s{operation}: size came from synthetic cross-storage pointer subtraction %O{count}, which is not a valid UIntPtr length"
         | CliType.Numeric (CliNumericType.Int32 count) -> uint64<int64> (int64<int> count)
-        | other -> failwith $"%s{operation}: expected UIntPtr allocation size, got %O{other}"
+        | other -> failwith $"%s{operation}: expected UIntPtr size, got %O{other}"
 
     /// Decode an `nuint`-shaped allocation size argument to an `int` byte count.
     /// Returns `ValueNone` for a size larger than the interpreter's Int32 byte-offset
@@ -635,9 +635,9 @@ module NativeSystemNative =
     /// caller can return a null pointer, as a C library does for a size it cannot
     /// satisfy, and let CoreLib raise a catchable `OutOfMemoryException`.
     ///
-    /// Fails as `allocationSizeBits` does.
+    /// Fails as `sizeArgument` does.
     let private allocationSizeArgument (operation : string) (arg : CliType) : int voption =
-        let bits = allocationSizeBits operation arg
+        let bits = sizeArgument operation arg
 
         if bits > uint64<int> System.Int32.MaxValue then
             ValueNone
@@ -6664,7 +6664,7 @@ module NativeSystemNative =
                 failwith
                     $"%s{operation}: alignment %O{alignment} does not fit the interpreter's Int32 byte-count model; CoreLib passes one only with a size no smaller, which no caller has needed"
 
-        let sizeBits = allocationSizeBits $"%s{operation} (size)" size
+        let sizeBits = sizeArgument $"%s{operation} (size)" size
 
         // Measured with `aligned_alloc(64, 65)`: glibc 2.41 allocates, and Darwin answers EINVAL.
         if sizeBits % uint64<int> alignment <> 0UL then
