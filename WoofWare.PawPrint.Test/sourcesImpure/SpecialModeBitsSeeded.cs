@@ -15,7 +15,7 @@ using System.IO;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): setuid 0o4755, setgid 0o2755, sticky dir 0o1777.
+// Seed (see SpecialModeBitsSeeded.fs): setuid 0o4755, setgid 0o2755, sticky dir 0o1777.
 class Program
 {
     static int Main(string[] args)

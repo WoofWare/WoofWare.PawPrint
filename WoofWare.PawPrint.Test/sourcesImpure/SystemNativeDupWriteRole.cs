@@ -11,7 +11,7 @@ using System.Runtime.InteropServices;
 // child stdout/stderr rather than anywhere this test could inspect.
 //
 // The guest half asserts only the syscall return values; the role routing is
-// asserted by AssertTerminalState in TestImpureCases.fs.
+// asserted by AssertTerminalState in SystemNativeDupWriteRole.fs.
 class Program
 {
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_Dup")]

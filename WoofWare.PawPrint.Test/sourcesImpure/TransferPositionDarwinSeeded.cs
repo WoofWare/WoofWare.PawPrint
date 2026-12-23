@@ -18,7 +18,7 @@ using System.Runtime.InteropServices;
 //
 // The exit code is the index of the first check that failed; 0 means all passed.
 //
-// Seed (see TestImpureCases): f = "hello", d an empty directory.
+// Seed (see TransferPositionSeeded.fs): f = "hello", d an empty directory.
 class Program
 {
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_Open", SetLastError = true)]

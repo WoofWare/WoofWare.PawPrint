@@ -66,6 +66,12 @@ module ImpureCase =
             AssertTerminalState = None
         }
 
+    /// A dynamic assembly's scope, which the guest named `name`.
+    let dynamicScopeNamed (state : IlMachineState) (name : string) : EmitScope =
+        state.TypeSystem._LoadedAssemblies.TryDynamicScope
+            $"%s{name}, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null"
+        |> Option.defaultWith (fun () -> failwith $"the guest's dynamic assembly %s{name} is not loaded")
+
     /// Run `case` under PawPrint with its framework assemblies bound from `dotnetRuntimes`, the
     /// first directory holding an assembly's name winning, and on the real runtime too where the
     /// case's `Oracle` compares on this host. The real run binds from the host's own framework

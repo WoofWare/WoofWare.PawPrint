@@ -26,7 +26,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): suid 0o4755, sgid 0o2755, sgnox 0o2644,
+// Seed (see TruncateWiringSeeded.fs): suid 0o4755, sgid 0o2755, sgnox 0o2644,
 // sticky 0o1755, noop 0o4755, readonly 0o444, otrunc 0o4755 — every one of them
 // holding the five bytes "hello".
 class Program

@@ -7,12 +7,12 @@ using Microsoft.Win32.SafeHandles;
 // Darwin's hidden flag, UF_HIDDEN: through `SystemNative_LChflags` and
 // `SystemNative_FChflags` called directly, and as the BCL's
 // `FileAttributes.Hidden`. Run against the Darwin flavour alone
-// (TestImpureCases), and compared with real .NET on a Darwin host.
+// (ChflagsDarwin.fs), and compared with real .NET on a Darwin host.
 //
 // The exit code is the index of the first check that failed; 0 means all
 // passed.
 //
-// Seed (see TestImpureCases): files f and g, l -> f, and a directory d holding
+// Seed (see ChflagsDarwin.fs): files f and g, l -> f, and a directory d holding
 // files a and b.
 unsafe class Program
 {

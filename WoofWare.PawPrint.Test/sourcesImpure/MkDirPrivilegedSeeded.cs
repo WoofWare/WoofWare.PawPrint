@@ -18,7 +18,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): nowrite/ (0o555, holding kid/), nosearch/ (0o666,
+// Seed (see MkDirSeeded.fs): nowrite/ (0o555, holding kid/), nosearch/ (0o666,
 // holding kid/), d/ (a directory).
 class Program
 {

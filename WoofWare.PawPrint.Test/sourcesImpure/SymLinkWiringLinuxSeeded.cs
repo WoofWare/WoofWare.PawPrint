@@ -19,7 +19,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): f ("hello"), lf -> f, dang -> nx, grp/ (0o777,
+// Seed (see SymLinkWiringSeeded.fs): f ("hello"), lf -> f, dang -> nx, grp/ (0o777,
 // group 4242), sg/ (0o2777, group 4242). "nx" deliberately does not exist.
 class Program
 {

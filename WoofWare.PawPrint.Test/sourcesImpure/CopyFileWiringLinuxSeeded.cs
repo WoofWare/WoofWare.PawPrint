@@ -16,7 +16,7 @@ using Microsoft.Win32.SafeHandles;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): f (0o640), suid (0o4755), theirs (0o666, owned
+// Seed (see CopyFileWiringSeeded.fs): f (0o640), suid (0o4755), theirs (0o666, owned
 // by root), ro/ (0o555) holding w (0o666), dang -> nowhere, lt -> t, and src
 // and empty for the direct calls.
 class Program

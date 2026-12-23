@@ -11,7 +11,7 @@ using System.Runtime.InteropServices;
 //
 // Exits with 0, or with the index of the first check that failed.
 //
-// Seed (see TestImpureCases): s, a file only its owner may read.
+// Seed (see SetEffectiveUserId.fs): s, a file only its owner may read.
 unsafe class Program
 {
     [DllImport("libSystem.Native", SetLastError = true)]

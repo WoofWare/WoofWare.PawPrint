@@ -51,7 +51,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all passed.
 // Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): f = "hello" (0644), ro = "hello" (0444),
+// Seed (see PWriteRawSeeded.fs): f = "hello" (0644), ro = "hello" (0444),
 // wo = "hello" (0200).
 class Program
 {

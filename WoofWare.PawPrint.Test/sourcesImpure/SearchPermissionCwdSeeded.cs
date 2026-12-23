@@ -22,7 +22,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): outer/ (0o666) holding inner/ (0o755) holding
+// Seed (see SearchPermissionCwdSeeded.fs): outer/ (0o666) holding inner/ (0o755) holding
 // target and sub/; the kernel's CurrentDirectory is /outer/inner.
 class Program
 {

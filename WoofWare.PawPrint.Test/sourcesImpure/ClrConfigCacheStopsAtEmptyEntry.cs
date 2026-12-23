@@ -16,7 +16,7 @@ using System;
 // by `execve`-ing the real runtime with a hand-built `envp` holding these
 // entries (with `HOME=/tmp` ahead of them), on Darwin 25.6 (.NET 10.0.7) and
 // Linux 6.18.5 (.NET 10.0.11): each run reported the `ProcessorCount` its
-// registration in TestImpureCases expects.
+// registration in ClrConfigCacheStopsAtEmptyEntry.fs expects.
 //
 // Returns `Environment.ProcessorCount` after checking the two facts that hold
 // for every registration: the variable after the empty entry is visible to the

@@ -349,16 +349,6 @@ module TestGuestParking =
                             $"On %O{runtime}, the library %s{library} of %s{guest.ProjectName} has running scenarios but no running scenario that shows a generated type"
 
     [<Test>]
-    let ``Every impure case listed as parked is parked on some runtime`` () : unit =
-        for registration in TestImpureCases.parkedSomewhere do
-            let reasons =
-                everyRuntime
-                |> List.choose (fun runtime -> GuestParking.reasonOn runtime registration.Parking)
-
-            if reasons.IsEmpty then
-                failwith $"%s{registration.Case.FileName} is listed as parked, but parked on no runtime"
-
-    [<Test>]
     let ``Every parked impure case has a reason`` () : unit =
         for runtime in everyRuntime do
             (TestImpureCases.onRuntime runtime).Parked

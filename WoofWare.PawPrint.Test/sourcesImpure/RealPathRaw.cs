@@ -9,7 +9,7 @@ using System.Runtime.InteropServices;
 // Exits with 0 if every check passed with glibc's answers, with 100 if every check passed with
 // Darwin's, and otherwise with the index of the first that failed.
 //
-// Seed (see TestImpureCases): f, a file; d, a directory holding e, another; l, a link to d;
+// Seed (see RealPathRaw.fs): f, a file; d, a directory holding e, another; l, a link to d;
 // dl, a link to nothing; loop, a link to itself; nx, a directory nobody may search, holding k.
 unsafe class Program
 {
