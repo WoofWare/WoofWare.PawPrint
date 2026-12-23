@@ -667,6 +667,7 @@
     <Compile Include="TestFinallyChain.fs" />
     <Compile Include="TestThreadStateFrames.fs" />
     <Compile Include="TestStackSlotAddress.fs" />
+    <Compile Include="TestStackSlotOffsetRefusal.fs" />
   </ItemGroup>
   <ItemGroup>
     <!--

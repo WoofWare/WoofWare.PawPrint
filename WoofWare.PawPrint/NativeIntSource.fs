@@ -5,6 +5,11 @@ open System.Diagnostics
 open Checked
 
 /// The delta between the addresses of two locations in memory that aren't within the same ByteStorageIdentity.
+///
+/// Between two slots of one thread's stack it can have a distance: how many bytes apart PawPrint puts
+/// them. Comparisons are then answered from that number. Arithmetic is still refused, because PawPrint
+/// keeps each slot in storage of its own: moving a pointer from the source by the distance would not
+/// reach the target, as it does on real .NET, but name a place outside the source's slot.
 type SyntheticCrossArrayOffset =
     private
         {
@@ -12,9 +17,11 @@ type SyntheticCrossArrayOffset =
             _TargetOffset : int64
             _SourceRoot : ByteStorageIdentity
             _SourceOffset : int64
+            _Distance : int64 voption
         }
 
 module SyntheticCrossArrayOffset =
+    /// An offset with no distance: PawPrint does not say how far apart the two containers are.
     let make
         (targetRoot : ByteStorageIdentity)
         (targetOffset : int64)
@@ -29,6 +36,26 @@ module SyntheticCrossArrayOffset =
             _TargetOffset = targetOffset
             _SourceRoot = sourceRoot
             _SourceOffset = sourceOffset
+            _Distance = ValueNone
+        }
+
+    /// An offset between two slots of one thread's stack, where the target location is `distance` bytes
+    /// above the source location (so below it, if `distance` is negative). Fails if either root is not a
+    /// local variable or argument, or if they are different threads'.
+    let makeOnStack
+        (distance : int64)
+        (targetRoot : ByteStorageIdentity)
+        (targetOffset : int64)
+        (sourceRoot : ByteStorageIdentity)
+        (sourceOffset : int64)
+        : SyntheticCrossArrayOffset
+        =
+        if not (ByteStorageIdentity.areSlotsOfOneThread targetRoot sourceRoot) then
+            failwith
+                $"not two slots of one thread's stack, so PawPrint has no distance between them: %O{targetRoot} and %O{sourceRoot}"
+
+        { make targetRoot targetOffset sourceRoot sourceOffset with
+            _Distance = ValueSome distance
         }
 
     let negate (s : SyntheticCrossArrayOffset) =
@@ -37,6 +64,8 @@ module SyntheticCrossArrayOffset =
             _TargetOffset = s._SourceOffset
             _SourceRoot = s._TargetRoot
             _SourceOffset = s._TargetOffset
+            // Unchecked, as the difference of two addresses is.
+            _Distance = s._Distance |> ValueOption.map (fun distance -> Operators.(-) 0L distance)
         }
 
     let targetRoot (s : SyntheticCrossArrayOffset) : ByteStorageIdentity = s._TargetRoot
@@ -44,8 +73,12 @@ module SyntheticCrossArrayOffset =
     let sourceRoot (s : SyntheticCrossArrayOffset) : ByteStorageIdentity = s._SourceRoot
     let sourceOffset (s : SyntheticCrossArrayOffset) : int64 = s._SourceOffset
 
-    // PawPrint doesn't model the address space as an array of bytes, so a cross-container
-    // delta has no numeric value; instead every such delta gets the same unsigned image
+    /// How many bytes above the source the target is, if they are in slots of one thread's stack. Only to
+    /// compare, or to show: see `SyntheticCrossArrayOffset`.
+    let tryDistance (s : SyntheticCrossArrayOffset) : int64 voption = s._Distance
+
+    // PawPrint doesn't model the address space as an array of bytes, so a delta with no
+    // distance has no numeric value; instead every such delta gets the same unsigned image
     // band, strictly inside (2^40, 2^64 - 2^40), as if distinct storage containers sat
     // arbitrarily far apart in both directions. A comparand is answerable exactly when its
     // own unsigned image falls outside that band: small nonnegative values (below 2^40)
@@ -65,17 +98,48 @@ module SyntheticCrossArrayOffset =
 
     /// `delta <u comparand`, where `delta` is this cross-container byte delta (as produced by
     /// `Unsafe.ByteOffset` or managed-pointer subtraction across distinct containers) and
-    /// `comparand` is an ordinary number of magnitude below 2^40, loudly refused otherwise.
+    /// `comparand` is an ordinary number, loudly refused if its magnitude is 2^40 or more and
+    /// `delta` has no distance.
     /// This is how the BCL's overlap checks consume such a delta: e.g.
     /// `MemoryExtensions.Overlaps` answers "do these spans overlap" as
     /// `delta <u spanBytes || delta >u -(otherBytes)`, and both disjuncts are false for spans
     /// in distinct containers.
-    let internal cltUnVerbatim (_ : SyntheticCrossArrayOffset) (comparand : int64) : bool =
-        not (comparandLiesBelowDelta comparand)
+    let internal cltUnVerbatim (s : SyntheticCrossArrayOffset) (comparand : int64) : bool =
+        match s._Distance with
+        | ValueSome distance -> Operators.uint64 distance < Operators.uint64 comparand
+        | ValueNone -> not (comparandLiesBelowDelta comparand)
 
     /// `delta >u comparand`; see `cltUnVerbatim`.
-    let internal cgtUnVerbatim (_ : SyntheticCrossArrayOffset) (comparand : int64) : bool =
-        comparandLiesBelowDelta comparand
+    let internal cgtUnVerbatim (s : SyntheticCrossArrayOffset) (comparand : int64) : bool =
+        match s._Distance with
+        | ValueSome distance -> Operators.uint64 distance > Operators.uint64 comparand
+        | ValueNone -> comparandLiesBelowDelta comparand
+
+    /// `delta = comparand`. A location in one container is not also in another, so a delta with no
+    /// distance is not 0. Whether it is any other number depends on where the containers are, so that is
+    /// refused.
+    let internal equalsVerbatim (s : SyntheticCrossArrayOffset) (comparand : int64) : bool =
+        match s._Distance with
+        | ValueSome distance -> distance = comparand
+        | ValueNone ->
+            if comparand <> 0L then
+                failwith
+                    $"refusing to say whether a location in %O{s._TargetRoot} is %i{comparand} bytes above one in %O{s._SourceRoot}: that depends on where the two are in memory, which PawPrint does not model"
+
+            false
+
+    /// Whether two deltas are the same number, loudly refused if that depends on where containers are.
+    let internal equals (left : SyntheticCrossArrayOffset) (right : SyntheticCrossArrayOffset) : bool =
+        match left._Distance, right._Distance with
+        | ValueSome distance, _ -> equalsVerbatim right distance
+        | ValueNone, ValueSome distance -> equalsVerbatim left distance
+        | ValueNone, ValueNone ->
+            if left._TargetRoot <> right._TargetRoot || left._SourceRoot <> right._SourceRoot then
+                failwith
+                    $"refusing to say whether locations in %O{left._SourceRoot} and %O{left._TargetRoot} are as far apart as ones in %O{right._SourceRoot} and %O{right._TargetRoot}: that depends on where they are in memory, which PawPrint does not model"
+
+            // However far apart the two containers are, both deltas include it.
+            Operators.(-) left._TargetOffset left._SourceOffset = Operators.(-) right._TargetOffset right._SourceOffset
 
 [<RequireQualifiedAccess>]
 type UnsignedNativeIntSource =
@@ -484,7 +548,10 @@ type NativeIntSource =
         | NativeIntSource.OpenSslPtr pointer -> $"%O{pointer}"
         | NativeIntSource.AssemblyBinderPtr binder -> $"%O{binder}"
         | NativeIntSource.ObjcPtr handle -> $"%O{handle}"
-        | NativeIntSource.SyntheticCrossArrayOffset _ -> "<synthetic cross-storage byte offset>"
+        | NativeIntSource.SyntheticCrossArrayOffset offset ->
+            match SyntheticCrossArrayOffset.tryDistance offset with
+            | ValueSome distance -> $"<byte offset of %i{distance} between two stack slots>"
+            | ValueNone -> "<synthetic cross-storage byte offset>"
         | NativeIntSource.OpaqueHashBits bits -> $"<opaque hash bits (native int) 0x%x{bits}>"
 
     override this.Equals (other : obj) : bool =

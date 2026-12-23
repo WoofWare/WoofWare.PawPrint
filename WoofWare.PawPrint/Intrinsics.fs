@@ -3519,13 +3519,16 @@ module Intrinsics =
 
             // Same-storage ByteOffset is an honest byte delta and composes
             // correctly with Unsafe.Add / further arithmetic. Cross-storage
-            // ByteOffset has no principled byte distance in our model, so we
-            // reuse the cross-storage helper to synthesise a
-            // deterministic sentinel large enough to defeat the unsigned
-            // overlap check `(nuint)offset < len` used by Memmove. The tag
-            // makes any subsequent `add`/`sub` fail loudly via BinaryArithmetic.execute's
-            // "refusing to operate on non-verbatim native int" branch, rather
-            // than silently composing into a wrong answer.
+            // ByteOffset is tagged instead, which makes any subsequent `add`/`sub`
+            // fail loudly via BinaryArithmetic.execute's "refusing to operate on
+            // non-verbatim native int" branch, rather than silently composing into
+            // a wrong answer.
+            //
+            // Between two slots of one thread's stack, the tagged offset has a distance
+            // to compare: slots are at made-up places, but near one another. Between any
+            // other two containers there is no principled byte distance in our model, so
+            // it is a deterministic sentinel, large enough to defeat the unsigned overlap
+            // check `(nuint)offset < len` used by Memmove.
             if storage1 = storage2 then
                 let byteOffset = targetOffset - originOffset
 
@@ -3537,7 +3540,17 @@ module Intrinsics =
                 |> IntrinsicResult.Completed
             else
                 let byteOffset =
-                    NativeIntSource.syntheticCrossStorageByteOffset storage1 originOffset storage2 targetOffset
+                    match StackSlotAddress.tryDistance state.ThreadState storage1 storage2 with
+                    | ValueSome betweenSlots ->
+                        SyntheticCrossArrayOffset.makeOnStack
+                            (betweenSlots + targetOffset - originOffset)
+                            storage2
+                            targetOffset
+                            storage1
+                            originOffset
+                        |> NativeIntSource.SyntheticCrossArrayOffset
+                    | ValueNone ->
+                        NativeIntSource.syntheticCrossStorageByteOffset storage1 originOffset storage2 targetOffset
 
                 state
                 |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt byteOffset) currentThread

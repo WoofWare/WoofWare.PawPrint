@@ -771,6 +771,15 @@ type ByteStorageIdentity =
 
 [<RequireQualifiedAccess>]
 module ByteStorageIdentity =
+    /// Whether both are local variables or arguments, of frames of the same thread. A `localloc` block is
+    /// neither, though it is on a stack as well.
+    let areSlotsOfOneThread (left : ByteStorageIdentity) (right : ByteStorageIdentity) : bool =
+        match left, right with
+        | (ByteStorageIdentity.StackLocal (leftThread, _, _) | ByteStorageIdentity.StackArgument (leftThread, _, _)),
+          (ByteStorageIdentity.StackLocal (rightThread, _, _) | ByteStorageIdentity.StackArgument (rightThread, _, _)) ->
+            leftThread = rightThread
+        | _ -> false
+
     let private rank (identity : ByteStorageIdentity) : int =
         match identity with
         | ByteStorageIdentity.Array _ -> 0

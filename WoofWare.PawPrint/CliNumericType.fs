@@ -129,7 +129,7 @@ type Int64Source =
     override this.ToString () =
         match this with
         | Int64Source.Verbatim i -> $"%i{i}"
-        | Int64Source.SyntheticCrossArrayOffset _ -> "<synthetic cross-array offset>"
+        | Int64Source.SyntheticCrossArrayOffset offset -> $"%O{NativeIntSource.SyntheticCrossArrayOffset offset}"
         | Int64Source.WidenedNativeInt (src, signed) ->
             let conv = if signed then "conv.i8" else "conv.u8"
             $"<%s{conv} %O{src}>"
@@ -153,7 +153,8 @@ module Int64Source =
     let isZero (i : Int64Source) : bool =
         match i with
         | Int64Source.Verbatim i -> i = 0L
-        | Int64Source.SyntheticCrossArrayOffset _ -> failwith "TODO: is SyntheticCrossArrayOffset zero?"
+        | Int64Source.SyntheticCrossArrayOffset offset ->
+            NativeIntSource.isZero (NativeIntSource.SyntheticCrossArrayOffset offset)
         | Int64Source.WidenedNativeInt (src, _) -> NativeIntSource.isZero src
         | Int64Source.OpaqueHashBits bits -> bits = 0L
 

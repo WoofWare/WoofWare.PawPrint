@@ -48,9 +48,10 @@ type internal DebuggerValueContext =
 /// * `widenedNativeInt` — an int64 holding a native int `source` widened by `conv.i8`
 ///   (`signedConversion` true) or `conv.u8`.
 /// * `opaqueHashBits` — synthesised pointer-hash bits, `value` in hex; never a real address.
-/// * `crossStorageOffset` — the distance between two locations in different storage, which has
-///   no numeric value: `target` and `source`, each a `storage` description and a decimal
-///   `offset` within it.
+/// * `crossStorageOffset` — the distance between two locations in different storage: `target` and
+///   `source`, each a `storage` description and a decimal `offset` within it, and `distance`, how
+///   many bytes the target is above the source as a decimal string, or null where PawPrint does not
+///   say. The guest can only compare a distance, never compute with it.
 /// * `opaque` — `text`, for a value this encoding could not decode.
 ///
 /// A `pointer` has `kind` `null`, `placeholder` (a non-null byref that is only a bit pattern,
@@ -394,6 +395,10 @@ module internal DebuggerValueJson =
         writeEnd "target" (SyntheticCrossArrayOffset.targetRoot offset) (SyntheticCrossArrayOffset.targetOffset offset)
 
         writeEnd "source" (SyntheticCrossArrayOffset.sourceRoot offset) (SyntheticCrossArrayOffset.sourceOffset offset)
+
+        match SyntheticCrossArrayOffset.tryDistance offset with
+        | ValueSome distance -> writer.WriteString ("distance", int64Text distance)
+        | ValueNone -> writer.WriteNull "distance"
 
     let private writeIdSource (writer : Utf8JsonWriter) (kind : string) (id : int64) : unit =
         writer.WriteString ("kind", kind)

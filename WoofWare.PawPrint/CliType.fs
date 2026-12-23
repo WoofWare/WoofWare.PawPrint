@@ -264,8 +264,8 @@ module private ByteAddressabilityClassifier =
             )
         // The two below are refused, and the line is not "how much provenance is there" but "is
         // there an identity for a byte to be a position in". Both are numbers rather than
-        // identities: a cross-storage offset is a deterministic sentinel standing in for a
-        // distance that does not exist, and `OpaqueHashBits` is synthesised. Naming byte i of
+        // identities: a cross-storage offset is a distance that PawPrint has either no number for
+        // or one it only compares, and `OpaqueHashBits` is synthesised. Naming byte i of
         // either would imply the whole has a value worth taking a byte of.
         | NativeIntSource.SyntheticCrossArrayOffset _
         | NativeIntSource.OpaqueHashBits _ ->

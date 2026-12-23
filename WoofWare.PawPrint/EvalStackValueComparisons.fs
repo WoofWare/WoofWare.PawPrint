@@ -30,19 +30,30 @@ type UnsignedOrderOutcome =
 [<RequireQualifiedAccess>]
 module EvalStackValueComparisons =
 
-    // `Unsafe.AsRef<T>((void*)bits)` placeholders carry a literal bit pattern
-    // in a byref-shaped wrapper. CIL treats pointers and `nativeint` as the
-    // same stack type, so C# emits no `conv.i`/`conv.u` for casts like
-    // `(nint)(byte*)p` — the placeholder ManagedPointer arrives at
-    // numeric-shape operations (clt/cgt/clt_un/cgt_un/ceq) verbatim. For
-    // those operations the placeholder *is* its bits, so normalise it to
-    // `NativeInt (Verbatim bits)` before dispatching, which is the form
-    // `conv.u` gives it. The byref-shape arms downstream stay honest: they
-    // only see real byrefs.
-    let private unwrapPlaceholderForBitComparison (v : EvalStackValue) : EvalStackValue =
+    /// What a comparison takes an operand for: the number that it is, if that is known.
+    let private asCompared (v : EvalStackValue) : EvalStackValue =
         match v with
+        // `Unsafe.AsRef<T>((void*)bits)` placeholders carry a literal bit pattern
+        // in a byref-shaped wrapper. CIL treats pointers and `nativeint` as the
+        // same stack type, so C# emits no `conv.i`/`conv.u` for casts like
+        // `(nint)(byte*)p` — the placeholder ManagedPointer arrives at
+        // numeric-shape operations (clt/cgt/clt_un/cgt_un/ceq) verbatim. For
+        // those operations the placeholder *is* its bits, so normalise it to
+        // `NativeInt (Verbatim bits)` before dispatching, which is the form
+        // `conv.u` gives it. The byref-shape arms downstream stay honest: they
+        // only see real byrefs.
         | EvalStackValue.ManagedPointer (ManagedPointerSource.NativeIntPlaceholder bits) ->
             EvalStackValue.NativeInt (NativeIntSource.Verbatim bits)
+        // The offset between two slots of one thread's stack is kept from being a plain
+        // number only so that a guest cannot move a pointer by it, which comparing it does not do.
+        | EvalStackValue.NativeInt (NativeIntSource.SyntheticCrossArrayOffset offset) ->
+            match SyntheticCrossArrayOffset.tryDistance offset with
+            | ValueSome distance -> EvalStackValue.NativeInt (NativeIntSource.Verbatim distance)
+            | ValueNone -> v
+        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset) ->
+            match SyntheticCrossArrayOffset.tryDistance offset with
+            | ValueSome distance -> EvalStackValue.Int64 (Int64Source.Verbatim distance)
+            | ValueNone -> v
         | _ -> v
 
     /// Ask `question` of two byrefs. Spec III.3.4: `cgt.un` and `clt.un` on managed pointers
@@ -98,8 +109,8 @@ module EvalStackValueComparisons =
             $"%s{opcode}: refusing to compare %O{var1} with %O{var2}: a byte of a pointer, handle or reference has no number, because PawPrint models what it belongs to as an identity rather than as an address"
 
     let clt (var1 : EvalStackValue) (var2 : EvalStackValue) : bool =
-        let var1 = unwrapPlaceholderForBitComparison var1
-        let var2 = unwrapPlaceholderForBitComparison var2
+        let var1 = asCompared var1
+        let var2 = asCompared var2
 
         match var1, var2 with
         // A byref that `conv.i4` truncated has no numeric value to order: only a
@@ -151,8 +162,8 @@ module EvalStackValueComparisons =
             failwith "TODO: Clt UserDefinedValueType vs UserDefinedValueType comparison unimplemented"
 
     let cgt (var1 : EvalStackValue) (var2 : EvalStackValue) : bool =
-        let var1 = unwrapPlaceholderForBitComparison var1
-        let var2 = unwrapPlaceholderForBitComparison var2
+        let var1 = asCompared var1
+        let var2 = asCompared var2
 
         match var1, var2 with
         // A byref that `conv.i4` truncated has no numeric value to order: only a
@@ -225,8 +236,8 @@ module EvalStackValueComparisons =
         | _ -> not (clt var1 var2)
 
     let rec cgtUn (var1 : EvalStackValue) (var2 : EvalStackValue) : bool =
-        let var1 = unwrapPlaceholderForBitComparison var1
-        let var2 = unwrapPlaceholderForBitComparison var2
+        let var1 = asCompared var1
+        let var2 = asCompared var2
 
         match var1, var2 with
         // A WidenedNativeInt is the int64 bit pattern of a NativeInt under our
@@ -310,8 +321,8 @@ module EvalStackValueComparisons =
         | other1, other2 -> failwith $"Cgt.un instruction invalid for comparing {other1} vs {other2}"
 
     let rec cltUn (var1 : EvalStackValue) (var2 : EvalStackValue) : bool =
-        let var1 = unwrapPlaceholderForBitComparison var1
-        let var2 = unwrapPlaceholderForBitComparison var2
+        let var1 = asCompared var1
+        let var2 = asCompared var2
 
         match var1, var2 with
         // See cgtUn: WidenedNativeInt collapses to NativeInt for unsigned
@@ -404,8 +415,8 @@ module EvalStackValueComparisons =
         | _ -> not (cgtUn var1 var2)
 
     let rec ceq (counters : PointerHashState) (var1 : EvalStackValue) (var2 : EvalStackValue) : bool =
-        let var1 = unwrapPlaceholderForBitComparison var1
-        let var2 = unwrapPlaceholderForBitComparison var2
+        let var1 = asCompared var1
+        let var2 = asCompared var2
         // Table III.4
         // Primitive-like wrappers AND enums are flattened on push (see EvalStackValue.ofCliType),
         // so UserDefinedValueType here is always a genuine user struct. ECMA leaves ceq between
@@ -473,15 +484,22 @@ module EvalStackValueComparisons =
         | EvalStackValue.Int64 (Int64Source.Verbatim var1), EvalStackValue.Int64 (Int64Source.OpaqueHashBits var2)
         | EvalStackValue.Int64 (Int64Source.OpaqueHashBits var1), EvalStackValue.Int64 (Int64Source.Verbatim var2) ->
             var1 = var2
-        // SyntheticCrossArrayOffset values are equal iff they reference the
-        // same source/target roots at the same offsets — that's structural
-        // equality on the record. Cross-shape (offset vs verbatim/hash bits)
-        // can't sensibly equal: the offset is a marker for an unrepresentable
-        // address delta, not a number we can pin to a verbatim bit pattern.
-        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset s1),
-          EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset s2) -> s1 = s2
-        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset _), EvalStackValue.Int64 (Int64Source.Verbatim _)
-        | EvalStackValue.Int64 (Int64Source.Verbatim _), EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset _)
+        // Delegated, so that an offset compares the same at either width.
+        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset1),
+          EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset2) ->
+            NativeIntSourceComparison.equalsForCli
+                counters
+                (NativeIntSource.SyntheticCrossArrayOffset offset1)
+                (NativeIntSource.SyntheticCrossArrayOffset offset2)
+        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset),
+          EvalStackValue.Int64 (Int64Source.Verbatim number)
+        | EvalStackValue.Int64 (Int64Source.Verbatim number),
+          EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset) ->
+            NativeIntSourceComparison.equalsForCli
+                counters
+                (NativeIntSource.SyntheticCrossArrayOffset offset)
+                (NativeIntSource.Verbatim number)
+        // Synthesised hash bits are not the distance between two containers.
         | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset _),
           EvalStackValue.Int64 (Int64Source.OpaqueHashBits _)
         | EvalStackValue.Int64 (Int64Source.OpaqueHashBits _),
@@ -558,8 +576,8 @@ module EvalStackValueComparisons =
         // a live symbolic byref would answer `false` on the shape of the two representations,
         // when the literal bits may well be that byref's actual address. Unwrapping sends the
         // pair down the native-int path, which refuses the indeterminate mixed comparison.
-        let var1 = unwrapPlaceholderForBitComparison var1
-        let var2 = unwrapPlaceholderForBitComparison var2
+        let var1 = asCompared var1
+        let var2 = asCompared var2
 
         match var1, var2 with
         | EvalStackValue.ManagedPointer p1, EvalStackValue.ManagedPointer p2 ->
@@ -597,8 +615,8 @@ module EvalStackValueComparisons =
         (var2 : EvalStackValue)
         : UnsignedOrderOutcome
         =
-        let var1 = unwrapPlaceholderForBitComparison var1
-        let var2 = unwrapPlaceholderForBitComparison var2
+        let var1 = asCompared var1
+        let var2 = asCompared var2
 
         match tryByrefOperand var1, tryByrefOperand var2 with
         | Some p1, Some p2 -> orderByrefs question p1 p2
@@ -620,8 +638,8 @@ module EvalStackValueComparisons =
         (var2 : EvalStackValue)
         : ((EvalStackValue * EvalStackValue) * (EvalStackValue * EvalStackValue)) option
         =
-        let var1 = unwrapPlaceholderForBitComparison var1
-        let var2 = unwrapPlaceholderForBitComparison var2
+        let var1 = asCompared var1
+        let var2 = asCompared var2
 
         let zeroExtendInt32 (i : int32) : EvalStackValue =
             EvalStackValue.NativeInt (NativeIntSource.Verbatim (int64 (uint32 i)))
@@ -683,10 +701,7 @@ module EvalStackValueComparisons =
         (var2 : EvalStackValue)
         : UnsignedOrderOutcome
         =
-        match
-            tryByrefOperand (unwrapPlaceholderForBitComparison var1),
-            tryByrefOperand (unwrapPlaceholderForBitComparison var2)
-        with
+        match tryByrefOperand (asCompared var1), tryByrefOperand (asCompared var2) with
         | Some p1, Some p2 -> orderByrefs question p1 p2
         | _ -> UnsignedOrderOutcome.Decided (unsignedBranch opcode compare var1 var2)
 

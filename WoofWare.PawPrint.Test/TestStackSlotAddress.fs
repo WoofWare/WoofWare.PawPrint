@@ -7,8 +7,9 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// `StackSlotAddress` makes up the low 32 bits of a stack slot's address. They have to be bits that
-/// some real stack could have, so that nothing a guest works out from them is false on real .NET.
+/// `StackSlotAddress` makes up the low 32 bits of a stack slot's address, and how far apart two slots
+/// are. They have to be what some real stack could have, so that nothing a guest works out from them is
+/// false on real .NET.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestStackSlotAddress =
@@ -68,6 +69,16 @@ module TestStackSlotAddress =
         | Slot.Int64 -> CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim 0L))
         | Slot.Object -> CliType.ObjectRef None
         | Slot.Ints count -> structOfInts Layout.Default count
+
+    /// How many bytes a slot holds.
+    let private bytesOf (slot : Slot) : int64 =
+        match slot with
+        | Slot.Bool -> 1L
+        | Slot.Char -> 2L
+        | Slot.Int32 -> 4L
+        | Slot.Int64
+        | Slot.Object -> 8L
+        | Slot.Ints count -> 4L * int64<int> count
 
     type private Frame =
         {
@@ -196,6 +207,58 @@ module TestStackSlotAddress =
         |> fun arb -> Prop.forAll arb property
         |> Check.QuickThrowOnFailure
 
+    /// Every slot of `thread`'s frames, outermost frame first and arguments before local variables, with
+    /// how many bytes it holds. The frames are the only ones the thread has had.
+    let private slotsInOrder (thread : ThreadId) (frames : Frame list) : (ByteStorageIdentity * int64) list =
+        frames
+        |> List.indexed
+        |> List.collect (fun (id, frame) ->
+            let frameId = FrameId.FrameId id
+
+            (frame.Arguments
+             |> List.mapi (fun i slot -> ByteStorageIdentity.StackArgument (thread, frameId, uint16 i), bytesOf slot))
+            @ (frame.Locals
+               |> List.mapi (fun i slot -> ByteStorageIdentity.StackLocal (thread, frameId, uint16 i), bytesOf slot))
+        )
+
+    [<Test>]
+    let ``two slots of a thread are as far apart as a stack holding nothing else puts them`` () : unit =
+        let property (thread : ThreadId, entry : Frame, calls : Frame list) : unit =
+            let state = threadIn entry calls
+            let threads = Map.ofList [ thread, state ]
+
+            // Each slot starts at a multiple of 8 below the one before it, with room for what it holds.
+            let placed, _ =
+                (0L, slotsInOrder thread (entry :: calls))
+                ||> List.mapFold (fun above (slot, bytes) ->
+                    let start = above - (bytes + 7L) / 8L * 8L
+                    (slot, start, bytes), start
+                )
+
+            let slots = List.zip placed (allSlots thread state |> List.map fst)
+
+            for (source, sourceStart, sourceBytes), sourceAddress in slots do
+                for (target, targetStart, targetBytes), targetAddress in slots do
+                    let distance =
+                        match StackSlotAddress.tryDistance threads source target with
+                        | ValueSome distance -> distance
+                        | ValueNone -> failwith $"no distance from %O{source} to %O{target}"
+
+                    distance |> shouldEqual (targetStart - sourceStart)
+
+                    // A guest can also work out how far apart they are from their addresses.
+                    uint32<int64> distance |> shouldEqual (targetAddress - sourceAddress)
+
+                    // Neither slot reaches into the other.
+                    if source <> target && distance < sourceBytes && -distance < targetBytes then
+                        failwith $"%O{source} and %O{target} overlap: the second is %d{distance} bytes above the first"
+
+        Check.One (
+            // Each case checks every pair of a thread's slots.
+            Config.QuickThrowOnFailure.WithMaxTest 30,
+            Prop.forAll (Gen.zip3 genThread genFrame genCalls |> Arb.fromGen) property
+        )
+
     [<Test>]
     let ``slots have addresses on a stack of more than 4 GiB`` () : unit =
         let thread = ThreadId.ThreadId 0
@@ -222,6 +285,18 @@ module TestStackSlotAddress =
         // Each slot starts its own size below the one before, in addresses that wrap at 2^32.
         for (outer, _), (inner, size) in List.pairwise slots do
             outer - inner |> shouldEqual size
+
+        // The distance does not wrap.
+        let argumentOf (frame : FrameId) : ByteStorageIdentity =
+            ByteStorageIdentity.StackArgument (thread, frame, 0us)
+
+        let outermost, _ = ThreadState.liveFrames state |> Array.head
+
+        StackSlotAddress.tryDistance
+            (Map.ofList [ thread, state ])
+            (argumentOf outermost)
+            (argumentOf state.ActiveMethodState)
+        |> shouldEqual (ValueSome (-300L * int64<int> (1 <<< 24)))
 
     /// A thread in one method, which has an argument and a local variable.
     let private simpleThread : ThreadState =
@@ -301,3 +376,41 @@ module TestStackSlotAddress =
                     }
             ] do
             hasAddress other |> shouldEqual false
+
+    [<Test>]
+    let ``only two slots of frames that one thread has are given a distance`` () : unit =
+        let thread = ThreadId.ThreadId 0
+        let other = ThreadId.ThreadId 1
+        let frame = FrameId.FrameId 0
+        let object = ManagedHeapAddress.ManagedHeapAddress 1
+
+        // The two threads are in the same method.
+        let threads = Map.ofList [ thread, simpleThread ; other, simpleThread ]
+
+        let hasDistance (left : ByteStorageIdentity) (right : ByteStorageIdentity) : bool =
+            let forwards = StackSlotAddress.tryDistance threads left right
+            let backwards = StackSlotAddress.tryDistance threads right left
+            forwards.IsSome |> shouldEqual backwards.IsSome
+            forwards.IsSome
+
+        let argument = ByteStorageIdentity.StackArgument (thread, frame, 0us)
+        let local = ByteStorageIdentity.StackLocal (thread, frame, 0us)
+
+        hasDistance argument local |> shouldEqual true
+
+        for elsewhere in
+            [
+                ByteStorageIdentity.StackArgument (other, frame, 0us)
+                ByteStorageIdentity.StackLocal (other, frame, 0us)
+                // The frame has one of each.
+                ByteStorageIdentity.StackArgument (thread, frame, 1us)
+                ByteStorageIdentity.StackLocal (thread, frame, 1us)
+                ByteStorageIdentity.StackArgument (thread, FrameId.FrameId 1, 0us)
+                ByteStorageIdentity.StackMemory (thread, frame, StackMemoryBlockId.StackMemoryBlockId 0)
+                ByteStorageIdentity.NativeMemory (NativeMemoryBlockId.NativeMemoryBlockId 0)
+                ByteStorageIdentity.HeapObject object
+                ByteStorageIdentity.Array object
+                ByteStorageIdentity.String object
+            ] do
+            hasDistance argument elsewhere |> shouldEqual false
+            hasDistance local elsewhere |> shouldEqual false

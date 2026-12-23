@@ -66,14 +66,11 @@ module NativeIntSourceComparison =
         | NativeIntSource.AssemblyBinderPtr f1, NativeIntSource.AssemblyBinderPtr f2 -> f1 = f2
         | NativeIntSource.ObjcPtr f1, NativeIntSource.ObjcPtr f2 -> f1 = f2
         | NativeIntSource.Verbatim f1, NativeIntSource.Verbatim f2 -> f1 = f2
-        // Whether a cross-storage offset is 0 is what `isZero` decides; against any other number
-        // it is unknown.
-        | NativeIntSource.Verbatim 0L, (NativeIntSource.SyntheticCrossArrayOffset _ as offset)
-        | (NativeIntSource.SyntheticCrossArrayOffset _ as offset), NativeIntSource.Verbatim 0L ->
-            NativeIntSource.isZero offset
-        | NativeIntSource.SyntheticCrossArrayOffset _, NativeIntSource.SyntheticCrossArrayOffset _
-        | NativeIntSource.Verbatim _, NativeIntSource.SyntheticCrossArrayOffset _
-        | NativeIntSource.SyntheticCrossArrayOffset _, NativeIntSource.Verbatim _ -> failwith "TODO: ceq"
+        | NativeIntSource.Verbatim number, NativeIntSource.SyntheticCrossArrayOffset offset
+        | NativeIntSource.SyntheticCrossArrayOffset offset, NativeIntSource.Verbatim number ->
+            SyntheticCrossArrayOffset.equalsVerbatim offset number
+        | NativeIntSource.SyntheticCrossArrayOffset offset1, NativeIntSource.SyntheticCrossArrayOffset offset2 ->
+            SyntheticCrossArrayOffset.equals offset1 offset2
         // Synthesised pointer-hash bits compare as raw int64 bit patterns:
         // they're deterministic numeric content, so structural equality on
         // the bits is correct. Across-tag (vs Verbatim) the same applies.

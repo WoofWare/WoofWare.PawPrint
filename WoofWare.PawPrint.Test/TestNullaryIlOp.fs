@@ -3179,27 +3179,26 @@ module TestNullaryIlOp =
                 opcode
                 (int64 >> NativeIntSource.Verbatim >> EvalStackValue.NativeInt)
 
-    /// What an opcode did with its operand: pushed a value, raised `OverflowException`, or refused
-    /// (a PawPrint `failwith`).
+    /// What an opcode did with its operands: pushed a value, raised `OverflowException` or
+    /// `DivideByZeroException`, or refused (a PawPrint `failwith`).
     [<RequireQualifiedAccess>]
     type private NullaryOutcome =
         | Pushed of EvalStackValue
         | Overflowed
+        | DividedByZero
         | Refused
 
-    /// `op` on `input`, run through `NullaryIlOp.execute`. Whatever it did, the frame must be left
-    /// as the opcode's contract says: advanced past the instruction on success, and on overflow
-    /// still sitting on it with its operand consumed, since exception dispatch reads the faulting
-    /// PC. Only the interpreter's own exceptions count as a refusal; an assertion failing here
+    /// `op` at the start of `thread`'s frame, run through `NullaryIlOp.execute`. Whatever it did, the
+    /// frame must be left as the opcode's contract says: advanced past the instruction on success, and
+    /// on a fault still sitting on it with its operands consumed, since exception dispatch reads the
+    /// faulting PC. Only the interpreter's own exceptions count as a refusal; an assertion failing here
     /// propagates.
-    let private nullaryOutcome
+    let private outcomeFrom
         (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
         (op : NullaryIlOp)
-        (input : EvalStackValue)
+        (state : IlMachineState, thread : ThreadId)
         : NullaryOutcome
         =
-        let state, thread = stateWithNullary loggerFactory op input
-
         let executed =
             try
                 NullaryIlOp.execute loggerFactory baseClassTypes state thread op |> Some
@@ -3213,11 +3212,17 @@ module TestNullaryIlOp =
             let threadState = state.ThreadState.[thread]
             let executing = threadState.MethodState.ExecutingMethod
 
-            if
-                executing.Name = ".ctor"
-                && executing.RequiredDeclaringType.Namespace = "System"
-                && executing.RequiredDeclaringType.Name = "OverflowException"
-            then
+            let fault : NullaryOutcome option =
+                if executing.Name = ".ctor" && executing.RequiredDeclaringType.Namespace = "System" then
+                    match executing.RequiredDeclaringType.Name with
+                    | "OverflowException" -> Some NullaryOutcome.Overflowed
+                    | "DivideByZeroException" -> Some NullaryOutcome.DividedByZero
+                    | _ -> None
+                else
+                    None
+
+            match fault with
+            | Some fault ->
                 let faultingFrame =
                     ThreadState.liveFrames threadState
                     |> Seq.filter (fun (frameId, _) -> frameId <> threadState.ActiveMethodState)
@@ -3226,8 +3231,8 @@ module TestNullaryIlOp =
 
                 faultingFrame.IlOpIndex |> shouldEqual 0
                 faultingFrame.EvaluationStack.Values |> shouldEqual []
-                NullaryOutcome.Overflowed
-            else
+                fault
+            | None ->
                 let methodState = threadState.MethodState
                 methodState.IlOpIndex |> shouldEqual (IlOp.NumberOfBytes (IlOp.Nullary op))
 
@@ -3235,6 +3240,14 @@ module TestNullaryIlOp =
                 | [ pushed ] -> NullaryOutcome.Pushed pushed
                 | other -> failwith $"Expected %O{op} to leave one value on the stack, got %O{other}"
         | Some other -> failwith $"Expected %O{op} to step, got %O{other}"
+
+    let private nullaryOutcome
+        (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
+        (op : NullaryIlOp)
+        (input : EvalStackValue)
+        : NullaryOutcome
+        =
+        stateWithNullary loggerFactory op input |> outcomeFrom loggerFactory op
 
     /// Every inclusive bound of every checked conversion's target range, exactly.
     let private checkedTargetBounds : bigint list =
@@ -3374,6 +3387,7 @@ module TestNullaryIlOp =
                 match nullaryOutcome loggerFactory op (numericSourceInput source) with
                 | NullaryOutcome.Pushed pushed -> Ok pushed
                 | NullaryOutcome.Overflowed -> Error ()
+                | NullaryOutcome.DividedByZero -> failwith $"%s{name} of %O{source} divided by zero"
                 | NullaryOutcome.Refused -> failwith $"%s{name} refused the number %O{source}"
 
             if actual <> expected then
@@ -3490,3 +3504,197 @@ module TestNullaryIlOp =
             match nullaryOutcome loggerFactory op source with
             | NullaryOutcome.Refused -> ()
             | other -> failwith $"%s{name} of %O{source}: expected a refusal, got %O{other}"
+
+    /// The offset between two slots of one thread's stack that are `distance` bytes apart: the native int
+    /// that `Unsafe.ByteOffset` gives, and the int64 that `conv.i8` makes of that.
+    let private slotOffset (distance : int64) : EvalStackValue * EvalStackValue =
+        let offset =
+            SyntheticCrossArrayOffset.makeOnStack
+                distance
+                (ByteStorageIdentity.StackLocal (ThreadId 0, FrameId 0, 1us))
+                0L
+                (ByteStorageIdentity.StackArgument (ThreadId 0, FrameId 0, 0us))
+                0L
+
+        EvalStackValue.NativeInt (NativeIntSource.SyntheticCrossArrayOffset offset),
+        EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset)
+
+    /// `value`, as a plain number if it is an offset with a distance.
+    let private asPlainNumber (value : EvalStackValue) : EvalStackValue =
+        match value with
+        | EvalStackValue.NativeInt (NativeIntSource.SyntheticCrossArrayOffset offset) ->
+            match SyntheticCrossArrayOffset.tryDistance offset with
+            | ValueSome distance -> EvalStackValue.NativeInt (NativeIntSource.Verbatim distance)
+            | ValueNone -> value
+        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset) ->
+            match SyntheticCrossArrayOffset.tryDistance offset with
+            | ValueSome distance -> EvalStackValue.Int64 (Int64Source.Verbatim distance)
+            | ValueNone -> value
+        | _ -> value
+
+    let private genSlotDistance : Gen<int64> =
+        Gen.frequency
+            [
+                2, Gen.choose64 (-64L, 64L)
+                1, Gen.choose64 (Int64.MinValue, Int64.MaxValue)
+                1, Gen.elements [ Int64.MinValue ; -8L ; -1L ; 0L ; 1L ; 8L ; Int64.MaxValue ]
+            ]
+
+    /// The conversions, and `neg`, that lose nothing of a 64-bit number, whether or not they check it.
+    let private keepsWholeNumber : NullaryIlOp list =
+        [
+            NullaryIlOp.Neg
+            NullaryIlOp.Conv_I
+            NullaryIlOp.Conv_U
+            NullaryIlOp.Conv_I8
+            NullaryIlOp.Conv_U8
+            NullaryIlOp.Conv_ovf_i
+            NullaryIlOp.Conv_ovf_u
+            NullaryIlOp.Conv_ovf_i_un
+            NullaryIlOp.Conv_ovf_u_un
+            NullaryIlOp.Conv_ovf_i8
+            NullaryIlOp.Conv_ovf_u8_un
+        ]
+
+    /// Every other opcode that takes one number and gives another.
+    let private givesAnotherNumber : NullaryIlOp list =
+        [
+            NullaryIlOp.Not
+            NullaryIlOp.Conv_I1
+            NullaryIlOp.Conv_I2
+            NullaryIlOp.Conv_I4
+            NullaryIlOp.Conv_U1
+            NullaryIlOp.Conv_U2
+            NullaryIlOp.Conv_U4
+            NullaryIlOp.Conv_R4
+            NullaryIlOp.Conv_R8
+            NullaryIlOp.Conv_r_un
+            NullaryIlOp.Conv_ovf_i1
+            NullaryIlOp.Conv_ovf_i2
+            NullaryIlOp.Conv_ovf_i4
+            NullaryIlOp.Conv_ovf_u1
+            NullaryIlOp.Conv_ovf_u2
+            NullaryIlOp.Conv_ovf_u4
+            NullaryIlOp.Conv_ovf_u8
+            NullaryIlOp.Conv_ovf_i1_un
+            NullaryIlOp.Conv_ovf_i2_un
+            NullaryIlOp.Conv_ovf_i4_un
+            NullaryIlOp.Conv_ovf_u1_un
+            NullaryIlOp.Conv_ovf_u2_un
+            NullaryIlOp.Conv_ovf_u4_un
+            NullaryIlOp.Conv_ovf_i8_un
+        ]
+
+    [<Test>]
+    let ``no conversion of an offset between two stack slots gives a plain number`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        let property (cover : NullaryIlOp * bool -> unit) (distance : int64) : unit =
+            let native, wide = slotOffset distance
+
+            for offset in [ native ; wide ] do
+                for op in keepsWholeNumber do
+                    let expected = nullaryOutcome loggerFactory op (asPlainNumber offset)
+
+                    match nullaryOutcome loggerFactory op offset with
+                    | NullaryOutcome.Pushed pushed ->
+                        cover (op, true)
+
+                        if asPlainNumber pushed = pushed then
+                            failwith $"%O{op} of %O{offset} gave %O{pushed}, which is not an offset"
+
+                        NullaryOutcome.Pushed (asPlainNumber pushed) |> shouldEqual expected
+                    | NullaryOutcome.Overflowed ->
+                        cover (op, false)
+                        expected |> shouldEqual NullaryOutcome.Overflowed
+                    | NullaryOutcome.DividedByZero
+                    | NullaryOutcome.Refused as other -> failwith $"%O{op} of %O{offset} gave %O{other}"
+
+                for op in givesAnotherNumber do
+                    match nullaryOutcome loggerFactory op offset with
+                    | NullaryOutcome.Refused -> ()
+                    | other -> failwith $"%O{op} of %O{offset} was not refused, but gave %O{other}"
+
+        // Each case tries every conversion, at both widths.
+        let coverage =
+            CoverageSample.check (config.WithMaxTest 60) (Arb.fromGen genSlotDistance) property
+
+        // These two overflow on half of all numbers.
+        for op in [ NullaryIlOp.Conv_ovf_u ; NullaryIlOp.Conv_ovf_i_un ] do
+            for pushes in [ true ; false ] do
+                coverage.Count (op, pushes) |> shouldBeGreaterThan 20
+
+    [<Test>]
+    let ``only a comparison takes an offset between two stack slots for a plain number`` () : unit =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        let binaryOutcome (op : NullaryIlOp) (first : EvalStackValue) (second : EvalStackValue) : NullaryOutcome =
+            stateWithBinaryNullary loggerFactory op first second
+            |> outcomeFrom loggerFactory op
+
+        let comparisons =
+            [
+                NullaryIlOp.Ceq
+                NullaryIlOp.Cgt
+                NullaryIlOp.Cgt_un
+                NullaryIlOp.Clt
+                NullaryIlOp.Clt_un
+            ]
+
+        let arithmetic =
+            [
+                NullaryIlOp.Add
+                NullaryIlOp.Add_ovf
+                NullaryIlOp.Add_ovf_un
+                NullaryIlOp.Sub
+                NullaryIlOp.Sub_ovf
+                NullaryIlOp.Sub_ovf_un
+                NullaryIlOp.Mul
+                NullaryIlOp.Mul_ovf
+                NullaryIlOp.Mul_ovf_un
+                NullaryIlOp.Div
+                NullaryIlOp.Div_un
+                NullaryIlOp.Rem
+                NullaryIlOp.Rem_un
+                NullaryIlOp.And
+                NullaryIlOp.Or
+                NullaryIlOp.Xor
+            ]
+
+        let shifts = [ NullaryIlOp.Shl ; NullaryIlOp.Shr ; NullaryIlOp.Shr_un ]
+
+        let property (distance : int64, number : int64, shift : int) : unit =
+            let native, wide = slotOffset distance
+            let otherNative, otherWide = slotOffset number
+
+            for offset, otherOffset in [ native, otherNative ; wide, otherWide ] do
+                // At the same width as the offset.
+                let number = asPlainNumber otherOffset
+
+                for first, second in [ offset, number ; number, offset ; offset, otherOffset ] do
+                    for op in comparisons do
+                        binaryOutcome op first second
+                        |> shouldEqual (binaryOutcome op (asPlainNumber first) (asPlainNumber second))
+
+                    for op in arithmetic do
+                        match binaryOutcome op first second with
+                        | NullaryOutcome.Refused -> ()
+                        // Nothing can be divided by zero, and an offset less itself is zero wherever its
+                        // ends are.
+                        | NullaryOutcome.DividedByZero
+                        | NullaryOutcome.Pushed (EvalStackValue.NativeInt (NativeIntSource.Verbatim 0L))
+                        | NullaryOutcome.Pushed (EvalStackValue.Int64 (Int64Source.Verbatim 0L)) as other ->
+                            other
+                            |> shouldEqual (binaryOutcome op (asPlainNumber first) (asPlainNumber second))
+                        | other -> failwith $"%O{op} of %O{first} and %O{second} was not refused, but gave %O{other}"
+
+                for op in shifts do
+                    binaryOutcome op offset (EvalStackValue.Int32 (Int32Source.Verbatim shift))
+                    |> shouldEqual NullaryOutcome.Refused
+
+        Check.One (
+            config.WithMaxTest 60,
+            Prop.forAll (Gen.zip3 genSlotDistance genSlotDistance (Gen.choose (0, 63)) |> Arb.fromGen) property
+        )

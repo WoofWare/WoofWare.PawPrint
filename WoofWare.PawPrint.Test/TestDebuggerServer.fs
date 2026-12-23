@@ -1184,6 +1184,9 @@ class Program
         Pair pair = new Pair { X = 7, O = text };
         int x = 41;
         ref int r = ref x;
+        long near = System.Runtime.CompilerServices.Unsafe.ByteOffset(ref System.Runtime.CompilerServices.Unsafe.As<long, byte>(ref big), ref b);
+        byte[] bytes = new byte[1];
+        long far = System.Runtime.CompilerServices.Unsafe.ByteOffset(ref b, ref bytes[0]);
         Spin();
         return r + (int)big + b + sb + s + us + c + (flag ? 1 : 0) + (int)d + (int)f + (int)u + text.Length + (nothing == null ? 0 : 1) + pair.X;
     }
@@ -1335,6 +1338,7 @@ class Program
             | "crossStorageOffset" ->
                 expectKind "target" JsonValueKind.Object
                 expectKind "source" JsonValueKind.Object
+                expectStringOrNull "distance"
                 []
             | "valueType" ->
                 expectStringOrNull "type"
@@ -1527,6 +1531,15 @@ class Program
             root.GetProperty("thread").GetInt32 () |> shouldEqual 0
             root.GetProperty("frame").GetInt32 () |> shouldEqual mainId
             root.GetProperty("index").GetInt32 () |> shouldEqual 13
+
+            // `b` is the local after `big`, so it is the next one down the stack. An array is not on it.
+            for index, distance in [ 15, Some "-8" ; 17, None ] do
+                locals.[index].GetProperty("kind").GetString ()
+                |> shouldEqual "crossStorageOffset"
+
+                locals.[index].GetProperty("distance").GetString ()
+                |> Option.ofObj
+                |> shouldEqual distance
 
             // The string rendering stays, for clients that already read it.
             for local in main.GetProperty("locals").EnumerateArray () do
