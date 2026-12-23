@@ -3905,14 +3905,23 @@ module IlMachineManagedByref =
                     let cellSize = CliType.sizeOf cell
 
                     if offset >= 0 && bytes.Length <= cellSize - offset then
-                        // A chain of `Field` steps is a store whose width is its value's, into the
-                        // struct that holds the field it names when it is wider than the field.
+                        // A chain of `Field` steps is a store whose width is its value's: into
+                        // the struct that holds the field it names when it is wider than the
+                        // field, and into the field's own cell when it is narrower. A store
+                        // through a bare byref into a cell that is not a struct is a byte view of
+                        // that cell, which takes the cell for what it holds.
+                        //
                         // The fields looked at are those of the whole root, or of the object the
-                        // root is a field of, and not only those of the struct the store lands in:
+                        // root is a field of, and not only those of the cell the store lands in:
                         // explicit layout can put a field of an enclosing struct over the same
                         // bytes.
-                        match cell, baseClassTypes with
-                        | CliType.ValueType _, Some baseClassTypes when isFieldNavigationAlone ->
+                        let landsInAStruct : bool =
+                            match cell with
+                            | CliType.ValueType _ -> true
+                            | _ -> false
+
+                        match baseClassTypes with
+                        | Some baseClassTypes when isFieldNavigationAlone && (landsInAStruct || not projs.IsEmpty) ->
                             let fromRoot = offset + offsetOfFieldSteps rootValue projs
 
                             match ByrefContainer.tryOfRoot state.ManagedHeap outerRoot with
@@ -3936,7 +3945,8 @@ module IlMachineManagedByref =
                                         fromRoot
                                         bytes.Length
                                 | _ -> ()
-                        | _, _ -> ()
+                        | Some _
+                        | None -> ()
 
                         let namedCell =
                             if isFieldNavigationAlone then
