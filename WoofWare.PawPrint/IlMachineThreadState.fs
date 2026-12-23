@@ -438,6 +438,7 @@ module IlMachineThreadState =
                     {
                         TypeHandles = TypeHandleRegistry.empty ()
                         ZLibStreams = ZLibStreamRegistry.empty
+                        BrotliDecoders = ImmutableDictionary.Empty
                         GcHandles = GcHandleRegistry.empty ()
                         EvpDigests = EvpDigestRegistry.empty ()
                         Hmacs = OpenSslObjectTable.empty ()
