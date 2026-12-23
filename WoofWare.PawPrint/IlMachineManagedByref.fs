@@ -2680,6 +2680,59 @@ module IlMachineManagedByref =
 
         go rootValue projs newValue
 
+    /// Whether `held`, in a cell declared a type whose zero is `declared ()`, would take a store of
+    /// bytes as a value of another type than the cell declares. A cell with no byte image never
+    /// does: any cell may hold a pointer, and the byte write refuses it by itself.
+    let private holdsACellOfAnotherType (declared : unit -> CliType) (held : CliType) : bool =
+        match CliType.ByteAddressability held with
+        | CliByteAddressability.SymbolicallyAddressable _
+        | CliByteAddressability.Rejected _ -> false
+        | CliByteAddressability.ByteAddressable ->
+            let declared = declared ()
+
+            if isCellCoercionCompatible declared held then
+                false
+            else
+                match declared, CliType.unwrapPrimitiveLikeDeep held with
+                | CliType.RuntimePointer _, CliType.Numeric (CliNumericType.NativeInt _) ->
+                    // What `stind.i` leaves in a pointer field, and `fieldCellReplacedBy` allows.
+                    false
+                | _, _ -> true
+
+    /// Refuses a store of `byteCount` bytes at `byteOffset` of `fields` when a field the bytes
+    /// reach, at any depth, holds a cell that has a byte image and is not of the type the field
+    /// declares. Bytes are written into a cell as a value of the cell's type, so the field would
+    /// then read back as a value they are not the bytes of. `storage` says where `fields` is, for
+    /// the refusal.
+    let rec private refuseBytesIntoAFieldHoldingAnotherType
+        (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (state : IlMachineState)
+        (storage : string)
+        (fields : CliValueType)
+        (byteOffset : int)
+        (byteCount : int)
+        : unit
+        =
+        for field in CliValueType.TryAllFields fields do
+            if field.Offset < byteOffset + byteCount && byteOffset < field.Offset + field.Size then
+                match field.Contents with
+                | CliType.ValueType held when held.Declared = field.Type ->
+                    refuseBytesIntoAFieldHoldingAnotherType
+                        baseClassTypes
+                        state
+                        storage
+                        held
+                        (byteOffset - field.Offset)
+                        byteCount
+                | held ->
+                    if
+                        holdsACellOfAnotherType
+                            (fun () -> zeroOfHandleWithoutLoading baseClassTypes state field.Type)
+                            held
+                    then
+                        failwith
+                            $"TODO: storing %d{byteCount} bytes into %s{storage} would write into field %O{field.Id}, which holds a cell of another type than it declares (%O{field.Type}): %O{field.Contents}. Bytes written into the cell would be read back as a value of the cell's type"
+
     /// What a store of bytes takes an array element it reaches to be.
     [<RequireQualifiedAccess>]
     type private ArrayElementTakenFor =
@@ -2687,11 +2740,13 @@ module IlMachineManagedByref =
         /// of that: the null reference, the null pointer.
         | WhatItHolds
         /// What the array declares, which what an element holds does not say. An element with no
-        /// byte image is refused whatever the bytes.
+        /// byte image is refused whatever the bytes, and so is one that holds, at any depth, a cell
+        /// of another type than is declared.
         | WhatTheArrayDeclares
 
     let private writeArrayBytes
         (elementTakenFor : ArrayElementTakenFor)
+        (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
         (state : IlMachineState)
         (arr : ManagedHeapAddress)
         (index : int)
@@ -2742,6 +2797,27 @@ module IlMachineManagedByref =
                     $"byte-view write to array %O{arr} element %d{cell} made no progress: cell size %d{cellSize}, in-cell offset %d{inCellOffset}, %d{bytes.Length - filled} byte(s) still to write"
 
             let cellBytes = bytes.[filled .. filled + take - 1]
+
+            match elementTakenFor with
+            | ArrayElementTakenFor.WhatItHolds -> ()
+            | ArrayElementTakenFor.WhatTheArrayDeclares ->
+                match existing, shape.ElementZero with
+                | CliType.ValueType held, CliType.ValueType declared when held.Declared = declared.Declared ->
+                    // Without `baseClassTypes` nothing says what a field declares.
+                    match baseClassTypes with
+                    | None -> ()
+                    | Some baseClassTypes ->
+                        refuseBytesIntoAFieldHoldingAnotherType
+                            baseClassTypes
+                            state
+                            $"element %d{cell} of array %O{arr}"
+                            held
+                            inCellOffset
+                            take
+                | _, _ ->
+                    if holdsACellOfAnotherType (fun () -> shape.ElementZero) existing then
+                        failwith
+                            $"TODO: storing %d{take} bytes into array %O{arr} would write into element %d{cell}, which holds a cell of another type than it declares (%O{shape.ElementZero}): %O{existing}. Bytes written into the cell would be read back as a value of the cell's type"
 
             // A run of zero bytes is the one byte-level write that is meaningful against
             // storage with no byte rendering.
@@ -3157,44 +3233,6 @@ module IlMachineManagedByref =
         | CliByteAddressability.SymbolicallyAddressable _
         | CliByteAddressability.Rejected _ -> IlMachineThreadState.setArrayValue arr newValue index state |> Some
 
-    /// Refuses a store of `byteCount` bytes at `byteOffset` of the object at `addr` when a field the
-    /// bytes reach holds a cell that has a byte image and is not of the type the field declares.
-    /// Bytes are written into a cell as a value of the cell's type, so the field would then read
-    /// back as a value they are not the bytes of. Without `baseClassTypes` nothing says what a
-    /// field declares, and nothing is refused.
-    let private refuseBytesIntoAFieldHoldingAnotherType
-        (baseClassTypes : BaseClassTypes<DumpedAssembly> option)
-        (state : IlMachineState)
-        (addr : ManagedHeapAddress)
-        (byteOffset : int)
-        (byteCount : int)
-        : unit
-        =
-        match baseClassTypes with
-        | None -> ()
-        | Some baseClassTypes ->
-
-        let contents = (ManagedHeap.get addr state.ManagedHeap).Contents
-
-        for field in CliValueType.TryAllFields contents do
-            if field.Offset < byteOffset + byteCount && byteOffset < field.Offset + field.Size then
-                let holdsWhatItDeclares : bool =
-                    match field.Contents with
-                    | CliType.ValueType held when held.Declared = field.Type -> true
-                    | held ->
-                        match CliType.ByteAddressability held with
-                        | CliByteAddressability.ByteAddressable ->
-                            isCellCoercionCompatible (zeroOfHandleWithoutLoading baseClassTypes state field.Type) held
-                        | CliByteAddressability.SymbolicallyAddressable _
-                        | CliByteAddressability.Rejected _ ->
-                            // A pointer or an object reference, which any field may hold and which
-                            // takes no bytes: the byte write refuses it by itself.
-                            true
-
-                if not holdsWhatItDeclares then
-                    failwith
-                        $"TODO: storing %d{byteCount} bytes at offset %d{byteOffset} of %O{addr} would write into its field %O{field.Id}, which holds a cell of another type than it declares (%O{field.Type}): %O{field.Contents}. A store of the field's own width through a bare byref left it that cell, and bytes written into the cell would be read back as a value of the cell's type"
-
     /// The write mirror of `tryReadThroughContainer`: serve a byte write to the container that
     /// holds `root`, `rootRelativeOffset` bytes from where the root's own storage begins.
     ///
@@ -3227,10 +3265,22 @@ module IlMachineManagedByref =
 
             match container with
             | ByteStorageIdentity.Array arr ->
-                Some (writeArrayBytes elementTakenFor state arr 0 offset (CliType.ToBytes newValue))
+                Some (writeArrayBytes elementTakenFor baseClassTypes state arr 0 offset (CliType.ToBytes newValue))
             | ByteStorageIdentity.HeapObject addr ->
                 let bytes = CliType.ToBytes newValue
-                refuseBytesIntoAFieldHoldingAnotherType baseClassTypes state addr offset bytes.Length
+
+                // Without `baseClassTypes` nothing says what a field declares.
+                match baseClassTypes with
+                | None -> ()
+                | Some baseClassTypes ->
+                    refuseBytesIntoAFieldHoldingAnotherType
+                        baseClassTypes
+                        state
+                        $"%O{addr}"
+                        (ManagedHeap.get addr state.ManagedHeap).Contents
+                        offset
+                        bytes.Length
+
                 Some (writeHeapValueBytes state addr offset bytes)
             | ByteStorageIdentity.String str -> Some (writeStringBytes state str 0 offset (CliType.ToBytes newValue))
             | ByteStorageIdentity.StackMemory (thread, frame, block) ->
@@ -3626,7 +3676,7 @@ module IlMachineManagedByref =
         | {
               Root = ByrefRoot.ArrayElement (arr, index)
               Projections = []
-          } -> writeArrayBytes elementTakenFor state arr index 0 bytes
+          } -> writeArrayBytes elementTakenFor baseClassTypes state arr index 0 bytes
         | {
               Root = outerRoot
               Projections = outerProjs
@@ -3757,7 +3807,7 @@ module IlMachineManagedByref =
                 // routed through the global NativeMemoryPool.
                 writeNativeMemoryAt state block (rootRelativeByteOffset outerProjs rootByteOffset byteOffset) newValue
             | ByrefRoot.ArrayElement (arr, index), [] ->
-                writeArrayBytes elementTakenFor state arr index byteOffset bytes
+                writeArrayBytes elementTakenFor baseClassTypes state arr index byteOffset bytes
             | ByrefRoot.StringCharAt (str, charIndex), [] -> writeStringBytes state str charIndex byteOffset bytes
             | ByrefRoot.HeapValue addr, [] -> writeHeapValueBytes state addr byteOffset bytes
             | _, prefixProjs ->
@@ -3786,6 +3836,19 @@ module IlMachineManagedByref =
                     let cellSize = CliType.sizeOf cell
 
                     if offset >= 0 && bytes.Length <= cellSize - offset then
+                        // A chain of `Field` steps is a store whose width is its value's, into the
+                        // struct that holds the field it names when it is wider than the field.
+                        match cell, baseClassTypes with
+                        | CliType.ValueType fields, Some baseClassTypes when isFieldNavigationAlone ->
+                            refuseBytesIntoAFieldHoldingAnotherType
+                                baseClassTypes
+                                state
+                                $"%O{src}"
+                                fields
+                                offset
+                                bytes.Length
+                        | _, _ -> ()
+
                         let namedCell =
                             if isFieldNavigationAlone then
                                 None
