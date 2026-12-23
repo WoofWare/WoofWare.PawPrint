@@ -30,16 +30,15 @@ where a group can be split.
 
 ## Groups
 
-Names omit the `SystemNative_` prefix.
+Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
 
 ### A. PawPrint can answer today
 
 1. **Constants of the platform.** `FcntlCanGetSetPipeSz`, `GetOSArchitecture`, `GetPlatformSIGSTOP`, `MapTcpState`,
    `SysConf`.
 2. **The C heap.** `Realloc`, `AlignedRealloc`.
-3. **Paths and metadata the kernel already models.** `UTimensat`, `FUTimens`, `MkFifo`, and .NET 11's `OpenAt`,
-   `MkDirAt`, `UnlinkAt`. The shim's `LChflags` and `FChflags` answer `ENOTSUP` on Linux without a system call;
-   Darwin's make one, which the kernel does not have.
+3. **Paths and metadata.** `UTimensat`, `FUTimens`, `LChflags`, `FChflags`, `MkFifo`, and .NET 11's `OpenAt`,
+   `MkDirAt`, `UnlinkAt`.
 4. **Vectored files.** `PReadV`, `PWriteV`, and .NET 11's `ReadV`, `WriteV`, `ReadFromNonblocking`,
    `WriteToNonblocking`. One `preadv` is not several `pread`s: whether another thread can run between the vectors, and
    which fault stops it, are the kernel's to say. Decide between a kernel `preadv` and a composition proved equal to it.
