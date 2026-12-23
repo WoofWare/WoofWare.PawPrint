@@ -138,3 +138,13 @@ public class Program
         let image = Roslyn.compile [ source false code ]
         realExitCode name image |> shouldEqual 1
         exitCode name image |> shouldEqual 1
+
+    [<Test>]
+    let ``a context which asked to do the waiting is not called for a Wait that throws`` () : unit =
+        let code =
+            "SynchronizationContext.SetSynchronizationContext(new CountingContext()); try { Monitor.Wait(Gate); return 2; } catch (SynchronizationLockException) { }"
+
+        let name = "MonitorWaitNotOwnedUnderAContextThatAsked.cs"
+        let image = Roslyn.compile [ source true code ]
+        realExitCode name image |> shouldEqual 1
+        exitCode name image |> shouldEqual 1

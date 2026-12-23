@@ -274,40 +274,32 @@ module SyncBlockMonitor =
     /// Begin a `Monitor.Wait` by `thread` on the object at `addr`, which waits for a pulse for up to
     /// `timeoutMs`, or without limit if that is `None`. It releases the monitor, however often
     /// `thread` entered it, and has it back as deep when the call returns, which it does with whether
-    /// a pulse ended the wait.
-    ///
-    /// Fails loudly if `thread` does not hold the monitor.
+    /// a pulse ended the wait. `None`, with the monitor as it was, if `thread` does not hold it.
     let wait
         (thread : ThreadId)
         (addr : ManagedHeapAddress)
         (timeoutMs : int option)
         (state : IlMachineState)
-        : Progress
+        : Progress option
         =
         let block = IlMachineState.getSyncBlock addr state
 
-        let depth =
-            match block.Lock with
-            | SyncBlockLock.Held held when held.LockingThread = thread -> held.ReentrancyCount
-            | SyncBlockLock.Held held ->
-                failwith
-                    $"Monitor.Wait on object %O{addr}: caller %O{thread} does not own the lock (owner = %O{held.LockingThread}). The BCL would raise SynchronizationLockException."
-            | SyncBlockLock.Free ->
-                failwith
-                    $"Monitor.Wait on object %O{addr}: SyncBlock is Free but Wait requires the caller to own the lock. The BCL would raise SynchronizationLockException."
+        match block.Lock with
+        | SyncBlockLock.Held held when held.LockingThread = thread ->
+            let state =
+                state
+                |> release
+                    addr
+                    { block with
+                        WaitQueue = block.WaitQueue @ [ thread ]
+                    }
+                |> Scheduler.setThreadStatus
+                    thread
+                    (ThreadStatus.BlockedOnSyncBlockWait (addr, deadlineTicks timeoutMs state))
 
-        let state =
-            state
-            |> release
-                addr
-                { block with
-                    WaitQueue = block.WaitQueue @ [ thread ]
-                }
-            |> Scheduler.setThreadStatus
-                thread
-                (ThreadStatus.BlockedOnSyncBlockWait (addr, deadlineTicks timeoutMs state))
-
-        Progress.Sleeps (MonitorSleep.Waiting depth, state)
+            Some (Progress.Sleeps (MonitorSleep.Waiting held.ReentrancyCount, state))
+        | SyncBlockLock.Held _
+        | SyncBlockLock.Free -> None
 
     /// What is left of `timeout` for a call whose try for the monitor at `now` has failed.
     let private afterLosing (now : int64) (timeout : MonitorTimeout) : MonitorTimeout =
@@ -424,36 +416,33 @@ module SyncBlockMonitor =
             }
             state
 
-    let private requireHeld (operation : string) (thread : ThreadId) (addr : ManagedHeapAddress) (block : SyncBlock) =
+    let private isHeldBy (thread : ThreadId) (block : SyncBlock) : bool =
         match block.Lock with
-        | SyncBlockLock.Held held when held.LockingThread = thread -> ()
-        | SyncBlockLock.Held held ->
-            failwith
-                $"Monitor.%s{operation} on object %O{addr}: caller %O{thread} does not own the lock (owner = %O{held.LockingThread}). The BCL would raise SynchronizationLockException."
-        | SyncBlockLock.Free ->
-            failwith
-                $"Monitor.%s{operation} on object %O{addr}: SyncBlock is Free but %s{operation} requires the caller to own the lock. The BCL would raise SynchronizationLockException."
+        | SyncBlockLock.Held held -> held.LockingThread = thread
+        | SyncBlockLock.Free -> false
 
     /// `Monitor.Pulse` by `thread` on the object at `addr`: reach the thread that has been in
-    /// `Monitor.Wait` longest, if there is one. `thread` keeps the monitor.
-    ///
-    /// Fails loudly if `thread` does not hold the monitor.
-    let pulse (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState =
+    /// `Monitor.Wait` longest, if there is one. `thread` keeps the monitor. `None`, with the monitor
+    /// as it was, if `thread` does not hold it.
+    let pulse (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState option =
         let block = IlMachineState.getSyncBlock addr state
-        requireHeld "Pulse" thread addr block
 
-        match block.WaitQueue with
-        | [] -> state
-        | first :: rest -> pulseWaiters [ first ] rest addr block state
+        if isHeldBy thread block then
+            match block.WaitQueue with
+            | [] -> Some state
+            | first :: rest -> Some (pulseWaiters [ first ] rest addr block state)
+        else
+            None
 
     /// `Monitor.PulseAll` by `thread` on the object at `addr`: reach every thread in `Monitor.Wait`.
-    /// `thread` keeps the monitor.
-    ///
-    /// Fails loudly if `thread` does not hold the monitor.
-    let pulseAll (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState =
+    /// `thread` keeps the monitor. `None`, with the monitor as it was, if `thread` does not hold it.
+    let pulseAll (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState option =
         let block = IlMachineState.getSyncBlock addr state
-        requireHeld "PulseAll" thread addr block
-        pulseWaiters block.WaitQueue [] addr block state
+
+        if isHeldBy thread block then
+            Some (pulseWaiters block.WaitQueue [] addr block state)
+        else
+            None
 
     /// Wake `thread` from its sleep on the monitor of the object at `addr`, in the queue for it or in
     /// `Monitor.Wait`, because its deadline has come.

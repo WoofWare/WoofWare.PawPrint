@@ -129,20 +129,22 @@ module NativeMonitor =
         | other -> failwith $"NativeMonitor: Thread._synchronizationContext holds %O{other}, not an object reference"
 
     /// One entry of a call which may put its thread to sleep on the monitor of the object at `addr`.
-    /// The first entry begins the call. If the thread sleeps, the frame stays, and the entry after
-    /// each wake carries on from where the thread slept. `answer` pushes what the call returns.
+    /// The first entry begins the call: `start` gives `None` if the call needs the thread to hold the
+    /// monitor and it does not, and the call then raises `SynchronizationLockException`. If the thread
+    /// sleeps, the frame stays, and the entry after each wake carries on from where the thread slept.
+    /// `answer` pushes what the call returns.
     let private waitingCall
         (ctx : NativeCallContext)
         (operation : string)
         (addr : ManagedHeapAddress)
-        (start : IlMachineState -> SyncBlockMonitor.Progress)
+        (start : IlMachineState -> SyncBlockMonitor.Progress option)
         (answer : bool -> IlMachineState -> IlMachineState)
         : NativeHandlerResult
         =
         let progress =
             match ctx.Instruction.NativeLocals with
             | None -> start ctx.State
-            | Some (NativeLocals.MonitorSleep sleep) -> SyncBlockMonitor.resume ctx.Thread addr sleep ctx.State
+            | Some (NativeLocals.MonitorSleep sleep) -> SyncBlockMonitor.resume ctx.Thread addr sleep ctx.State |> Some
             | Some (NativeLocals.AcceptAddressLength _)
             | Some (NativeLocals.PollEntries _)
             | Some (NativeLocals.SendMessageHeader _)
@@ -153,12 +155,14 @@ module NativeMonitor =
                     $"%s{operation}: thread %O{ctx.Thread}'s frame keeps another call's locals (this is an interpreter bug)."
 
         match progress with
-        | SyncBlockMonitor.Progress.Returns (result, state) -> answer result state |> NativeHandlerResult.completed
+        | None -> NativeHandlerResult.raiseException ctx.BaseClassTypes.SynchronizationLockException ctx.State
+        | Some (SyncBlockMonitor.Progress.Returns (result, state)) ->
+            answer result state |> NativeHandlerResult.completed
         // CoreCLR calls the context's `Wait` with a handle to the event that the thread would sleep on.
-        | SyncBlockMonitor.Progress.Sleeps _ when contextDoesTheWaiting ctx ->
+        | Some (SyncBlockMonitor.Progress.Sleeps _) when contextDoesTheWaiting ctx ->
             failwith
                 $"%s{operation}: thread %O{ctx.Thread} has to wait on the monitor of %O{addr}, and its SynchronizationContext has asked to do the thread's waits (SetWaitNotificationRequired). PawPrint cannot call SynchronizationContext.Wait for a Monitor call."
-        | SyncBlockMonitor.Progress.Sleeps (sleep, state) ->
+        | Some (SyncBlockMonitor.Progress.Sleeps (sleep, state)) ->
             state
             |> IlMachineState.mapFrame
                 ctx.Thread
@@ -223,8 +227,9 @@ module NativeMonitor =
             let addr =
                 addressFromObjectHandle operation ctx.BaseClassTypes state instruction.Arguments.[0]
 
-            let state = SyncBlockMonitor.pulse ctx.Thread addr state
-            NativeHandlerResult.completed state
+            match SyncBlockMonitor.pulse ctx.Thread addr state with
+            | Some state -> NativeHandlerResult.completed state
+            | None -> NativeHandlerResult.raiseException ctx.BaseClassTypes.SynchronizationLockException state
         | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack)"
 
     let private pulseAll (ctx : NativeCallContext) : NativeHandlerResult =
@@ -246,8 +251,9 @@ module NativeMonitor =
             let addr =
                 addressFromObjectHandle operation ctx.BaseClassTypes state instruction.Arguments.[0]
 
-            let state = SyncBlockMonitor.pulseAll ctx.Thread addr state
-            NativeHandlerResult.completed state
+            match SyncBlockMonitor.pulseAll ctx.Thread addr state with
+            | Some state -> NativeHandlerResult.completed state
+            | None -> NativeHandlerResult.raiseException ctx.BaseClassTypes.SynchronizationLockException state
         | _ -> NativeCall.refuseDeclaration ctx "void (ObjectHandleOnStack)"
 
     let private exitSlowpath (ctx : NativeCallContext) : NativeHandlerResult =
@@ -303,7 +309,7 @@ module NativeMonitor =
                 ctx
                 operation
                 addr
-                (SyncBlockMonitor.enter ctx.Thread addr None)
+                (SyncBlockMonitor.enter ctx.Thread addr None >> Some)
                 (fun entered state ->
                     if not entered then
                         failwith
@@ -338,7 +344,7 @@ module NativeMonitor =
 
             let timeout = timeoutArgument operation instruction.Arguments.[1]
 
-            waitingCall ctx operation addr (SyncBlockMonitor.enter ctx.Thread addr timeout) (answerBool ctx)
+            waitingCall ctx operation addr (SyncBlockMonitor.enter ctx.Thread addr timeout >> Some) (answerBool ctx)
         | _ -> NativeCall.refuseDeclaration ctx "int (ObjectHandleOnStack, int)"
 
     /// `System.Threading.Monitor`'s natives, keyed by the native each implements. Only .NET 10's
