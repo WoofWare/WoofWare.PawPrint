@@ -19,9 +19,9 @@ accessors whose handler only refuses by name (MD5, SHA-1, SHA-384, SHA-512, thre
 
 ## What an answer depends on (read)
 
-The shim (`src/native/libs/System.Security.Cryptography.Native`) loads whichever OpenSSL the machine has, and
-`NativeCryptoNative` models no version of it. `opensslshim.h` sorts OpenSSL's functions into `REQUIRED_FUNCTION`, which
-every OpenSSL the shim loads must have, and `LIGHTUP_FUNCTION`, which may be missing. That gives three groups:
+The shim (`src/native/libs/System.Security.Cryptography.Native`) loads whichever OpenSSL the machine has.
+`opensslshim.h` sorts OpenSSL's functions into `REQUIRED_FUNCTION`, which every OpenSSL the shim loads must have, and
+`LIGHTUP_FUNCTION`, which may be missing. That gives three groups:
 
 1. **Every OpenSSL has it, and its output is a function of its input.** MD5, SHA-1, SHA-256, SHA-384 and SHA-512; HMAC;
    PBKDF2 (`PKCS5_PBKDF2_HMAC`); AES in CBC, ECB, CFB, GCM and CCM; 3DES.
@@ -91,6 +91,22 @@ Group 2 needs an answer to "which OpenSSL does this machine have?".
    neighbouring one or from OpenSSL's documentation.
 2. **Refuse all of group 2.** HKDF stays unusable, because its class constructor asks.
 
+*Measured* on 2026-12-22 with real .NET 10.0.15 on linux-arm64, in Debian and Ubuntu containers with the distribution's
+own OpenSSL package:
+
+| | 1.1.1w | 3.0.2 | 3.0.22 | 3.5.10 | 3.6.5 |
+|---|---|---|---|---|---|
+| `SafeEvpPKeyHandle.OpenSslVersion` | `0x1010117f` | `0x30000020` | `0x30000160` | `0x305000a0` | `0x30600050` |
+| SHA-3, SHAKE, HMAC over SHA-3 | yes | yes | yes | yes | yes |
+| ChaCha20-Poly1305 | yes | yes | yes | yes | yes |
+| HKDF runs in | managed code | OpenSSL | OpenSSL | OpenSSL | OpenSSL |
+| KMAC | no | yes | yes | yes | yes |
+| `Shake256.Read` | throws | throws | throws | yes | yes |
+| ML-KEM, ML-DSA, SLH-DSA | no | no | no | yes | yes |
+
+Each algorithm gave the same output on every version that has it, for the one input tried. DES and RC2 worked on all
+five, so none of these machines lacked the `legacy` provider.
+
 ### Decision C: what randomised operations return
 
 They draw on the simulated kernel's randomness, as `CryptoNative_GetRandomBytes` does, and so replay from the kernel's
@@ -123,7 +139,7 @@ One PR each, unless a stage says otherwise.
 8. **AES** in CBC, ECB and CFB, then **AES-GCM**, then **AES-CCM**, then 3DES. CoreLib always pads for itself, so OpenSSL's own
    padding, which is on until turned off, is refused. So is an output buffer that partly overlaps the input, on which
    OpenSSL's versions differ.
-9. **The OpenSSL version**, then SHA-3 and SHAKE, HKDF and ChaCha20-Poly1305.
+9. **The OpenSSL version** (`KernelConfig.OpenSslVersion`, done), then SHA-3 and SHAKE, HKDF and ChaCha20-Poly1305.
 10. **RSA, then elliptic curves.** Needs a plan of its own.
 11. **The Apple shim** for the same algorithms. A guest reaches it only on an emulated Darwin kernel, and the
     implementations are shared, so each part can follow its OpenSSL counterpart whenever a guest needs it.

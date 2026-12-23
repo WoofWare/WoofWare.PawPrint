@@ -129,6 +129,7 @@ module TestKernelConfigSplit =
             match config.CLibrary with
             | None -> kernel
             | Some library -> EmulatedKernel.withCLibrary "reference" library kernel
+        |> EmulatedKernel.withOpenSslVersion config.OpenSslVersion
         |> EmulatedKernel.withOptimalMaxSpinWaitsPerSpinIteration config.OptimalMaxSpinWaitsPerSpinIteration
 
     let private ownerGen : Gen<InodeOwner> =
@@ -194,6 +195,7 @@ module TestKernelConfigSplit =
             let! spins = Gen.choose (1, 12)
             let! epochMs = Gen.choose (0, 1_000_000) |> Gen.map (fun n -> int64 n * 1_000_000L)
             let! cLibrary = Gen.elements [ None ; Some (CLibrary.ofPlatform platform) ]
+            let! openSslVersion = Gen.elements [ OpenSslVersion.V1_1_1w ; OpenSslVersion.V3_5_10 ]
             let! currentDirectory = Gen.elements [ absolute "/" ; absolute "/outer/inner" ]
             let! processPath = Gen.elements [ UnixSystem.defaultProcessPath ; Some (absolute "/usr/bin/dotnet") ; None ]
             let! fileSystem = seedGen
@@ -282,6 +284,7 @@ module TestKernelConfigSplit =
                     WallClockEpochMs = epochMs
                     UnixPlatform = platform
                     CLibrary = cLibrary
+                    OpenSslVersion = openSslVersion
                     CurrentDirectory = currentDirectory
                     ProcessPath = processPath
                     FileSystem = fileSystem

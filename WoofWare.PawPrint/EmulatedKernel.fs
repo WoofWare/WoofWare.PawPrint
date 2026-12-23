@@ -608,6 +608,8 @@ type EmulatedKernel =
         /// exception message is in (`StrErrorR`). It matches the platform's
         /// flavour; see `CLibrary.suits`.
         CLibrary : CLibrary
+        /// The OpenSSL that the process's cryptography shim loads.
+        OpenSslVersion : OpenSslVersion
         /// System.Native's own signal state: see `PosixSignalShim`. Userspace
         /// state rather than kernel state, like `ProcessRandom`: the shim keeps
         /// it in its own globals, and no syscall reports it.
@@ -1007,6 +1009,10 @@ module EmulatedKernel =
     [<Literal>]
     let maxOptimalMaxSpinWaitsPerSpinIteration : int = 12
 
+    /// The OpenSSL a process gets unless it is configured otherwise: Debian trixie's, which is a release
+    /// with long-term support.
+    let defaultOpenSslVersion : OpenSslVersion = OpenSslVersion.V3_5_10
+
     /// Default for `Thread.OptimalMaxSpinWaitsPerSpinIteration` a freshly-
     /// minted simulated process reports. Derived from the same formula
     /// CoreCLR's real measurement feeds
@@ -1320,6 +1326,7 @@ module EmulatedKernel =
             NativeMemoryPool = NativeMemoryPool.empty
             ProcessRandom = processRandom
             CLibrary = CLibrary.ofPlatform platform
+            OpenSslVersion = defaultOpenSslVersion
             PosixSignalShim = PosixSignalShim.initial
             CopyFileRangeSupport = CopyFileRangeSupport.Unprobed
             DirectoryStreamFds = Map.empty
@@ -1444,6 +1451,12 @@ module EmulatedKernel =
         {
             Machine = machine
             Process = ProcessLaunch.withCurrentDirectory directory image.Process
+        }
+
+    /// Give the process's cryptography shim `version` to load.
+    let withOpenSslVersion (version : OpenSslVersion) (kernel : EmulatedKernel) : EmulatedKernel =
+        { kernel with
+            OpenSslVersion = version
         }
 
     /// Run the process against `library`, which must suit the platform's
@@ -2132,6 +2145,9 @@ type KernelConfig =
         /// `UnixPlatform`'s flavour runs by default (`CLibrary.ofPlatform`); one
         /// that does not suit the flavour is refused.
         CLibrary : CLibrary option
+        /// The OpenSSL installed on the simulated machine, which `SafeEvpPKeyHandle.OpenSslVersion`
+        /// reports. Defaults to `EmulatedKernel.defaultOpenSslVersion`.
+        OpenSslVersion : OpenSslVersion
         /// Current working directory the guest observes via
         /// `Environment.CurrentDirectory`, and against which it resolves every
         /// relative `Path.GetFullPath`. Obtain one with
@@ -2349,6 +2365,7 @@ type KernelConfig =
             WallClockEpochMs = 0L
             UnixPlatform = UnixSystem.defaultUnixPlatform
             CLibrary = None
+            OpenSslVersion = EmulatedKernel.defaultOpenSslVersion
             CurrentDirectory = UnixSystem.defaultCurrentDirectory
             ProcessPath = UnixSystem.defaultProcessPath
             FileSystem = FileSystemSeed.empty
@@ -2542,6 +2559,8 @@ type ProcessConfig =
         CoreDumps : CoreDumps
         /// See `KernelConfig.CLibrary`.
         CLibrary : CLibrary option
+        /// See `KernelConfig.OpenSslVersion`.
+        OpenSslVersion : OpenSslVersion
         /// See `KernelConfig.OptimalMaxSpinWaitsPerSpinIteration`.
         OptimalMaxSpinWaitsPerSpinIteration : int
     }
@@ -2618,8 +2637,8 @@ module ProcessConfig =
 
     /// The kernel of the process `config` describes, the process `pid` of
     /// `system`: the userspace a CoreCLR process has set up by `Main`
-    /// (`EmulatedKernel.ofProcess`), with `config`'s C library and spin-wait
-    /// count. The machine in `system` is changed. Refusals name the knob
+    /// (`EmulatedKernel.ofProcess`), with `config`'s C library, OpenSSL and
+    /// spin-wait count. The machine in `system` is changed. Refusals name the knob
     /// `knobs.X`, where `knobs` names the configuration record that holds it.
     let kernelOfProcess
         (knobs : string)
@@ -2634,6 +2653,7 @@ module ProcessConfig =
             match config.CLibrary with
             | None -> kernel
             | Some library -> EmulatedKernel.withCLibrary $"%s{knobs}.CLibrary" library kernel
+        |> EmulatedKernel.withOpenSslVersion config.OpenSslVersion
         |> EmulatedKernel.withOptimalMaxSpinWaitsPerSpinIteration config.OptimalMaxSpinWaitsPerSpinIteration
 
 [<RequireQualifiedAccess>]
@@ -2840,6 +2860,7 @@ module KernelConfig =
                 StandardStreams = config.StandardStreams
                 CoreDumps = config.CoreDumps
                 CLibrary = config.CLibrary
+                OpenSslVersion = config.OpenSslVersion
                 OptimalMaxSpinWaitsPerSpinIteration = config.OptimalMaxSpinWaitsPerSpinIteration
             }
 

@@ -102,6 +102,7 @@
     <Compile Include="Native\PosixSignalShim.fs" />
     <Compile Include="Native\ProcessRandom.fs" />
     <Compile Include="Native\CLibrary.fs" />
+    <Compile Include="Native\OpenSslVersion.fs" />
     <Compile Include="Native\KernelRefusal.fs" />
     <Compile Include="Native\ClockPal.fs" />
     <Compile Include="Native\EnvironmentPal.fs" />

@@ -38,13 +38,11 @@ open System.Collections.Immutable
 /// The OpenSSL under the shim is not pinned with the runtime. `opensslshim.c` `dlopen`s
 /// whichever `libssl` the machine has: the version `DOTNET_OPENSSL_VERSION_OVERRIDE` names if
 /// that loads, else `libssl.so.3`, then `1.1`, then older. Its version is therefore a fact about
-/// the machine, as the C library's is, and can change under an unchanged runtime. PawPrint
-/// models no OpenSSL version, so an entry point here answers only what every OpenSSL the shim
-/// loads would answer, and refuses where they differ. An entry point whose answer is the
-/// version itself, or depends on it, needs the version as explicit host data, as `CLibrary` is
-/// for the C library, rather than a constant here. Examples are `CryptoNative_OpenSslVersionNumber`
-/// and the error codes and strings `CryptoNative_ErrGetExceptionError` and
-/// `CryptoNative_ErrErrorStringN` report, which differ between 1.1 and 3.x.
+/// the machine, as the C library's is, and can change under an unchanged runtime. It is host data
+/// here too (`KernelConfig.OpenSslVersion`). An entry point that does not consult it answers only what
+/// every OpenSSL the shim loads would answer, and refuses where they differ. The error codes and strings
+/// `CryptoNative_ErrGetExceptionError` and `CryptoNative_ErrErrorStringN` report differ between 1.1 and
+/// 3.x, and are not modelled.
 [<RequireQualifiedAccess>]
 module NativeCryptoNative =
     /// `EVP_MAX_MD_SIZE` from `<openssl/evp.h>`: the largest digest any `EVP_MD` produces,
@@ -697,7 +695,7 @@ module NativeCryptoNative =
             // MAC; `EVP_MAC_final`, which .NET 11 calls on OpenSSL 3 for every digest but MD5, fails.
             if room < mac.Length && algorithm <> EvpDigestAlgorithm.Md5 then
                 failwith
-                    $"%s{operation}: *len is %d{room}, but %O{handle} produces %d{mac.Length} bytes. CoreLib always passes a buffer that holds the whole MAC, so this is a hand-rolled P/Invoke. What a short buffer does depends on the runtime and the OpenSSL version, which PawPrint does not model."
+                    $"%s{operation}: *len is %d{room}, but %O{handle} produces %d{mac.Length} bytes. CoreLib always passes a buffer that holds the whole MAC, so this is a hand-rolled P/Invoke. What a short buffer does depends on the runtime and the OpenSSL version, and PawPrint does not model it."
 
             let md =
                 NativeSystemNative.bufferPointerArgument operation "md" instruction.Arguments.[1]
@@ -878,10 +876,10 @@ module NativeCryptoNative =
                 | StorageLocation.RangeOverlap.Disjoint -> ()
                 | StorageLocation.RangeOverlap.Overlapping (storage, saltOffset, destinationOffset) ->
                     failwith
-                        $"%s{operation}: salt and destination overlap: the salt is the %d{saltLength} bytes at offset %d{saltOffset} of %O{storage}, and the key's blocks before its last one are the %d{writtenBeforeLastBlock} bytes at offset %d{destinationOffset}. OpenSSL 1.1.1 reads the salt again for each block, after writing the ones before it, and OpenSSL 3 copies it first, so the key depends on the version, which PawPrint does not model. Derive the key into a buffer apart from the salt."
+                        $"%s{operation}: salt and destination overlap: the salt is the %d{saltLength} bytes at offset %d{saltOffset} of %O{storage}, and the key's blocks before its last one are the %d{writtenBeforeLastBlock} bytes at offset %d{destinationOffset}. OpenSSL 1.1.1 reads the salt again for each block, after writing the ones before it, and OpenSSL 3 copies it first, so the key depends on the version, and PawPrint gives neither answer. Derive the key into a buffer apart from the salt."
                 | StorageLocation.RangeOverlap.Undecidable sharedStorage ->
                     failwith
-                        $"%s{operation}: PawPrint cannot tell whether salt and destination overlap: both lie in %A{sharedStorage}, but at least one has no flat byte offset to compare. If they do, the key depends on the version of OpenSSL, which PawPrint does not model. Derive the key into a buffer apart from the salt."
+                        $"%s{operation}: PawPrint cannot tell whether salt and destination overlap: both lie in %A{sharedStorage}, but at least one has no flat byte offset to compare. If they do, the key depends on the version of OpenSSL, and PawPrint gives neither answer. Derive the key into a buffer apart from the salt."
 
             let key = Pbkdf2.derive algorithm password salt iterations destinationLength
 
@@ -1018,7 +1016,7 @@ module NativeCryptoNative =
                 match cipher, keyLength with
                 | BlockCipher.TripleDes, 128 ->
                     failwith
-                        $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Block (cipher, mode)} takes %d{8 * keyBytes} bits. OpenSSL refuses the key, and real .NET throws a CryptographicException whose text depends on the version of OpenSSL, which PawPrint does not model. CoreLib asks for this only in the one-shot methods of a TripleDES whose key is 16 bytes: give it all 24, or use CreateEncryptor or CreateDecryptor."
+                        $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Block (cipher, mode)} takes %d{8 * keyBytes} bits. OpenSSL refuses the key, and real .NET throws a CryptographicException whose text depends on the version of OpenSSL, and PawPrint does not model it. CoreLib asks for this only in the one-shot methods of a TripleDES whose key is 16 bytes: give it all 24, or use CreateEncryptor or CreateDecryptor."
                 | _ ->
                     failwith
                         $"%s{operation}: keyLength is %d{keyLength}, but %O{EvpCipherAlgorithm.Block (cipher, mode)} takes %d{8 * keyBytes} bits. CoreLib chooses the cipher by the length of the key, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
@@ -1173,7 +1171,7 @@ module NativeCryptoNative =
             ()
         | StorageLocation.RangeOverlap.Overlapping (storage, inputOffset, outputOffset) ->
             failwith
-                $"%s{operation}: `in` and `out` overlap: they are the %d{inl} bytes at offset %d{inputOffset} and the %d{heldBack + inl} at offset %d{outputOffset} of %O{storage}, counting the %d{heldBack} held back from earlier input. OpenSSL 1.1 rejects that and OpenSSL 3 does not check for it, and PawPrint models no version. Make the buffers the same one, or separate."
+                $"%s{operation}: `in` and `out` overlap: they are the %d{inl} bytes at offset %d{inputOffset} and the %d{heldBack + inl} at offset %d{outputOffset} of %O{storage}, counting the %d{heldBack} held back from earlier input. OpenSSL 1.1 rejects that and OpenSSL 3 does not check for it, and PawPrint gives neither answer. Make the buffers the same one, or separate."
         | StorageLocation.RangeOverlap.Undecidable sharedStorage ->
             failwith
                 $"%s{operation}: PawPrint cannot tell whether `in` and `out` overlap: both lie in %A{sharedStorage}, but at least one has no flat byte offset to compare. OpenSSL allows only an output buffer that is the input's own or apart from it."
@@ -1239,6 +1237,20 @@ module NativeCryptoNative =
         | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
             pushInt32 1 ctx state
         | _ -> NativeCall.refuseDeclaration ctx "int ()"
+
+    let private openSslVersionNumber (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int64_t CryptoNative_OpenSslVersionNumber(void)`: `OpenSSL_version_num()`.
+        | [], MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
+            state
+            |> IlMachineState.pushToEvalStack'
+                (EvalStackValue.Int64 (Int64Source.Verbatim (OpenSslVersion.number state.Kernel.OpenSslVersion)))
+                ctx.Thread
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "long ()"
 
     let private evpCipherCreatePartial (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
@@ -1634,7 +1646,7 @@ module NativeCryptoNative =
             // is not positive is the linked OpenSSL's, which PawPrint does not model.
             if num <= 0 then
                 failwith
-                    $"%s{operation}: num is %d{num}. CoreLib asks only for a non-empty span's length, so this is a hand-rolled P/Invoke, and what RAND_bytes answers for a count that is not positive depends on the OpenSSL version the shim links, which PawPrint does not model."
+                    $"%s{operation}: num is %d{num}. CoreLib asks only for a non-empty span's length, so this is a hand-rolled P/Invoke, and what RAND_bytes answers for a count that is not positive depends on the OpenSSL version the shim links, and PawPrint does not model it."
 
             let buf =
                 NativeSystemNative.bufferPointerArgument operation "buf" instruction.Arguments.[0]
@@ -1770,6 +1782,11 @@ module NativeCryptoNative =
             evpCipher (EvpCipherAlgorithm.AesGcm AesKeySize.Aes192)
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes256Gcm"),
             evpCipher (EvpCipherAlgorithm.AesGcm AesKeySize.Aes256)
+            NativeIdentity.PInvoke (
+                "libSystem.Security.Cryptography.Native.OpenSsl",
+                "CryptoNative_OpenSslVersionNumber"
+            ),
+            openSslVersionNumber
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_OpenSslAvailable"),
             openSslAvailable
             NativeIdentity.PInvoke (
