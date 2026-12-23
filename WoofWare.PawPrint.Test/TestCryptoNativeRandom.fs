@@ -230,11 +230,15 @@ using System.Runtime.InteropServices;
 
 public unsafe class Program
 {{
+    [DllImport("libSystem.Security.Cryptography.Native.OpenSsl", EntryPoint = "CryptoNative_EnsureOpenSslInitialized")]
+    static extern int EnsureOpenSslInitialized();
+
     [DllImport("libSystem.Security.Cryptography.Native.OpenSsl", EntryPoint = "CryptoNative_GetRandomBytes")]
     static extern int GetRandomBytes(byte* buf, int num);
 
     public static int Main(string[] args)
     {{
+        if (EnsureOpenSslInitialized() != 0) return 250;
         byte* storage = stackalloc byte[16];
         return GetRandomBytes(%s{buffer}, %s{num});
     }}

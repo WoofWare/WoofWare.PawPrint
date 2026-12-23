@@ -185,6 +185,7 @@ public unsafe class Program
 {
     const string Lib = "libSystem.Security.Cryptography.Native.OpenSsl";
 
+    [DllImport(Lib, EntryPoint = "CryptoNative_EnsureOpenSslInitialized")] static extern int EnsureOpenSslInitialized();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpMd5")] static extern IntPtr EvpMd5();
     [DllImport(Lib, EntryPoint = "CryptoNative_EvpSha256")] static extern IntPtr EvpSha256();
     [DllImport(Lib, EntryPoint = "CryptoNative_HmacCreate")] static extern IntPtr HmacCreate(byte* key, int keyLen, IntPtr md);
@@ -221,6 +222,7 @@ public unsafe class Program
 
     public static int Main(string[] args)
     {
+        if (EnsureOpenSslInitialized() != 0) return 250;
         IntPtr sha256 = EvpSha256();
         byte[] keyBytes = new byte[] { (byte)'k', (byte)'e', (byte)'y' };
         byte[] dataBytes = new byte[] { (byte)'a', (byte)'b', (byte)'c' };
