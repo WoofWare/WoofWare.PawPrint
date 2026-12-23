@@ -399,6 +399,7 @@
     <Compile Include="TestNonCryptoRandom.fs" />
     <Compile Include="TestMinipalRandom.fs" />
     <Compile Include="TestTempName.fs" />
+    <Compile Include="TestRealPath.fs" />
     <Compile Include="TestFloatNaN.fs" />
     <Compile Include="TestFloatToInteger.fs" />
     <Compile Include="TestConvertToIntegerNative.fs" />
