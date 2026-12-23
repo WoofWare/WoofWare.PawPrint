@@ -2733,6 +2733,17 @@ module IlMachineManagedByref =
                         failwith
                             $"TODO: storing %d{byteCount} bytes into %s{storage} would write into field %O{field.Id}, which holds a cell of another type than it declares (%O{field.Type}): %O{field.Contents}. Bytes written into the cell would be read back as a value of the cell's type"
 
+    /// The byte offset, within `value`, of the cell that `steps` reach from it. Each step is a
+    /// `Field`.
+    let rec private offsetOfFieldSteps (value : CliType) (steps : ByrefProjection list) : int =
+        match steps with
+        | [] -> 0
+        | ByrefProjection.Field field :: rest ->
+            let fieldOffset, _ = CliType.getFieldLayoutById field value
+            fieldOffset + offsetOfFieldSteps (CliType.getFieldById field value) rest
+        | (ByrefProjection.ReinterpretAs _ | ByrefProjection.ByteOffset _) :: _ ->
+            failwith $"interpreter bug: asked for the offset of %O{steps}, which are not all `Field` steps"
+
     /// What a store of bytes takes an array element it reaches to be.
     [<RequireQualifiedAccess>]
     type private ArrayElementTakenFor =
@@ -3838,15 +3849,35 @@ module IlMachineManagedByref =
                     if offset >= 0 && bytes.Length <= cellSize - offset then
                         // A chain of `Field` steps is a store whose width is its value's, into the
                         // struct that holds the field it names when it is wider than the field.
+                        // The fields looked at are those of the whole root, or of the object the
+                        // root is a field of, and not only those of the struct the store lands in:
+                        // explicit layout can put a field of an enclosing struct over the same
+                        // bytes.
                         match cell, baseClassTypes with
-                        | CliType.ValueType fields, Some baseClassTypes when isFieldNavigationAlone ->
-                            refuseBytesIntoAFieldHoldingAnotherType
-                                baseClassTypes
-                                state
-                                $"%O{src}"
-                                fields
-                                offset
-                                bytes.Length
+                        | CliType.ValueType _, Some baseClassTypes when isFieldNavigationAlone ->
+                            let fromRoot = offset + offsetOfFieldSteps rootValue projs
+
+                            match ByrefContainer.tryOfRoot state.ManagedHeap outerRoot with
+                            | Some (ByteStorageIdentity.HeapObject addr, rootOffset) ->
+                                refuseBytesIntoAFieldHoldingAnotherType
+                                    baseClassTypes
+                                    state
+                                    $"%O{addr}"
+                                    (ManagedHeap.get addr state.ManagedHeap).Contents
+                                    (rootOffset + int64<int> fromRoot |> byteViewOffsetWithinInt32 projs)
+                                    bytes.Length
+                            | Some _
+                            | None ->
+                                match rootValue with
+                                | CliType.ValueType root ->
+                                    refuseBytesIntoAFieldHoldingAnotherType
+                                        baseClassTypes
+                                        state
+                                        $"%O{src}"
+                                        root
+                                        fromRoot
+                                        bytes.Length
+                                | _ -> ()
                         | _, _ -> ()
 
                         let namedCell =
