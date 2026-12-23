@@ -1,6 +1,6 @@
 # Implement the cryptographic primitives behind System.Security.Cryptography
 
-Status: stages 1 to 7 are done, and of stage 8 AES in CBC, ECB and CFB. The decisions below were Patrick's, made on
+Status: stages 1 to 7 are done, and of stage 8 AES in CBC, ECB, CFB and GCM. The decisions below were Patrick's, made on
 2026-12-22.
 
 Measured 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`

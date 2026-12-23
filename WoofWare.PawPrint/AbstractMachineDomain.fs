@@ -173,15 +173,19 @@ type AesMode =
 [<RequireQualifiedAccess>]
 type EvpCipherAlgorithm =
     | Aes of AesKeySize * AesMode
+    /// AES in Galois/Counter Mode (NIST SP 800-38D), which authenticates as well as encrypts.
+    | AesGcm of AesKeySize
 
     override this.ToString () =
         match this with
         | EvpCipherAlgorithm.Aes (size, mode) -> $"%O{size}-%O{mode}"
+        | EvpCipherAlgorithm.AesGcm size -> $"%O{size}-GCM"
 
-/// Opaque handle for one `EVP_CIPHER_CTX` minted by `CryptoNative_EvpCipherCreate2`. Round-trips
-/// through guest code as an `IntPtr` (see `OpenSslPointer.EvpCipherCtx`), wrapped by the BCL in a
-/// `SafeEvpCipherCtxHandle`. Globally scoped within the `IlMachineState`; never reused after
-/// `CryptoNative_EvpCipherDestroy`, so that use-after-free is caught at the use site.
+/// Opaque handle for one `EVP_CIPHER_CTX` minted by `CryptoNative_EvpCipherCreate2` or
+/// `CryptoNative_EvpCipherCreatePartial`. Round-trips through guest code as an `IntPtr` (see
+/// `OpenSslPointer.EvpCipherCtx`), wrapped by the BCL in a `SafeEvpCipherCtxHandle`. Globally scoped
+/// within the `IlMachineState`; never reused after `CryptoNative_EvpCipherDestroy`, so that
+/// use-after-free is caught at the use site.
 type EvpCipherCtxHandle =
     | EvpCipherCtxHandle of int64
 
@@ -202,7 +206,8 @@ type OpenSslPointer =
     | HmacCtx of HmacCtxHandle
     /// `const EVP_CIPHER*`: what `CryptoNative_EvpAes128Cbc` and its siblings return.
     | EvpCipher of EvpCipherAlgorithm
-    /// `EVP_CIPHER_CTX*`: what `CryptoNative_EvpCipherCreate2` returns.
+    /// `EVP_CIPHER_CTX*`: what `CryptoNative_EvpCipherCreate2` and `CryptoNative_EvpCipherCreatePartial`
+    /// return.
     | EvpCipherCtx of EvpCipherCtxHandle
 
     override this.ToString () =
