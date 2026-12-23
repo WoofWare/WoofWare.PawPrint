@@ -186,7 +186,8 @@ module TestOraclePolicy =
     [<Test>]
     let ``the oracle refuses a case that gives its seed's root an owner`` () : unit =
         let case =
-            TestImpureCases.registeredEverywhere
+            TestImpureCases.registrations
+            |> List.map _.Case
             |> List.find (fun case -> case.FileName = "AssemblyLocationEmpty.cs")
 
         let rootOwned =
@@ -241,7 +242,8 @@ module TestOraclePolicy =
         // happens to the one that tries. Refused before the guest runs, so the
         // diagnostic does not depend on how far the interpreter got.
         let case =
-            TestImpureCases.registeredEverywhere
+            TestImpureCases.registrations
+            |> List.map _.Case
             |> List.find (fun case -> case.FileName = "AssemblyLocationEmpty.cs")
 
         let forced =
@@ -266,7 +268,8 @@ module TestOraclePolicy =
         // that ignored the policy, or ran the oracle and discarded its answer, would let
         // this pass.
         let divergent =
-            TestImpureCases.registeredEverywhere
+            TestImpureCases.registrations
+            |> List.map _.Case
             |> List.find (fun case -> case.FileName = "AssemblyLocationEmpty.cs")
 
         divergent.Oracle |> shouldEqual OraclePolicy.Never
@@ -297,7 +300,8 @@ module TestOraclePolicy =
         // fixture -- so the divergence is manufactured by declaring the real runtime's
         // answer as the expected one.
         let divergent =
-            TestImpureCases.registeredEverywhere
+            TestImpureCases.registrations
+            |> List.map _.Case
             |> List.find (fun case -> case.FileName = "AssemblyLocationEmpty.cs")
 
         let forced =

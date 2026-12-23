@@ -25,7 +25,7 @@ using System.Text;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): a1 -> a2 -> ... -> a32 -> atarget (32 traversals,
+// Seed (see SymlinkLimitSeeded.fs): a1 -> a2 -> ... -> a32 -> atarget (32 traversals,
 // which every Unix permits); b1 -> ... -> b33 -> btarget (33, which Linux
 // permits and macOS refuses); c1 -> ... -> c41 -> ctarget (41, which no Unix
 // permits). The kernel under test is the default, LinuxX64.

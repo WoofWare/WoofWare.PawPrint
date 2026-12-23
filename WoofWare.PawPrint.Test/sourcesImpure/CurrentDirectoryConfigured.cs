@@ -13,7 +13,7 @@ using System.IO;
 // KernelConfig.CurrentDirectory was set to, and this program echoes it to
 // stdout so that the F# registration (which built it in the first place) can
 // assert the exact bytes. That keeps a single source of truth for each case,
-// and lets one guest source cover every configuration TestImpureCases
+// and lets one guest source cover every configuration CurrentDirectoryConfigured.fs
 // registers it under: the root default, an ordinary path, a path whose UTF-8
 // encoding overflows CoreLib's 256-byte stackalloc, and a multi-byte path
 // whose *character* count would not.

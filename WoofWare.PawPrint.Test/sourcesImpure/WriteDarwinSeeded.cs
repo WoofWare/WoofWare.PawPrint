@@ -44,7 +44,7 @@ using System.Runtime.InteropServices;
 //
 // The exit code is the index of the first check that failed; 0 means all passed.
 //
-// Seed (see TestImpureCases): f = "hello".
+// Seed (see WriteDarwinSeeded.fs): f = "hello".
 class Program
 {
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_Open", SetLastError = true)]

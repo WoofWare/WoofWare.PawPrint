@@ -8,7 +8,7 @@ using System.Runtime.ExceptionServices;
 // The reason it must exist: every fact the differential test checks is *also* satisfied by a
 // handler that writes null and does nothing else, because after a capture PawPrint's unwinder
 // re-renders `_stackTraceString` anyway and no managed code ever decodes `_stackTrace`. So the
-// differential test cannot tell an honest implementation from a stub. `TestImpureCases`
+// differential test cannot tell an honest implementation from a stub. `ExceptionDispatchInfoCaptureState.fs`
 // inspects the terminal state instead: the captured dispatch state must hold the very token the
 // unwind minted, and that token must map to the real frames.
 //

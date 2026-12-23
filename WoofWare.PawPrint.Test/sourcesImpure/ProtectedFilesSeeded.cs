@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 // Another user's link and file in a sticky world-writable /tmp, opened by an
 // unprivileged process, under whichever fs.protected_* sysctls the
-// registration configures (see TestImpureCases).
+// registration configures (see ProtectedFilesSeeded.fs).
 //
 // PawPrint-only: the oracle materialises a seed as whoever runs the tests and
 // cannot give it another owner, and the answers here depend on the configured
@@ -14,7 +14,7 @@ using System.Runtime.InteropServices;
 // asserts which opens each configuration refuses. Errnos come from the raw
 // shim rather than from a caught exception, as in ForeignOwnedSeed.cs.
 //
-// Seed (see TestImpureCases.protectedFilesSeed): / is 0:0 and 0755; etc/ is
+// Seed (see `protectedFilesSeed` in ProtectedFilesSeeded.fs): / is 0:0 and 0755; etc/ is
 // 0:0 and 0755 holding passwd (0:0, 0644); tmp/ is 0:0 and 01777, holding
 //   theirs   2000:2000  0666   a regular file
 //   link     2000:2000         a symbolic link to /etc/passwd

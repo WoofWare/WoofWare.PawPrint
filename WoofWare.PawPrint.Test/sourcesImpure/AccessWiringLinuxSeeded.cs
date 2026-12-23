@@ -13,7 +13,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): f (0o644), x (0o100), o (0o001), z (0o000),
+// Seed (see AccessWiringSeeded.fs): f (0o644), x (0o100), o (0o001), z (0o000),
 // d/ (0o000), lf -> f.
 class Program
 {

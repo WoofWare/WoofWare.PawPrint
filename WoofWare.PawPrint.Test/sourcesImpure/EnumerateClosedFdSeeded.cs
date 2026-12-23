@@ -29,7 +29,7 @@ using System.Runtime.InteropServices;
 //
 // The exit code is the index of the first check that failed; 0 means all passed.
 //
-// Seed (see TestImpureCases.enumerateClosedFdSeed): gone/ (an empty directory)
+// Seed (see `enumerateClosedFdSeed` in EnumerateClosedFdSeeded.fs): gone/ (an empty directory)
 // and f (a file).
 class Program
 {

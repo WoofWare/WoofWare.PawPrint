@@ -8,7 +8,7 @@ using System.IO;
 //
 // Exits with 0, or with the index of the first check that failed.
 //
-// Seed (see TestImpureCases): tmp, a directory.
+// Seed (see TempFilesAndDirectories.fs): tmp, a directory.
 class Program
 {
     static int Main(string[] args)

@@ -24,7 +24,7 @@ using System.Runtime.InteropServices;
 //
 // The exit code is the index of the first check that failed; 0 means all passed.
 //
-// Seed (see TestImpureCases.enumerateWiringSeed): d/ holding "e" and
+// Seed (see `enumerateWiringSeed` in EnumerateWiringSeeded.fs): d/ holding "e" and
 // "\u4e2d\u4e2d".
 class Program
 {
