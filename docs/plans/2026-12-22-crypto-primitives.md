@@ -1,7 +1,7 @@
 # Implement the cryptographic primitives behind System.Security.Cryptography
 
-Status: stages 1 to 7 are done, and of stage 8 AES in CBC, ECB, CFB and GCM, and 3DES. The decisions below were
-Patrick's, made on 2026-12-22.
+Status: stages 1 to 7 and 9 are done, and of stage 8 AES in CBC, ECB, CFB and GCM, and 3DES. The decisions below
+were Patrick's, made on 2026-12-22.
 
 Measured 2026-12-22 on `origin/main` at `c61d09bb1`. *Read* means read from dotnet/runtime at the commits `flake.nix`
 pins (v10.0.15 and v11.0.0). The shim's C was read from GitHub at those commits.
@@ -100,6 +100,7 @@ own OpenSSL package:
 | SHA-3, SHAKE, HMAC over SHA-3 | yes | yes | yes | yes | yes |
 | ChaCha20-Poly1305 | yes | yes | yes | yes | yes |
 | HKDF runs in | managed code | OpenSSL | OpenSSL | OpenSSL | OpenSSL |
+| KBKDF runs in | managed code | OpenSSL | OpenSSL | OpenSSL | OpenSSL |
 | longest `info` HKDF takes, in bytes | no limit found | 2048 | 32768 | 32768 | no limit found |
 | KMAC | no | yes | yes | yes | yes |
 | `Shake256.Read` | throws | throws | throws | yes | yes |
@@ -141,7 +142,8 @@ One PR each, unless a stage says otherwise.
 8. **AES** in CBC, ECB and CFB, then **AES-GCM**, then **AES-CCM**, then 3DES. CoreLib always pads for itself, so OpenSSL's own
    padding, which is on until turned off, is refused. So is an output buffer that partly overlaps the input, on which
    OpenSSL's versions differ.
-9. **The OpenSSL version** (`KernelConfig.OpenSslVersion`, done), then SHA-3, SHAKE, HKDF and ChaCha20-Poly1305 (done), and KBKDF.
+9. **The OpenSSL version** (`KernelConfig.OpenSslVersion`, done), then SHA-3, SHAKE, HKDF, ChaCha20-Poly1305 and
+   KBKDF (done).
 10. **RSA, then elliptic curves.** Needs a plan of its own.
 11. **The Apple shim** for the same algorithms. A guest reaches it only on an emulated Darwin kernel, and the
     implementations are shared, so each part can follow its OpenSSL counterpart whenever a guest needs it.
