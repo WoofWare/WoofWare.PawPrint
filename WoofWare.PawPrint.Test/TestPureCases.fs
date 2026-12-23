@@ -125,6 +125,8 @@ module TestPureCases =
             """The guest calls `SystemNative_OpenAt`, `SystemNative_MkDirAt` and `SystemNative_UnlinkAt`, none of which .NET 10's libSystem.Native exports, so real .NET 10 raises `EntryPointNotFoundException` at the first call and the guest exits 100. PawPrint raises no `EntryPointNotFoundException` for a missing export: "SystemNative_OpenAt: .NET 10's libSystem.Native exports no such function". Un-park with `FileSystemSupportsLockingDirect.cs`. Verified to exit 100 on real .NET 10."""
             "FileSystemSupportsLockingDirect.cs",
             """The guest calls `SystemNative_FileSystemSupportsLocking`, which .NET 10's libSystem.Native does not export, so real .NET 10 raises `EntryPointNotFoundException` at the first call and the guest exits 100. PawPrint raises no `EntryPointNotFoundException` for a missing export: "SystemNative_FileSystemSupportsLocking: .NET 10's libSystem.Native exports no such function". Un-park when PawPrint knows which exports each runtime's native libraries carry and raises it. Verified to exit 100 on real .NET 10."""
+            "ZstandardDecoderNatives.cs",
+            """The guest calls Zstandard's entry points, none of which .NET 10's libSystem.IO.Compression.Native exports, so real .NET 10 raises `EntryPointNotFoundException` at the first call and the guest exits 100. PawPrint raises no `EntryPointNotFoundException` for a missing export: "ZSTD_minCLevel: .NET 10's libSystem.IO.Compression.Native exports no such function". Un-park with `FileSystemSupportsLockingDirect.cs`. Verified to exit 100 on real .NET 10."""
             "DelegateBindOpenGenericDefinitionStaticVirtual.cs",
             """`CreateDelegate` over a static virtual method of an open generic interface definition, `typeof(I<>).GetMethod("M")`. Unlike every other method of an open definition, real .NET *binds* it: `BindToMethod` sends a virtual target on a non-value type to a virtual call stub over the typical instantiation (comdelegate.cpp:1237-1244), or virtualises it when closed over an object, and neither path asks for a code address, so no `InvalidOperationException`; the delegate raises `EntryPointNotFoundException` when invoked. PawPrint cannot build that stub, because `FunctionPointerTarget.VirtualCallStub` names a closed declaring type. Measured: "TODO: Delegate_BindToMethodInfo was asked to bind Abstract, a static virtual method of the open generic definition". Un-park when a virtual call stub can be minted over a definition's typical instantiation. Verified to exit 0 on real .NET."""
         ]
@@ -147,6 +149,8 @@ module TestPureCases =
             "DelegateOpenStaticVirtualInvoke.cs", GuestEnding.ExitCode 10
             "AtCallsSeeded.cs", GuestEnding.ExitCode 100
             "FileSystemSupportsLockingDirect.cs", GuestEnding.ExitCode 100
+            "ZstandardDecoderNatives.cs", GuestEnding.ExitCode 100
+            "DecompressZstandard.cs", GuestEnding.ExitCode 100
             "MarshalStructureToPtrEnum.cs", GuestEnding.ExitCode 10
             "ReflectionInvokeAsyncCallMethod.cs", GuestEnding.ExitCode 10
         ]
