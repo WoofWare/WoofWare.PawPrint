@@ -2593,6 +2593,469 @@ module TestNullaryIlOp =
         runLdindOverCell NullaryIlOp.Ldind_i8 hashCell
         |> shouldEqual (EvalStackValue.Int64 (Int64Source.OpaqueHashBits 0x40L))
 
+    // --- A load of any kind over a cell of any kind ---
+    //
+    // `ldind.<type>` reads as many bytes as its type is wide, from the address it is handed, as
+    // that type. What the cell there holds decides nothing: `ldind.i4` at a `float` reads the
+    // float's bits as an int32, and `ldind.r8` at a `long` reads the long's bits as a double.
+    //
+    // The oracle is a byte image the test lays out itself. Each cell is built from a slice of
+    // that image with `GuestBytes`, and each expected value is decoded from the same slice with
+    // `GuestBytes`, so no expected value passes through the interpreter's own byte conversions.
+
+    /// A cell holding one number, by the type of field that holds it.
+    [<RequireQualifiedAccess>]
+    type private LeafCell =
+        | SByte
+        | Byte
+        | Bool
+        | Short
+        | UShort
+        | Char
+        | Int
+        | Float
+        | Long
+        | NativeInt
+        | Double
+
+    /// A cell with a byte image. A `Struct`'s fields follow one another with no padding, which
+    /// `cellShapes` chooses them for, and `cellAt` checks.
+    [<RequireQualifiedAccess>]
+    type private CellShape =
+        | Leaf of LeafCell
+        /// A `System.IntPtr`: the primitive-like wrapper a `nint` field is stored as.
+        | IntPtr
+        | Struct of CellShape list
+
+    let rec private cellWidth (shape : CellShape) : int =
+        match shape with
+        | CellShape.Leaf (LeafCell.SByte | LeafCell.Byte | LeafCell.Bool) -> 1
+        | CellShape.Leaf (LeafCell.Short | LeafCell.UShort | LeafCell.Char) -> 2
+        | CellShape.Leaf (LeafCell.Int | LeafCell.Float) -> 4
+        | CellShape.Leaf (LeafCell.Long | LeafCell.NativeInt | LeafCell.Double) -> 8
+        | CellShape.IntPtr -> 8
+        | CellShape.Struct fields -> fields |> List.sumBy cellWidth
+
+    let private handleOf (typeInfo : TypeInfo<GenericParamFromMetadata, TypeDefn>) : ConcreteTypeHandle =
+        AllConcreteTypes.getRequiredNonGenericHandle concreteTypes typeInfo
+
+    let private namedField (name : string) (ty : ConcreteTypeHandle) (contents : CliType) : CliField =
+        {
+            Id = FieldId.named name
+            Name = name
+            Contents = contents
+            Offset = None
+            Type = ty
+            MarshallingDescriptor = None
+        }
+
+    let private structOf (declared : ConcreteTypeHandle) (fields : CliField list) : CliValueType =
+        fields
+        |> SynthesisedLayoutKind.ofFields baseClassTypes concreteTypes declared Layout.Default CharSet.Ansi
+
+    /// Types to declare the structs of a `CellShape` as, outermost first. They are stand-ins: a
+    /// struct nested in another must not be declared the same type as it, and nothing else about
+    /// them matters here.
+    let private structStandIns : ConcreteTypeHandle list =
+        [
+            handleOf baseClassTypes.Int32
+            handleOf baseClassTypes.Single
+            handleOf baseClassTypes.Double
+        ]
+
+    /// The cell of `shape` whose bytes are `image.[offset ..]`, and the type a field holding it
+    /// declares.
+    let rec private cellAt
+        (standIns : ConcreteTypeHandle list)
+        (shape : CellShape)
+        (image : byte[])
+        (offset : int)
+        : ConcreteTypeHandle * CliType
+        =
+        match shape with
+        | CellShape.Leaf leaf ->
+            match leaf with
+            | LeafCell.SByte ->
+                handleOf baseClassTypes.SByte, CliType.Numeric (CliNumericType.Int8 (sbyte image.[offset]))
+            | LeafCell.Byte ->
+                handleOf baseClassTypes.Byte,
+                CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim image.[offset]))
+            | LeafCell.Bool -> handleOf baseClassTypes.Boolean, CliType.Bool image.[offset]
+            | LeafCell.Short ->
+                handleOf baseClassTypes.Int16,
+                CliType.Numeric (CliNumericType.Int16 (GuestBytes.ToInt16 (image, offset)))
+            | LeafCell.UShort ->
+                handleOf baseClassTypes.UInt16,
+                CliType.Numeric (CliNumericType.UInt16 (GuestBytes.ToUInt16 (image, offset)))
+            | LeafCell.Char -> handleOf baseClassTypes.Char, CliType.Char (image.[offset + 1], image.[offset])
+            | LeafCell.Int ->
+                handleOf baseClassTypes.Int32,
+                CliType.Numeric (CliNumericType.Int32 (GuestBytes.ToInt32 (image, offset)))
+            | LeafCell.Float ->
+                handleOf baseClassTypes.Single,
+                CliType.Numeric (CliNumericType.Float32 (GuestBytes.ToSingle (image, offset)))
+            | LeafCell.Long ->
+                handleOf baseClassTypes.Int64,
+                CliType.Numeric (CliNumericType.Int64 (Int64Source.Verbatim (GuestBytes.ToInt64 (image, offset))))
+            | LeafCell.NativeInt ->
+                handleOf baseClassTypes.IntPtr,
+                CliType.Numeric (
+                    CliNumericType.NativeInt (NativeIntSource.Verbatim (GuestBytes.ToInt64 (image, offset)))
+                )
+            | LeafCell.Double ->
+                handleOf baseClassTypes.Double,
+                CliType.Numeric (CliNumericType.Float64 (GuestBytes.ToDouble (image, offset)))
+        | CellShape.IntPtr ->
+            let intPtr = handleOf baseClassTypes.IntPtr
+            let _, value = cellAt standIns (CellShape.Leaf LeafCell.NativeInt) image offset
+            intPtr, [ namedField "_value" intPtr value ] |> structOf intPtr |> CliType.ValueType
+        | CellShape.Struct fields ->
+            let declared, standIns =
+                match standIns with
+                | declared :: rest -> declared, rest
+                | [] -> failwith $"%O{shape} nests more deeply than there are stand-in types"
+
+            // Each field with where the shape says it starts, counted from the struct's own start.
+            let placed : (CliField * int) list =
+                fields
+                |> List.mapFold
+                    (fun (index, at) field ->
+                        let ty, contents = cellAt standIns field image (offset + at)
+                        (namedField $"F%d{index}" ty contents, at), (index + 1, at + cellWidth field)
+                    )
+                    (0, 0)
+                |> fst
+
+            let value = placed |> List.map fst |> structOf declared
+
+            for field, at in placed do
+                let actual, _ = CliValueType.GetFieldLayoutById field.Id value
+
+                if actual <> at then
+                    failwith
+                        $"%O{shape} was meant to have no padding, but field %s{field.Name} is at %d{actual}, not %d{at}"
+
+            declared, CliType.ValueType value
+
+    /// Every shape of cell the property below loads from. No struct needs padding: each field
+    /// is at a multiple of its own width.
+    let private cellShapes : CellShape list =
+        let leaf (l : LeafCell) : CellShape = CellShape.Leaf l
+
+        [
+            leaf LeafCell.SByte
+            leaf LeafCell.Byte
+            leaf LeafCell.Bool
+            leaf LeafCell.Short
+            leaf LeafCell.UShort
+            leaf LeafCell.Char
+            leaf LeafCell.Int
+            leaf LeafCell.Float
+            leaf LeafCell.Long
+            leaf LeafCell.NativeInt
+            leaf LeafCell.Double
+            CellShape.IntPtr
+            CellShape.Struct [ leaf LeafCell.Float ]
+            CellShape.Struct [ leaf LeafCell.Int ]
+            CellShape.Struct [ leaf LeafCell.Short ; leaf LeafCell.UShort ]
+            CellShape.Struct
+                [
+                    leaf LeafCell.Byte
+                    leaf LeafCell.SByte
+                    leaf LeafCell.Bool
+                    leaf LeafCell.Byte
+                ]
+            CellShape.Struct [ leaf LeafCell.Bool ; leaf LeafCell.Byte ; leaf LeafCell.Char ]
+            CellShape.Struct [ leaf LeafCell.Double ]
+            CellShape.Struct [ leaf LeafCell.Long ]
+            CellShape.Struct [ CellShape.IntPtr ]
+            CellShape.Struct [ leaf LeafCell.Int ; leaf LeafCell.Int ]
+            CellShape.Struct [ leaf LeafCell.Float ; leaf LeafCell.Float ]
+            CellShape.Struct [ leaf LeafCell.Float ; leaf LeafCell.Int ]
+            CellShape.Struct [ CellShape.Struct [ leaf LeafCell.Float ] ; leaf LeafCell.Int ]
+            CellShape.Struct [ CellShape.Struct [ leaf LeafCell.Long ] ]
+            CellShape.Struct [ leaf LeafCell.Long ; leaf LeafCell.Double ]
+        ]
+
+    /// Each `ldind` that loads a number, the number of bytes it reads, and what it pushes when
+    /// they are the bytes at `image.[offset ..]`.
+    let private numericLoads : (NullaryIlOp * int * (byte[] -> int -> EvalStackValue)) list =
+        let int32 (value : int32) : EvalStackValue =
+            EvalStackValue.Int32 (Int32Source.Verbatim value)
+
+        [
+            NullaryIlOp.Ldind_i1, 1, (fun image offset -> int32 (int<sbyte> (sbyte image.[offset])))
+            NullaryIlOp.Ldind_u1, 1, (fun image offset -> int32 (int<byte> image.[offset]))
+            NullaryIlOp.Ldind_i2, 2, (fun image offset -> int32 (int<int16> (GuestBytes.ToInt16 (image, offset))))
+            NullaryIlOp.Ldind_u2, 2, (fun image offset -> int32 (int<uint16> (GuestBytes.ToUInt16 (image, offset))))
+            NullaryIlOp.Ldind_i4, 4, (fun image offset -> int32 (GuestBytes.ToInt32 (image, offset)))
+            NullaryIlOp.Ldind_u4, 4, (fun image offset -> int32 (GuestBytes.ToInt32 (image, offset)))
+            NullaryIlOp.Ldind_i8,
+            8,
+            (fun image offset -> EvalStackValue.Int64 (Int64Source.Verbatim (GuestBytes.ToInt64 (image, offset))))
+            NullaryIlOp.Ldind_i,
+            8,
+            (fun image offset ->
+                EvalStackValue.NativeInt (NativeIntSource.Verbatim (GuestBytes.ToInt64 (image, offset)))
+            )
+            NullaryIlOp.Ldind_r4,
+            4,
+            (fun image offset -> EvalStackValue.Float (EvalStackFloat.Single (GuestBytes.ToSingle (image, offset))))
+            NullaryIlOp.Ldind_r8,
+            8,
+            (fun image offset -> EvalStackValue.Float (EvalStackFloat.Double (GuestBytes.ToDouble (image, offset))))
+        ]
+
+    /// Whether two values a load pushed are the same value. A float is compared by its bits: a
+    /// NaN is not equal to itself, and a load must not change which NaN it read.
+    let private samePushedValue (expected : EvalStackValue) (actual : EvalStackValue) : bool =
+        match expected, actual with
+        | EvalStackValue.Float (EvalStackFloat.Single e), EvalStackValue.Float (EvalStackFloat.Single a) ->
+            BitConverter.SingleToInt32Bits e = BitConverter.SingleToInt32Bits a
+        | EvalStackValue.Float (EvalStackFloat.Double e), EvalStackValue.Float (EvalStackFloat.Double a) ->
+            BitConverter.DoubleToInt64Bits e = BitConverter.DoubleToInt64Bits a
+        | EvalStackValue.Float _, _
+        | _, EvalStackValue.Float _ -> false
+        | _ -> expected = actual
+
+    /// `op` through a byref to argument 0, which holds `slot`, narrowed by `projections`: what
+    /// the load pushed, or the exception that refused it.
+    let private runLdindThroughByref
+        (op : NullaryIlOp)
+        (slot : CliType)
+        (projections : ByrefProjection list)
+        : Choice<EvalStackValue, exn>
+        =
+        let _, loggerFactory = LoggerFactory.makeTest ()
+        use _loggerFactoryResource = loggerFactory
+
+        let state, thread =
+            stateWithNullary loggerFactory op (EvalStackValue.Int32 (Int32Source.Verbatim 0))
+
+        let frame = state.ThreadState.[thread].ActiveMethodState
+        let _, state = IlMachineState.popEvalStack thread state
+
+        let ptr =
+            ManagedPointerSource.Byref
+                {
+                    Root = ByrefRoot.Argument (thread, frame, 0us)
+                    Projections = projections
+                }
+
+        let state =
+            state
+            |> IlMachineState.setArgument thread frame 0us slot
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer ptr) thread
+
+        try
+            match NullaryIlOp.execute loggerFactory baseClassTypes state thread op with
+            | ExecutionResult.Stepped (state, WhatWeDid.Executed, _) ->
+                IlMachineState.popEvalStack thread state |> fst |> Choice1Of2
+            | other -> failwith $"Expected %O{op} to step, got %O{other}"
+        with e ->
+            Choice2Of2 e
+
+    /// Where the cell a load is aimed at sits.
+    [<RequireQualifiedAccess>]
+    type private CellStorage =
+        /// The cell is the whole of an argument slot, and the byref names the slot.
+        | WholeSlot
+        /// The cell is the field `F` of a struct in an argument slot, with eight bytes before it
+        /// and eight one-byte fields straight after it, and the byref names `F`.
+        | FieldOfAStruct
+
+    /// What a load in the property below is, by how its width and kind compare with its cell's.
+    [<RequireQualifiedAccess>]
+    type private LoadOverCell =
+        | NarrowerThanTheCell
+        | WideAsTheCell
+        | WiderServedFromWhatFollows
+        | WiderRefusedAtTheEndOfTheSlot
+
+    [<Test>]
+    let ``ldind through a byref reads the bytes at the address as its own type, whatever the cell holds`` () : unit =
+        let holderHandle = handleOf baseClassTypes.Int64
+        let byteHandle = handleOf baseClassTypes.Byte
+        let fieldF = FieldId.named "F"
+
+        let counts = Dictionary<LoadOverCell, int> ()
+
+        let count (outcome : LoadOverCell) : unit =
+            counts.[outcome] <-
+                match counts.TryGetValue outcome with
+                | true, n -> n + 1
+                | false, _ -> 1
+
+        // `image` is eight bytes before the cell, then the cell, then eight bytes after it.
+        let property (image : byte[]) : unit =
+            for shape in cellShapes do
+                let width = cellWidth shape
+                let cellType, cell = cellAt structStandIns shape image 8
+
+                if CliType.sizeOf cell <> width then
+                    failwith $"%O{shape} was meant to be %d{width} bytes wide, but its cell is %d{CliType.sizeOf cell}"
+
+                let holder =
+                    [
+                        yield
+                            namedField
+                                "Before"
+                                holderHandle
+                                (CliType.Numeric (
+                                    CliNumericType.Int64 (Int64Source.Verbatim (GuestBytes.ToInt64 (image, 0)))
+                                ))
+                        yield namedField "F" cellType cell
+                        for i in 0..7 do
+                            yield
+                                namedField
+                                    $"After%d{i}"
+                                    byteHandle
+                                    (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim image.[8 + width + i])))
+                    ]
+                    |> structOf holderHandle
+
+                let offsetOfF, _ = CliValueType.GetFieldLayoutById fieldF holder
+
+                let offsetOfAfter, _ =
+                    CliValueType.GetFieldLayoutById (FieldId.named "After0") holder
+
+                if offsetOfF <> 8 || offsetOfAfter <> 8 + width then
+                    failwith
+                        $"the holder of %O{shape} was meant to put F at 8 and After0 at %d{8 + width}, but they are at %d{offsetOfF} and %d{offsetOfAfter}"
+
+                for op, loadWidth, decode in numericLoads do
+                    for storage in [ CellStorage.WholeSlot ; CellStorage.FieldOfAStruct ] do
+                        let outcome =
+                            match storage with
+                            | CellStorage.WholeSlot -> runLdindThroughByref op cell []
+                            | CellStorage.FieldOfAStruct ->
+                                runLdindThroughByref op (CliType.ValueType holder) [ ByrefProjection.Field fieldF ]
+
+                        let describe () : string =
+                            $"%O{op} over %O{shape} as %O{storage}, the cell's bytes and those after it being %s{Convert.ToHexString (image, 8, width + 8)}"
+
+                        let expectServed () : unit =
+                            let expected = decode image 8
+
+                            match outcome with
+                            | Choice1Of2 actual when samePushedValue expected actual -> ()
+                            | Choice1Of2 actual -> failwith $"%s{describe ()}: expected %O{expected}, got %O{actual}"
+                            | Choice2Of2 e ->
+                                failwith $"%s{describe ()}: expected %O{expected}, but refused: %s{e.Message}"
+
+                        if loadWidth < width then
+                            count LoadOverCell.NarrowerThanTheCell
+                            expectServed ()
+                        elif loadWidth = width then
+                            count LoadOverCell.WideAsTheCell
+                            expectServed ()
+                        else
+                            match storage with
+                            | CellStorage.FieldOfAStruct ->
+                                count LoadOverCell.WiderServedFromWhatFollows
+                                expectServed ()
+                            | CellStorage.WholeSlot ->
+                                count LoadOverCell.WiderRefusedAtTheEndOfTheSlot
+
+                                // An argument slot is not inside anything, so there are no bytes
+                                // after it for the load to read.
+                                match outcome with
+                                | Choice2Of2 e when e.Message.Contains "the root is its own storage container" -> ()
+                                | Choice2Of2 e -> failwith $"%s{describe ()}: refused for another reason: %s{e.Message}"
+                                | Choice1Of2 actual -> failwith $"%s{describe ()}: expected a refusal, got %O{actual}"
+
+        // Bytes with the top bit set are what tell a signed load from an unsigned one, and a
+        // conversion of the cell's value from a reading of its bits.
+        let imageGen : Gen<byte[]> =
+            Gen.frequency
+                [
+                    3, ArbMap.defaults |> ArbMap.generate<byte>
+                    1, Gen.elements [ 0x00uy ; 0x01uy ; 0x7Fuy ; 0x80uy ; 0xC8uy ; 0xFFuy ]
+                ]
+            |> Gen.arrayOfLength 32
+
+        let cases = 20
+
+        Check.One (Config.QuickThrowOnFailure.WithMaxTest cases, Prop.forAll (Arb.fromGen imageGen) property)
+
+        // Every load is of every cell in both storages, for every image, so the counts are a
+        // matter of the two lists above and not of chance.
+        let pairs (relation : int -> int -> bool) : int =
+            List.allPairs cellShapes numericLoads
+            |> List.filter (fun (shape, (_, loadWidth, _)) -> relation loadWidth (cellWidth shape))
+            |> List.length
+
+        let expectedCounts =
+            [
+                LoadOverCell.NarrowerThanTheCell, 2 * cases * pairs (<)
+                LoadOverCell.WideAsTheCell, 2 * cases * pairs (=)
+                LoadOverCell.WiderServedFromWhatFollows, cases * pairs (>)
+                LoadOverCell.WiderRefusedAtTheEndOfTheSlot, cases * pairs (>)
+            ]
+
+        for outcome, expected in expectedCounts do
+            if expected = 0 then
+                failwith $"no load in the lists above is %O{outcome}"
+
+            match counts.TryGetValue outcome with
+            | true, actual when actual = expected -> ()
+            | _, actual -> failwith $"%O{outcome}: expected %d{expected} loads, ran %d{actual}"
+
+    /// A pointer has no byte image, so a cell holding one cannot be read as bytes. An `int64` and
+    /// a native int are the same eight bytes, though, so a load of either over a cell of the other
+    /// is the cell's value with its provenance, as `conv.i8` or `conv.i` of it would be. Read as
+    /// a `double`, the pointer's bits would be needed, and there are none.
+    [<Test>]
+    let ``an equal-width ldind of another integer kind keeps a pointer's provenance, and of a float is refused``
+        ()
+        : unit
+        =
+        let sources : NativeIntSource list =
+            [
+                NativeIntSource.TypeHandlePtr (RuntimeTypeHandleTarget.Closed (ConcreteTypeHandle.Concrete 1))
+                NativeIntSource.ManagedPointer
+                    {
+                        Root = ByrefRoot.HeapValue (ManagedHeapAddress.ManagedHeapAddress 7)
+                        Projections = []
+                    }
+            ]
+
+        for source in sources do
+            let nativeIntCell = CliType.Numeric (CliNumericType.NativeInt source)
+
+            let int64Cell =
+                CliType.Numeric (CliNumericType.Int64 (Int64Source.WidenedNativeInt (source, true)))
+
+            match runLdindThroughByref NullaryIlOp.Ldind_i8 nativeIntCell [] with
+            | Choice1Of2 (EvalStackValue.Int64 (Int64Source.WidenedNativeInt (widened, _))) ->
+                widened |> shouldEqual source
+            | other -> failwith $"ldind.i8 over a native int holding %O{source} gave %A{other}"
+
+            match runLdindThroughByref NullaryIlOp.Ldind_i int64Cell [] with
+            | Choice1Of2 (EvalStackValue.NativeInt narrowed) -> narrowed |> shouldEqual source
+            | other -> failwith $"ldind.i over an int64 holding %O{source} gave %A{other}"
+
+            for cell in [ nativeIntCell ; int64Cell ] do
+                match runLdindThroughByref NullaryIlOp.Ldind_r8 cell [] with
+                | Choice2Of2 e -> e.Message |> shouldContainText "refusing byte view"
+                | Choice1Of2 value -> failwith $"ldind.r8 over %O{cell} gave %O{value}, forging the bits of a pointer"
+
+    /// A cell declared a pointer is read whole by `ldind.i`, as the pointer it holds.
+    [<Test>]
+    let ``ldind.i over a pointer cell is the pointer`` () : unit =
+        let target : AddressedByref =
+            {
+                Root = ByrefRoot.HeapValue (ManagedHeapAddress.ManagedHeapAddress 7)
+                Projections = []
+            }
+
+        let cell =
+            CliType.RuntimePointer (CliRuntimePointer.Managed (ManagedPointerSource.Byref target))
+
+        match runLdindThroughByref NullaryIlOp.Ldind_i cell [] with
+        | Choice1Of2 (EvalStackValue.NativeInt (NativeIntSource.ManagedPointer loaded)) -> loaded |> shouldEqual target
+        | other -> failwith $"ldind.i over a pointer cell gave %A{other}"
+
     // ---------------------------------------------------------------------
     // `And` over an array-element byref.
     //
