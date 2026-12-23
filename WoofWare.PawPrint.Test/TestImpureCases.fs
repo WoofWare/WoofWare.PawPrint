@@ -4410,7 +4410,7 @@ module TestImpureCases =
             KernelConfig =
                 { KernelConfig.Default with
                     UnixPlatform = platform
-                    // Root may search any directory.
+                    // Not root, which may search any directory.
                     UserId = Some 1000u
                     FileSystem =
                         Map.ofList
