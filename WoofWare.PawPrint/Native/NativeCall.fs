@@ -853,7 +853,7 @@ module NativeCall =
         |> Option.map (fun returnState -> IlMachineState.getFrame thread returnState.JumpTo state)
 
     /// Whether `frame` is executing the CoreLib method with this declaring type, name and parameter
-    /// count.
+    /// count. A method the runtime synthesised is never one, even if it belongs to CoreLib.
     let isCorelibMethod
         (typeNamespace : string)
         (typeName : string)
@@ -864,11 +864,17 @@ module NativeCall =
         =
         let method = frame.ExecutingMethod
 
-        AssemblyDefinitionName.isNamed "System.Private.CoreLib" method.DeclaringAssemblyFullName
-        && method.RequiredDeclaringType.Namespace = typeNamespace
-        && method.RequiredDeclaringType.Name = typeName
-        && method.Name = methodName
-        && method.Signature.ParameterTypes.Length = parameterCount
+        // A dynamic method, such as an invoke stub CoreLib emits, has no declaring type. The other
+        // synthesised kinds have one, but it is the type they act on, not one that declares them.
+        match method.SynthesisedKind, method.TryDeclaringType with
+        | Some _, _
+        | None, None -> false
+        | None, Some declaringType ->
+            AssemblyDefinitionName.isNamed "System.Private.CoreLib" method.DeclaringAssemblyFullName
+            && declaringType.Namespace = typeNamespace
+            && declaringType.Name = typeName
+            && method.Name = methodName
+            && method.Signature.ParameterTypes.Length = parameterCount
 
     let methodTableOfEvalStackValue (operation : string) (arg : EvalStackValue) : ConcreteTypeHandle =
         EvalStackValue.requireMethodTable operation arg
