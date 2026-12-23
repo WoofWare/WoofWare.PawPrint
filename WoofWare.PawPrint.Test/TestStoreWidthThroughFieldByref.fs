@@ -222,9 +222,6 @@ module TestStoreWidthThroughFieldByref =
             match CliType.getFieldById (FieldId.named "_value") cell with
             | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim v)) -> Some (GuestBytes.GetBytes v)
             | _ -> None
-        // An `IntPtr` field also holds the native int alone, which is how `stind.i` stores one.
-        | Kind.IntPtr, CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim v)) ->
-            Some (GuestBytes.GetBytes v)
         | _, _ -> None
 
     /// A field of the struct the byref points into: a primitive, or the case's nested struct.
