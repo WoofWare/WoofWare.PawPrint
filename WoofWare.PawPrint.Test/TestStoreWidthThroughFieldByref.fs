@@ -1901,3 +1901,30 @@ module TestStoreWidthThroughFieldByref =
             ]
 
         failures |> shouldEqual []
+
+    /// A value as wide as the field and of another type that wraps the same thing, a `nuint` over
+    /// an `nint` field, is not a value of the field's type: the field goes on being an `nint`,
+    /// holding the value's bytes.
+    [<Test>]
+    let ``a store of a field's own width in another wrapper leaves the field its declared type`` () : unit =
+        let uintPtrHandle = handleOf bct.UIntPtr
+        let bytes = Array.init 8 (fun i -> byte<int> (0x11 * (i + 1)))
+
+        let stored : CliType =
+            [
+                CliNumericType.NativeInt (NativeIntSource.Verbatim (GuestBytes.ToInt64 (bytes, 0)))
+                |> CliType.Numeric
+                |> field "_value" uintPtrHandle
+            ]
+            |> synthesise uintPtrHandle
+            |> CliType.ValueType
+
+        for writer in everyWriter do
+            let state, dest =
+                oneFieldInAnArgument intPtrHandle (fun state -> cellOf Kind.IntPtr (Array.zeroCreate 8), state)
+
+            let state = storeThrough writer state dest stored
+            let now = IlMachineState.readManagedByref bct state dest
+
+            if bytesOfKind Kind.IntPtr now <> Some bytes then
+                failwith $"a UIntPtr stored through %O{writer} left the IntPtr field holding %O{now}"
