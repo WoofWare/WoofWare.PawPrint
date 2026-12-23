@@ -1500,3 +1500,138 @@ module TestStoreWidthThroughFieldByref =
             ]
 
         failures |> shouldEqual []
+
+    /// The retyped cell is a field that overlaps the struct the store lands in. Explicit layout puts
+    /// a `double` over the first eight bytes of a `Decimal`; the store is of eight bytes through a
+    /// byref to the `Decimal`'s first field, an `int`, and lands in the `Decimal`, whose fields hold
+    /// what they declare. The `double` covers the same bytes, and holds a `long`.
+    [<Test>]
+    let ``a store wider than a struct's field over bytes an overlapping field holds as another type is exact or refused``
+        ()
+        : unit
+        =
+        let decimalType = structTypes |> List.find (fun ty -> ty.Name = "Decimal")
+        let bytes = Array.init 8 (fun i -> byte<int> (0x11 * (i + 1)))
+
+        let failures : string list =
+            [
+                for inAnObject in [ false ; true ] do
+                    for retyped in [ false ; true ] do
+                        for wideKind in [ Kind.Int64 ; Kind.Double ] do
+                            for writer in everyWriter do
+                                let overlaid : CliValueType =
+                                    [
+                                        { field "P" decimalType.Declared decimalType.Zero with
+                                            Offset = Some 0u
+                                        }
+                                        { field
+                                              "D"
+                                              (kindHandle Kind.Double)
+                                              (cellOf (if retyped then Kind.Int64 else Kind.Double) (Array.zeroCreate 8)) with
+                                            Offset = Some 0u
+                                        }
+                                    ]
+                                    |> SynthesisedLayoutKind.ofFields
+                                        bct
+                                        concreteTypes
+                                        outerDeclared
+                                        (Layout.Custom (size = 16, packingSize = 0))
+                                        CharSet.Ansi
+
+                                let state, through =
+                                    if inAnObject then
+                                        let addr, state =
+                                            IlMachineState.allocateManagedObject outerDeclared overlaid (freshState ())
+
+                                        state,
+                                        (fun (name : string) (rest : ByrefProjection list) ->
+                                            ({
+                                                Root = ByrefRoot.HeapObjectField (addr, FieldId.named name)
+                                                Projections = rest
+                                            }
+                                            : AddressedByref)
+                                        )
+                                    else
+                                        let state, thread =
+                                            methodFrame
+                                                (ImmutableArray.Create (CliType.ValueType overlaid))
+                                                (freshState ())
+
+                                        let root =
+                                            ByrefRoot.Argument (
+                                                thread,
+                                                state.ThreadState.[thread].ActiveMethodState,
+                                                0us
+                                            )
+
+                                        state,
+                                        (fun (name : string) (rest : ByrefProjection list) ->
+                                            ({
+                                                Root = root
+                                                Projections = ByrefProjection.Field (FieldId.named name) :: rest
+                                            }
+                                            : AddressedByref)
+                                        )
+
+                                let flags = through "P" [ ByrefProjection.Field (FieldId.named "_flags") ]
+                                let hi32 = through "P" [ ByrefProjection.Field (FieldId.named "_hi32") ]
+
+                                let what =
+                                    $"%O{wideKind} through %O{writer} over the first two fields of a Decimal a double overlaps, in an object %b{inAnObject}, the double holding a long %b{retyped}"
+
+                                match
+                                    servedOrRefused (fun () -> storeThrough writer state flags (cellOf wideKind bytes))
+                                with
+                                | None ->
+                                    if not retyped then
+                                        yield $"%s{what}: refused"
+                                | Some state ->
+                                    for cell, kind, expected in
+                                        [
+                                            flags, Kind.Int32, bytes.[0..3]
+                                            hi32, Kind.Int32, bytes.[4..7]
+                                            through "D" [], Kind.Double, bytes
+                                        ] do
+                                        let now = IlMachineState.readManagedByref bct state cell
+
+                                        if bytesOfKind kind now <> Some expected then
+                                            yield $"%s{what}: left %O{cell} as %O{now}"
+            ]
+
+        failures |> shouldEqual []
+
+    /// A pointer field that holds a native int holds what it declares: it is what `stind.i` leaves
+    /// there. A store wider than the field before it, which reaches the pointer field, writes its
+    /// bytes into both.
+    [<Test>]
+    let ``a store wider than a struct's field over a pointer field holding a native int is served`` () : unit =
+        let decimalType = structTypes |> List.find (fun ty -> ty.Name = "Decimal")
+        let seed = Array.init 16 (fun i -> byte<int> (0x11 + i))
+
+        for writer in [ Writer.Stobj ; Writer.WriteUnaligned ] do
+            let value =
+                [
+                    field "X" (kindHandle Kind.Int64) (cellOf Kind.Int64 (Array.zeroCreate 8))
+                    field "P" pointerType (CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 5L)))
+                ]
+                |> synthesise outerDeclared
+                |> CliType.ValueType
+
+            let state, thread = methodFrame (ImmutableArray.Create value) (freshState ())
+
+            let fieldOf (name : string) : AddressedByref =
+                {
+                    Root = ByrefRoot.Argument (thread, state.ThreadState.[thread].ActiveMethodState, 0us)
+                    Projections = [ ByrefProjection.Field (FieldId.named name) ]
+                }
+
+            let state = storeThrough writer state (fieldOf "X") (structOf decimalType seed)
+
+            IlMachineState.readManagedByref bct state (fieldOf "X")
+            |> bytesOfKind Kind.Int64
+            |> shouldEqual (Some seed.[0..7])
+
+            match IlMachineState.readManagedByref bct state (fieldOf "P") with
+            | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim held)) ->
+                GuestBytes.GetBytes held |> shouldEqual seed.[8..15]
+            | other -> failwith $"a Decimal stored through %O{writer} left the pointer field holding %O{other}"
