@@ -28,6 +28,12 @@ public static class Program
         if ((long)offset == 0)
             return 6;
 
+        // Neither of these casts can overflow, whichever array is the higher.
+        if (checked((nint)(long)offset) != offset)
+            return 7;
+        if (checked((nuint)unchecked((ulong)offset)) != unchecked((nuint)offset))
+            return 8;
+
         return 0;
     }
 }
