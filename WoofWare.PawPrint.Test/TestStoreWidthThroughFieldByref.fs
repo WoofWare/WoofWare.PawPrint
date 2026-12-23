@@ -1845,8 +1845,8 @@ module TestStoreWidthThroughFieldByref =
     /// The same for a store narrower than the field it is made through, which writes into that
     /// field's cell alone: it is refused only when that cell holds another type than declared, and
     /// otherwise leaves the cell of its declared type, the store's bytes in its first bytes. A
-    /// store through a bare byref to an object's field is not held to this: it is a byte view of
-    /// the field, which takes the cell for what it holds.
+    /// store through a bare byref to an object's field is a byte view of the field, which takes
+    /// the cell for what it holds: it is served, and leaves the cell of the type it held.
     [<Test>]
     let ``a narrow store is refused for a cell of another type only where it writes`` () : unit =
         let failures : string list =
@@ -1863,7 +1863,7 @@ module TestStoreWidthThroughFieldByref =
                         for narrowKind in [ Kind.Byte ; Kind.Int16 ] do
                             let storeWidth = width narrowKind
 
-                            if storeWidth < width kinds.[start] && not isBareByref then
+                            if storeWidth < width kinds.[start] then
                                 let neighbours : int list =
                                     [ start - 1 ; start + 1 ]
                                     |> List.filter (fun index -> index >= 0 && index < kinds.Length)
@@ -1882,7 +1882,7 @@ module TestStoreWidthThroughFieldByref =
                                             )
                                         with
                                         | None ->
-                                            if retyped <> Some start then
+                                            if retyped <> Some start || isBareByref then
                                                 yield $"%s{what}: refused"
                                         | Some state ->
                                             let now = IlMachineState.readManagedByref bct state (fst cells.[start])
@@ -1890,7 +1890,13 @@ module TestStoreWidthThroughFieldByref =
                                             let expected =
                                                 Array.append bytes (Array.zeroCreate (width kinds.[start] - storeWidth))
 
-                                            if bytesOfKind kinds.[start] now <> Some expected then
+                                            let leaves : Kind =
+                                                if isBareByref && retyped = Some start then
+                                                    anotherKindOfTheSameWidth kinds.[start]
+                                                else
+                                                    kinds.[start]
+
+                                            if bytesOfKind leaves now <> Some expected then
                                                 yield $"%s{what}: left cell %d{start} as %O{now}"
             ]
 
