@@ -140,8 +140,11 @@ module TestNonCryptoRandom =
         // boots, rather than restating the seed.
         (UnixSystem.entropyPool EmulatedKernel.initial.System)
         |> shouldEqual (
-            UnixSystem.initial<ThreadId, NativeSignalHandler, KernelAddress> UnixSystem.defaultUnixPlatform
-            |> Launched.boot UnixSystem.pipedStandardStreams (ThreadId 0) (CpuId 0)
+            UnixSystem.initial UnixSystem.defaultUnixPlatform
+            |> Launched.boot<ThreadId, NativeSignalHandler, KernelAddress>
+                UnixSystem.pipedStandardStreams
+                (ThreadId 0)
+                (CpuId 0)
             |> UnixSystem.entropyPool
         )
 
