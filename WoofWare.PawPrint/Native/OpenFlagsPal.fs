@@ -175,3 +175,10 @@ module OpenFlagsPal =
     /// The flag word minipal opens `/dev/urandom` with: `O_RDONLY|O_CLOEXEC` in
     /// `platform`'s numbering.
     let minipalUrandom (platform : SimulatedUnixPlatform) : int = (numbering platform).CloseOnExec
+
+    /// The flag word glibc's and Darwin's `mkstemps(3)` create a file with:
+    /// `O_RDWR|O_CREAT|O_EXCL` in `platform`'s numbering. Neither closes the
+    /// descriptor on `exec`.
+    let temporaryFile (platform : SimulatedUnixPlatform) : int =
+        let numbering = numbering platform
+        2 ||| numbering.Create ||| numbering.Exclusive

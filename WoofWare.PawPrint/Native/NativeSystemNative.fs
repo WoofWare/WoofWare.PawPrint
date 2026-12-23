@@ -4238,6 +4238,116 @@ module NativeSystemNative =
                 state
         | _ -> NativeCall.refuseDeclaration ctx "int (byte* path, uint mode), where mode may be an enum over uint"
 
+    /// The bytes of the template `SystemNative_MkdTemp` or `SystemNative_MksTemps` was given, and
+    /// the storage they are in. The C library reads and writes it itself, so a pointer that names no
+    /// storage is refused as a fault rather than answered EFAULT.
+    let private tempTemplateArgument
+        (ctx : NativeCallContext)
+        (operation : string)
+        (state : IlMachineState)
+        : ManagedPointerSource * ImmutableArray<byte>
+        =
+        let storage =
+            bufferPointerArgument operation "pathTemplate" ctx.Instruction.Arguments.[0]
+            |> requireUnscreenedStorage operation "pathTemplate"
+
+        storage,
+        NativeCall.readNullTerminatedBytes operation ctx.BaseClassTypes state storage
+        |> ImmutableArray.CreateRange
+
+    /// Store what a `TempName` call left in the caller's template and in errno.
+    let private storeTempName
+        (ctx : NativeCallContext)
+        (operation : string)
+        (template : ManagedPointerSource)
+        (answer : TempNameAnswer<'made>)
+        (kernel : EmulatedKernel)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        let state = state.MapKernel (fun _ -> kernel)
+
+        let state =
+            if answer.Written.IsEmpty then
+                state
+            else
+                writeBytesThrough
+                    ctx
+                    operation
+                    (bufferFieldAt ctx operation template answer.WrittenAt state)
+                    answer.Written
+                    state
+
+        match answer.Ending with
+        | TempNameEnding.Made (_, None) -> state
+        | TempNameEnding.Made (_, Some error)
+        | TempNameEnding.Failed error -> withErrnoOnly ctx error state
+
+    let private mkdTemp (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let signature = ctx.Instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `char* SystemNative_MkdTemp(char* pathTemplate)` (pal_io.c): `mkdtemp(3)`, retried on an
+        // EINTR which `mkdir` never answers. It returns the template on success.
+        | [ ConcretePointer _ ], MethodReturnType.Returns (ConcretePointer _) ->
+            let operation = "SystemNative_MkdTemp"
+            let template, bytes = tempTemplateArgument ctx operation state
+
+            let answer, kernel =
+                TempName.mkdtemp operation (darwinRowAdvice state.Kernel.UnixPlatform) ctx.Thread bytes state.Kernel
+
+            let returned =
+                match answer.Ending with
+                | TempNameEnding.Made ((), _) -> template
+                | TempNameEnding.Failed _ -> ManagedPointerSource.Null
+
+            storeTempName ctx operation template answer kernel state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.ManagedPointer returned) ctx.Thread
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "byte* (byte* pathTemplate)"
+
+    let private mksTemps (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `intptr_t SystemNative_MksTemps(char* pathTemplate, int32_t suffixLength)` (pal_io.c):
+        // `mkstemps(3)`, retried on an EINTR which an exclusive create never answers.
+        | [ ConcretePointer _ ; ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcreteIntPtr state.TypeSystem.ConcreteTypes) ->
+            let operation = "SystemNative_MksTemps"
+            let suffixLength = NativeCall.int32Argument operation instruction.Arguments.[1]
+
+            if suffixLength < 0 then
+                // Both libraries answer this before they read the template, which may be null.
+                withErrnoOnly ctx UnixError.EINVAL state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim -1L)) ctx.Thread
+                |> NativeHandlerResult.completed
+            else
+
+            let template, bytes = tempTemplateArgument ctx operation state
+
+            let answer, kernel =
+                TempName.mkstemps
+                    operation
+                    (darwinRowAdvice state.Kernel.UnixPlatform)
+                    ctx.Thread
+                    bytes
+                    suffixLength
+                    state.Kernel
+
+            let returned =
+                match answer.Ending with
+                | TempNameEnding.Made (fd, _) -> int64 fd
+                | TempNameEnding.Failed _ -> -1L
+
+            storeTempName ctx operation template answer kernel state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.NativeInt (NativeIntSource.Verbatim returned)) ctx.Thread
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "nint (byte* pathTemplate, int suffixLength)"
+
     let private unlink (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -11334,6 +11444,8 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_UnlinkAt"), unlinkAt
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkDir"), mkDir
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkFifo"), mkFifo
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MkdTemp"), mkdTemp
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_MksTemps"), mksTemps
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_Unlink"), unlink
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_ChDir"), chDir
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_RmDir"), rmDir

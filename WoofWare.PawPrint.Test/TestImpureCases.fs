@@ -4364,6 +4364,55 @@ module TestImpureCases =
             AssertTerminalState = None
         }
 
+    /// `TempNamesRaw.cs` under `platform`: 0 for glibc's answers and 100 for Darwin's.
+    let private tempNamesRawCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        let name (s : string) : DirectoryEntryName =
+            DirectoryEntryName.parseOrFail "test seed" s
+
+        {
+            FileName = "TempNamesRaw.cs"
+            ExpectedReturnCode =
+                match SimulatedUnixPlatform.flavour platform with
+                | SimulatedUnixFlavour.Linux -> 0
+                | SimulatedUnixFlavour.Darwin -> 100
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    FileSystem =
+                        Map.ofList
+                            [
+                                name "f", SeedEntry.file (ImmutableArray.CreateRange "hello"B)
+                                name "d", SeedEntry.directory Map.empty
+                                name "l", SeedEntry.Symlink (SymlinkTarget.parseOrFail "test seed" "d", None)
+                                name "dl", SeedEntry.Symlink (SymlinkTarget.parseOrFail "test seed" "nowhere", None)
+                            ]
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
+    /// `TempFilesAndDirectories.cs` under `platform`, over an empty directory `/tmp`.
+    let private tempFilesAndDirectoriesCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        {
+            FileName = "TempFilesAndDirectories.cs"
+            ExpectedReturnCode = 0
+            KernelConfig =
+                { KernelConfig.Default with
+                    UnixPlatform = platform
+                    FileSystem =
+                        Map.ofList
+                            [
+                                DirectoryEntryName.parseOrFail "test seed" "tmp", SeedEntry.directory Map.empty
+                            ]
+                }
+            AppContext = AppContextProperties.empty
+            Oracle = OraclePolicy.WhenHostMatchesEmulatedFlavour
+            ExpectsUnhandledException = false
+            AssertTerminalState = None
+        }
+
     /// `InotifyRaw.cs` under `platform`, over a directory `d` and a file `f`:
     /// 0 for Linux, where the shim passes each call to the kernel, and 100 for
     /// Darwin, where the shim is built without inotify and answers ENOTSUP
@@ -4622,6 +4671,10 @@ module TestImpureCases =
             chflagsDarwinCase
             vectoredFilesRawCase SimulatedUnixPlatform.linuxX64
             vectoredFilesRawCase SimulatedUnixPlatform.macOsArm64
+            tempNamesRawCase SimulatedUnixPlatform.linuxX64
+            tempNamesRawCase SimulatedUnixPlatform.macOsArm64
+            tempFilesAndDirectoriesCase SimulatedUnixPlatform.linuxX64
+            tempFilesAndDirectoriesCase SimulatedUnixPlatform.macOsArm64
             inotifyRawCase SimulatedUnixPlatform.linuxX64
             inotifyRawCase SimulatedUnixPlatform.macOsArm64
             fileTimesRawCase "FileTimesLinuxRaw.cs" SimulatedUnixPlatform.linuxX64
