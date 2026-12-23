@@ -1,390 +1,446 @@
 namespace WoofWare.PawPrint
 
-/// Deterministic state-machine for the `Monitor_Wait` / `Monitor_Pulse` /
-/// `Monitor_PulseAll` QCalls that back `System.Threading.Monitor`'s managed
-/// condition-variable surface. CoreCLR sits this on the `SyncBlock` /
-/// `AwareLock` / `CLREventBase` triple; we reproduce the observable semantics
-/// directly over `SyncBlock` (defined in `ManagedHeap.fs`) and three
-/// `ThreadStatus` cases (`Runnable`, `BlockedOnSyncBlockAcquire`,
-/// `BlockedOnSyncBlockWait`).
+/// .NET 10's `Monitor` over an object's `SyncBlock`: what CoreCLR's `AwareLock` and `SyncBlock` do
+/// (`syncblk.cpp`, `syncblk.inl`) for the natives that CoreLib's `Monitor` calls. .NET 11's CoreLib
+/// has a managed monitor of its own instead.
 ///
-/// The module is pure: every transition is `IlMachineState -> IlMachineState`
-/// and never reads from a real clock, the host's mutex implementation, or any
-/// nondeterministic source. All ordering decisions are FIFO over the
-/// `AcquireQueue` / `WaitQueue`; deviating from FIFO changes the observable
-/// interleaving and is not a refactor.
+/// The protocol is CoreCLR's, because it decides which orders of events a guest can see:
 ///
-/// Reentrancy: SyncBlocks ARE reentrant (unlike `LowLevelMonitor`).
-/// `Monitor.Wait` snapshots the caller's `ReentrancyCount`, fully releases
-/// the lock, parks the caller in `WaitQueue`, and — on subsequent wake-up
-/// via `Pulse` / `PulseAll` (or a spurious wake) — re-enters at the same
-/// snapshot depth via the `(ThreadId * int option) list` AcquireQueue: the
-/// `int option` carries the snapshot for resumed waiters and `None` for
-/// fresh `Monitor.Enter` entrants. `Exit_FastPath`'s ownership-transfer path
-/// reads the snapshot and restores the depth verbatim, so the IL after
-/// `Wait` resumes already owning the lock at the right depth.
+/// * A release leaves the monitor free and wakes the first thread queued for it. Any running
+///   thread may take the monitor before the woken one does, and then the woken one goes to the
+///   back of the queue. Until the woken thread has run, releases wake nobody else.
+/// * When no queued thread has got the monitor for 100 ms, the next release that wakes one reserves
+///   the monitor for it, so that queued threads are not starved for ever.
+/// * A pulse wakes its thread at once, while the pulsing thread still holds the monitor. The woken
+///   thread asks for the monitor as a newcomer does, so it can get it ahead of threads that were
+///   already queued, and it joins the queue if it cannot have it.
+/// * A `Monitor.Wait` whose timeout has expired can still be reached by a pulse until its thread
+///   runs. That pulse is spent on it, although the call returns `false`.
+/// * Every try for the monitor that a `Monitor.TryEnter` loses costs it at least a millisecond of
+///   its timeout, so under contention it can give up early.
 ///
-/// Ownership transfer (same model as `LowLevelMonitor`): when `wait` gives
-/// up the lock and the AcquireQueue is non-empty, ownership is handed
-/// directly from the releaser to the FIFO head — the head's status flips to
-/// `Runnable` and its `ReentrancyCount` is set from the snapshot. The
-/// released thread does NOT briefly observe a free lock with a non-empty
-/// AcquireQueue; that intermediate state would mean the next thread resumes
-/// past its `Enter` site without owning the lock.
+/// With more than one processor, CoreCLR also spins for a while before a thread sleeps. PawPrint
+/// does not: a guest cannot tell a spinning thread from one which has yet to be scheduled for its
+/// next try.
 ///
-/// Pulse does NOT release the lock. The caller of `Monitor.Pulse` /
-/// `Monitor.PulseAll` keeps ownership; the woken waiter is moved to the
-/// AcquireQueue tail and only acquires when the current owner's eventual
-/// `Exit` transfers ownership to it (possibly after intervening fresh
-/// entrants). This mirrors CoreCLR exactly.
+/// A thread sleeps inside its native call, whose frame stays on its stack. A wake makes the thread
+/// Runnable and no more; when it runs, its handler carries the call on with `resume`. So nothing
+/// here touches a sleeping thread's frames, and no thread is ever given the monitor by another.
 ///
-/// Spurious wakeups: injected from outside this module under control of
-/// `EmulatedKernel.SyncBlockSpuriousWakeup`. The transition is `spuriousWake`
-/// below; `applySpuriousWakeups` snapshots the wait-queue membership at entry
-/// and applies the strategy's wakeup list in deterministic order. Guest code
-/// that depends on the absence of spurious wakeups is incorrect against real
-/// CoreCLR; switching the strategy to `AlwaysAll` is the deterministic way
-/// to expose those bugs.
+/// The module is pure: every transition is a function of the machine state.
 [<RequireQualifiedAccess>]
 module SyncBlockMonitor =
 
-    /// Read the SyncBlock for `addr`, or fail loud. (The underlying heap
-    /// lookup raises if `addr` is not a non-array object, which is the only
-    /// failure mode we can hit here since Monitor.Wait/Pulse/PulseAll on a
-    /// missing object would have failed earlier at the `evalStackValueToObjectRef`
-    /// step.)
-    let private readBlock (addr : ManagedHeapAddress) (state : IlMachineState) : SyncBlock =
-        IlMachineState.getSyncBlock addr state
+    /// Where a blocking call on a monitor stands when its native handler has done all it can for now.
+    [<RequireQualifiedAccess>]
+    type Progress =
+        /// The call returns `result`.
+        | Returns of result : bool * IlMachineState
+        /// The calling thread is asleep. When it next runs, `resume` carries the call on from
+        /// `sleep`, which the caller must keep until then.
+        | Sleeps of sleep : MonitorSleep * IlMachineState
 
-    /// Write back a SyncBlock with the given `Lock` portion and `WaitQueue`.
-    let private writeBlock
-        (addr : ManagedHeapAddress)
-        (lockState : SyncBlockLock)
-        (waitQueue : (ThreadId * int) list)
-        (state : IlMachineState)
-        : IlMachineState
-        =
-        IlMachineState.setSyncBlock
-            addr
-            {
-                Lock = lockState
-                WaitQueue = waitQueue
-            }
-            state
+    /// `AwareLock::WaiterStarvationDurationMsBeforeStoppingPreemptingWaiters`.
+    let private starvationLimitMs : uint32 = 100u
 
-    /// `Monitor.Wait`: the caller must hold the lock; the call snapshots
-    /// the reentrancy depth, parks the caller on the WaitQueue (FIFO tail)
-    /// with the snapshot, and fully releases the lock (transferring
-    /// ownership to the AcquireQueue head if any, else setting Lock = Free).
-    /// Caller's status flips to `BlockedOnSyncBlockWait`. Resumption is
-    /// driven by `pulse` / `pulseAll` / `spuriousWake` / `fireWaitTimeout`, each
-    /// of which moves the waiter to the AcquireQueue carrying the snapshot
-    /// for depth restoration on re-acquire.
-    ///
-    /// `deadlineTicks = None` is `Monitor.Wait(obj)` (infinite); `Some ms` is
-    /// `Monitor.Wait(obj, timeout)` (finite). The deadline is the absolute
-    /// virtual-clock tick at which the wait expires; on expiry the
-    /// driver fires `fireWaitTimeout` which routes the waiter through the same
-    /// reacquire path and rewrites the optimistic `Int32 1` slot pushed at
-    /// park time to `Int32 0` (timed out).
-    ///
-    /// Atomicity: from the guest's perspective, Wait is a single operation
-    /// — the caller cannot observe a state in which it has released the
-    /// lock but has not yet been parked, because both happen in one call.
-    let wait
-        (thread : ThreadId)
-        (addr : ManagedHeapAddress)
-        (deadlineTicks : int64 option)
-        (state : IlMachineState)
-        : IlMachineState
-        =
-        let block = readBlock addr state
+    /// `minipal_lowres_ticks`, the clock CoreCLR times its waiters by: the virtual clock in whole
+    /// milliseconds.
+    let private nowMs (state : IlMachineState) : int64 =
+        state.Kernel.VirtualClockTicks / ClockPal.ticksPerMillisecond
 
-        let locked =
-            match block.Lock with
-            | SyncBlockLock.Free ->
-                failwith
-                    $"Monitor.Wait on object %O{addr}: SyncBlock is Free but Wait requires the caller to own the lock. The BCL would raise SynchronizationLockException; we fail loud."
-            | SyncBlockLock.Held l when l.LockingThread <> thread ->
-                failwith
-                    $"Monitor.Wait on object %O{addr}: caller %O{thread} does not own the lock (owner = %O{l.LockingThread}). The BCL would raise SynchronizationLockException."
-            | SyncBlockLock.Held l -> l
+    /// What `AwareLock::RecordWaiterStarvationStartTime` records now, for
+    /// `SyncBlock.QueueStarvedSinceMs`.
+    let private starvationStartTime (state : IlMachineState) : uint32 =
+        match uint32<int64> (nowMs state) with
+        // CoreCLR keeps 0 for "no time recorded".
+        | 0u -> System.UInt32.MaxValue
+        | now -> now
 
-        let snapshot = locked.ReentrancyCount
-        let newWaitQueue = block.WaitQueue @ [ (thread, snapshot) ]
+    /// `AwareLock::ShouldStopPreemptingWaiters`, for a queue timed from `since`.
+    let private isStarved (since : uint32) (state : IlMachineState) : bool =
+        // The subtraction wraps with the 32-bit clock, as CoreCLR's does.
+        uint32<int64> (nowMs state) - since >= starvationLimitMs
 
-        // Atomically release the lock. If anyone is queued for Enter, transfer
-        // ownership; otherwise the lock becomes Free with the WaitQueue
-        // preserved.
-        let newLock, wakeNextOwner =
-            match locked.AcquireQueue with
-            | [] -> SyncBlockLock.Free, None
-            | (nextOwner, ackSnapshot) :: rest ->
-                // `None` snapshot = fresh entrant (depth 1); `Some d` = woken
-                // from an earlier Wait (depth d). Same rule Exit_FastPath uses.
-                let restoredDepth = ackSnapshot |> Option.defaultValue 1
+    let private deadlineTicks (timeoutMs : int option) (state : IlMachineState) : int64 option =
+        timeoutMs
+        |> Option.map (fun ms -> state.Kernel.VirtualClockTicks + int64<int> ms * ClockPal.ticksPerMillisecond)
 
-                let next =
-                    {
-                        LockingThread = nextOwner
-                        ReentrancyCount = restoredDepth
-                        AcquireQueue = rest
-                    }
-
-                SyncBlockLock.Held next, Some nextOwner
-
-        let state = writeBlock addr newLock newWaitQueue state
-
-        let state =
-            match wakeNextOwner with
-            | None -> state
-            | Some nextOwner -> Scheduler.setThreadStatus nextOwner ThreadStatus.Runnable state
-
-        Scheduler.setThreadStatus thread (ThreadStatus.BlockedOnSyncBlockWait (addr, deadlineTicks)) state
-
-    /// `Monitor.Pulse`: caller must hold the lock; wakes at most one waiter
-    /// from the FIFO head of `WaitQueue`. The woken waiter is moved to the
-    /// FIFO tail of `AcquireQueue` carrying its snapshot depth as a
-    /// `Some depth` entry; its status flips from `BlockedOnSyncBlockWait`
-    /// to `BlockedOnSyncBlockAcquire`. The lock is NOT released — the
-    /// caller keeps ownership until its own `Exit`.
-    ///
-    /// Pulse on an empty wait queue is a documented no-op (CoreCLR exact).
-    let pulse (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState =
-        let block = readBlock addr state
-
-        let locked =
-            match block.Lock with
-            | SyncBlockLock.Free ->
-                failwith
-                    $"Monitor.Pulse on object %O{addr}: SyncBlock is Free but Pulse requires the caller to own the lock. The BCL would raise SynchronizationLockException."
-            | SyncBlockLock.Held l when l.LockingThread <> thread ->
-                failwith
-                    $"Monitor.Pulse on object %O{addr}: caller %O{thread} does not own the lock (owner = %O{l.LockingThread}). The BCL would raise SynchronizationLockException."
-            | SyncBlockLock.Held l -> l
-
-        match block.WaitQueue with
-        | [] ->
-            // No waiter to wake. Pulse is a no-op (BCL contract).
-            state
-        | (waiter, depth) :: restWait ->
-            let locked =
-                { locked with
-                    AcquireQueue = locked.AcquireQueue @ [ (waiter, Some depth) ]
-                }
-
-            state
-            |> writeBlock addr (SyncBlockLock.Held locked) restWait
-            |> Scheduler.setThreadStatus waiter (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-    /// `Monitor.PulseAll`: caller must hold the lock; drains the entire
-    /// `WaitQueue` onto the FIFO tail of `AcquireQueue`, preserving FIFO
-    /// order. Each woken waiter's status flips from `BlockedOnSyncBlockWait`
-    /// to `BlockedOnSyncBlockAcquire`. The lock is NOT released. PulseAll
-    /// on an empty wait queue is a no-op.
-    let pulseAll (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState =
-        let block = readBlock addr state
-
-        let locked =
-            match block.Lock with
-            | SyncBlockLock.Free ->
-                failwith
-                    $"Monitor.PulseAll on object %O{addr}: SyncBlock is Free but PulseAll requires the caller to own the lock. The BCL would raise SynchronizationLockException."
-            | SyncBlockLock.Held l when l.LockingThread <> thread ->
-                failwith
-                    $"Monitor.PulseAll on object %O{addr}: caller %O{thread} does not own the lock (owner = %O{l.LockingThread}). The BCL would raise SynchronizationLockException."
-            | SyncBlockLock.Held l -> l
-
-        match block.WaitQueue with
-        | [] -> state
-        | waiters ->
-            let newEntries = waiters |> List.map (fun (tid, depth) -> tid, Some depth)
-
-            let locked =
-                { locked with
-                    AcquireQueue = locked.AcquireQueue @ newEntries
-                }
-
-            let state = writeBlock addr (SyncBlockLock.Held locked) [] state
-
-            waiters
-            |> List.fold
-                (fun acc (tid, _) ->
-                    Scheduler.setThreadStatus tid (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None)) acc
-                )
-                state
-
-    /// Pull `thread` out of `addr`'s `WaitQueue` and route it through the
-    /// same reacquire path that `pulse` would take. If the lock is currently
-    /// `Free`, the woken thread becomes the new owner directly (status
-    /// flips to `Runnable`, ReentrancyCount set to its snapshot depth); if
-    /// the lock is `Held`, the woken thread is parked at the AcquireQueue
-    /// tail carrying its snapshot as `Some depth` (status flips to
-    /// `BlockedOnSyncBlockAcquire`). In both cases the waiter eventually
-    /// resumes past its `Wait` call site already owning the lock at its
-    /// snapshot depth — the same shape `pulse` produces — so the QCall
-    /// handler does not need to distinguish signalled from spurious wakeups.
-    ///
-    /// Fails loudly if `thread` is not in `addr`'s `WaitQueue`. The only
-    /// caller is `applySpuriousWakeups`, which enumerates the waiters
-    /// itself; a miss indicates either a script that named a stale thread
-    /// (silent skip would let the script drift unnoticed) or a bug in the
-    /// strategy interpreter.
-    let spuriousWake (addr : ManagedHeapAddress) (thread : ThreadId) (state : IlMachineState) : IlMachineState =
-        let block = readBlock addr state
-
-        let entry = block.WaitQueue |> List.tryFind (fun (t, _) -> t = thread)
-
-        let depth =
-            match entry with
-            | Some (_, d) -> d
-            | None ->
-                failwith
-                    $"SyncBlockMonitor.spuriousWake: cannot spuriously wake thread %O{thread} on object %O{addr} because it is not in WaitQueue (queue: %A{block.WaitQueue})."
-
-        let newWaitQueue = block.WaitQueue |> List.filter (fun (t, _) -> t <> thread)
-
-        match block.Lock with
-        | SyncBlockLock.Free ->
-            // Uncontended: take ownership directly with the snapshot depth restored.
-            let locked =
-                {
-                    LockingThread = thread
-                    ReentrancyCount = depth
-                    AcquireQueue = []
-                }
-
-            state
-            |> writeBlock addr (SyncBlockLock.Held locked) newWaitQueue
-            |> Scheduler.setThreadStatus thread ThreadStatus.Runnable
-
-        | SyncBlockLock.Held locked ->
-            // Contended: park at the AcquireQueue tail. Ownership will be
-            // handed to us atomically when our predecessor releases, and
-            // ReentrancyCount will be set to our snapshot depth on transfer.
-            let locked =
-                { locked with
-                    AcquireQueue = locked.AcquireQueue @ [ (thread, Some depth) ]
-                }
-
-            state
-            |> writeBlock addr (SyncBlockLock.Held locked) newWaitQueue
-            |> Scheduler.setThreadStatus thread (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-    /// Fire the finite-timeout wake for `thread` parked on `addr`'s
-    /// `WaitQueue`. Routes the thread through the same reacquire path as
-    /// `pulse`/`spuriousWake` (take ownership directly with the snapshot
-    /// depth restored if the lock is Free, otherwise park at the
-    /// AcquireQueue tail as `Some depth`), then rewrites the optimistic
-    /// `Int32 1` (signalled) slot pushed at park time by the
-    /// `Monitor_Wait` QCall handler to `Int32 0` (timed out). On
-    /// resumption past the `Wait` call site the thread already re-owns
-    /// the lock at its snapshot depth and observes `false` from
-    /// `Monitor.Wait(obj, timeout)` — mirroring CoreCLR's contract.
-    ///
-    /// Fails loud if `thread` is not in `addr`'s `WaitQueue`. The only
-    /// caller is `RunningProgram.fireExpiredDeadlines`, which enumerates
-    /// `BlockedOnSyncBlockWait` statuses itself; a miss would mean a
-    /// pulse/spurious wake raced our enumeration without flipping the
-    /// status, or the deadline-firing path was reached for an untimed
-    /// waiter — both indicate a structural bug worth surfacing here
-    /// rather than letting the eval-stack pop misbehave silently.
-    let fireWaitTimeout (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState =
-        let block = readBlock addr state
-
-        let entry = block.WaitQueue |> List.tryFind (fun (t, _) -> t = thread)
-
-        let depth =
-            match entry with
-            | Some (_, d) -> d
-            | None ->
-                failwith
-                    $"SyncBlockMonitor.fireWaitTimeout: cannot fire timeout for thread %O{thread} on object %O{addr} because it is not in WaitQueue (queue: %A{block.WaitQueue})."
-
-        let newWaitQueue = block.WaitQueue |> List.filter (fun (t, _) -> t <> thread)
-
-        let state =
-            match block.Lock with
-            | SyncBlockLock.Free ->
-                // Uncontended: take ownership directly with the snapshot depth restored.
-                let locked =
+    let private heldBy (thread : ThreadId) (depth : int) (block : SyncBlock) : SyncBlock =
+        { block with
+            Lock =
+                SyncBlockLock.Held
                     {
                         LockingThread = thread
                         ReentrancyCount = depth
-                        AcquireQueue = []
                     }
+        }
 
+    /// Write `block`, in which `thread` no longer sleeps, and let `thread` run to find `reason`.
+    let private wake
+        (reason : MonitorWake)
+        (thread : ThreadId)
+        (addr : ManagedHeapAddress)
+        (block : SyncBlock)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        state
+        |> IlMachineState.setSyncBlock
+            addr
+            { block with
+                Woken = block.Woken |> Map.add thread reason
+            }
+        |> Scheduler.setThreadStatus thread ThreadStatus.Runnable
+
+    /// Whether a thread that a release woke has yet to run: `AwareLock`'s `IsWaiterSignaledToWake`.
+    let private releaseWokeSomebody (block : SyncBlock) : bool =
+        block.Woken |> Map.exists (fun _ reason -> reason = MonitorWake.Released)
+
+    /// Put `thread` to sleep at the back of the queue for the monitor, for at most `timeoutMs`.
+    let private sleepInAcquireQueue
+        (thread : ThreadId)
+        (timeoutMs : int option)
+        (addr : ManagedHeapAddress)
+        (block : SyncBlock)
+        (state : IlMachineState)
+        : IlMachineState
+        =
+        state
+        |> IlMachineState.setSyncBlock
+            addr
+            { block with
+                AcquireQueue = block.AcquireQueue @ [ thread ]
+                QueueStarvedSinceMs =
+                    match block.QueueStarvedSinceMs with
+                    | Some since -> Some since
+                    | None -> Some (starvationStartTime state)
+            }
+        |> Scheduler.setThreadStatus
+            thread
+            (ThreadStatus.BlockedOnSyncBlockAcquire (addr, deadlineTicks timeoutMs state))
+
+    /// Free the monitor, and wake the first thread queued for it unless a release has already woken
+    /// one that has yet to run.
+    let private release (addr : ManagedHeapAddress) (block : SyncBlock) (state : IlMachineState) : IlMachineState =
+        match block.AcquireQueue with
+        | next :: rest when not (releaseWokeSomebody block) ->
+            let starved =
+                match block.QueueStarvedSinceMs with
+                | Some since -> isStarved since state
+                | None ->
+                    failwith
+                        $"SyncBlockMonitor.release: %O{block.AcquireQueue} are queued for the monitor of %O{addr}, but it does not record since when (this is an interpreter bug)."
+
+            let block =
+                { block with
+                    Lock =
+                        if starved then
+                            SyncBlockLock.ReservedFor next
+                        else
+                            SyncBlockLock.Free
+                    AcquireQueue = rest
+                }
+
+            wake MonitorWake.Released next addr block state
+        | _ ->
+            IlMachineState.setSyncBlock
+                addr
+                { block with
+                    Lock = SyncBlockLock.Free
+                }
                 state
-                |> writeBlock addr (SyncBlockLock.Held locked) newWaitQueue
-                |> Scheduler.setThreadStatus thread ThreadStatus.Runnable
 
-            | SyncBlockLock.Held locked ->
-                // Contended: park at the AcquireQueue tail carrying the
-                // snapshot. Ownership will be handed to us atomically when
-                // our predecessor releases; ReentrancyCount is restored
-                // from the `Some depth` snapshot at transfer time.
-                let locked =
-                    { locked with
-                        AcquireQueue = locked.AcquireQueue @ [ (thread, Some depth) ]
-                    }
+    /// Have `thread` enter the monitor of the object at `addr` if it need not wait to: if it already
+    /// holds the monitor, or nobody does. `None`, with the monitor as it was, otherwise, which
+    /// includes a monitor nobody holds that is reserved for a thread queued for it.
+    let tryEnter (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState option =
+        let block = IlMachineState.getSyncBlock addr state
 
-                state
-                |> writeBlock addr (SyncBlockLock.Held locked) newWaitQueue
-                |> Scheduler.setThreadStatus thread (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
+        let enter (depth : int) : IlMachineState option =
+            Some (IlMachineState.setSyncBlock addr (heldBy thread depth block) state)
 
-        // Rewrite the park-time `Int32 1` (signalled) slot pushed by the
-        // Monitor_Wait handler to `Int32 0` (timed out). Pop-then-push
-        // keeps the stack depth invariant across the wake.
-        let _, state = IlMachineState.popEvalStack thread state
-        IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) thread state
+        match block.Lock with
+        | SyncBlockLock.Free -> enter 1
+        | SyncBlockLock.Held held when held.LockingThread = thread -> enter (held.ReentrancyCount + 1)
+        | SyncBlockLock.Held _
+        | SyncBlockLock.ReservedFor _ -> None
 
-    /// Fire the finite-timeout wake for `thread` parked on `addr`'s
-    /// `AcquireQueue` from a timed `Monitor.TryEnter(obj, ms)` slowpath
-    /// call. Dequeues `thread` from the AcquireQueue (the lock owner does
-    /// NOT change — the head of the queue at fire time is still entitled
-    /// to ownership when the current owner's `Exit` lands), flips status
-    /// to `Runnable`, and rewrites the optimistic `Int32 1` (acquired)
-    /// slot pushed at park time by `TryEnter_Slowpath` to `Int32 0`
-    /// (timed out). The BCL's `TryEnter_Slowpath` return is treated as
-    /// `bool`: `Int32 0` ⇒ `false`, mirroring CoreCLR's contract.
+    /// Have `thread` leave the monitor of the object at `addr` once, which releases it if that is as
+    /// often as `thread` entered it. `None`, with the monitor as it was, if `thread` does not hold it.
+    let exit (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState option =
+        let block = IlMachineState.getSyncBlock addr state
+
+        match block.Lock with
+        | SyncBlockLock.Held held when held.LockingThread = thread ->
+            if held.ReentrancyCount > 1 then
+                Some (IlMachineState.setSyncBlock addr (heldBy thread (held.ReentrancyCount - 1) block) state)
+            else
+                Some (release addr block state)
+        | SyncBlockLock.Held _
+        | SyncBlockLock.ReservedFor _
+        | SyncBlockLock.Free -> None
+
+    /// Begin a call by `thread` to enter the monitor of the object at `addr`, which waits for up to
+    /// `timeoutMs`, or without limit if that is `None`. The call returns whether it entered.
+    let enter
+        (thread : ThreadId)
+        (addr : ManagedHeapAddress)
+        (timeoutMs : int option)
+        (state : IlMachineState)
+        : Progress
+        =
+        match tryEnter thread addr state with
+        | Some state -> Progress.Returns (true, state)
+        | None ->
+
+        match timeoutMs with
+        | Some 0 -> Progress.Returns (false, state)
+        | None
+        | Some _ ->
+
+        let timeout =
+            timeoutMs
+            |> Option.map (fun ms ->
+                {
+                    RemainingMs = ms
+                    AsleepSinceMs = nowMs state
+                }
+            )
+
+        Progress.Sleeps (
+            MonitorSleep.Entering timeout,
+            sleepInAcquireQueue thread timeoutMs addr (IlMachineState.getSyncBlock addr state) state
+        )
+
+    /// Begin a `Monitor.Wait` by `thread` on the object at `addr`, which waits for a pulse for up to
+    /// `timeoutMs`, or without limit if that is `None`. It releases the monitor, however often
+    /// `thread` entered it, and has it back as deep when the call returns, which it does with whether
+    /// a pulse ended the wait.
     ///
-    /// Fails loud if `thread` is not in `addr`'s `AcquireQueue`. The only
-    /// caller is `RunningProgram.fireExpiredDeadlines`, which selects threads
-    /// in `BlockedOnSyncBlockAcquire (_, Some _)` status; by the time
-    /// we are called, the thread is still parked, so it must still be
-    /// in the queue. A miss means a structural invariant has been
-    /// violated (e.g. `Exit_FastPath` dequeued without flipping the
-    /// status, or some other code path forgot to keep the queue and
-    /// the status in sync).
-    let fireAcquireTimeout (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState =
-        let block = readBlock addr state
+    /// Fails loudly if `thread` does not hold the monitor.
+    let wait
+        (thread : ThreadId)
+        (addr : ManagedHeapAddress)
+        (timeoutMs : int option)
+        (state : IlMachineState)
+        : Progress
+        =
+        let block = IlMachineState.getSyncBlock addr state
 
-        let locked =
+        let depth =
             match block.Lock with
-            | SyncBlockLock.Free ->
+            | SyncBlockLock.Held held when held.LockingThread = thread -> held.ReentrancyCount
+            | SyncBlockLock.Held held ->
                 failwith
-                    $"SyncBlockMonitor.fireAcquireTimeout: SyncBlock for object %O{addr} is Free, but thread %O{thread} is parked in BlockedOnSyncBlockAcquire on it — the queue lives in the Held state and a parked acquirer implies Held. Structural invariant violation."
-            | SyncBlockLock.Held l -> l
+                    $"Monitor.Wait on object %O{addr}: caller %O{thread} does not own the lock (owner = %O{held.LockingThread}). The BCL would raise SynchronizationLockException."
+            | SyncBlockLock.Free
+            | SyncBlockLock.ReservedFor _ ->
+                failwith
+                    $"Monitor.Wait on object %O{addr}: SyncBlock is Free but Wait requires the caller to own the lock. The BCL would raise SynchronizationLockException."
 
-        if not (locked.AcquireQueue |> List.exists (fun (t, _) -> t = thread)) then
-            failwith
-                $"SyncBlockMonitor.fireAcquireTimeout: cannot fire timeout for thread %O{thread} on object %O{addr} because it is not in AcquireQueue (queue: %A{locked.AcquireQueue}). The deadline-firing path selected this thread based on its BlockedOnSyncBlockAcquire status; missing from the queue is a structural invariant violation."
+        let state =
+            state
+            |> release
+                addr
+                { block with
+                    WaitQueue = block.WaitQueue @ [ thread ]
+                }
+            |> Scheduler.setThreadStatus
+                thread
+                (ThreadStatus.BlockedOnSyncBlockWait (addr, deadlineTicks timeoutMs state))
 
-        let newAcquireQueue = locked.AcquireQueue |> List.filter (fun (t, _) -> t <> thread)
+        Progress.Sleeps (MonitorSleep.Waiting depth, state)
 
-        let locked =
-            { locked with
-                AcquireQueue = newAcquireQueue
+    /// What is left of `timeout` for a call whose try for the monitor at `now` has failed.
+    let private afterLosing (now : int64) (timeout : MonitorTimeout) : MonitorTimeout =
+        // As `EnterEpilogHelper` has it: the time the thread slept, but at least 1 ms, "to ensure we
+        // make forward progress if there's a lot of contention on the mutex". On real .NET 10 a
+        // `TryEnter` of 20 ms has been seen to give up after 2.3 ms (measured on 10.0.15).
+        let slept = max 1L (now - timeout.AsleepSinceMs)
+
+        {
+            RemainingMs = timeout.RemainingMs - int<int64> (min slept (int64<int> timeout.RemainingMs))
+            AsleepSinceMs = now
+        }
+
+    /// Carry on the call in which `thread` went to sleep on the monitor of the object at `addr`,
+    /// from the `sleep` it kept, now that `thread` has been woken and is running.
+    ///
+    /// Fails loudly if nothing has woken `thread`.
+    let resume
+        (thread : ThreadId)
+        (addr : ManagedHeapAddress)
+        (sleep : MonitorSleep)
+        (state : IlMachineState)
+        : Progress
+        =
+        let block = IlMachineState.getSyncBlock addr state
+
+        let reason =
+            match block.Woken |> Map.tryFind thread with
+            | Some reason -> reason
+            | None ->
+                failwith
+                    $"SyncBlockMonitor.resume: thread %O{thread} is running, but nothing has woken it from its sleep (%O{sleep}) on the monitor of %O{addr} (this is an interpreter bug)."
+
+        let block =
+            { block with
+                Woken = block.Woken |> Map.remove thread
             }
 
-        let state = writeBlock addr (SyncBlockLock.Held locked) block.WaitQueue state
-        let state = Scheduler.setThreadStatus thread ThreadStatus.Runnable state
+        // A release woke `thread` from the queue. If it gets the monitor, it takes it `depth` deep
+        // and returns `result`; if another thread got there first, it sleeps again, keeping
+        // `ifLost`, for at most `remainingMs`.
+        let retry (depth : int) (result : bool) (ifLost : MonitorSleep) (remainingMs : int option) : Progress =
+            match block.Lock with
+            | SyncBlockLock.ReservedFor waiter when waiter <> thread ->
+                failwith
+                    $"SyncBlockMonitor.resume: a release woke thread %O{thread} for the monitor of %O{addr}, which is reserved for %O{waiter} (this is an interpreter bug)."
+            | SyncBlockLock.Free
+            | SyncBlockLock.ReservedFor _ ->
+                let block =
+                    { heldBy thread depth block with
+                        QueueStarvedSinceMs =
+                            match block.AcquireQueue with
+                            | [] -> None
+                            | _ :: _ -> Some (starvationStartTime state)
+                    }
 
-        // Rewrite the park-time `Int32 1` (acquired) slot pushed by the
-        // TryEnter_Slowpath handler to `Int32 0` (timed out). Pop-then-push
-        // keeps the stack depth invariant across the wake.
-        let _, state = IlMachineState.popEvalStack thread state
-        IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 0)) thread state
+                Progress.Returns (result, IlMachineState.setSyncBlock addr block state)
+            | SyncBlockLock.Held _ -> Progress.Sleeps (ifLost, sleepInAcquireQueue thread remainingMs addr block state)
+
+        match sleep, reason with
+        | MonitorSleep.Entering timeout, MonitorWake.Released ->
+            let timeout = timeout |> Option.map (afterLosing (nowMs state))
+            retry 1 true (MonitorSleep.Entering timeout) (timeout |> Option.map _.RemainingMs)
+        | MonitorSleep.Returning (depth, signalled), MonitorWake.Released -> retry depth signalled sleep None
+        // A deadline ends the call even if the monitor is free by the time its thread runs.
+        | MonitorSleep.Entering (Some _), MonitorWake.TimedOut ->
+            Progress.Returns (false, IlMachineState.setSyncBlock addr block state)
+        | MonitorSleep.Waiting depth, MonitorWake.Pulsed
+        | MonitorSleep.Waiting depth, MonitorWake.TimedOut ->
+            let signalled = reason = MonitorWake.Pulsed
+
+            let block =
+                { block with
+                    // A timeout leaves its thread here until now.
+                    WaitQueue = block.WaitQueue |> List.filter (fun waiter -> waiter <> thread)
+                }
+
+            match block.Lock with
+            | SyncBlockLock.Free ->
+                Progress.Returns (signalled, IlMachineState.setSyncBlock addr (heldBy thread depth block) state)
+            | SyncBlockLock.ReservedFor _
+            | SyncBlockLock.Held _ ->
+                Progress.Sleeps (
+                    MonitorSleep.Returning (depth, signalled),
+                    sleepInAcquireQueue thread None addr block state
+                )
+        | MonitorSleep.Entering None, MonitorWake.TimedOut
+        | MonitorSleep.Entering _, MonitorWake.Pulsed
+        | MonitorSleep.Returning _, MonitorWake.TimedOut
+        | MonitorSleep.Returning _, MonitorWake.Pulsed
+        | MonitorSleep.Waiting _, MonitorWake.Released ->
+            failwith
+                $"SyncBlockMonitor.resume: thread %O{thread} slept on the monitor of %O{addr} in %O{sleep}, which %O{reason} cannot end (this is an interpreter bug)."
+
+    /// Take `waiter` out of reach of any further pulse, and wake it unless its timeout already has.
+    let private pulseWaiter (addr : ManagedHeapAddress) (state : IlMachineState) (waiter : ThreadId) : IlMachineState =
+        let block = IlMachineState.getSyncBlock addr state
+
+        let block =
+            { block with
+                WaitQueue = block.WaitQueue |> List.filter (fun thread -> thread <> waiter)
+            }
+
+        if block.Woken |> Map.containsKey waiter then
+            // Real .NET 10 loses a pulse to a wait that has timed out this way (measured on 10.0.15:
+            // about 1 in 300 pulses sent just as the timeout expired).
+            IlMachineState.setSyncBlock addr block state
+        else
+            wake MonitorWake.Pulsed waiter addr block state
+
+    let private requireHeld (operation : string) (thread : ThreadId) (addr : ManagedHeapAddress) (block : SyncBlock) =
+        match block.Lock with
+        | SyncBlockLock.Held held when held.LockingThread = thread -> ()
+        | SyncBlockLock.Held held ->
+            failwith
+                $"Monitor.%s{operation} on object %O{addr}: caller %O{thread} does not own the lock (owner = %O{held.LockingThread}). The BCL would raise SynchronizationLockException."
+        | SyncBlockLock.Free
+        | SyncBlockLock.ReservedFor _ ->
+            failwith
+                $"Monitor.%s{operation} on object %O{addr}: SyncBlock is Free but %s{operation} requires the caller to own the lock. The BCL would raise SynchronizationLockException."
+
+    /// `Monitor.Pulse` by `thread` on the object at `addr`: reach the thread that has been in
+    /// `Monitor.Wait` longest, if there is one. `thread` keeps the monitor.
+    ///
+    /// Fails loudly if `thread` does not hold the monitor.
+    let pulse (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState =
+        let block = IlMachineState.getSyncBlock addr state
+        requireHeld "Pulse" thread addr block
+
+        match block.WaitQueue with
+        | [] -> state
+        | waiter :: _ -> pulseWaiter addr state waiter
+
+    /// `Monitor.PulseAll` by `thread` on the object at `addr`: reach every thread in `Monitor.Wait`.
+    /// `thread` keeps the monitor.
+    ///
+    /// Fails loudly if `thread` does not hold the monitor.
+    let pulseAll (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState =
+        let block = IlMachineState.getSyncBlock addr state
+        requireHeld "PulseAll" thread addr block
+        block.WaitQueue |> List.fold (pulseWaiter addr) state
+
+    /// Wake `thread` from its sleep on the monitor of the object at `addr`, in the queue for it or in
+    /// `Monitor.Wait`, because its deadline has come.
+    ///
+    /// Fails loudly if `thread` is not asleep there.
+    let fireTimeout (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState =
+        let block = IlMachineState.getSyncBlock addr state
+
+        if block.Woken |> Map.containsKey thread then
+            failwith
+                $"SyncBlockMonitor.fireTimeout: the deadline of thread %O{thread} on the monitor of %O{addr} has come, but the thread has already been woken: %O{block} (this is an interpreter bug)."
+
+        let block =
+            if block.AcquireQueue |> List.contains thread then
+                let block =
+                    { block with
+                        AcquireQueue = block.AcquireQueue |> List.filter (fun queued -> queued <> thread)
+                    }
+
+                if block.AcquireQueue.IsEmpty && not (releaseWokeSomebody block) then
+                    { block with
+                        QueueStarvedSinceMs = None
+                    }
+                else
+                    block
+            elif block.WaitQueue |> List.contains thread then
+                // It stays within reach of a pulse until it runs (`PendingSync::Restore`).
+                block
+            else
+                failwith
+                    $"SyncBlockMonitor.fireTimeout: the deadline of thread %O{thread} on the monitor of %O{addr} has come, but the thread is in neither of its queues: %O{block} (this is an interpreter bug)."
+
+        wake MonitorWake.TimedOut thread addr block state
+
+    /// Wake `thread` from its `Monitor.Wait` on the object at `addr` as a pulse would, though nothing
+    /// pulsed it.
+    ///
+    /// Fails loudly if `thread` is not asleep there: a script that named a stale thread would
+    /// otherwise drift unnoticed.
+    let spuriousWake (addr : ManagedHeapAddress) (thread : ThreadId) (state : IlMachineState) : IlMachineState =
+        let block = IlMachineState.getSyncBlock addr state
+
+        if
+            not (block.WaitQueue |> List.contains thread)
+            || block.Woken |> Map.containsKey thread
+        then
+            failwith
+                $"SyncBlockMonitor.spuriousWake: cannot spuriously wake thread %O{thread} on object %O{addr} because it is not asleep in WaitQueue: %O{block}."
+
+        pulseWaiter addr state thread
 
     /// SplitMix64-style hash, deriving a per-(tick, addr, thread) coin flip
     /// in `[0.0, 1.0)`. Replayability comes from the function being a pure
@@ -409,7 +465,7 @@ module SyncBlockMonitor =
         float (h >>> 11) / float (1UL <<< 53)
 
     /// Enumerate the spurious wakeups requested by `strategy` for `tick`
-    /// against the current managed-heap SyncBlock `WaitQueue` membership,
+    /// against the threads asleep in `Monitor.Wait`,
     /// then apply each `spuriousWake` in deterministic order (ascending
     /// `ManagedHeapAddress`, then FIFO position within the queue).
     /// Snapshotting the (addr, thread) list first means strategy decisions
@@ -419,7 +475,7 @@ module SyncBlockMonitor =
     ///
     /// `Disabled` is the identity. `Random.probability` outside
     /// `[0.0, 1.0]` (or NaN) is a programmer error and fails loud.
-    /// `Scripted` triples that name a thread not in the named SyncBlock's
+    /// `Scripted` triples that name a thread not asleep in the named SyncBlock's
     /// `WaitQueue` at the named tick fail loud — silent skip would let
     /// scripts drift when the underlying interleaving changes.
     let applySpuriousWakeups

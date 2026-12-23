@@ -65,33 +65,40 @@ class Program
 }
 """
 
-    /// Main waits on the lock with a timeout while the worker takes the lock and sleeps for ever.
-    /// When the wait times out, Main must reacquire a lock that will never be released: a
-    /// deadlock whose discovery itself moves Main from waiting to acquiring.
+    /// Main waits on a low-level monitor with a timeout while the worker takes the monitor and sleeps
+    /// for ever. When the wait times out, Main must reacquire a monitor that will never be released: a
+    /// deadlock whose discovery itself moves Main from waiting to acquiring. The guest calls the
+    /// monitor directly because a timeout of either runtime's `Monitor.Wait` lets its thread run.
     let private timedWaitDeadlockSource =
         """
+using System.Runtime.InteropServices;
 using System.Threading;
 
 class Program
 {
-    static readonly object Gate = new object();
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_LowLevelMonitor_Create")]
+    static extern nint Create();
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_LowLevelMonitor_Acquire")]
+    static extern void Acquire(nint monitor);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_LowLevelMonitor_TimedWait")]
+    static extern int TimedWait(nint monitor, int timeoutMilliseconds);
+
+    static nint gate;
 
     static void Worker()
     {
-        lock (Gate)
-        {
-            Thread.Sleep(-1);
-        }
+        Acquire(gate);
+        Thread.Sleep(-1);
     }
 
     static void Main(string[] args)
     {
-        lock (Gate)
-        {
-            var t = new Thread(Worker);
-            t.Start();
-            Monitor.Wait(Gate, 100000);
-        }
+        gate = Create();
+        Acquire(gate);
+        new Thread(Worker).Start();
+        TimedWait(gate, 100000);
     }
 }
 """
@@ -872,30 +879,18 @@ class Program
                 | Some step -> step.After
                 | None -> traced.Initial
 
-            match FrameworkUnderTest.runtime () with
-            | EmulatedRuntime.Net10 ->
-                // Not vacuous: `Main`'s timed wait is still pending when no thread can run, and the
-                // discovery fires it, moving `Main` from waiting on the lock to acquiring it.
-                statuses before
-                |> List.exists (fun s -> s.Contains ("blockedOnSyncBlockWait", StringComparison.Ordinal))
-                |> shouldEqual true
+            // Not vacuous: `Main`'s timed wait is still pending when no thread can run, and the
+            // discovery fires it, moving `Main` from waiting on the monitor to acquiring it.
+            statuses before
+            |> List.exists (fun s ->
+                s.Contains ("blockedOnMonitorWait", StringComparison.Ordinal)
+                && s.Contains ("deadlineTicks", StringComparison.Ordinal)
+            )
+            |> shouldEqual true
 
-                statuses deadlock.After
-                |> List.exists (fun s -> s.Contains ("blockedOnSyncBlockAcquire", StringComparison.Ordinal))
-                |> shouldEqual true
-            | EmulatedRuntime.Net11 ->
-                // `Monitor.Wait` times out inside the thread's own wait, which leaves `Main` able to
-                // run, and it goes on to wait for the lock without end; so the timeout fires in the
-                // run's steps, and the discovery finds nothing left to fire and changes no thread.
-                traced.Steps
-                |> List.exists (fun step ->
-                    step.After.Threads
-                    |> Map.exists (fun _ t -> t.Status.Contains ("deadlineTicks", StringComparison.Ordinal))
-                )
-                |> shouldEqual true
-
-                before.Threads |> Map.exists (fun _ t -> waitsForLock t) |> shouldEqual true
-                deadlock.After |> shouldEqual before
+            statuses deadlock.After
+            |> List.exists (fun s -> s.Contains ("blockedOnMonitorAcquire", StringComparison.Ordinal))
+            |> shouldEqual true
         }
 
     [<Test>]

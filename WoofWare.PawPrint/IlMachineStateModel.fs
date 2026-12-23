@@ -831,9 +831,10 @@ type NativeHandlerResult =
     /// Contrast the blocking handlers that report `Completed` instead (`ThreadNative_Sleep`,
     /// `ThreadNative_Join`): those park *past* the blocking call, having advanced the PC, so
     /// the wake resumes after it and the frame can go. Use this one only where the wake must
-    /// re-run the call — which is the case exactly when the wake's own results have to be
+    /// re-run the call — which is the case when the wake's own results have to be
     /// written through the caller's arguments, as
-    /// `SystemNative_WaitForSocketEvents`' event buffer does.
+    /// `SystemNative_WaitForSocketEvents`' event buffer does, or when the woken thread has more
+    /// to do before the call ends, as one woken for a monitor has to get it (`Monitor_Wait`).
     | BlockedRetainingFrame of IlMachineState * StepEffect
     /// Native handler's call is unfinished, and its thread is not blocked: it stays
     /// Runnable, and its next step runs the handler again from the top. Dispatcher leaves
