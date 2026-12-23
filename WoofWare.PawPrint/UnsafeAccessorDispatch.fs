@@ -5,6 +5,16 @@ open System.Reflection
 open System.Reflection.Metadata
 open Microsoft.Extensions.Logging
 
+/// How a lookup compares the types spelled in two signatures: CoreCLR's
+/// `MetaSig::CompareState.IgnoreCustomModifiers`.
+[<RequireQualifiedAccess>]
+type internal SpellingComparison =
+    /// Without regard to custom modifiers, or to which unmanaged calling convention a function pointer
+    /// names.
+    | IgnoringModifiers
+    /// As spelled, modifiers and conventions included.
+    | Exact
+
 /// What the body CoreCLR synthesises for an `[UnsafeAccessor]` declaration does, once the target
 /// member it names has been resolved.
 ///
@@ -66,7 +76,8 @@ type internal UnsafeAccessorRefusal =
     | MissingField of targetType : string * name : string
 
     /// `AmbiguousMatchException` (`Arg_AmbiguousMatchException_UnsafeAccessor`), which the lookup
-    /// raises when more than one of the target type's methods matches the declaration.
+    /// raises when more than one of the target type's methods matches the declaration, and comparing
+    /// custom modifiers and unmanaged calling conventions as spelled does not leave exactly one.
     | AmbiguousMatch
 
     /// `InvalidProgramException` (`Argument_GenTypeConstraintsNotEqual`), which
@@ -206,7 +217,7 @@ module internal UnsafeAccessorDispatch =
         | _ -> None
 
     /// The type this signature element describes with every `modreq`/`modopt` deleted, at every
-    /// depth.
+    /// depth, and with each function pointer's unmanaged calling convention reduced to "unmanaged".
     ///
     /// CoreCLR compares an accessor's signature with `MetaSig::CompareState.IgnoreCustomModifiers`
     /// set: always for a field (`TrySetTargetField` sets it, unsafeaccessors.cpp:749) and on the
@@ -215,6 +226,12 @@ module internal UnsafeAccessorDispatch =
     /// Measured against real .NET 10: an accessor spelling `ref int` binds a `private volatile int`
     /// field, whose signature is `int32 modreq(IsVolatile)`, and one spelling a `void` return binds
     /// an `init` accessor, whose return is `void modreq(IsExternalInit)`.
+    ///
+    /// A function pointer's convention goes with the modifiers because the same flag governs both:
+    /// `CompareElementType` then compares `NormalizeFnPtrCallingConvention` of the two. A combination of
+    /// conventions is spelled as modifiers on the function pointer's return. Measured on real .NET 10
+    /// and 11, an accessor spelling `delegate* unmanaged[Stdcall]<void>` binds a member spelling
+    /// `delegate* unmanaged[Cdecl]<void>`, and one spelling `delegate*<void>` does not.
     ///
     /// `TypeDefn.stripCustomModifiers` is deliberately shallow -- it answers "what type does this
     /// element name", for which a modifier on an array's element is not in the way -- so it is not
@@ -230,7 +247,13 @@ module internal UnsafeAccessorDispatch =
             TypeDefn.OneDimensionalArrayLowerBoundZero (stripModifiersDeep element)
         | TypeDefn.GenericInstantiation (generic, args) ->
             TypeDefn.GenericInstantiation (stripModifiersDeep generic, args |> ImmutableArray.map stripModifiersDeep)
-        | TypeDefn.FunctionPointer signature -> TypeDefn.FunctionPointer (stripSignatureModifiersDeep signature)
+        | TypeDefn.FunctionPointer signature ->
+            let stripped = stripSignatureModifiersDeep signature
+
+            TypeDefn.FunctionPointer
+                { stripped with
+                    Header = stripped.Header.ForFunctionPointerType
+                }
         | TypeDefn.PrimitiveType _
         | TypeDefn.GenericTypeParameter _
         | TypeDefn.GenericMethodParameter _
@@ -254,6 +277,9 @@ module internal UnsafeAccessorDispatch =
             | TypeDefn.Void -> MethodReturnType.Void
             | stripped -> MethodReturnType.Returns stripped
 
+    /// A signature with `stripModifiersDeep` applied to its return and to each parameter. The
+    /// signature's own header is left as it is: CoreCLR compares a method's calling convention exactly
+    /// whether or not it is ignoring modifiers.
     and stripSignatureModifiersDeep (signature : TypeMethodSignature<TypeDefn>) : TypeMethodSignature<TypeDefn> =
         { signature with
             ParameterTypes = signature.ParameterTypes |> List.map stripModifiersDeep
@@ -532,12 +558,12 @@ module internal UnsafeAccessorDispatch =
                 $"TODO: %s{describe} is instantiated with %O{argument}, which is not a valid type argument; CoreCLR refuses the instantiation when it loads it, before any accessor runs"
 
     /// Does the declaration name a method of this signature, in the sense of
-    /// `DoesMethodMatchUnsafeAccessorDeclaration` (unsafeaccessors.cpp:388) with every custom
-    /// modifier ignored? `candidateAssemblyFullName` is the assembly the candidate's signature is
-    /// read in.
+    /// `DoesMethodMatchUnsafeAccessorDeclaration` (unsafeaccessors.cpp:388)?
+    /// `candidateAssemblyFullName` is the assembly the candidate's signature is read in.
     let private declarationMatches
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
+        (comparison : SpellingComparison)
         (kind : UnsafeAccessorKind)
         (accessorAssemblyFullName : string)
         (declarationSignature : TypeMethodSignature<TypeDefn>)
@@ -565,17 +591,16 @@ module internal UnsafeAccessorDispatch =
                         "BUG: an [UnsafeAccessor] lookup reached a non-constructor accessor with no parameters; `resolve` refuses that as BadImageFormat"
                 | _ :: rest -> rest
 
-        let candidateSignature = stripSignatureModifiersDeep candidateSignature
-
         // A constructor candidate must return void; CoreCLR checks that in place of comparing the
-        // return column (unsafeaccessors.cpp:481), which is skipped for this kind. No C# compiler
+        // return column (unsafeaccessors.cpp:481), which is skipped for this kind. It reads past any
+        // custom modifiers (`SigPointer::GetElemType`) even when comparing exactly. No C# compiler
         // emits a non-void `.ctor` and no guest here reaches this arm, but the check is what makes
         // skipping the return column safe on an image that does.
         let returnAcceptable =
             if not isConstructor then
                 true
             else
-                match candidateSignature.ReturnType with
+                match stripReturnModifiersDeep candidateSignature.ReturnType with
                 | MethodReturnType.Void -> true
                 | MethodReturnType.Returns _ -> false
 
@@ -584,6 +609,11 @@ module internal UnsafeAccessorDispatch =
         else
 
         let header = comparisonHeader declarationSignature.Header candidateSignature.Header
+
+        let asCompared (signature : TypeMethodSignature<TypeDefn>) : TypeMethodSignature<TypeDefn> =
+            match comparison with
+            | SpellingComparison.IgnoringModifiers -> stripSignatureModifiersDeep signature
+            | SpellingComparison.Exact -> signature
 
         // Both sides' type variables are left standing rather than substituted: CoreCLR compares
         // these blobs with no substitution on either side (`pSubst1 = pSubst2 = NULL`,
@@ -597,14 +627,15 @@ module internal UnsafeAccessorDispatch =
                     comparandSignature
                         header
                         declarationSignature.GenericParameterCount
-                        (stripReturnModifiersDeep declarationSignature.ReturnType)
-                        (declarationParameters |> List.map stripModifiersDeep)
+                        declarationSignature.ReturnType
+                        declarationParameters
+                    |> asCompared
                 AssemblyFullName = accessorAssemblyFullName
             }
 
         let candidateComparand : TypeConcretization.UnsubstitutedComparand =
             {
-                Signature = candidateSignature
+                Signature = asCompared candidateSignature
                 AssemblyFullName = candidateAssemblyFullName
             }
 
@@ -616,14 +647,42 @@ module internal UnsafeAccessorDispatch =
             declarationComparand
             candidateComparand
 
+    /// Whether CoreCLR generates an unboxing stub beside this method of the target type:
+    /// `MethodTableBuilder::NeedsTightlyBoundUnboxingStub`, which asks for a virtual method of a value
+    /// type and exempts a generic one (`mcInstantiated`) and an `RTSpecialName` one.
+    let private hasUnboxingStub
+        (targetIsValueType : bool)
+        (candidate : WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>)
+        : bool
+        =
+        targetIsValueType
+        && not candidate.IsStatic
+        && candidate.IsVirtual
+        && candidate.Generics.IsEmpty
+        && not (
+            candidate.TryMetadata
+            |> Option.exists (fun facts -> facts.MethodAttributes.HasFlag MethodAttributes.RTSpecialName)
+        )
+
+    /// What one pass over the target type's methods found.
+    [<RequireQualifiedAccess>]
+    type private MethodSearch =
+        | NoMatch
+        | OneMatch of WoofWare.PawPrint.MethodInfo<GenericParamFromMetadata, GenericParamFromMetadata, TypeDefn>
+        /// At least two matches. The pass stops at the second, as CoreCLR's does.
+        | Ambiguous
+
     /// Find the one declared method on the target type that the declaration names, in the sense of
     /// `TrySetTargetMethod` (unsafeaccessors.cpp:584): the type's *own* methods only -- no
     /// base-class walk -- filtered by name and static-ness, then matched signature against
     /// signature.
+    ///
+    /// The signatures are compared ignoring custom modifiers and unmanaged calling conventions. If more
+    /// than one method matches, they are compared again as spelled, and the lookup is ambiguous unless
+    /// exactly one matches then.
     let private findTargetMethod
         (loggerFactory : ILoggerFactory)
         (baseClassTypes : BaseClassTypes<DumpedAssembly>)
-        (describe : string)
         (kind : UnsafeAccessorKind)
         (name : string)
         (accessorAssemblyFullName : string)
@@ -640,13 +699,22 @@ module internal UnsafeAccessorDispatch =
             targetTypeInfo.Methods
             |> List.filter (fun candidate -> candidate.Name = name && candidate.IsStatic = isTargetStatic kind)
 
-        let state, matching =
-            ((state, []), candidates)
-            ||> List.fold (fun (state, acc) candidate ->
+        let targetIsValueType =
+            LoadedTypeInfo.isValueType baseClassTypes state.TypeSystem._LoadedAssemblies targetTypeInfo
+
+        let search (comparison : SpellingComparison) (state : IlMachineState) : IlMachineState * MethodSearch =
+            ((state, MethodSearch.NoMatch), candidates)
+            ||> List.fold (fun (state, found) candidate ->
+                match found with
+                | MethodSearch.Ambiguous -> state, found
+                | MethodSearch.NoMatch
+                | MethodSearch.OneMatch _ ->
+
                 let state, matches =
                     declarationMatches
                         loggerFactory
                         baseClassTypes
+                        comparison
                         kind
                         accessorAssemblyFullName
                         declarationSignature
@@ -654,49 +722,33 @@ module internal UnsafeAccessorDispatch =
                         (MethodInfo.requireRawSignature "[UnsafeAccessor] target lookup" candidate)
                         state
 
-                if matches then state, candidate :: acc else state, acc
+                if not matches then
+                    state, found
+                else
+
+                match found with
+                // A method with an unboxing stub is two candidates to CoreCLR, not one:
+                // `IntroducedMethodIterator` yields the stub as well as the method. They share a
+                // signature, so a declaration matching one matches both, however it is compared.
+                // Measured on real .NET 10: an accessor over `ref S` naming either an
+                // `override ToString` or an implicitly implemented interface method raises
+                // `AmbiguousMatchException`, while a non-virtual instance method, a static one and a
+                // generic interface implementation bind.
+                | MethodSearch.NoMatch when not (hasUnboxingStub targetIsValueType candidate) ->
+                    state, MethodSearch.OneMatch candidate
+                | _ -> state, MethodSearch.Ambiguous
             )
 
-        match matching with
-        | [ single ] ->
-            // A value type's *virtual* method is two candidates to CoreCLR, not one: it generates
-            // an unboxing stub beside every such method, and `IntroducedMethodIterator` yields
-            // both. They are the same declaration, so no comparison separates them and the
-            // modifier retry cannot either -- the lookup is simply ambiguous. Measured on real .NET
-            // 10: an accessor over `ref S` naming either an `override ToString` or an implicitly
-            // implemented interface method raises `AmbiguousMatchException`, while a non-virtual
-            // instance method and a static one bind.
-            //
-            // This is `MethodTableBuilder::NeedsTightlyBoundUnboxingStub`, which also exempts a
-            // generic method (`mcInstantiated`) and an `RTSpecialName` one: measured, a struct's
-            // generic interface implementation binds rather than being ambiguous.
-            let hasUnboxingStub =
-                LoadedTypeInfo.isValueType baseClassTypes state.TypeSystem._LoadedAssemblies targetTypeInfo
-                && not single.IsStatic
-                && single.IsVirtual
-                && single.Generics.IsEmpty
-                && not (
-                    single.TryMetadata
-                    |> Option.exists (fun facts -> facts.MethodAttributes.HasFlag MethodAttributes.RTSpecialName)
-                )
+        match search SpellingComparison.IgnoringModifiers state with
+        | state, MethodSearch.OneMatch single -> state, Ok single
+        | state, MethodSearch.NoMatch ->
+            state, Error (UnsafeAccessorRefusal.MissingMethod (describeTargetType targetTypeInfo, name))
+        | state, MethodSearch.Ambiguous ->
 
-            if hasUnboxingStub then
-                state, Error UnsafeAccessorRefusal.AmbiguousMatch
-            else
-                state, Ok single
-        | [] -> state, Error (UnsafeAccessorRefusal.MissingMethod (describeTargetType targetTypeInfo, name))
-        | _ :: _ :: _ ->
-            // ECMA-335 II.22.26 makes (name, signature) unique within a type, and a custom modifier
-            // is part of the signature -- so two survivors of a modifier-blind comparison differ in
-            // their modifiers and nothing else. That is exactly where CoreCLR retries the search
-            // requiring modifiers to match the declaration exactly, and reports
-            // `AmbiguousMatchException` only if the retry does not settle on one
-            // (unsafeaccessors.cpp:625-637). Reproducing the retry needs a comparison that carries
-            // an ignore-modifiers *flag* rather than one over stripped signatures, which is what
-            // `stripSignatureModifiersDeep` gives; without it, "ambiguous" and "the retry would
-            // have picked one" are indistinguishable here, so neither answer can be given.
-            failwith
-                $"TODO: %s{describe} found %d{List.length matching} declared methods named %s{name} on %s{describeTargetType targetTypeInfo} matching the declaration's signature once custom modifiers are ignored; CoreCLR would retry requiring them to match exactly (unsafeaccessors.cpp:625-637), which needs a comparison this does not have"
+        match search SpellingComparison.Exact state with
+        | state, MethodSearch.OneMatch single -> state, Ok single
+        | state, MethodSearch.NoMatch
+        | state, MethodSearch.Ambiguous -> state, Error UnsafeAccessorRefusal.AmbiguousMatch
 
     /// Find the one declared field on the target type that the declaration names, in the sense of
     /// `TrySetTargetField` (unsafeaccessors.cpp:723): the type's own fields only, filtered by name
@@ -728,55 +780,45 @@ module internal UnsafeAccessorDispatch =
                 // storage at all.
                 && not (candidate.Attributes.HasFlag FieldAttributes.Literal)
             )
+            // `ApproxFieldDescIterator` visits the ordinary statics before the `[ThreadStatic]` ones,
+            // each in metadata order; `List.sortBy` is stable.
+            |> List.sortBy (fun candidate -> candidate.IsThreadStatic)
 
-        let state, matching =
-            ((state, []), candidates)
-            ||> List.fold (fun (state, acc) candidate ->
-                // With no substitution on either side, as for a method (unsafeaccessors.cpp:660
-                // and :667).
-                let declarationComparand : TypeConcretization.UnsubstitutedComparand =
-                    {
-                        Signature =
-                            comparandSignature
-                                fieldComparisonHeader
-                                0
-                                MethodReturnType.Void
-                                [ stripModifiersDeep returnedType ]
-                        AssemblyFullName = accessorAssemblyFullName
-                    }
+        // With no substitution on either side, as for a method (unsafeaccessors.cpp:660 and :667).
+        let comparand (assemblyFullName : string) (ty : TypeDefn) : TypeConcretization.UnsubstitutedComparand =
+            {
+                Signature = comparandSignature fieldComparisonHeader 0 MethodReturnType.Void [ stripModifiersDeep ty ]
+                AssemblyFullName = assemblyFullName
+            }
 
-                let candidateComparand : TypeConcretization.UnsubstitutedComparand =
-                    {
-                        Signature =
-                            comparandSignature
-                                fieldComparisonHeader
-                                0
-                                MethodReturnType.Void
-                                [ stripModifiersDeep candidate.Signature ]
-                        AssemblyFullName = targetTypeInfo.AssemblyFullName
-                    }
+        let declarationComparand = comparand accessorAssemblyFullName returnedType
 
-                let state, matches =
-                    IlMachineTypeResolution.signaturesEquivalentWithoutSubstitution
-                        loggerFactory
-                        baseClassTypes
-                        state
-                        true // the two types under comparison are both in the parameter list
-                        declarationComparand
-                        candidateComparand
+        // The *first* match wins, and there is no ambiguity check: `TrySetTargetField` returns as soon
+        // as one matches (unsafeaccessors.cpp:765), unlike `TrySetTargetMethod`, which keeps looking so
+        // that it can report an ambiguity. Two fields of one type may share a name if their signatures
+        // differ, and a comparison ignoring modifiers can match both -- no C# compiler emits that, but a
+        // metadata writer may. The first wins even if a later one is spelled exactly as the declaration
+        // is, and the later one's signature is never compared, so nothing it names need be loadable.
+        let rec search
+            (state : IlMachineState)
+            (candidates : WoofWare.PawPrint.FieldInfo<GenericParamFromMetadata, TypeDefn> list)
+            =
+            match candidates with
+            | [] -> state, Error (UnsafeAccessorRefusal.MissingField (describeTargetType targetTypeInfo, name))
+            | candidate :: rest ->
 
-                if matches then state, candidate :: acc else state, acc
-            )
-            |> fun (state, matching) -> state, List.rev matching
+            let state, matches =
+                IlMachineTypeResolution.signaturesEquivalentWithoutSubstitution
+                    loggerFactory
+                    baseClassTypes
+                    state
+                    true // the two types under comparison are both in the parameter list
+                    declarationComparand
+                    (comparand targetTypeInfo.AssemblyFullName candidate.Signature)
 
-        // The *first* match in metadata order wins, and there is no ambiguity check:
-        // `TrySetTargetField` returns as soon as one matches (unsafeaccessors.cpp:765), unlike
-        // `TrySetTargetMethod`, which keeps looking so that it can report an ambiguity. Two fields
-        // of one type may share a name if their signatures differ, and a modifier-blind comparison
-        // can leave both -- no C# compiler emits that, but a metadata writer may.
-        match matching with
-        | first :: _ -> state, Ok first
-        | [] -> state, Error (UnsafeAccessorRefusal.MissingField (describeTargetType targetTypeInfo, name))
+            if matches then state, Ok candidate else search state rest
+
+        search state candidates
 
     /// The constraint checks CoreCLR makes once the lookup has found a target method, for the shapes
     /// whose answer this dispatcher can state: `VerifyDeclarationSatisfiesTargetConstraints`
@@ -1064,7 +1106,6 @@ module internal UnsafeAccessorDispatch =
                         findTargetMethod
                             loggerFactory
                             baseClassTypes
-                            describe
                             kind
                             name
                             accessor.DeclaringAssemblyFullName
@@ -1191,6 +1232,9 @@ module internal UnsafeAccessorDispatch =
                             declarationMatches
                                 loggerFactory
                                 baseClassTypes
+                                // No two of an array's constructors have the same number of parameters,
+                                // so no lookup among them is ever retried with an exact comparison.
+                                SpellingComparison.IgnoringModifiers
                                 kind
                                 accessor.DeclaringAssemblyFullName
                                 rawSignature
@@ -1313,7 +1357,6 @@ module internal UnsafeAccessorDispatch =
                 findTargetMethod
                     loggerFactory
                     baseClassTypes
-                    describe
                     kind
                     name
                     accessor.DeclaringAssemblyFullName
