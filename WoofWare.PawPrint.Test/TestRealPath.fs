@@ -237,11 +237,15 @@ module TestRealPath =
         let limitOf (flavour : SimulatedUnixFlavour) : int =
             PathLimits.pathMaxBytes (SimulatedUnixPlatform.pathLimits (HostPlatform.platformOf flavour))
 
-        // `File.CreateSymbolicLink` needs a target shorter than the limit.
+        // Near the limit only on Darwin, which bounds what a link's target and the rest of the path
+        // come to. glibc does not, and XFS, for one, holds no target longer than 1024 bytes.
         let targets =
             match HostPlatform.flavour () with
             | None -> []
-            | Some flavour -> [ 300 ; 700 ; limitOf flavour - 2 ; limitOf flavour - 1 ]
+            | Some SimulatedUnixFlavour.Linux -> [ 300 ; 700 ; 1022 ; 1023 ]
+            | Some SimulatedUnixFlavour.Darwin ->
+                let limit = limitOf SimulatedUnixFlavour.Darwin
+                [ 300 ; 700 ; limit - 2 ; limit - 1 ]
 
         withTree
             (fun _ ->
@@ -497,3 +501,54 @@ module TestRealPath =
         // Copying what is left at each component would take about 16 times as much for four times
         // the length.
         allocated 8000 |> shouldBeSmallerThan (6L * allocated 2000)
+
+    [<Test>]
+    let ``Darwin leaves the errno of a failed statfs on coming back from another device`` () : unit =
+        // Measured on Darwin 27.3 with a disk image mounted beside these entries. Real macOS has the
+        // same only where it can have links beside `/dev`.
+        let entries =
+            [
+                "pawF", RealPathEntry.File
+                "pawD", RealPathEntry.Dir []
+                "pawL", RealPathEntry.Link "pawD"
+                // `realpath` takes the file's name off again, and `statfs` answers ENOTDIR.
+                "pawP", RealPathEntry.Link "pawF/.."
+            ]
+
+        // ENOTDIR is 20.
+        for path, resolved, errno in
+            [
+                "/dev/../pawP", "/", 20
+                "/dev/../pawP/pawD", "/pawD", 20
+                "/dev/../pawL", "/pawD", 0
+                "/dev/../pawF", "/pawF", 0
+                // The device is already the root's again by the time of the link.
+                "/dev/../pawD/../pawP", "/", 0
+                "/pawP", "/", 0
+                "/dev", "/dev", 0
+            ] do
+            inModel path (kernelHolding SimulatedUnixFlavour.Darwin "/" entries)
+            |> shouldEqual (Some resolved, errno)
+
+    [<Test>]
+    let ``an NFS root resolves the paths that ask nothing about a directory of its`` () : unit =
+        // The kernel has no size to report for a directory there, so it refuses to `stat` one.
+        for flavour in [ SimulatedUnixFlavour.Linux ; SimulatedUnixFlavour.Darwin ] do
+            let kernel =
+                KernelConfig.toKernel
+                    { KernelConfig.Default with
+                        UnixPlatform = HostPlatform.platformOf flavour
+                        Mount = Some EmulatedMount.Nfs
+                        FileSystem = seed [ "pawF", RealPathEntry.File ; "pawL", RealPathEntry.Link "pawF" ]
+                    }
+
+            for path, expected in
+                [
+                    "/", Some "/"
+                    "/pawF", Some "/pawF"
+                    "/pawL", Some "/pawF"
+                    "/dev/null", Some "/dev/null"
+                    "/dev/../pawL", Some "/pawF"
+                    "/pawNone", None
+                ] do
+                fst (inModel path kernel) |> shouldEqual expected
