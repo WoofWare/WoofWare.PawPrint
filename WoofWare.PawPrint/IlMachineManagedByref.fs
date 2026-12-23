@@ -3414,10 +3414,7 @@ module IlMachineManagedByref =
             // take that for its type.
             let declared = zeroOfHandleWithoutLoading baseClassTypes state fieldType
 
-            if isCellCoercionCompatible declared newValue then
-                // A value of the declared type, which a primitive-like wrapper may be missing from
-                // or added to: `stind.i` stores an `IntPtr` field as the native int alone, and the
-                // field holds either.
+            if isCellIdentityCompatible declared newValue then
                 ValueSome newValue
             else
                 match CliType.ByteAddressability declared with
@@ -3425,16 +3422,23 @@ module IlMachineManagedByref =
                     // A value of another type that covers the field exactly: the field takes its
                     // bytes and keeps its type. Built from the declared shape, so that what the
                     // cell held is not read, and a pointer it held, which has no bytes, is simply
-                    // replaced.
+                    // replaced. A value that differs from the field's type only by a
+                    // primitive-like wrapper comes here too: the native int alone that `stind.i`
+                    // brings to an `IntPtr` field, and a `UIntPtr` brought to one.
                     ValueSome (CliType.ofBytesLike declared (CliType.ToBytes newValue))
                 | CliByteAddressability.SymbolicallyAddressable _
                 | CliByteAddressability.Rejected _ ->
-                    match declared, CliType.unwrapPrimitiveLikeDeep newValue with
-                    | CliType.RuntimePointer _, CliType.Numeric (CliNumericType.NativeInt _) ->
-                        // A native int is what `stind.i` stores in a pointer field, and what
-                        // `ldind.i` reads back from one.
+                    if isCellCoercionCompatible declared newValue then
+                        // The field's type has no byte image to rebuild, and the value is what it
+                        // wraps, or wraps what it is.
                         ValueSome newValue
-                    | _, _ -> ValueNone
+                    else
+                        match declared, CliType.unwrapPrimitiveLikeDeep newValue with
+                        | CliType.RuntimePointer _, CliType.Numeric (CliNumericType.NativeInt _) ->
+                            // A native int is what `stind.i` stores in a pointer field, and what
+                            // `ldind.i` reads back from one.
+                            ValueSome newValue
+                        | _, _ -> ValueNone
 
     /// `elementTakenFor` is what an array element the bytes reach is taken to be, for a byref that
     /// reaches the element as a byte view or names it bare. A chain of `Field` steps takes it for
