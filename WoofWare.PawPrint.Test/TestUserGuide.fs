@@ -23,25 +23,6 @@ module TestUserGuide =
     [<Literal>]
     let private Project = "WoofWare.PawPrint.Test.UserGuide"
 
-    /// Compiles the console program `source`, and runs `body` on the path of its DLL.
-    let private withGuest (source : string) (body : string -> 'a) : 'a =
-        let directory = (Directory.CreateTempSubdirectory "pawprint-user-guide-").FullName
-
-        try
-            let dll = Path.Combine (directory, "Guest.dll")
-            File.WriteAllBytes (dll, Roslyn.compile [ source ])
-            body dll
-        finally
-            Directory.Delete (directory, true)
-
-    /// Where a guest on a machine of `platform` loads its assemblies from. Outside the Nix devshell,
-    /// which alone names a pack of each platform's CoreLib, the calling test is ignored.
-    let private runtimeDirs (platform : SimulatedUnixPlatform) : ImmutableArray<string> =
-        FrameworkUnderTest.requireFrameworkPackDirectory (SimulatedUnixPlatform.flavour platform)
-        |> ignore<string>
-
-        FrameworkUnderTest.assembliesFor (GuestFramework.PinnedPackOf platform) GuestApplication.InMemory
-
     /// What the guest wrote to the stream `role`.
     let private written (role : FileDescriptorRole) (log : ImmutableArray<OutputLogEntry>) : string =
         Encoding.UTF8.GetString (OutputLogEntry.bytesFor role log |> Seq.toArray)
@@ -73,7 +54,9 @@ class Guest
 """
 
         let ending, log =
-            withGuest source (fun dll -> UserGuide.runGuest (runtimeDirs platform) dll [ "one" ; "two" ])
+            UserGuideGuest.withDll
+                source
+                (fun dll -> UserGuide.runGuest (UserGuideGuest.runtimeDirs platform) dll [ "one" ; "two" ])
 
         written FileDescriptorRole.StandardOutput log |> shouldEqual "one,two\n"
 
@@ -109,7 +92,9 @@ class Guest
 """
 
         let ending, log =
-            withGuest source (fun dll -> UserGuide.runGuest (runtimeDirs SimulatedUnixPlatform.linuxX64) dll [])
+            UserGuideGuest.withDll
+                source
+                (fun dll -> UserGuide.runGuest (UserGuideGuest.runtimeDirs SimulatedUnixPlatform.linuxX64) dll [])
 
         match ending with
         | Ok exitCode -> failwith $"the guest threw, but runGuest returned the exit code %d{exitCode}"
@@ -137,7 +122,9 @@ class Guest
 """
 
         let ending, log =
-            withGuest source (fun dll -> UserGuide.runGuest (runtimeDirs SimulatedUnixPlatform.linuxX64) dll [])
+            UserGuideGuest.withDll
+                source
+                (fun dll -> UserGuide.runGuest (UserGuideGuest.runtimeDirs SimulatedUnixPlatform.linuxX64) dll [])
 
         match ending with
         | Ok exitCode -> failwith $"the guest deadlocked, but runGuest returned the exit code %d{exitCode}"
@@ -154,13 +141,13 @@ class Guest
         : unit
         =
         let guestConfig =
-            UserGuide.guestConfig NullLoggerFactory.Instance (runtimeDirs platform) []
+            UserGuide.guestConfig NullLoggerFactory.Instance (UserGuideGuest.runtimeDirs platform) []
 
         guestConfig.Kernel.UnixPlatform |> shouldEqual platform
 
     [<Test>]
     let ``findRuntimeDirs finds the installed framework a program names`` () : unit =
-        withGuest
+        UserGuideGuest.withDll
             "class Guest { static void Main() { } }"
             (fun dll ->
                 let version = Path.GetFileName (FrameworkUnderTest.sharedFrameworkDirectory ())

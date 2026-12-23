@@ -19,6 +19,7 @@
   <ItemGroup>
     <!-- In reading order: the code of each document follows on from the code of those before it. -->
     <UserGuideDocument Include="../docs/user/run-a-program.md" />
+    <UserGuideDocument Include="../docs/user/fuzz-over-thread-scheduler.md" />
     <!-- ExtractFSharp reads every document in this directory, which evaluating this project does not
          show, so it is declared here for scripts/footprint.py. -->
     <FootprintInput Include="../docs/user" />
