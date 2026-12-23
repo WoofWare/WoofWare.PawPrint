@@ -508,6 +508,7 @@
     <Compile Include="TestNativeHeapRefusals.fs" />
     <Compile Include="TestSinCosOverlapRefusals.fs" />
     <Compile Include="TestChflagsRefusals.fs" />
+    <Compile Include="TestSetEUidRefusal.fs" />
     <Compile Include="TestMathFTruncateSignallingNaN.fs" />
     <Compile Include="TestFileTimesRefusals.fs" />
     <Compile Include="TestFusedMultiplyAddNaN.fs" />
