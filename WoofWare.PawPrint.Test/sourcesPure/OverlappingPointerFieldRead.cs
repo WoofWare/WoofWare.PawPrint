@@ -84,6 +84,16 @@ public static unsafe class Program
         public int Second;
     }
 
+    [StructLayout(LayoutKind.Explicit)]
+    private struct ByteUnion
+    {
+        [FieldOffset(0)]
+        public byte A;
+
+        [FieldOffset(0)]
+        public byte B;
+    }
+
     private sealed class Holder
     {
         public PointerUnion Pointers;
@@ -176,6 +186,14 @@ public static unsafe class Program
         return 0;
     }
 
+    // A number of another type stored over one field does not change the type of the other.
+    private static int StoredAsAnotherType()
+    {
+        ByteUnion union = default;
+        Unsafe.Write<sbyte>(&union.A, -1);
+        return union.B == 255 ? 0 : 50;
+    }
+
     private static int OnTheHeap()
     {
         int pointee = 12;
@@ -205,6 +223,9 @@ public static unsafe class Program
         if (result != 0) return result;
 
         result = Structs();
+        if (result != 0) return result;
+
+        result = StoredAsAnotherType();
         if (result != 0) return result;
 
         return OnTheHeap();

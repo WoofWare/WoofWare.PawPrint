@@ -452,6 +452,54 @@ module TestNamedByteReassembly =
         messageOf (fun () -> CliValueType.DereferenceFieldById (FieldId.named "Number") value)
         |> shouldContainText "which other fields overlap"
 
+    /// A store through a pointer can leave a field's cell holding a number of another type, whose
+    /// value is not the one the bytes have as the field's.
+    [<Test>]
+    let ``a field is read as its own cell's type when an overlapping cell of its type holds another`` () : unit =
+        let value =
+            explicitStruct
+                outerType
+                8
+                [
+                    field "A" 0 (leafZero Leaf.Byte) (leafType Leaf.Byte)
+                    field "B" 0 (leafZero Leaf.Byte) (leafType Leaf.Byte)
+                ]
+            |> CliValueType.WithFieldSetById (FieldId.named "A") (CliType.Numeric (CliNumericType.Int8 -1y))
+
+        CliValueType.DereferenceFieldById (FieldId.named "B") value
+        |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 255uy)))
+
+    /// A struct whose padding holds a name is still a struct. `UInt8SourceNotByteAddressable` is a
+    /// cell that is a single byte, which a store may replace whole.
+    [<Test>]
+    let ``a name in padding does not make a struct a byte`` () : unit =
+        let bytes =
+            Array.init
+                16
+                (fun i ->
+                    if i < 8 then
+                        UInt8Source.Verbatim 0uy
+                    else
+                        UInt8Source.ReferenceByte (ManagedHeapAddress 7, i - 8)
+                )
+
+        match CliType.TryOfSymbolicBytesLike (templateOf (Shape.Struct [ 0, Leaf.Int32 ])) bytes with
+        | Error refusal -> failwith refusal
+        | Ok value ->
+            match CliType.ByteAddressability value with
+            | CliByteAddressability.SymbolicallyAddressable (CliByteAddressabilityRejection.UInt8SourceNotByteAddressable _) ->
+                failwith "the struct was classified as a single named byte"
+            | CliByteAddressability.SymbolicallyAddressable _ -> ()
+            | other -> failwith $"expected a struct whose bytes can be named, got %O{other}"
+
+    [<Test>]
+    let ``bytes of the wrong length are no value type`` () : unit =
+        for length in [ 0 ; 8 ; 15 ; 17 ] do
+            let bytes = Array.create length (UInt8Source.Verbatim 0uy)
+
+            messageOf (fun () -> CliValueType.TryOfSymbolicBytesLike (structOf outerType [ 0, Leaf.Int32 ]) bytes)
+            |> shouldContainText "byte count mismatch"
+
     /// PawPrint's byrefs say what type they are viewed as, and the names of their bytes do not say
     /// what type another field views them as.
     [<Test>]

@@ -175,6 +175,9 @@ type CliByteAddressabilityRejection =
     /// the innermost offending field's declaring type.
     | ValueTypeContainsRuntimePointers of ConcreteTypeHandle
     | ValueTypeContainsNonByteAddressableField of ConcreteTypeHandle * FieldId * CliByteAddressabilityRejection
+    /// The value type's fields all have numbers, but its padding holds this byte, which has only a
+    /// name.
+    | ValueTypePaddingNotByteAddressable of ConcreteTypeHandle * UInt8Source
 
     member this.Description : string =
         match this with
@@ -189,6 +192,8 @@ type CliByteAddressabilityRejection =
         | CliByteAddressabilityRejection.ValueTypeContainsObjectReferences _ ->
             "value type containing object references"
         | CliByteAddressabilityRejection.ValueTypeContainsRuntimePointers _ -> "value type containing runtime pointers"
+        | CliByteAddressabilityRejection.ValueTypePaddingNotByteAddressable (_, name) ->
+            $"value type whose padding holds a position in an identity rather than a number, %O{name}"
         | CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (_, field, rejection) ->
             $"value type containing non-byte-addressable field %O{field}: %s{rejection.Description}"
 
@@ -3018,7 +3023,7 @@ and CliValueType =
                         | name ->
                             CliImageByte.Named (
                                 name,
-                                CliByteAddressabilityRejection.UInt8SourceNotByteAddressable name
+                                CliByteAddressabilityRejection.ValueTypePaddingNotByteAddressable (cvt._Declared, name)
                             )
                     )
 
@@ -3738,13 +3743,16 @@ and CliValueType =
         | _ :: _ :: _ ->
             // `BytesAt` replays overlapping fields in this order, so the last of them holds every
             // byte it covers. If it is laid out exactly as the target is and has its type, it holds
-            // the target's value, which need not have bytes to be read from.
+            // the target's value, which need not have bytes to be read from. The cells' shapes are
+            // compared too, because a store through a pointer can leave a number of another type in
+            // a cell, and that is not the value the bytes have as the declared one.
             let winner = affectedFields |> List.sortBy _.EditedAtTime |> List.last
 
             if
                 winner.Offset = targetField.Offset
                 && winner.Size = targetField.Size
                 && winner.Type = targetField.Type
+                && CliType.ZeroLike winner.Contents = CliType.ZeroLike targetField.Contents
             then
                 winner.Contents
             else
@@ -3903,6 +3911,7 @@ and CliValueType =
                     CliByteAddressabilityRejection.ValueTypeContainsRuntimePointers vt._Declared
                 | CliByteAddressabilityRejection.NativeIntSourceNotByteAddressable _
                 | CliByteAddressabilityRejection.UInt8SourceNotByteAddressable _
+                | CliByteAddressabilityRejection.ValueTypePaddingNotByteAddressable _
                 | CliByteAddressabilityRejection.Int64SourceNotByteAddressable _
                 | CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField _ ->
                     CliByteAddressabilityRejection.ValueTypeContainsNonByteAddressableField (
@@ -3922,7 +3931,7 @@ and CliValueType =
             match classified, PaddingBytes.tryFirstNamed storage.PreservedBytes with
             | [], None -> CliByteAddressability.ByteAddressable
             | [], Some name ->
-                CliByteAddressabilityRejection.UInt8SourceNotByteAddressable name
+                CliByteAddressabilityRejection.ValueTypePaddingNotByteAddressable (vt._Declared, name)
                 |> CliByteAddressability.SymbolicallyAddressable
             | (field, obstruction, _) :: _, _ ->
                 CliByteAddressability.SymbolicallyAddressable (ofThis field obstruction)
@@ -5252,6 +5261,12 @@ and CliValueType =
         (bytes : UInt8Source[])
         : Result<CliValueType, string>
         =
+        let expected = CliValueType.SizeOf(template).Size
+
+        if bytes.Length <> expected then
+            failwith
+                $"CliValueType.TryOfSymbolicBytesLike: byte count mismatch for value type %O{template._Declared}; expected %i{expected}, got %i{bytes.Length}"
+
         match template._Storage with
         | CliValueTypeStorage.RawBytes _ ->
             match UInt8Source.tryValues bytes with
