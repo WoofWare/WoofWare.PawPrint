@@ -564,7 +564,8 @@ module EvalStackValue =
         // unmodelled native int is the same: it arrived zero-extended, so reinterpreting the
         // same 32 bits as unsigned is the identity and there is no number to demand.
         | EvalStackValue.Int32 (Int32Source.NarrowedManagedPointer _ as i)
-        | EvalStackValue.Int32 (Int32Source.NativeIntByte _ as i) -> EvalStackValue.Int32 i, counters
+        | EvalStackValue.Int32 (Int32Source.NativeIntByte _ as i)
+        | EvalStackValue.Int32 (Int32Source.ReferenceByte _ as i) -> EvalStackValue.Int32 i, counters
         | EvalStackValue.Int32 (Int32Source.Verbatim i) ->
             convU4FromInt32 i |> Int32Source.Verbatim |> EvalStackValue.Int32, counters
         | EvalStackValue.Int64 (Int64Source.Verbatim i) ->
@@ -742,7 +743,8 @@ module EvalStackValue =
         | EvalStackValue.Int32 (Int32Source.NarrowedManagedPointer _)
         // The bits exist in the identity PawPrint carries, but not as a number: naming byte 3 of
         // a type handle says nothing about its value.
-        | EvalStackValue.Int32 (Int32Source.NativeIntByte _) -> ValueNone
+        | EvalStackValue.Int32 (Int32Source.NativeIntByte _)
+        | EvalStackValue.Int32 (Int32Source.ReferenceByte _) -> ValueNone
         | EvalStackValue.Int64 (Int64Source.Verbatim i) -> ValueSome i
         | EvalStackValue.Int64 (Int64Source.OpaqueHashBits bits) -> ValueSome bits
         | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset _) -> ValueNone
@@ -775,6 +777,8 @@ module EvalStackValue =
             // a number there is none of.
             | CliNumericType.UInt8 (UInt8Source.NativeIntByte (source, index)) ->
                 EvalStackValue.Int32 (Int32Source.NativeIntByte (source, index))
+            | CliNumericType.UInt8 (UInt8Source.ReferenceByte (target, index)) ->
+                EvalStackValue.Int32 (Int32Source.ReferenceByte (target, index))
             | CliNumericType.Int16 s -> int32<int16> s |> Int32Source.Verbatim |> EvalStackValue.Int32
             | CliNumericType.UInt16 s -> int32<uint16> s |> Int32Source.Verbatim |> EvalStackValue.Int32
             | CliNumericType.Float32 f -> EvalStackValue.Float (EvalStackFloat.Single f)
@@ -913,31 +917,7 @@ module EvalStackValue =
                             failwith
                                 $"refusing to coerce synthesised pointer-hash bits 0x%x{bits} into a native int (would forge pointer provenance)"
                     | CliType.RuntimePointer ptr ->
-                        match ptr with
-                        | CliRuntimePointer.Verbatim i ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim i))
-                        | CliRuntimePointer.TypeHandlePtr typeHandle ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.TypeHandlePtr typeHandle))
-                        | CliRuntimePointer.TypeDescPtr typeHandle ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.TypeDescPtr typeHandle))
-                        | CliRuntimePointer.FieldRegistryHandle ptr ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.FieldHandlePtr ptr))
-                        | CliRuntimePointer.MethodRegistryHandle ptr ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.MethodHandlePtr ptr))
-                        | CliRuntimePointer.MethodTablePtr typeHandle ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.MethodTablePtr typeHandle))
-                        | CliRuntimePointer.MethodTableAuxiliaryDataPtr typeHandle ->
-                            CliType.Numeric (
-                                CliNumericType.NativeInt (NativeIntSource.MethodTableAuxiliaryDataPtr typeHandle)
-                            )
-                        | CliRuntimePointer.PerInstInfoPtr handle ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.PerInstInfoPtr handle))
-                        | CliRuntimePointer.PerInstDictPtr handle ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.PerInstDictPtr handle))
-                        | CliRuntimePointer.Managed src ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.ofManagedPointer src))
-                        | CliRuntimePointer.GcHandlePtr (addr, tag) ->
-                            CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.GcHandlePtr (addr, tag)))
+                        CliType.Numeric (CliNumericType.NativeInt (CliRuntimePointer.toNativeIntSource ptr))
                     // A value type nested at offset 0, such as the `System.IntPtr` that is the
                     // `value__` of an enum over `nint`: step into it, as `ofCliType` does when it
                     // flattens a primitive-like wrapper, so its native int keeps its provenance.
@@ -965,6 +945,8 @@ module EvalStackValue =
                 // byte of a native int, and it is landing in a byte-wide cell.
                 | EvalStackValue.Int32 (Int32Source.NativeIntByte (source, index)) ->
                     CliType.Numeric (CliNumericType.UInt8 (UInt8Source.NativeIntByte (source, index)))
+                | EvalStackValue.Int32 (Int32Source.ReferenceByte (target, index)) ->
+                    CliType.Numeric (CliNumericType.UInt8 (UInt8Source.ReferenceByte (target, index)))
                 | EvalStackValue.Int32 int32Source ->
                     let i = Int32Source.value "storing to a uint8 location" int32Source
                     CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim (i % 256 |> uint8)))

@@ -147,54 +147,62 @@ module TestNamedByteView =
         IlMachineState.readManagedByref baseClassTypes st (ManagedPointerSource.requireAddressed wholeCell)
         |> shouldEqual (CliType.Numeric (CliNumericType.NativeInt handleSource))
 
+    /// A byte of a handle and one of a reference, each as a cell holds it and as the evaluation
+    /// stack does. Neither is byte 0, so that an index reset on the way shows.
+    let private namedBytes : (UInt8Source * Int32Source) list =
+        let target = ManagedHeapAddress.ManagedHeapAddress 11
+
+        [
+            UInt8Source.NativeIntByte (handleSource, 5), Int32Source.NativeIntByte (handleSource, 5)
+            UInt8Source.ReferenceByte (target, 3), Int32Source.ReferenceByte (target, 3)
+        ]
+
     [<Test>]
     let ``a named byte survives the evaluation stack round trip`` () : unit =
         // `ldind.u1` pushes an int32 and `stelem.i1` narrows it back, so a byte that has no number
         // has to cross a slot that only holds numbers. This is the pair that carries it.
-        let stored =
-            CliType.Numeric (CliNumericType.UInt8 (UInt8Source.NativeIntByte (handleSource, 5)))
+        for inCell, onStack in namedBytes do
+            let stored = CliType.Numeric (CliNumericType.UInt8 inCell)
+            let pushed = EvalStackValue.ofCliType stored
 
-        let pushed = EvalStackValue.ofCliType stored
-
-        pushed
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.NativeIntByte (handleSource, 5)))
-
-        EvalStackValue.toCliTypeCoerced byteTemplate pushed |> shouldEqual stored
+            pushed |> shouldEqual (EvalStackValue.Int32 onStack)
+            EvalStackValue.toCliTypeCoerced byteTemplate pushed |> shouldEqual stored
 
     [<Test>]
     let ``a named byte on the stack has no number for anything that wants one`` () : unit =
-        let pushed = EvalStackValue.Int32 (Int32Source.NativeIntByte (handleSource, 5))
+        for _, onStack in namedBytes do
+            let pushed = EvalStackValue.Int32 onStack
 
-        (fun () -> Int32Source.value "test" (Int32Source.NativeIntByte (handleSource, 5)) |> ignore)
-        |> shouldFail<exn>
+            (fun () -> Int32Source.value "test" onStack |> ignore) |> shouldFail<exn>
 
-        // Storing it anywhere wider is refused: the widening would need the seven bytes either
-        // side, which belong to the same handle but are not this value.
-        (fun () ->
-            EvalStackValue.toCliTypeCoerced (CliType.Numeric (CliNumericType.Int16 0s)) pushed
-            |> ignore
-        )
-        |> shouldFail<exn>
+            // Storing it anywhere wider is refused: the widening would need the seven bytes either
+            // side, which belong to the same handle or reference but are not this value.
+            (fun () ->
+                EvalStackValue.toCliTypeCoerced (CliType.Numeric (CliNumericType.Int16 0s)) pushed
+                |> ignore
+            )
+            |> shouldFail<exn>
 
-        (fun () ->
-            EvalStackValue.toCliTypeCoerced (CliType.Numeric (CliNumericType.Int32 0)) pushed
-            |> ignore
-        )
-        |> shouldFail<exn>
+            (fun () ->
+                EvalStackValue.toCliTypeCoerced (CliType.Numeric (CliNumericType.Int32 0)) pushed
+                |> ignore
+            )
+            |> shouldFail<exn>
 
     [<Test>]
     let ``conversions carry a named byte exactly as far as their return type allows`` () : unit =
-        let pushed = EvalStackValue.Int32 (Int32Source.NativeIntByte (handleSource, 5))
-
         // `conv.i4`/`conv.u4` return an `EvalStackValue`, and the value is already a zero-extended
         // byte in a 32-bit slot, so both are the identity on it.
-        EvalStackValue.convToUInt32 pushed PointerHashState.empty
-        |> fst
-        |> shouldEqual pushed
+        for _, onStack in namedBytes do
+            let pushed = EvalStackValue.Int32 onStack
 
-        EvalStackValue.convToInt32 pushed PointerHashState.empty
-        |> fst
-        |> shouldEqual pushed
+            EvalStackValue.convToUInt32 pushed PointerHashState.empty
+            |> fst
+            |> shouldEqual pushed
+
+            EvalStackValue.convToInt32 pushed PointerHashState.empty
+            |> fst
+            |> shouldEqual pushed
 
         // The narrow conversions return a bare `int32`, so they can carry no provenance at all and
         // refuse. That is the shape of the conversion layer rather than anything about this case:
@@ -222,10 +230,165 @@ module TestNamedByteView =
                 EvalStackValue.convToInt16
             ]
             |> List.map (fun convert -> convert (NarrowFloatConversion.ofRuntime (FrameworkUnderTest.runtime ()))) do
-            (fun () -> convert pushed PointerHashState.empty |> ignore) |> shouldFail<exn>
+            for _, onStack in namedBytes do
+                (fun () -> convert (EvalStackValue.Int32 onStack) PointerHashState.empty |> ignore)
+                |> shouldFail<exn>
 
             (fun () -> convert narrowedByref PointerHashState.empty |> ignore)
             |> shouldFail<exn>
+
+    /// `stind.i1` brings a number as an `sbyte`. Over a named byte that must not decide how the
+    /// location is read afterwards: an array element takes the number in the array's own type, and a
+    /// field, whose cell no longer says whether it was a `byte` or an `sbyte`, refuses it.
+    [<Test>]
+    let ``a number stored indirectly over a named byte keeps an element's type and is refused by a field`` () : unit =
+        let minusFour = CliType.Numeric (CliNumericType.Int8 -4y)
+
+        for named, _ in namedBytes do
+            let named = CliType.Numeric (CliNumericType.UInt8 named)
+
+            let arr, st =
+                IlMachineState.allocateArray
+                    (ConcreteTypeHandle.OneDimArrayZero byteHandle)
+                    (fun () -> byteTemplate)
+                    2
+                    (state ())
+
+            let element =
+                {
+                    Root = ByrefRoot.ArrayElement (arr, 1)
+                    Projections = []
+                }
+
+            // The element as itself, and as a pinned `byte*` to the array's start reaches it.
+            for destination in
+                [
+                    element
+                    {
+                        Root = ByrefRoot.ArrayElement (arr, 0)
+                        Projections = [ ByrefProjection.ReinterpretAs byteHandle ; ByrefProjection.ByteOffset 1 ]
+                    }
+                ] do
+                IlMachineState.setArrayValue arr named 1 st
+                |> fun st -> IlMachineState.writeIndirectPrimitiveStore baseClassTypes st destination minusFour
+                |> fun st -> IlMachineState.readManagedByref baseClassTypes st element
+                |> shouldEqual (CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 252uy)))
+
+            let fieldId = FieldId.named "B"
+
+            let boxed =
+                [
+                    {
+                        Id = fieldId
+                        Name = "B"
+                        Contents = named
+                        Offset = None
+                        Type = byteHandle
+                        MarshallingDescriptor = None
+                    }
+                ]
+                |> SynthesisedLayoutKind.ofFields baseClassTypes concreteTypes intPtrHandle Layout.Default CharSet.Ansi
+
+            let addr, st = IlMachineState.allocateManagedObject intPtrHandle boxed st
+
+            let field =
+                {
+                    Root = ByrefRoot.HeapObjectField (addr, fieldId)
+                    Projections = []
+                }
+
+            let ex =
+                Assert.Throws<System.Exception> (fun () ->
+                    IlMachineState.writeIndirectPrimitiveStore baseClassTypes st field minusFour
+                    |> ignore
+                )
+
+            ex.Message |> shouldContainText "cannot keep the location's type"
+
+            // A store that says it is of a `byte` leaves a `byte`.
+            let seven = CliType.Numeric (CliNumericType.UInt8 (UInt8Source.Verbatim 7uy))
+
+            IlMachineState.writeIndirectPrimitiveStore baseClassTypes st field seven
+            |> fun st -> IlMachineState.readManagedByref baseClassTypes st field
+            |> shouldEqual seven
+
+    /// A store over the whole of a location puts the value there as it is, so a named byte over an
+    /// `sbyte` would leave a `byte`, and a number held as an `sbyte` over a named byte an `sbyte`.
+    /// However the byte is dressed, and however the field is named, it replaces and is replaced by
+    /// only a `byte`.
+    [<Test>]
+    let ``a named byte is stored whole only over a byte, and only a byte is stored whole over it`` () : unit =
+        let fieldId = FieldId.named "B"
+
+        let holding (declared : ConcreteTypeHandle) (fieldType : ConcreteTypeHandle) (contents : CliType) =
+            [
+                {
+                    Id = fieldId
+                    Name = "B"
+                    Contents = contents
+                    Offset = None
+                    Type = fieldType
+                    MarshallingDescriptor = None
+                }
+            ]
+            |> SynthesisedLayoutKind.ofFields baseClassTypes concreteTypes declared Layout.Default CharSet.Ansi
+
+        let sbyteHandle =
+            AllConcreteTypes.getRequiredNonGenericHandle concreteTypes baseClassTypes.SByte
+
+        for named, _ in namedBytes do
+            let bare = CliType.Numeric (CliNumericType.UInt8 named)
+            let wrapped = CliType.ValueType (holding intPtrHandle byteHandle bare)
+
+            for value in [ bare ; wrapped ] do
+                for projected in [ false ; true ] do
+                    let store (fieldType : ConcreteTypeHandle) (contents : CliType) (value : CliType) : unit =
+                        let addr, st =
+                            IlMachineState.allocateManagedObject
+                                intPtrHandle
+                                (holding intPtrHandle fieldType contents)
+                                (state ())
+
+                        let field =
+                            if projected then
+                                {
+                                    Root = ByrefRoot.HeapValue addr
+                                    Projections = [ ByrefProjection.Field fieldId ]
+                                }
+                            else
+                                {
+                                    Root = ByrefRoot.HeapObjectField (addr, fieldId)
+                                    Projections = []
+                                }
+
+                        IlMachineState.writeManagedByrefWithBase baseClassTypes st field value
+                        |> fun st -> IlMachineState.readManagedByref baseClassTypes st field
+                        |> shouldEqual value
+
+                    let signed = CliType.Numeric (CliNumericType.Int8 -1y)
+
+                    for refused in
+                        [
+                            fun () -> store sbyteHandle signed value
+                            fun () -> store byteHandle value signed
+                            // A wrapper such as an enum is another type than what it wraps.
+                            fun () ->
+                                store
+                                    intPtrHandle
+                                    (CliType.ValueType (holding sbyteHandle byteHandle byteTemplate))
+                                    value
+                        ] do
+                        let ex = Assert.Throws<System.Exception> (fun () -> refused ())
+                        ex.Message |> shouldContainText "cannot keep the location's type"
+
+                    match value with
+                    | CliType.Numeric _ ->
+                        store byteHandle byteTemplate value
+                        store byteHandle value byteTemplate
+                    | _ ->
+                        let zero = CliType.ValueType (holding intPtrHandle byteHandle byteTemplate)
+                        store intPtrHandle zero value
+                        store intPtrHandle value zero
 
     [<Test>]
     let ``a named byte stored in a byte array reads back through the array byte view`` () : unit =
