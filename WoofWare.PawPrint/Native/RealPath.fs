@@ -128,22 +128,37 @@ module RealPath =
 
     // ------------------------------------------------------------------ glibc
 
-    /// glibc's `suffix_requires_dir_check`: whether the walk needs the component before `rest` to be
-    /// a directory it can search, and will not find out by looking up a component of `rest` in it.
-    let rec private needsDirectory (rest : byte[]) : bool =
-        if rest.Length = 0 || rest.[0] <> slash then
+    // glibc puts no bound on the length of a path, so its walk moves an index along the path rather
+    // than copying what is left of it at each component.
+
+    /// The first index of `path` from `start` that is not a slash.
+    let rec private afterSlashes (path : byte[]) (start : int) : int =
+        if start < path.Length && path.[start] = slash then
+            afterSlashes path (start + 1)
+        else
+            start
+
+    /// The end of the component of `path` that starts at `start`.
+    let rec private componentEnd (path : byte[]) (start : int) : int =
+        if start < path.Length && path.[start] <> slash then
+            componentEnd path (start + 1)
+        else
+            start
+
+    /// glibc's `suffix_requires_dir_check`: whether the walk needs the component that ends at `at`
+    /// to be a directory it can search, and will not find out by looking up a later component in it.
+    let rec private needsDirectory (path : byte[]) (at : int) : bool =
+        if at = path.Length then
             false
         else
 
-        let rest = Array.skipWhile (fun b -> b = slash) rest
+        let start = afterSlashes path at
+        let past = componentEnd path start
 
-        match Array.tryItem 0 rest, Array.tryItem 1 rest, Array.tryItem 2 rest with
-        | None, _, _
-        | Some '.'B, None, _
-        | Some '.'B, Some '.'B, None
-        | Some '.'B, Some '.'B, Some '/'B -> true
-        // Asked about the slash after a `.`, as the C's loop goes round again.
-        | Some '.'B, Some '/'B, _ -> needsDirectory rest.[1..]
+        match past - start with
+        | 0 -> true
+        | 1 when path.[start] = '.'B -> past = path.Length || needsDirectory path past
+        | 2 when path.[start] = '.'B && path.[start + 1] = '.'B -> true
         | _ -> false
 
     /// Whether glibc's `faccessat(AT_FDCWD, path, F_OK, AT_EACCESS)` finds `path`.
@@ -178,16 +193,22 @@ module RealPath =
         /// `__eloop_threshold`.
         let maxLinks = 40
 
-        // `resolved` is the answer so far, and `rest` what is left of the path. `errno` is what the
+        // `resolved` is the answer so far, and what is left is `path` from `at`. `errno` is what the
         // failed system calls so far have left there.
-        let rec walk (resolved : byte[]) (rest : byte[]) (links : int) (errno : UnixError option) : RealPathAnswer =
-            let rest = Array.skipWhile (fun b -> b = slash) rest
-            let part = Array.takeWhile (fun b -> b <> slash) rest
-            let rest = Array.skip part.Length rest
+        let rec walk
+            (resolved : byte[])
+            (path : byte[])
+            (at : int)
+            (links : int)
+            (errno : UnixError option)
+            : RealPathAnswer
+            =
+            let start = afterSlashes path at
+            let past = componentEnd path start
 
-            match part with
+            match path.[start .. past - 1] with
             | [||] -> RealPathAnswer.Resolved (ImmutableArray.CreateRange (trimmed resolved), errno)
-            | [| '.'B |] -> walk resolved rest links errno
+            | [| '.'B |] -> walk resolved path past links errno
             | [| '.'B ; '.'B |] ->
                 let resolved =
                     if resolved.Length > 1 then
@@ -195,8 +216,8 @@ module RealPath =
                     else
                         resolved
 
-                walk resolved rest links errno
-            | _ ->
+                walk resolved path past links errno
+            | part ->
 
             let candidate = append resolved part
 
@@ -209,32 +230,33 @@ module RealPath =
                     else
                         directoryOf candidate
 
-                walk resolved (Array.append target rest) (links + 1) errno
+                walk resolved (Array.append target path.[past..]) 0 (links + 1) errno
             | Error error ->
-                if needsDirectory rest then
+                if needsDirectory path past then
                     match accessible calls (Array.append candidate [| slash |]) with
-                    | Ok () -> walk candidate rest links (Some error)
+                    | Ok () -> walk candidate path past links (Some error)
                     | Error error -> RealPathAnswer.Failed error
                 elif error = UnixError.EINVAL then
                     // It is there, and is not a link.
-                    walk candidate rest links (Some error)
+                    walk candidate path past links (Some error)
                 else
                     RealPathAnswer.Failed error
 
         if path.Length = 0 then
             RealPathAnswer.Failed UnixError.ENOENT
         elif path.[0] = slash then
-            walk [| slash |] path 0 None
+            walk [| slash |] path 0 0 None
         else
 
         // The buffer is 1024 bytes, and doubles while the answer does not fit.
         let rec currentDirectory (size : int) (errno : UnixError option) : RealPathAnswer =
             match getcwd calls size with
-            | Ok directory -> walk directory path 0 errno
-            | Error UnixError.ERANGE -> currentDirectory (2 * size) (Some UnixError.ERANGE)
-            | Error UnixError.ENAMETOOLONG ->
+            | Ok directory -> walk directory path 0 0 errno
+            | Error UnixError.ERANGE when size >= pathMax calls ->
+                // Linux answers ENAMETOOLONG for such a directory, whatever the buffer's size.
                 failwith
                     $"%s{calls.Operation}: the current directory's path is longer than the kernel will report, and glibc then finds it by reading each directory above it, which is not modelled."
+            | Error UnixError.ERANGE -> currentDirectory (2 * size) (Some UnixError.ERANGE)
             | Error error -> RealPathAnswer.Failed error
 
         currentDirectory 1024 None
@@ -332,17 +354,21 @@ module RealPath =
         | Error error -> RealPathAnswer.Failed error
         | Ok directory ->
 
+        let found (path : byte[]) : Result<unit, UnixError> =
+            stat calls SymlinkPolicy.Follow path |> Result.map ignore<FileStatus>
+
+        // Measured on Darwin 27.3 for every owner's mode: `getcwd` answers EACCES for a directory the
+        // process may not search, which the kernel's does not. A lookup of `.` in it is refused too.
+        match found [| '.'B |] with
+        | Error error -> RealPathAnswer.Failed error
+        | Ok () ->
+
         if path.Length >= pathMax then
             tooLong
         else
 
         // The C asks which device it is on, and fails if it cannot.
-        match
-            (if directory.Length > 1 then
-                 stat calls SymlinkPolicy.Follow directory |> Result.map ignore
-             else
-                 Ok ())
-        with
+        match (if directory.Length > 1 then found directory else Ok ()) with
         | Error error -> RealPathAnswer.Failed error
         | Ok () -> walk directory path 0
 

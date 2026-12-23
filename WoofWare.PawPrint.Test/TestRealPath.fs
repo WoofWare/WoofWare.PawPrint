@@ -317,3 +317,98 @@ module TestRealPath =
                     ] do
                     agree kernel path
             )
+
+    /// A process of an ordinary user whose current directory, `/paw/pawC`, has mode `mode`.
+    let private inDirectoryOfMode (flavour : SimulatedUnixFlavour) (mode : int) : EmulatedKernel =
+        let name (s : string) : DirectoryEntryName =
+            DirectoryEntryName.parseOrFail "test seed" s
+
+        let held =
+            SeedEntry.Directory (
+                Map.ofList [ name "pawK", SeedEntry.directory Map.empty ],
+                PermissionBits.parseOrFail "test seed" mode,
+                None
+            )
+
+        let config =
+            { KernelConfig.Default with
+                UnixPlatform = HostPlatform.platformOf flavour
+                UserId = Some 1000u
+                CurrentDirectory = AbsoluteUnixPath.parseOrFail "test" "/paw/pawC"
+                FileSystem = Map.ofList [ name "paw", SeedEntry.directory (Map.ofList [ name "pawC", held ]) ]
+            }
+
+        KernelConfig.toKernel config
+
+    [<Test>]
+    let ``a current directory that may not be searched fails every relative path on Darwin alone`` () : unit =
+        // Measured with a C program on Darwin 27.3 and on Linux 6.18.5 with glibc 2.36, whose
+        // `realpath` is 2.41's.
+        for mode in 0o000..0o100..0o700 do
+            let searchable = mode &&& 0o100 <> 0
+
+            for path, resolved, looksInside in
+                [
+                    ".", "/paw/pawC", false
+                    "..", "/paw", false
+                    "../pawC", "/paw/pawC", false
+                    "pawK", "/paw/pawC/pawK", true
+                    "pawK/..", "/paw/pawC", true
+                ] do
+                let expected (barred : bool) : string option = if barred then None else Some resolved
+
+                let darwin = inModel path (inDirectoryOfMode SimulatedUnixFlavour.Darwin mode)
+
+                let linux = inModel path (inDirectoryOfMode SimulatedUnixFlavour.Linux mode)
+                fst darwin |> shouldEqual (expected (not searchable))
+                fst linux |> shouldEqual (expected (not searchable && looksInside))
+
+                // EACCES is 13 on both.
+                for path, errno in [ darwin ; linux ] do
+                    if path.IsNone then
+                        errno |> shouldEqual 13
+
+    [<Test>]
+    let ``a current directory longer than Linux will report is refused`` () : unit =
+        let directory (length : int) : string =
+            // At least one character is left for the last name.
+            let names = String.replicate ((length - 2) / 256) ("/" + String.replicate 255 "d")
+
+            names + "/" + String.replicate (length - names.Length - 1) "e"
+
+        // PATH_MAX, less the terminator.
+        for length in [ 1022 ; 1023 ; 1024 ; 4095 ] do
+            let directory = directory length
+            directory.Length |> shouldEqual length
+
+            inModel "." (kernelHolding SimulatedUnixFlavour.Linux directory [])
+            // glibc's first buffer is 1024 bytes, and a second one leaves ERANGE behind.
+            |> shouldEqual (Some directory, (if length < 1024 then 0 else 34))
+
+        let refused =
+            Assert.Throws<exn> (fun () ->
+                inModel "." (kernelHolding SimulatedUnixFlavour.Linux (directory 4096) [])
+                |> ignore<string option * int>
+            )
+
+        refused.Message |> shouldContainText "longer than the kernel will report"
+
+    [<Test>]
+    let ``a long path of short components allocates in proportion to its length`` () : unit =
+        let kernel = kernelHolding SimulatedUnixFlavour.Linux "/paw" []
+
+        let allocated (components : int) : int64 =
+            let path =
+                ImmutableArray.CreateRange (Encoding.UTF8.GetBytes ("/" + String.replicate components "./"))
+
+            let before = GC.GetAllocatedBytesForCurrentThread ()
+
+            RealPath.resolve "test" "" kernel.Leader path kernel
+            |> shouldEqual (RealPathAnswer.Resolved (ImmutableArray.Create<byte> (byte '/'), None))
+
+            GC.GetAllocatedBytesForCurrentThread () - before
+
+        allocated 100 |> ignore<int64>
+        // Copying what is left at each component would take about 16 times as much for four times
+        // the length.
+        allocated 8000 |> shouldBeSmallerThan (6L * allocated 2000)

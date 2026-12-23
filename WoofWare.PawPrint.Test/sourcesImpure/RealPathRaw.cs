@@ -19,6 +19,9 @@ unsafe class Program
     [DllImport("libSystem.Native")]
     static extern void SystemNative_Free(void* block);
 
+    [DllImport("libSystem.Native")]
+    static extern uint SystemNative_GetEUid();
+
     const int ENOENT = 2;
     const int EACCES = 13;
     const int ENOTDIR = 20;
@@ -77,7 +80,9 @@ unsafe class Program
         check = 7;
         if (Resolve("loop") != "[" + (linux ? 40 : 62) + "]") return check;
         check = 8;
-        if (Resolve("nx") != under + "/nx" || Resolve("nx/k") != "[" + EACCES + "]") return check;
+        // Root may search any directory.
+        string barred = SystemNative_GetEUid() == 0 ? under + "/nx/k" : "[" + EACCES + "]";
+        if (Resolve("nx") != under + "/nx" || Resolve("nx/k") != barred) return check;
 
         check = 9;
         if (SystemNative_RealPath(null) != null || Marshal.GetLastPInvokeError() != EINVAL) return check;
