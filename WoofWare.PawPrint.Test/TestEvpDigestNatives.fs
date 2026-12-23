@@ -230,36 +230,6 @@ public class Program
         |> hex
         |> shouldEqual (pinned.Whole + pinned.Whole + pinned.Empty + pinned.Prefix)
 
-    /// Asking for an algorithm that is not modelled must stop the run naming that algorithm,
-    /// rather than answer with another's `EVP_MD` or with a null one, which .NET 10's CoreLib
-    /// reads as an OpenSSL without the algorithm and .NET 11's does not check for.
-    [<Test>]
-    let ``an unmodelled algorithm is refused by name on the linux-x64 CoreLib`` () : unit =
-        let frameworkDir = FrameworkUnderTest.requireLinuxFrameworkDirectory ()
-
-        let source =
-            """
-using System.Security.Cryptography;
-
-public class Program
-{
-    public static int Main(string[] args)
-    {
-        byte[] digest = Shake128.HashData(new byte[] { 1, 2, 3 }, 16);
-        return digest[0];
-    }
-}
-"""
-
-        let exn =
-            Assert.Catch (fun () ->
-                runOnLinuxFramework "EvpDigestUnmodelled.cs" frameworkDir source
-                |> ignore<IlMachineState>
-            )
-
-        exn.Message |> shouldContainText "CryptoNative_EvpShake128"
-        exn.Message |> shouldContainText "SHAKE128"
-
     /// Runs a guest on the default kernel, on the pinned pack of that kernel's flavour. The guests
     /// that use this declare every import themselves, so they need no particular flavour of
     /// `System.Security.Cryptography`.

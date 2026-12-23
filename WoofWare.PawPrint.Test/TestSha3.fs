@@ -20,9 +20,9 @@ module TestSha3 =
     let private data (length : int) : byte[] =
         Array.init length (fun i -> byte (((i * 31 + (i >>> 5)) ^^^ 0x5A) &&& 0xFF))
 
-    /// Every length of message from nothing to several blocks: each digest is of the one before it
-    /// followed by the next prefix of the data, and the last is what was recorded. The message is fed
-    /// in pieces of up to 200 bytes, which start and end everywhere in a block.
+    /// The empty message, and every length from a digest and a byte to several blocks: each digest is of
+    /// the one before it followed by the next prefix of the data, and the last is what was recorded. The
+    /// message is fed in pieces of up to 200 bytes, which start and end everywhere in a block.
     let private chained : TestCaseData list =
         [
             EvpDigestAlgorithm.Sha3_256, "70e4dac2ca8537c3e30da2e61150a69b4deab8e662da740097f26040d99ef5f8"

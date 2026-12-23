@@ -1,10 +1,8 @@
 namespace WoofWare.PawPrint.Test
 
-open System.IO
 open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
-open WoofWare.PosixKernel
 
 /// The OpenSSL a run is configured with, as a guest on the Linux CoreLib sees it.
 [<TestFixture>]
@@ -34,27 +32,15 @@ public class Program
 }
 """
 
-        let image = Roslyn.compile [ source.Replace ("NUMBER", number) ]
-        let _, loggerFactory = LoggerFactory.makeTest ()
-        use _loggerFactoryResource = loggerFactory
-        use peImage = new MemoryStream (image)
-
-        let host =
-            FrameworkUnderTest.requireLinuxFrameworkDirectory ()
-            |> LinuxCoreLibFlavour.runtimeDirsPreferringLinux
-            |> HostConfig.Default
-
-        let host =
-            { host with
-                Guest =
-                    { host.Guest with
-                        Kernel =
-                            { host.Guest.Kernel with
-                                OpenSslVersion = version
-                            }
+        let terminalState =
+            LinuxCoreLibFlavour.runOnLinuxFrameworkWith
+                (fun kernel ->
+                    { kernel with
+                        OpenSslVersion = version
                     }
-            }
+                )
+                "OpenSslVersion.cs"
+                (FrameworkUnderTest.requireLinuxFrameworkDirectory ())
+                (source.Replace ("NUMBER", number))
 
-        match ExpectRun.ended (Program.run loggerFactory (Some "OpenSslVersion.cs") peImage host) with
-        | RunOutcome.NormalExit (terminalState, _, _) -> terminalState.LatchedExitCode |> shouldEqual 0
-        | other -> failwith $"Expected the guest to exit normally, got %O{other}"
+        terminalState.LatchedExitCode |> shouldEqual 0
