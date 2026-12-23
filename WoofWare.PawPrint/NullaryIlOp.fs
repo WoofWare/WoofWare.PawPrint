@@ -684,6 +684,19 @@ module NullaryIlOp =
             | None -> failwith $"%s{operation}: a float was not read as a number"
         | _ -> unchecked value |> Ok
 
+    /// `conv.ovf.u` or `conv.ovf.i.un` of the byte offset between two storage containers. Each
+    /// overflows on the bits with the top one set: they are a negative number to the first, and one
+    /// too big for a signed native int to the second.
+    let private convOvfChangingSignedness (offset : SyntheticCrossArrayOffset) : Result<NativeIntSource, unit> =
+        match SyntheticCrossArrayOffset.tryDistance offset with
+        | ValueSome distance when distance < 0L -> Error ()
+        | ValueSome _ -> NativeIntSource.SyntheticCrossArrayOffset offset |> Ok
+        | ValueNone ->
+            // PawPrint does not model which of the two containers is the higher, which is what decides
+            // whether this overflows. Passing the offset on is the same charity `Conv_I` and
+            // `Conv_ovf_i` extend to byrefs, and keeps later arithmetic refused.
+            NativeIntSource.SyntheticCrossArrayOffset offset |> Ok
+
     /// The conversion performed by `conv.ovf.u`: treats the source value as
     /// signed and converts it to an unsigned native int, returning `Error ()`
     /// when the value cannot be represented. On a 64-bit interpreter the
@@ -706,11 +719,7 @@ module NullaryIlOp =
                 Error ()
             else
                 NativeIntSource.Verbatim i |> Ok
-        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset i) ->
-            // Cross-array offsets are non-negative storage indices, not numeric
-            // values that can be negative; preserving the tag keeps later
-            // arithmetic honest.
-            NativeIntSource.SyntheticCrossArrayOffset i |> Ok
+        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset) -> convOvfChangingSignedness offset
         | EvalStackValue.Int64 (Int64Source.WidenedNativeInt (src, _)) ->
             // Inversion of `Conv.U8` / `Conv.I8` followed by `Conv.ovf.u`. On a
             // 64-bit interpreter the widening is bit-preserving, so the
@@ -731,7 +740,7 @@ module NullaryIlOp =
                     Error ()
                 else
                     NativeIntSource.Verbatim n |> Ok
-            | NativeIntSource.SyntheticCrossArrayOffset _ -> Ok src
+            | NativeIntSource.SyntheticCrossArrayOffset offset -> convOvfChangingSignedness offset
             | NativeIntSource.ManagedPointer _ -> Ok src
             | NativeIntSource.OpaqueHashBits _ -> Ok src
             | NativeIntSource.FunctionPointer methodInfo ->
@@ -946,18 +955,7 @@ module NullaryIlOp =
             // uint32 fits in a signed 64-bit native int, so this cannot fail.
             NativeIntSource.Verbatim (int64<uint32> (uint32<int32> i)) |> Ok
         | EvalStackValue.Int64 (Int64Source.Verbatim i) -> fromUnsignedInt64 i
-        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset i) ->
-            // Cross-array offsets are byte distances between two storage
-            // containers whose addresses PawPrint does not model, so there is no
-            // sign bit to read. The model places every such delta's unsigned
-            // image strictly inside (2^40, 2^64 - 2^40) (see
-            // `SyntheticCrossArrayOffset.cltUnVerbatim` / `cgtUnVerbatim`)
-            // without committing to either side of 2^63, so whether the real
-            // delta would pass this overflow check is exactly the layout
-            // question the model declines to answer. Preserving the tag is the
-            // same charity `Conv_I` / `Conv_ovf_i` extend to byrefs, and keeps
-            // later arithmetic honest.
-            NativeIntSource.SyntheticCrossArrayOffset i |> Ok
+        | EvalStackValue.Int64 (Int64Source.SyntheticCrossArrayOffset offset) -> convOvfChangingSignedness offset
         | EvalStackValue.Int64 (Int64Source.WidenedNativeInt (src, _)) ->
             // Inversion of `Conv.I8` / `Conv.U8` followed by `Conv.ovf.i.un`. On
             // a 64-bit interpreter the widening is bit-preserving, so the
@@ -980,7 +978,7 @@ module NullaryIlOp =
         | EvalStackValue.NativeInt src ->
             match src with
             | NativeIntSource.Verbatim n -> fromUnsignedInt64 n
-            | NativeIntSource.SyntheticCrossArrayOffset _ -> Ok src
+            | NativeIntSource.SyntheticCrossArrayOffset offset -> convOvfChangingSignedness offset
             | NativeIntSource.ManagedPointer _ -> Ok src
             | NativeIntSource.OpaqueHashBits bits -> if bits < 0L then Error () else Ok src
             | NativeIntSource.FunctionPointer methodInfo ->

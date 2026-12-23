@@ -299,6 +299,319 @@ module TestNativeIntSource =
 
         Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSyntheticCrossArrayOffset) property)
 
+    /// Distances near zero, where the slots of a stack are from one another, and anywhere else.
+    let private genDistance : Gen<int64> =
+        Gen.frequency
+            [
+                3, Gen.choose64 (-64L, 64L)
+                2, Gen.choose64 (System.Int64.MinValue, System.Int64.MaxValue)
+                1, Gen.elements [ System.Int64.MinValue ; -1L ; 0L ; 1L ; System.Int64.MaxValue ]
+            ]
+
+    /// An offset between two slots of one thread's stack, and its distance.
+    let private genSlotOffset : Gen<int64 * SyntheticCrossArrayOffset> =
+        let slots =
+            [|
+                ByteStorageIdentity.StackLocal (ThreadId 0, FrameId 31, 1us)
+                ByteStorageIdentity.StackLocal (ThreadId 0, FrameId 32, 1us)
+                ByteStorageIdentity.StackArgument (ThreadId 0, FrameId 32, 1us)
+                ByteStorageIdentity.StackArgument (ThreadId 0, FrameId 32, 2us)
+            |]
+
+        gen {
+            let! distance = genDistance
+            let! source = Gen.choose (0, slots.Length - 1)
+            let! past = Gen.choose (1, slots.Length - 1)
+            let! sourceOffset = Gen.choose64 (0L, 64L)
+            let! targetOffset = Gen.choose64 (0L, 64L)
+
+            return
+                distance,
+                SyntheticCrossArrayOffset.makeOnStack
+                    distance
+                    slots.[(source + past) % slots.Length]
+                    targetOffset
+                    slots.[source]
+                    sourceOffset
+        }
+
+    [<Test>]
+    let ``negating an offset with a distance negates the distance`` () : unit =
+        let property (distance : int64, offset : SyntheticCrossArrayOffset) : unit =
+            SyntheticCrossArrayOffset.tryDistance offset |> shouldEqual (ValueSome distance)
+            let negated = SyntheticCrossArrayOffset.negate offset
+
+            SyntheticCrossArrayOffset.tryDistance negated
+            |> shouldEqual (ValueSome (0L - distance))
+
+            SyntheticCrossArrayOffset.negate negated |> shouldEqual offset
+
+        Check.One (propertyConfig, Prop.forAll (Arb.fromGen genSlotOffset) property)
+
+    [<Test>]
+    let ``only an offset between two slots of one thread is given a distance`` () : unit =
+        let thread0Slots =
+            [
+                ByteStorageIdentity.StackLocal (ThreadId 0, FrameId 0, 0us)
+                ByteStorageIdentity.StackArgument (ThreadId 0, FrameId 1, 0us)
+            ]
+
+        let others =
+            [
+                ByteStorageIdentity.StackLocal (ThreadId 1, FrameId 0, 0us)
+                ByteStorageIdentity.StackArgument (ThreadId 1, FrameId 1, 0us)
+                ByteStorageIdentity.StackMemory (ThreadId 0, FrameId 0, StackMemoryBlockId 0)
+                ByteStorageIdentity.NativeMemory (NativeMemoryBlockId.NativeMemoryBlockId 0)
+                ByteStorageIdentity.Array (ManagedHeapAddress 1)
+            ]
+
+        for target in thread0Slots @ others do
+            for source in thread0Slots @ others do
+                if target <> source then
+                    let isAllowed =
+                        try
+                            SyntheticCrossArrayOffset.makeOnStack 8L target 0L source 0L |> ignore
+                            true
+                        with _ ->
+                            false
+
+                    // The two that `others` has of thread 1 are on one stack too.
+                    let onOneStack =
+                        (List.contains target thread0Slots && List.contains source thread0Slots)
+                        || (List.contains target (List.take 2 others)
+                            && List.contains source (List.take 2 others))
+
+                    if isAllowed <> onOneStack then
+                        failwith $"a distance between %O{target} and %O{source} was allowed: %b{isAllowed}"
+
+    /// Whether a comparison was answered, and if so how. An exception is PawPrint declining to answer.
+    let private tryCompare (compare : unit -> bool) : bool option =
+        try
+            compare () |> Some
+        with _ ->
+            None
+
+    /// Every way the interpreter compares two operands: the comparison opcodes and the branches.
+    let private comparisons : (string * (EvalStackValue -> EvalStackValue -> bool)) list =
+        let equality (outcome : CeqOutcome) : bool =
+            match outcome with
+            | CeqOutcome.Decided answer -> answer
+            | CeqOutcome.NeedsByteLocation _ -> failwith "neither operand is a byref, so no location decides this"
+
+        let order (outcome : UnsignedOrderOutcome) : bool =
+            match outcome with
+            | UnsignedOrderOutcome.Decided answer -> answer
+            | UnsignedOrderOutcome.NeedsByteLocation _ ->
+                failwith "neither operand is a byref, so no location decides this"
+
+        [
+            "ceq", (fun a b -> EvalStackValueComparisons.ceqDeferred PointerHashState.empty a b |> equality)
+            "bne.un", (fun a b -> EvalStackValueComparisons.bneUnDeferred PointerHashState.empty a b |> equality)
+            "clt", EvalStackValueComparisons.clt
+            "cgt", EvalStackValueComparisons.cgt
+            "ble", EvalStackValueComparisons.cle
+            "bge", EvalStackValueComparisons.cge
+            "clt.un", (fun a b -> EvalStackValueComparisons.cltUnDeferred a b |> order)
+            "cgt.un", (fun a b -> EvalStackValueComparisons.cgtUnDeferred a b |> order)
+            "blt.un", (fun a b -> EvalStackValueComparisons.bltUnDeferred a b |> order)
+            "bgt.un", (fun a b -> EvalStackValueComparisons.bgtUnDeferred a b |> order)
+            "ble.un", (fun a b -> EvalStackValueComparisons.bleUnDeferred a b |> order)
+            "bge.un", (fun a b -> EvalStackValueComparisons.bgeUnDeferred a b |> order)
+        ]
+
+    let private native (source : NativeIntSource) : EvalStackValue = EvalStackValue.NativeInt source
+
+    /// What `conv.i8` makes of the native int.
+    let private wide (source : NativeIntSource) : EvalStackValue =
+        EvalStackValue.Int64 (Int64Source.widenedNativeInt source true)
+
+    [<Test>]
+    let ``every comparison takes an offset with a distance for that number`` () : unit =
+        /// The operand to compare a native int with, and the one to compare an int64 with. They differ
+        /// where the first is an int32, which IL does not compare with an int64.
+        let genOther (distance : int64) : Gen<EvalStackValue * EvalStackValue> =
+            let bothWidths (source : NativeIntSource) : EvalStackValue * EvalStackValue = native source, wide source
+
+            Gen.frequency
+                [
+                    // Near the distance, where the answer changes.
+                    4,
+                    Gen.choose64 (-2L, 2L)
+                    |> Gen.map (fun by -> bothWidths (NativeIntSource.Verbatim (distance + by)))
+                    3, genDistance |> Gen.map (NativeIntSource.Verbatim >> bothWidths)
+                    2,
+                    Gen.choose (-64, 64)
+                    |> Gen.map (fun i ->
+                        EvalStackValue.Int32 (Int32Source.Verbatim i), wide (NativeIntSource.Verbatim (int64<int> i))
+                    )
+                    1, genDistance |> Gen.map (NativeIntSource.OpaqueHashBits >> bothWidths)
+                ]
+
+        let gen =
+            gen {
+                let! distance, offset = genSlotOffset
+                let! other = genOther distance
+                return distance, offset, other
+            }
+
+        let property
+            (cover : string * bool -> unit)
+            (
+                distance : int64,
+                offset : SyntheticCrossArrayOffset,
+                (otherNative : EvalStackValue, otherWide : EvalStackValue)
+            )
+            : unit
+            =
+            for name, compare in comparisons do
+                for width, other in [ native, otherNative ; wide, otherWide ] do
+                    let number = width (NativeIntSource.Verbatim distance)
+                    let offset = width (NativeIntSource.SyntheticCrossArrayOffset offset)
+
+                    let forwards = tryCompare (fun () -> compare number other)
+                    tryCompare (fun () -> compare offset other) |> shouldEqual forwards
+
+                    let backwards = tryCompare (fun () -> compare other number)
+                    tryCompare (fun () -> compare other offset) |> shouldEqual backwards
+
+                    forwards |> Option.iter (fun answer -> cover (name, answer))
+
+        // Each case makes every comparison, at both widths and in both orders.
+        let coverage =
+            CoverageSample.check (propertyConfig.WithMaxTest 150) (Arb.fromGen gen) property
+
+        // A comparison that always gave one answer, or none, would agree with itself.
+        for name, _ in comparisons do
+            for answer in [ true ; false ] do
+                coverage.Count (name, answer) |> shouldBeGreaterThan 10
+
+    [<Test>]
+    let ``two offsets with distances compare as those numbers do`` () : unit =
+        let property ((distance1 : int64, offset1 : SyntheticCrossArrayOffset), (distance2, offset2)) : unit =
+            for name, compare in comparisons do
+                for width in [ native ; wide ] do
+                    let expected =
+                        tryCompare (fun () ->
+                            compare
+                                (width (NativeIntSource.Verbatim distance1))
+                                (width (NativeIntSource.Verbatim distance2))
+                        )
+
+                    let actual =
+                        tryCompare (fun () ->
+                            compare
+                                (width (NativeIntSource.SyntheticCrossArrayOffset offset1))
+                                (width (NativeIntSource.SyntheticCrossArrayOffset offset2))
+                        )
+
+                    if expected.IsNone then
+                        failwith $"%s{name} refused two numbers"
+
+                    actual |> shouldEqual expected
+
+        Check.One (
+            propertyConfig.WithMaxTest 200,
+            Prop.forAll (Gen.zip genSlotOffset genSlotOffset |> Arb.fromGen) property
+        )
+
+    [<Test>]
+    let ``an offset is zero, at either width, only if it has a distance of zero`` () : unit =
+        let isZero (offset : SyntheticCrossArrayOffset) : bool =
+            let native =
+                NativeIntSource.isZero (NativeIntSource.SyntheticCrossArrayOffset offset)
+
+            Int64Source.isZero (Int64Source.SyntheticCrossArrayOffset offset)
+            |> shouldEqual native
+
+            native
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Arb.fromGen genSlotOffset)
+                (fun (distance, offset) -> isZero offset |> shouldEqual (distance = 0L))
+        )
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll (Arb.fromGen genSyntheticCrossArrayOffset) (fun offset -> isZero offset |> shouldEqual false)
+        )
+
+    /// `ceq`, in each order of its operands and at each width, which must all agree.
+    let private ceqEitherWay (left : NativeIntSource) (right : NativeIntSource) : bool option =
+        let answers =
+            [
+                for width in [ native ; wide ] do
+                    for a, b in [ left, right ; right, left ] do
+                        tryCompare (fun () -> EvalStackValueComparisons.ceq PointerHashState.empty (width a) (width b))
+            ]
+
+        match List.distinct answers with
+        | [ answer ] -> answer
+        | answers -> failwith $"ceq of %O{left} and %O{right} depends on the width or the order: %A{answers}"
+
+    [<Test>]
+    let ``whether an offset with no distance is a number is answered only for zero`` () : unit =
+        let property (offset : SyntheticCrossArrayOffset) (number : int64) : unit =
+            let offset = NativeIntSource.SyntheticCrossArrayOffset offset
+
+            ceqEitherWay offset (NativeIntSource.Verbatim 0L) |> shouldEqual (Some false)
+
+            if number <> 0L then
+                ceqEitherWay offset (NativeIntSource.Verbatim number) |> shouldEqual None
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll
+                (Gen.zip genSyntheticCrossArrayOffset genDistance |> Arb.fromGen)
+                (fun (offset, number) -> property offset number)
+        )
+
+    [<Test>]
+    let ``two offsets with no distance are compared only between the same two containers`` () : unit =
+        let genPlaces : Gen<int64 * int64> =
+            Gen.zip (Gen.choose64 (0L, 16L)) (Gen.choose64 (0L, 16L))
+
+        let property ((target1 : int64, source1 : int64), (target2 : int64, source2 : int64)) : unit =
+            let offset (target : ByteStorageIdentity, targetOffset : int64) (source, sourceOffset) : NativeIntSource =
+                SyntheticCrossArrayOffset.make target targetOffset source sourceOffset
+                |> NativeIntSource.SyntheticCrossArrayOffset
+
+            let first = storageIdentities.[0]
+            let second = storageIdentities.[1]
+            let third = storageIdentities.[2]
+
+            // Moving both ends by the same amount leaves them as far apart as they were.
+            ceqEitherWay (offset (first, target1) (second, source1)) (offset (first, target2) (second, source2))
+            |> shouldEqual (Some (target1 - source1 = target2 - source2))
+
+            for other in
+                [
+                    offset (first, target2) (third, source2)
+                    offset (third, target2) (second, source2)
+                    offset (second, target2) (first, source2)
+                ] do
+                ceqEitherWay (offset (first, target1) (second, source1)) other
+                |> shouldEqual None
+
+        Check.One (propertyConfig, Prop.forAll (Gen.zip genPlaces genPlaces |> Arb.fromGen) property)
+
+    [<Test>]
+    let ``an offset with no distance is compared with one that has a distance only if that is zero`` () : unit =
+        let property
+            ((distance : int64, offset : SyntheticCrossArrayOffset), unknown : SyntheticCrossArrayOffset)
+            : unit
+            =
+            ceqEitherWay
+                (NativeIntSource.SyntheticCrossArrayOffset offset)
+                (NativeIntSource.SyntheticCrossArrayOffset unknown)
+            |> shouldEqual (if distance = 0L then Some false else None)
+
+        Check.One (
+            propertyConfig,
+            Prop.forAll (Gen.zip genSlotOffset genSyntheticCrossArrayOffset |> Arb.fromGen) property
+        )
+
     /// Pair of synthetic cross-array offsets that differ in at least one root or offset, so binary
     /// arithmetic operations that demand a specific shape (e.g. negate or equal) reliably hit the
     /// failure branch.

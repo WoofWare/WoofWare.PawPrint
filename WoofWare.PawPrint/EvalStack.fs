@@ -1040,7 +1040,7 @@ module EvalStackValue =
                 | NativeIntSource.Verbatim i -> CliType.RuntimePointer (CliRuntimePointer.Verbatim i)
                 | NativeIntSource.SyntheticCrossArrayOffset _ ->
                     failwith
-                        "refusing to interpret synthetic cross-storage byte offset as a runtime pointer: the value is a deterministic sentinel, not a real address"
+                        $"refusing to interpret %O{intSrc} as a runtime pointer: it is a distance between two addresses, not an address"
                 | NativeIntSource.ManagedPointer src ->
                     ManagedPointerSource.Byref src
                     |> CliRuntimePointer.Managed

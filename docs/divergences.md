@@ -1507,33 +1507,47 @@ Console.WriteLine(p == q);
 // PawPrint: False.
 ```
 
-## A stack address multiplied as an `int` or `uint` is a made-up number
+## Where a local variable or argument is on the stack is made up
 
 **CoreCLR**: a local variable or argument has an address, which a guest can take, truncate to 32 bits
-and do arithmetic on. The address is different in each run.
+and do arithmetic on. The address is different in each run. `Unsafe.ByteOffset` between two of them says
+how far apart the JIT put them, and adding that to a pointer to one gives a pointer to the other.
 
-**PawPrint**: gives no stack slot a number for its address, and refuses arithmetic that needs one, except
-to multiply its low 32 bits with `mul`. It then uses the bits the address would have on a stack that held
-the arguments and local variables of the thread's frames and nothing else. They are the same in each
-run with the same seed. They are also a multiple of 8, where CoreCLR may put a slot smaller than 8 bytes
-at an address that is not.
+**PawPrint**: gives no stack slot a number for its address. It answers two questions about where one is,
+both from the same stack, which holds the arguments and local variables of the thread's frames and
+nothing else:
 
-**Spec status**: Compliant. Nothing says where a stack slot is, and the bits are those of one place it
-could be.
+* `mul` of the low 32 bits of a slot's address uses the bits it would have there. They are the same in
+  each run with the same seed.
+* A comparison of `Unsafe.ByteOffset` between two slots of one thread uses the distance between them
+  there.
 
-**Why we chose this**: .NET 11's CoreLib gets a random-looking number this way, in
+It refuses any other arithmetic on either. Every slot is at a multiple of 8, where CoreCLR may put a slot
+smaller than 8 bytes at an address that is not. So two `int` locals that are next to each other are 8
+bytes apart, where CoreCLR puts them 4 apart.
+
+**Spec status**: Compliant. Nothing says where a stack slot is, and these are places where they could be.
+
+**Why we chose this**: .NET 11's CoreLib gets a random-looking number from the address of a slot, in
 `System.Threading.Backoff.Exponential`, to decide how long a thread waits before it tries again for
 something contended. No program can rely on the number, and 32 bits of an address cannot be turned back
-into a pointer on a 64-bit machine.
+into a pointer on a 64-bit machine. CoreLib also compares `Unsafe.ByteOffset` with a length, to tell
+whether what it copies overlaps, so a copy between two locals needs an answer. Both answers come from one
+stack so that they agree with each other. No program can rely on where the JIT puts its slots.
 
 **Observable example**:
 
 ```csharp
 int x = 0;
+int y = 0;
 uint three = 3;
 Console.WriteLine((uint)&x * three);
 // CoreCLR:  a different number in each run, as measured on macOS.
 // PawPrint: the same number in each run.
+
+Console.WriteLine(Unsafe.ByteOffset(ref x, ref y) == -4);
+// CoreCLR:  True, as measured on x64 and arm64.
+// PawPrint: False, because the two are -8 apart.
 ```
 
 **Where this lives in code**: `StackSlotAddress.fs`.
