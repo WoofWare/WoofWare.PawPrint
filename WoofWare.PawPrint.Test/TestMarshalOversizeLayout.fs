@@ -287,6 +287,26 @@ module TestMarshalOversizeLayout =
                 "HoldsStringAndLargeBufferAndIllegal"
                 Expected.OutOfMemory
                 [ "public StringAndLargeBuffer F;" ; illegal ]
+            // Each is laid out exactly at the limit, or just below it, with a field PawPrint does not
+            // size: by its declared size, and by fields that overlap.
+            for size in [ limit - 1L ; limit ] do
+                declare
+                    $"LayoutKind.Sequential, Size = %d{size}"
+                    "struct"
+                    $"SizedStringAndIllegal%x{size}"
+                    (expectedOf size)
+                    [ "public string S;" ; illegal ]
+
+            for count in [ 0xffffffbL ; 0xffffffcL ] do
+                explicitly
+                    $"Overlapping%x{count}"
+                    (expectedOf (16L + 8L * count))
+                    [
+                        "[FieldOffset(0)] public string S;"
+                        $"""[FieldOffset(8)] %s{byValArray "long" 0x8000000L "A"}"""
+                        $"""[FieldOffset(16)] %s{byValArray "long" count "B"}"""
+                        $"[FieldOffset(24)] %s{illegal}"
+                    ]
             sequential "StringBelow" Expected.Agree [ "public StringAndIllegal S;" ; illegal ]
 
             // An inline array's size is its one field's times its length, modulo 2^32.
