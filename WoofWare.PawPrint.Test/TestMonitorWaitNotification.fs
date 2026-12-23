@@ -5,28 +5,30 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// A guest whose `SynchronizationContext` has asked to do its thread's waits
-/// (`SetWaitNotificationRequired`), and which then has to wait in a `Monitor` call. Real .NET calls the
-/// context's `Wait` override. .NET 11's `Monitor` is managed code, which does so under PawPrint too;
-/// PawPrint's own implementation of .NET 10's cannot, and refuses to wait.
+/// A guest whose thread has to wait in a `Monitor` call under a `SynchronizationContext`. If the
+/// context has asked to do its thread's waits (`SetWaitNotificationRequired`), real .NET calls its
+/// `Wait` override. .NET 11's `Monitor` is managed code, which does so under PawPrint too; PawPrint's
+/// own implementation of .NET 10's cannot, and refuses to wait.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestMonitorWaitNotification =
 
-    /// Exits with 0 if the context was told of a wait during `call`, for which another thread keeps
-    /// the lock on `Gate` until then.
-    let private source (call : string) : string =
+    /// Exits with 0 if the context, which asked to do its thread's waits if `asks`, was called to do one
+    /// during `call`, and with 1 if not.
+    let private source (asks : bool) (call : string) : string =
+        let ask = if asks then "SetWaitNotificationRequired();" else ""
+
         $$"""
 using System;
 using System.Threading;
 
-public class NotifiedContext : SynchronizationContext
+public class CountingContext : SynchronizationContext
 {
     public static int Waits;
 
-    public NotifiedContext()
+    public CountingContext()
     {
-        SetWaitNotificationRequired();
+        {{ask}}
     }
 
     public override int Wait(IntPtr[] waitHandles, bool waitAll, int millisecondsTimeout)
@@ -47,7 +49,7 @@ public class Program
         lock (Gate)
         {
             Volatile.Write(ref held, true);
-            for (int i = 0; i < 1000 && Volatile.Read(ref NotifiedContext.Waits) == 0; i++)
+            for (int i = 0; i < 1000 && Volatile.Read(ref CountingContext.Waits) == 0; i++)
                 Thread.Sleep(10);
         }
     }
@@ -58,13 +60,13 @@ public class Program
         owner.Start();
         while (!Volatile.Read(ref held))
             Thread.Yield();
-        SynchronizationContext.SetSynchronizationContext(new NotifiedContext());
+        SynchronizationContext.SetSynchronizationContext(new CountingContext());
     }
 
     public static int Main()
     {
         {{call}}
-        return Volatile.Read(ref NotifiedContext.Waits) > 0 ? 0 : 1;
+        return Volatile.Read(ref CountingContext.Waits) > 0 ? 0 : 1;
     }
 }
 """
@@ -76,30 +78,24 @@ public class Program
             "TryEnter",
             ("Contend(); if (Monitor.TryEnter(Gate, 20000)) Monitor.Exit(Gate);", "Monitor_TryEnter_Slowpath")
             "Wait",
-            ("SynchronizationContext.SetSynchronizationContext(new NotifiedContext()); lock (Gate) Monitor.Wait(Gate, 10);",
+            ("SynchronizationContext.SetSynchronizationContext(new CountingContext()); lock (Gate) Monitor.Wait(Gate, 10);",
              "Monitor_Wait")
         ]
         |> Map.ofList
 
-    [<TestCase "Enter">]
-    [<TestCase "TryEnter">]
-    [<TestCase "Wait">]
-    let ``a context which asked to do the waiting is called, or the guest is refused`` (call : string) : unit =
-        let code, native = calls.[call]
-        let name = $"Monitor%s{call}UnderANotifiedContext.cs"
-        let image = Roslyn.compile [ source code ]
-
+    let private realExitCode (name : string) (image : byte[]) : int =
         match RealRuntime.executeWithRealRuntime [||] image with
-        | RealRuntimeResult.NormalExit exitCode -> exitCode |> shouldEqual 0
+        | RealRuntimeResult.NormalExit exitCode -> exitCode
         | other -> failwith $"%s{name} did not exit normally under the real runtime: %O{other}"
 
+    let private exitCode (name : string) (image : byte[]) : int =
         let _messages, loggerFactory =
             LoggerFactory.makeTestWithProperties [ "source_file", name ]
 
         use _loggerFactoryResource = loggerFactory
         use peImage = new MemoryStream (image)
 
-        let run () : RunOutcome =
+        let outcome =
             BoundedRun.runWith
                 loggerFactory
                 BoundedRun.defaultMaxSteps
@@ -113,14 +109,32 @@ public class Program
                 ))
             |> ExpectRun.ended
 
+        match outcome with
+        | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode
+        | other -> failwith $"%s{name} did not exit normally: %O{other}"
+
+    [<TestCase "Enter">]
+    [<TestCase "TryEnter">]
+    [<TestCase "Wait">]
+    let ``a context which asked to do the waiting is called, or the guest is refused`` (call : string) : unit =
+        let code, native = calls.[call]
+        let name = $"Monitor%s{call}UnderAContextThatAsked.cs"
+        let image = Roslyn.compile [ source true code ]
+        realExitCode name image |> shouldEqual 0
+
         match FrameworkUnderTest.runtime () with
         | EmulatedRuntime.Net10 ->
             let exn =
-                Assert.Throws<GuestFailureException> (fun () -> run () |> ignore<RunOutcome>)
+                Assert.Throws<GuestFailureException> (fun () -> exitCode name image |> ignore<int>)
 
             exn.Message |> shouldContainText native
             exn.Message |> shouldContainText "SetWaitNotificationRequired"
-        | EmulatedRuntime.Net11 ->
-            match run () with
-            | RunOutcome.NormalExit (state, _, _) -> state.LatchedExitCode |> shouldEqual 0
-            | other -> failwith $"%s{name} did not exit normally: %O{other}"
+        | EmulatedRuntime.Net11 -> exitCode name image |> shouldEqual 0
+
+    [<Test>]
+    let ``a context which did not ask to do the waiting is not called`` () : unit =
+        let code, _ = calls.["Wait"]
+        let name = "MonitorWaitUnderAContextThatDidNotAsk.cs"
+        let image = Roslyn.compile [ source false code ]
+        realExitCode name image |> shouldEqual 1
+        exitCode name image |> shouldEqual 1
