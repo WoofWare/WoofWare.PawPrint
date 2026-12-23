@@ -510,7 +510,7 @@ module internal OwnWrites =
     /// throws, which runs other code.
     let reachedFirst (body : MethodInstructions) : Set<int> =
         let successors (offset : int) : int list =
-            let op = body.Locations.[offset]
+            let op = body.Instructions.AtOffset offset
             let next = offset + IlOp.NumberOfBytes op
 
             match ControlFlow.successorsOf offset op with
@@ -527,7 +527,7 @@ module internal OwnWrites =
             let worklist = System.Collections.Generic.Stack<int> ()
 
             for start in starts do
-                if body.Locations.ContainsKey start && seen.Add start then
+                if body.Instructions.HasOffset start && seen.Add start then
                     worklist.Push start
 
             while worklist.Count > 0 do
@@ -535,16 +535,16 @@ module internal OwnWrites =
 
                 if follows offset then
                     for next in successors offset do
-                        if body.Locations.ContainsKey next && seen.Add next then
+                        if body.Instructions.HasOffset next && seen.Add next then
                             worklist.Push next
 
             Set.ofSeq seen
 
-        let first = reach [ 0 ] (fun offset -> only body.Locations.[offset])
+        let first = reach [ 0 ] (fun offset -> only (body.Instructions.AtOffset offset))
 
         let after =
             [
-                for offset, op in Map.toSeq body.Locations do
+                for struct (op, offset) in body.Instructions do
                     if not (only op) then
                         yield! successors offset
                 for region in body.ExceptionRegions do

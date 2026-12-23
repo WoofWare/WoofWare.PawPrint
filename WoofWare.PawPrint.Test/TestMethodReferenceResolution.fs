@@ -75,7 +75,7 @@ module TestMethodReferenceResolution =
             for KeyValue (user, method) in analysed.Methods do
                 match method.Body with
                 | MethodBody.Il body ->
-                    for op, _ in body.Instructions do
+                    for struct (op, _) in body.Instructions do
                         match op with
                         | IlOp.UnaryMetadataToken (_, MetadataOperand.FromMetadata t) ->
                             match referenced t.Token with
@@ -478,7 +478,7 @@ public static class Uses
             match method.Body with
             | MethodBody.Il body ->
                 body.Instructions
-                |> List.pick (fun (op, _) ->
+                |> Seq.pick (fun struct (op, _) ->
                     match op with
                     | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Call,
                                                MetadataOperand.FromMetadata {

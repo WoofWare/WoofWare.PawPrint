@@ -44,7 +44,10 @@ module DebuggerServer =
     let private currentInstruction (frame : MethodState) : string option =
         match MethodInfo.tryIlBody frame.ExecutingMethod with
         | None -> None
-        | Some instructions -> instructions.Locations |> Map.tryFind frame.IlOpIndex |> Option.map string
+        | Some body ->
+            match body.Instructions.TryAtOffset frame.IlOpIndex with
+            | ValueSome op -> Some (string op)
+            | ValueNone -> None
 
     let private writeOptionalString (writer : Utf8JsonWriter) (name : string) (value : string option) : unit =
         writer.WritePropertyName name
@@ -1187,7 +1190,8 @@ module DebuggerServer =
 
                 writeValueArray writer "locals" locals (fun writer local -> writeLocalType writer state local)
 
-                let instructionArray = instructions.Instructions |> List.toArray
+                let instructionArray =
+                    [| for struct (op, offset) in instructions.Instructions -> op, offset |]
 
                 let instructionWindow, truncatedBefore, truncatedAfter =
                     instructionWindow frame.IlOpIndex context instructionArray

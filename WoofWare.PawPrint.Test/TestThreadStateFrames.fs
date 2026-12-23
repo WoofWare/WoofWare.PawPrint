@@ -45,17 +45,16 @@ module TestThreadStateFrames =
                 ImmutableArray.Empty
                 objectToString.Signature
 
-        let ops : (IlOp * int) list =
+        let ops : IlOp list =
             [
-                IlOp.Nullary NullaryIlOp.Nop, 0
-                IlOp.Nullary NullaryIlOp.Nop, 1
-                IlOp.Nullary NullaryIlOp.Ret, 2
+                IlOp.Nullary NullaryIlOp.Nop
+                IlOp.Nullary NullaryIlOp.Nop
+                IlOp.Nullary NullaryIlOp.Ret
             ]
 
         let instructions : MethodInstructions =
             { MethodInstructions.onlyRet () with
-                Instructions = ops
-                Locations = ops |> List.map (fun (op, offset) -> offset, op) |> Map.ofList
+                Instructions = IlInstructions.ofOps ops
             }
 
         let method =

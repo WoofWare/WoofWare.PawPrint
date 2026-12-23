@@ -1803,13 +1803,10 @@ public static class SR
                 | Some assembly -> assembly
                 | None -> failwith $"A place is in %O{key}, of an assembly the test does not hold"
 
-            let instructions =
-                match VmSubstitution.unsafeStub assembly key.Method.Get, assembly.Methods.[key.Method.Get].Body with
-                | Some stub, _
-                | None, MethodBody.Il stub -> stub.Instructions
-                | None, _ -> []
-
-            instructions |> List.exists (fun (_, at) -> at = offset)
+            match VmSubstitution.unsafeStub assembly key.Method.Get, assembly.Methods.[key.Method.Get].Body with
+            | Some stub, _
+            | None, MethodBody.Il stub -> stub.Instructions.HasOffset offset
+            | None, _ -> false
 
         ((analysis, []), methods)
         ||> List.fold (fun (analysis, failures) key ->
@@ -6188,7 +6185,7 @@ public static class Cases
         match corelib.Methods.[method].Body with
         | MethodBody.Il body ->
             body.Instructions
-            |> List.forall (fun (op, _) ->
+            |> Seq.forall (fun struct (op, _) ->
                 match op with
                 | IlOp.UnaryMetadataToken ((UnaryMetadataTokenIlOp.Call | UnaryMetadataTokenIlOp.Callvirt | UnaryMetadataTokenIlOp.Newobj | UnaryMetadataTokenIlOp.Calli | UnaryMetadataTokenIlOp.Jmp | UnaryMetadataTokenIlOp.Ldftn | UnaryMetadataTokenIlOp.Ldvirtftn),
                                            operand) ->
@@ -7453,11 +7450,12 @@ public static unsafe class Probe
                     | MethodBody.Il body ->
                         let tokens =
                             body.Instructions
-                            |> List.filter (fun (op, _) ->
+                            |> Seq.filter (fun struct (op, _) ->
                                 match op with
                                 | IlOp.UnaryMetadataToken _ -> true
                                 | _ -> false
                             )
+                            |> List.ofSeq
 
                         if not tokens.IsEmpty then
                             yield $"%s{name}: its body names tokens: %A{tokens}"

@@ -87,18 +87,9 @@ module TestNullaryIlOp =
                 ImmutableArray.Empty
                 objectToString.Signature
 
-        let laidOut : (IlOp * int) list =
-            (0, ops)
-            ||> List.mapFold (fun offset op ->
-                let op = IlOp.Nullary op
-                (op, offset), offset + IlOp.NumberOfBytes op
-            )
-            |> fst
-
         let instructions : MethodInstructions =
             { MethodInstructions.onlyRet () with
-                Instructions = laidOut
-                Locations = laidOut |> List.map (fun (op, offset) -> offset, op) |> Map.ofList
+                Instructions = IlInstructions.ofOps (List.map IlOp.Nullary ops)
             }
 
         let method =

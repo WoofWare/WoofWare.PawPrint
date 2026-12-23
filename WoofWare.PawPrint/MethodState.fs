@@ -559,7 +559,7 @@ and MethodState =
     static member advanceProgramCounter (state : MethodState) =
         let instruction =
             match state.ExecutingMethod.Body with
-            | MethodBody.Il instr -> instr.Locations.[state.IlOpIndex]
+            | MethodBody.Il body -> body.Instructions.AtOffset state.IlOpIndex
             | other ->
                 failwith
                     $"advanceProgramCounter: executing method %O{state.ExecutingMethod} has no IL body (Body=%A{other})"
@@ -572,9 +572,11 @@ and MethodState =
     /// question CoreCLR's importer asks when it looks one opcode ahead.
     static member peekNextInstruction (state : MethodState) : IlOp option =
         match state.ExecutingMethod.Body with
-        | MethodBody.Il instr ->
-            let current = instr.Locations.[state.IlOpIndex]
-            instr.Locations |> Map.tryFind (state.IlOpIndex + IlOp.NumberOfBytes current)
+        | MethodBody.Il body ->
+            let current = body.Instructions.AtOffset state.IlOpIndex
+
+            body.Instructions.TryAtOffset (state.IlOpIndex + IlOp.NumberOfBytes current)
+            |> ValueOption.toOption
         | other ->
             failwith $"peekNextInstruction: executing method %O{state.ExecutingMethod} has no IL body (Body=%A{other})"
 

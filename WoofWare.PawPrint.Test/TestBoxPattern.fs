@@ -260,7 +260,7 @@ module TestBoxPattern =
 
             let boxOffset =
                 body.Instructions
-                |> List.pick (fun (op, offset) ->
+                |> Seq.pick (fun struct (op, offset) ->
                     match op with
                     | IlOp.UnaryMetadataToken (UnaryMetadataTokenIlOp.Box, _) -> Some offset
                     | _ -> None

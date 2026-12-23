@@ -669,4 +669,5 @@ type IlOp =
         | UnaryConst op -> UnaryConstIlOp.NumberOfBytes op
         | UnaryMetadataToken (op, _) -> UnaryMetadataTokenIlOp.NumberOfBytes op
         | UnaryStringToken (op, _) -> UnaryStringTokenIlOp.NumberOfBytes op
-        | Switch arr -> 1 + 4 + arr.Length * 4
+        // Checked, because an instruction whose size had wrapped would misplace all that follow it.
+        | Switch arr -> Checked.(+) (1 + 4) (Checked.(*) arr.Length 4)

@@ -64,12 +64,13 @@ module TestTaskReturningThunk =
 
     let private steps (stub : VmStub) : Step list =
         stub.Body.Instructions
-        |> List.map (fun (op, _) ->
+        |> Seq.map (fun struct (op, _) ->
             match op with
             | IlOp.UnaryMetadataToken (token, MetadataOperand.FromStubScope index) ->
                 Step.Named (token, stub.Operands.[index])
             | op -> opStep op
         )
+        |> List.ofSeq
 
     let private methodNamed (ns : string) (typeName : string) (name : string) (genericArity : int) (parameters : int) =
         let ty =
@@ -110,7 +111,7 @@ module TestTaskReturningThunk =
             |> List.find (fun f -> f.Name = "t_runtimeAsyncAwaitState")
             |> _.Handle
 
-        let at = stub.Body.Instructions |> List.map snd |> Array.ofList
+        let at = [| for struct (_, offset) in stub.Body.Instructions -> offset |]
 
         let expected =
             [
@@ -285,11 +286,11 @@ module TestTaskReturningThunk =
             if not shape.Invalid.IsEmpty then
                 failwith $"%A{promise} (this: %b{hasThis}, %d{parameters}) is invalid at %A{shape.Invalid}"
 
-            for _, offset in stub.Body.Instructions do
+            for struct (_, offset) in stub.Body.Instructions do
                 if not (shape.Entry.ContainsKey offset) then
                     failwith $"offset %d{offset} of %A{promise} (this: %b{hasThis}, %d{parameters}) is untyped"
 
-            let ops = stub.Body.Instructions |> List.map fst
+            let ops = [ for struct (op, _) in stub.Body.Instructions -> op ]
 
             // The `ret` local follows the result's, where the promise has a result.
             match promise, List.item (ops.Length - 2) ops, List.last ops with
@@ -314,8 +315,8 @@ module TestTaskReturningThunk =
             |> List.map (fun op -> IlOp.Format op 0)
             |> shouldEqual (List.init arguments (fun i -> IlOp.Format (ldarg i) 0))
 
-            match shape.Entry.[snd (List.item call stub.Body.Instructions)] with
-            | entry -> entry.Length |> shouldEqual arguments
+            let struct (_, callOffset) = Seq.item call stub.Body.Instructions
+            shape.Entry.[callOffset].Length |> shouldEqual arguments
 
         Check.One (
             Config.QuickThrowOnFailure.WithMaxTest 200,

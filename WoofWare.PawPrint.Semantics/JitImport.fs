@@ -98,18 +98,18 @@ module JitImport =
         | JitFolding.Nothing -> Map.empty
         | JitFolding.Optimises optimised ->
             for offset in optimised.OpaqueResults do
-                match body.Locations.TryFind offset with
-                | Some (IlOp.UnaryMetadataToken ((UnaryMetadataTokenIlOp.Call | UnaryMetadataTokenIlOp.Callvirt | UnaryMetadataTokenIlOp.Newobj),
-                                                 _)) ->
+                match body.Instructions.TryAtOffset offset with
+                | ValueSome (IlOp.UnaryMetadataToken ((UnaryMetadataTokenIlOp.Call | UnaryMetadataTokenIlOp.Callvirt | UnaryMetadataTokenIlOp.Newobj),
+                                                      _)) ->
                     if optimised.Capabilities.ContainsKey offset then
                         invalidArg
                             (nameof folding)
                             $"The call at offset %d{offset} is both an opaque result and a capability query"
-                | Some other ->
+                | ValueSome other ->
                     invalidArg
                         (nameof folding)
                         $"The instruction at offset %d{offset}, %O{other}, is not a call or a construction"
-                | None -> invalidArg (nameof folding) $"No instruction starts at offset %d{offset}"
+                | ValueNone -> invalidArg (nameof folding) $"No instruction starts at offset %d{offset}"
 
             ControlFlow.decidedBranches body optimised.Capabilities
 
@@ -131,14 +131,14 @@ module JitImport =
         // The instruction before each one in the stream, where something only falls through from it.
         let previous : Map<int, int * IlOp> =
             body.Instructions
-            |> List.pairwise
-            |> List.choose (fun ((instruction, offset), (_, next)) ->
+            |> Seq.pairwise
+            |> Seq.choose (fun (struct (instruction, offset), struct (_, next)) ->
                 if landedOn.Contains next then
                     None
                 else
                     Some (next, (offset, instruction))
             )
-            |> Map.ofList
+            |> Map.ofSeq
 
         // Whether `instruction` pushes a value whose node in the importer is never a constant: an
         // argument or local, or what PawPrint says is an opaque result.
@@ -190,9 +190,9 @@ module JitImport =
         // The flow graph of what the JIT may import, entering a handler from every instruction of
         // its protected block.
         let successors (offset : int) : int list =
-            ControlFlow.successorsDecided decided offset body.Locations.[offset]
+            ControlFlow.successorsDecided decided offset (body.Instructions.AtOffset offset)
             @ ControlFlow.handlersEntered body offset
-            |> List.filter body.Locations.ContainsKey
+            |> List.filter body.Instructions.HasOffset
             |> List.distinct
 
         // Reverse postorder from the entry.
@@ -200,7 +200,7 @@ module JitImport =
         let visited = System.Collections.Generic.HashSet<int> ()
         let stack = System.Collections.Generic.Stack<int * int list> ()
 
-        if body.Locations.ContainsKey 0 then
+        if body.Instructions.HasOffset 0 then
             visited.Add 0 |> ignore<bool>
             stack.Push (0, successors 0)
 
