@@ -1,6 +1,5 @@
 namespace WoofWare.PawPrint.Test
 
-open System.Collections.Generic
 open System.Collections.Immutable
 open FsCheck
 open FsCheck.FSharp
@@ -8,45 +7,31 @@ open FsUnitTyped
 open NUnit.Framework
 open WoofWare.PawPrint
 
-/// Property-based and example-based tests for the deterministic
-/// `SyncBlockMonitor` state machine that backs the managed
-/// `Monitor.Wait` / `Monitor.Pulse` / `Monitor.PulseAll` QCalls.
+/// `SyncBlockMonitor`, the state machine behind .NET 10's `Monitor`. The property that matters holds
+/// it against `AwareLockModel`, CoreCLR's own lock transliterated, on random schedules.
 ///
-/// SyncBlockMonitor has no Enter/Exit surface of its own — those live in
-/// `ExternImplementations/System.Threading.Monitor.fs` as `TryEnter_FastPath` /
-/// `Exit_FastPath` because they are tied to QCall dispatch. We therefore set
-/// up `SyncBlockLock.Held` preconditions directly via `setSyncBlock` and
-/// exercise the `wait`/`pulse`/`pulseAll`/`spuriousWake`/`applySpuriousWakeups`
-/// transitions in isolation, with a stub thread state (no method frames).
+/// No thread here has a frame: the state machine must not reach for one, and a transition that did
+/// would fail. What a sleeping call keeps in its frame, these tests keep for it.
 [<TestFixture>]
 [<Parallelizable(ParallelScope.All)>]
 module TestSyncBlockMonitor =
-
-    let private config : Config = Config.QuickThrowOnFailure.WithMaxTest 200
 
     let private corelib : DumpedAssembly =
         let corelibPath = HostImage.coreLibPath
         let _, loggerFactory = LoggerFactory.makeTest ()
         Assembly.readFile loggerFactory corelibPath
 
-    let private baseState () : IlMachineState =
-        let _, loggerFactory = LoggerFactory.makeTest ()
-        IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib
-
-    /// ThreadState placeholder: monitor transitions only touch `Status`,
-    /// so a frameless stub is sufficient. Any code path that tries to
-    /// read an active frame crashes the test loudly, which is the correct
-    /// response if the monitor module ever started reaching for frames.
-    let private stubThreadState (status : ThreadStatus) : ThreadState = FramelessThread.ofStatus status
+    let private baseState : Lazy<IlMachineState> =
+        lazy
+            (let _, loggerFactory = LoggerFactory.makeTest ()
+             IlMachineState.initial loggerFactory ImmutableArray.Empty HostImage.nativeRuntime corelib)
 
     let private withThreads (threads : ThreadId list) (state : IlMachineState) : IlMachineState =
-        let threadMap =
-            threads
-            |> List.map (fun tid -> tid, stubThreadState ThreadStatus.Runnable)
-            |> Map.ofList
-
         { state with
-            ThreadState = threadMap
+            ThreadState =
+                threads
+                |> List.map (fun tid -> tid, FramelessThread.ofStatus ThreadStatus.Runnable)
+                |> Map.ofList
         }
 
     let private statusOf (thread : ThreadId) (state : IlMachineState) : ThreadStatus = state.ThreadState.[thread].Status
@@ -104,518 +89,845 @@ module TestSyncBlockMonitor =
 
         addr, state
 
-    /// Splice the SyncBlock at `addr` into `Lock = Held(thread, depth, queue)`
-    /// regardless of its current state, and flip `thread`'s status to
-    /// Runnable. This is the only way to mint the precondition for `wait` /
-    /// `pulse` / `pulseAll` because `SyncBlockMonitor` exposes no Enter
-    /// primitive — those live in the QCall layer.
-    let private forceHeld
-        (thread : ThreadId)
-        (depth : int)
-        (addr : ManagedHeapAddress)
-        (state : IlMachineState)
-        : IlMachineState
+    // -------------------------------------------------------------------
+    // Driving the state machine as threads would
+    // -------------------------------------------------------------------
+
+    /// One thing that happens to a monitor. Threads are numbered from 1, as CoreCLR's are.
+    [<RequireQualifiedAccess>]
+    type private Op =
+        /// The fast path of `Monitor.Enter`, or of `TryEnter` with a timeout in milliseconds, which does
+        /// not wait.
+        | FastPath of thread : int * timeoutMs : int option
+        /// What either does when that has failed.
+        | Enter of thread : int * timeoutMs : int option
+        | Exit of thread : int
+        | Wait of thread : int * timeoutMs : int option
+        | Pulse of thread : int
+        | PulseAll of thread : int
+        /// The scheduler runs a thread that has been woken.
+        | Run of thread : int
+        /// Time passes.
+        | Tick of ticks : int64
+
+    /// The machine under test, with what each sleeping thread's native frame keeps.
+    type private Subject =
+        {
+            State : IlMachineState
+            Sleeps : Map<int, MonitorSleep>
+        }
+
+    /// A machine of `processors` processors, with one object from `allocate`, and `threads` threads that
+    /// have nothing to do with it yet.
+    let private subjectOn
+        (processors : int)
+        (threads : int)
+        (allocate : IlMachineState -> ManagedHeapAddress * IlMachineState)
+        : ManagedHeapAddress * Subject
         =
-        let block = syncBlockOf addr state
+        let kernel =
+            KernelConfig.toKernel
+                { KernelConfig.Default with
+                    ProcessorCount = processors
+                }
 
-        let acquireQueue =
-            match block.Lock with
-            | SyncBlockLock.Free -> []
-            | SyncBlockLock.Held l -> l.AcquireQueue
+        let addr, state =
+            (baseState.Force ()).MapKernel (fun _ -> kernel)
+            |> withThreads (List.init threads (fun i -> ThreadId (i + 1)))
+            |> allocate
 
-        let held : LockedSyncBlock =
+        addr,
+        {
+            State = state
+            Sleeps = Map.empty
+        }
+
+    let private subject = subjectOn 1
+
+    /// Do `op`, and give what the call it makes, or carries on, returns to managed code: `None` if the
+    /// thread sleeps instead, or the call returns nothing.
+    let private apply (addr : ManagedHeapAddress) (op : Op) (subject : Subject) : Subject * bool option =
+        let progress (thread : int) (progress : SyncBlockMonitor.Progress) : Subject * bool option =
+            match progress with
+            | SyncBlockMonitor.Progress.Returns (result, state) ->
+                {
+                    State = state
+                    Sleeps = subject.Sleeps |> Map.remove thread
+                },
+                Some result
+            | SyncBlockMonitor.Progress.Sleeps (sleep, state) ->
+                {
+                    State = state
+                    Sleeps = subject.Sleeps |> Map.add thread sleep
+                },
+                None
+
+        let withState (state : IlMachineState) : Subject =
+            { subject with
+                State = state
+            }
+
+        match op with
+        | Op.FastPath (thread, timeoutMs) ->
+            let entered, state =
+                SyncBlockMonitor.enterFastPath (ThreadId thread) addr timeoutMs subject.State
+
+            withState state, Some entered
+        | Op.Enter (thread, timeoutMs) ->
+            SyncBlockMonitor.enter (ThreadId thread) addr timeoutMs subject.State
+            |> progress thread
+        | Op.Wait (thread, timeoutMs) ->
+            SyncBlockMonitor.wait (ThreadId thread) addr timeoutMs subject.State
+            |> progress thread
+        | Op.Run thread ->
+            SyncBlockMonitor.resume (ThreadId thread) addr subject.Sleeps.[thread] subject.State
+            |> progress thread
+        | Op.Exit thread ->
+            match SyncBlockMonitor.exit (ThreadId thread) addr subject.State with
+            | Some state -> withState state, Some true
+            | None -> subject, Some false
+        | Op.Pulse thread -> SyncBlockMonitor.pulse (ThreadId thread) addr subject.State |> withState, None
+        | Op.PulseAll thread -> SyncBlockMonitor.pulseAll (ThreadId thread) addr subject.State |> withState, None
+        | Op.Tick ticks ->
+            let now = subject.State.Kernel.VirtualClockTicks + ticks
+
+            subject.State.MapKernel (EmulatedKernel.withVirtualClockTicks now)
+            |> RunningProgram.fireExpiredDeadlines now
+            |> withState,
+            None
+
+    /// Do each of `ops` in turn on a new object's monitor. Gives what each returned.
+    let private run (threads : int) (ops : Op list) : SyncBlock * bool option list =
+        let addr, subject = subject threads allocateHeapObject
+
+        let results, subject =
+            (subject, ops)
+            ||> List.mapFold (fun subject op ->
+                let subject, result = apply addr op subject
+                result, subject
+            )
+
+        syncBlockOf addr subject.State, results
+
+    let private heldBy (thread : int) (depth : int) : SyncBlockLock =
+        SyncBlockLock.Held
             {
-                LockingThread = thread
+                LockingThread = ThreadId thread
                 ReentrancyCount = depth
-                AcquireQueue = acquireQueue
             }
 
-        let block =
-            { block with
-                Lock = SyncBlockLock.Held held
-            }
+    // -------------------------------------------------------------------
+    // Against CoreCLR's own lock
+    // -------------------------------------------------------------------
 
-        state
-        |> IlMachineState.setSyncBlock addr block
-        |> Scheduler.setThreadStatus thread ThreadStatus.Runnable
-
-    /// Drive `thread` through "acquire then wait" at the given reentrancy
-    /// depth, leaving it in the SyncBlock's `WaitQueue` carrying that
-    /// snapshot. Callers that want multiple parked waiters must sequence
-    /// these calls so each `wait` observes the lock as currently owned by
-    /// `thread`.
-    let private parkInWaitAtDepth
-        (thread : ThreadId)
-        (depth : int)
-        (addr : ManagedHeapAddress)
-        (state : IlMachineState)
-        : IlMachineState
-        =
-        let state = forceHeld thread depth addr state
-        SyncBlockMonitor.wait thread addr None state
-
-    let private parkInWait (thread : ThreadId) (addr : ManagedHeapAddress) (state : IlMachineState) : IlMachineState =
-        parkInWaitAtDepth thread 1 addr state
-
-    let private t0 = ThreadId 0
-    let private t1 = ThreadId 1
-    let private t2 = ThreadId 2
-    let private t3 = ThreadId 3
-
-    // ----- Real-frame test scaffolding -----
-    //
-    // `fireTimeout` rewrites the parked thread's top-of-eval-stack
-    // (`Int32 1 → Int32 0`), so any test that drives `fireTimeout` needs
-    // a thread with a live MethodState — the bare `stubThreadState`
-    // above is intentionally unusable for eval-stack mechanics.
-    //
-    // We borrow the pattern from `TestLowLevelMonitor`/`TestNullaryIlOp`:
-    // build a real frame backed by `System.Object::ToString`, since any
-    // concretized method is sufficient (the IL body is never executed by
-    // these tests; only the EvaluationStack is observed).
-
-    let private baseClassTypes : BaseClassTypes<DumpedAssembly> =
-        BaseClassTypes.ofCorelib corelib
-
-    let private loadedAssemblies : LoadedAssemblies =
-        LoadedAssemblies.ofAssemblies (NativeRuntimeMachine.ofCoreLib corelib) [ corelib ]
-
-    let private concreteTypes : AllConcreteTypes =
-        Corelib.concretizeAll loadedAssemblies baseClassTypes AllConcreteTypes.Empty
-
-    let private baseStateWithFrames () : IlMachineState =
-        let initialState = baseState ()
-
-        { initialState with
-            TypeSystem =
-                { initialState.TypeSystem with
-                    ConcreteTypes = concreteTypes
-                }
+    /// Everything of a monitor on which what a guest sees next can depend.
+    type private View =
+        {
+            Holder : (int * int) option
+            /// Whether nobody but a queued thread may take the monitor next.
+            Reserved : bool
+            /// The threads asleep until a release, in the order in which releases wake them.
+            Queued : int list
+            /// The threads pulses can reach, in order.
+            Waiting : int list
+            /// The threads which have been woken and have yet to run, with whether their timeouts
+            /// woke them.
+            Woken : Map<int, bool>
+            StarvedSinceMs : uint32 option
+            Statuses : Map<int, ThreadStatus>
         }
 
-    let private mintFrame (state : IlMachineState) : IlMachineState * MethodState =
-        let _, loggerFactory = LoggerFactory.makeTest ()
+    let private viewOfSubject (addr : ManagedHeapAddress) (subject : Subject) : View =
+        let block = syncBlockOf addr subject.State
+        let number (ThreadId thread) : int = thread
 
-        let objectToString =
-            baseClassTypes.Object.Methods
-            |> List.find (fun method -> method.Name = "ToString" && (MethodInfo.arity method = 0))
+        {
+            Holder =
+                match block.Lock with
+                | SyncBlockLock.Held held -> Some (number held.LockingThread, held.ReentrancyCount)
+                | SyncBlockLock.Free -> None
+            Reserved =
+                match block.Starvation with
+                | Some starvation -> starvation.MonitorReserved
+                | None -> false
+            Queued = block.AcquireQueue |> List.map number
+            Waiting = block.WaitQueue |> List.map number
+            Woken =
+                block.Woken
+                |> Map.toList
+                |> List.map (fun (thread, reason) -> number thread, (reason = MonitorWake.TimedOut))
+                |> Map.ofList
+            StarvedSinceMs = block.Starvation |> Option.map _.SinceMs
+            Statuses =
+                subject.State.ThreadState
+                |> Map.toList
+                |> List.map (fun (thread, threadState) -> number thread, threadState.Status)
+                |> Map.ofList
+        }
 
-        let state, signature =
-            IlMachineState.concretizeMethodSignature
-                loggerFactory
-                baseClassTypes
-                state
-                corelib.DefinitionFullName
-                ImmutableArray.Empty
-                ImmutableArray.Empty
-                objectToString.Signature
-
-        let method =
-            objectToString
-            |> MethodInfo.mapTypeGenerics (fun _ -> failwith "System.Object::ToString is not type-generic")
-            |> MethodInfo.mapMethodGenerics (fun _ _ -> failwith "System.Object::ToString is not method-generic")
-            |> MethodInfo.setMethodVars (MethodBody.Il (MethodInstructions.onlyRet ())) signature
-
-        let methodState =
-            match
-                MethodState.Empty
-                    state.TypeSystem.ConcreteTypes
-                    baseClassTypes
-                    state.TypeSystem._LoadedAssemblies
-                    corelib
-                    method
-                    ImmutableArray.Empty
-                    ImmutableArray.Empty
-                    (ImmutableArray.Create (CliType.ObjectRef None))
+    let private viewOfModel (addr : ManagedHeapAddress) (model : AwareLockModel.State) : View =
+        {
+            Holder =
+                if AwareLockModel.IsLocked model then
+                    Some (model.m_HoldingThreadId, model.m_Recursion)
+                else
                     None
-            with
-            | Ok ms -> ms
-            | Error missing -> failwith $"Unexpected missing assembly references constructing test frame: %O{missing}"
+            Reserved = AwareLockModel.ShouldNotPreemptWaiters model
+            Queued = model.SemEventWaiters
+            Waiting = model.m_Link
+            Woken = model.Ended |> Map.map (fun _ result -> result = AwareLockModel.WAIT_TIMEOUT)
+            StarvedSinceMs =
+                if AwareLockModel.HasAnyWaiters model then
+                    Some model.m_waiterStarvationStartTimeMs
+                else
+                    None
+            Statuses =
+                model.Frames
+                |> Map.map (fun thread frame ->
+                    let deadline = model.Timers |> Map.tryFind thread
 
-        state, methodState
-
-    /// Install a real `ThreadState` (single frame, status Runnable) for each
-    /// thread id. Each thread gets its own freshly constructed frame so that
-    /// eval-stack operations on one thread do not visibly bleed into another.
-    let private withRealThreads (threads : ThreadId list) (state : IlMachineState) : IlMachineState =
-        let state, threadMap =
-            threads
-            |> List.fold
-                (fun (state : IlMachineState, acc : Map<ThreadId, ThreadState>) (tid : ThreadId) ->
-                    let state, methodState = mintFrame state
-
-                    state, acc |> Map.add tid (ThreadState.New methodState)
+                    match frame with
+                    | _ when model.Ended |> Map.containsKey thread -> ThreadStatus.Runnable
+                    | AwareLockModel.Frame.Managed -> ThreadStatus.Runnable
+                    | AwareLockModel.Frame.SemEventWait _ -> ThreadStatus.BlockedOnSyncBlockAcquire (addr, deadline)
+                    | AwareLockModel.Frame.EventWait _ -> ThreadStatus.BlockedOnSyncBlockWait (addr, deadline)
                 )
-                (state, Map.empty)
-
-        { state with
-            ThreadState = threadMap
         }
 
-    let private topOfStack (thread : ThreadId) (state : IlMachineState) : EvalStackValue =
-        match IlMachineState.peekEvalStack thread state with
-        | Some v -> v
-        | None -> failwith $"thread %O{thread} has empty eval stack"
+    let private applyToModel (op : Op) (model : AwareLockModel.State) : AwareLockModel.State * bool option =
+        match op with
+        | Op.FastPath (thread, timeoutMs) -> AwareLockModel.Monitor_TryEnter_FastPath thread timeoutMs model
+        | Op.Enter (thread, timeoutMs) -> AwareLockModel.Enter thread timeoutMs model
+        | Op.Wait (thread, timeoutMs) -> AwareLockModel.Wait thread timeoutMs model
+        | Op.Run thread -> AwareLockModel.Run thread model
+        | Op.Exit thread ->
+            let model, left = AwareLockModel.Leave thread model
+            model, Some left
+        | Op.Pulse _ -> AwareLockModel.Pulse model, None
+        | Op.PulseAll _ -> AwareLockModel.PulseAll model, None
+        | Op.Tick ticks -> AwareLockModel.Tick ticks model, None
 
-    // -------------------------------------------------------------------
-    // Wait — basic shape
-    // -------------------------------------------------------------------
+    /// How often a schedule does each kind of thing, relative to the others.
+    type private Weights =
+        {
+            FastPath : int
+            Enter : int
+            TryEnter : int
+            TimedEnter : int
+            Exit : int
+            Wait : int
+            TimedWait : int
+            Pulse : int
+            PulseAll : int
+            Run : int
+            Tick : int
+        }
 
-    [<Test>]
-    let ``wait releases the lock and parks the caller in WaitQueue with snapshot depth`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 1 addr state
+    type private Schedule =
+        {
+            Processors : int
+            Threads : int
+            Weights : Weights
+            /// The timeouts to choose from, in milliseconds.
+            Timeouts : int list
+            /// The steps in which time passes, in ticks.
+            Ticks : int64 list
+            /// How long the machine has been up when the schedule begins, in ticks.
+            StartTicks : int64
+            /// What happens first.
+            Opening : Op list
+            /// What happens then, each as an index into whatever can happen next.
+            Choices : (int * int) list
+        }
 
-        let state = SyncBlockMonitor.wait t0 addr None state
+    /// Thread 2 asks for the monitor with a timeout, and thread 1 keeps getting it first. Few other
+    /// schedules make a thread lose the monitor so often that its `TryEnter` gives up early.
+    let private genLosingStreak : Gen<Op list> =
+        gen {
+            let! timeoutMs = Gen.choose (1, 4)
+            let! losses = Gen.choose (1, timeoutMs)
+            let! between = Gen.elements [ 0L ; 900L ; 10_000L ; 15_000L ]
 
-        let block = syncBlockOf addr state
-        block.Lock |> shouldEqual SyncBlockLock.Free
-        block.WaitQueue |> shouldEqual [ t0, 1 ]
+            return
+                [
+                    yield Op.Enter (1, None)
+                    yield Op.Enter (2, Some timeoutMs)
 
-        statusOf t0 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockWait (addr, None))
+                    for _ in 1..losses do
+                        yield Op.Exit 1
+                        yield Op.Enter (1, None)
+                        yield Op.Run 2
 
-    [<Test>]
-    let ``wait snapshots the caller's reentrancy depth verbatim`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 7 addr state
+                    yield Op.Tick between
+                ]
+        }
 
-        let state = SyncBlockMonitor.wait t0 addr None state
+    /// Thread 2 queues for a monitor which thread 1 keeps, perhaps having let go of it for an instant and
+    /// so woken thread 2, until the queue has starved or nearly has. Then thread 3 asks for it. Few
+    /// other schedules have a thread about to wait for a monitor whose queue has starved.
+    let private genStarvedQueue : Gen<Op list> =
+        gen {
+            let! letGo = Gen.frequency [ 1, Gen.constant false ; 3, Gen.constant true ]
+            let! starved = Gen.elements [ 990_000L ; 1_000_000L ; 1_000_000L ; 1_200_000L ]
+            let! timeoutMs = Gen.elements [ None ; Some 0 ; Some 1 ; Some 20 ]
 
-        // The whole point of carrying the snapshot is that the depth restored
-        // on resume matches the depth the caller had at the Wait call site.
-        (syncBlockOf addr state).WaitQueue |> shouldEqual [ t0, 7 ]
+            return
+                [
+                    yield Op.Enter (1, None)
+                    yield Op.Enter (2, None)
 
-    [<Test>]
-    let ``wait with non-empty AcquireQueue transfers ownership to the FIFO head`` () : unit =
-        // t0 owns; t1 already parked in AcquireQueue waiting for ownership;
-        // t2 parked behind t1. t0 calls Wait: ownership flips directly to t1
-        // (at the snapshot or fresh depth recorded on its AcquireQueue entry),
-        // and t0 parks on the WaitQueue.
-        let state = baseState () |> withThreads [ t0 ; t1 ; t2 ]
-        let addr, state = allocateHeapObject state
+                    if letGo then
+                        yield Op.Exit 1
+                        yield Op.Enter (1, None)
 
-        let held : LockedSyncBlock =
-            {
-                LockingThread = t0
-                ReentrancyCount = 1
-                AcquireQueue = [ (t1, None) ; (t2, None) ]
-            }
+                    yield Op.Tick starved
+                    yield Op.FastPath (3, timeoutMs)
+                    yield Op.Exit 1
+                ]
+        }
 
-        let state =
-            state
-            |> IlMachineState.setSyncBlock
-                addr
+    let private genSchedule : Gen<Schedule> =
+        gen {
+            // CoreCLR's lock only asks whether there is more than one.
+            let! processors = Gen.elements [ 1 ; 2 ]
+            let! threads = Gen.choose (2, 5)
+            let sometimes = Gen.frequency [ 1, Gen.constant 0 ; 3, Gen.choose (1, 10) ]
+            let always = Gen.choose (2, 12)
+            let! fastPath = sometimes
+            let! enter = always
+            let! tryEnter = sometimes
+            let! timedEnter = sometimes
+            let! exit = always
+            let! wait = sometimes
+            let! timedWait = sometimes
+            let! pulse = sometimes
+            let! pulseAll = sometimes
+            let! run = always
+            // Time can always pass, so that something can happen when every thread is asleep.
+            let! tick = Gen.choose (1, 10)
+
+            // Time that passes in steps far shorter than the timeouts, or of about their length.
+            let! ticks, timeouts =
+                Gen.elements
+                    [
+                        [ 0L ; 1L ; 900L ; 9_999L ; 10_000L ; 10_001L ], [ 1 ; 2 ; 3 ; 5 ]
+                        [ 0L ; 10_000L ; 40_000L ; 200_000L ; 600_000L ], [ 1 ; 5 ; 20 ; 50 ; 90 ]
+                        [ 0L ; 400_000L ; 990_000L ; 999_999L ; 1_000_000L ; 1_500_000L ], [ 1 ; 40 ; 100 ; 250 ]
+                    ]
+
+            // CoreCLR times the queue by a 32-bit count of milliseconds in which 0 means that there is
+            // no time, so begin some schedules just before the count is 0.
+            let! startTicks =
+                Gen.frequency
+                    [
+                        2, Gen.choose (0, 5_000_000) |> Gen.map int64<int>
+                        1, Gen.choose (0, 9_999) |> Gen.map int64<int>
+                        1,
+                        Gen.choose (-1_200_000, 9_999)
+                        |> Gen.map (fun offset -> 0x1_0000_0000L * 10_000L + int64<int> offset)
+                    ]
+
+            let! opening =
+                Gen.frequency
+                    [
+                        3, Gen.constant []
+                        1, genLosingStreak
+                        // It needs a third thread.
+                        (if threads > 2 then 2 else 0), genStarvedQueue
+                    ]
+
+            let! length = Gen.choose (1, 120)
+            let! choices = Gen.listOfLength length (Gen.zip (Gen.choose (0, 9_999)) (Gen.choose (0, 9_999)))
+
+            return
                 {
-                    Lock = SyncBlockLock.Held held
-                    WaitQueue = []
+                    Processors = processors
+                    Threads = threads
+                    Weights =
+                        {
+                            FastPath = fastPath
+                            Enter = enter
+                            TryEnter = tryEnter
+                            TimedEnter = timedEnter
+                            Exit = exit
+                            Wait = wait
+                            TimedWait = timedWait
+                            Pulse = pulse
+                            PulseAll = pulseAll
+                            Run = run
+                            Tick = tick
+                        }
+                    Timeouts = timeouts
+                    Ticks = ticks
+                    StartTicks = startTicks
+                    Opening = opening
+                    Choices = choices
                 }
-            |> Scheduler.setThreadStatus t1 (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-            |> Scheduler.setThreadStatus t2 (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
+        }
 
-        let state = SyncBlockMonitor.wait t0 addr None state
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t1
-            // Fresh entrant restores to depth 1.
-            l.ReentrancyCount |> shouldEqual 1
-            l.AcquireQueue |> shouldEqual [ (t2, None) ]
-        | SyncBlockLock.Free -> failwith "expected Held after ownership transfer"
-
-        block.WaitQueue |> shouldEqual [ t0, 1 ]
-        statusOf t1 state |> shouldEqual ThreadStatus.Runnable
-
-        statusOf t2 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        statusOf t0 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockWait (addr, None))
-
-    [<Test>]
-    let ``wait restores reentrancy depth on FIFO ownership transfer from snapshot`` () : unit =
-        // The AcquireQueue head was queued by a previous Wait at depth 5;
-        // when the current owner releases via Wait, the snapshot must come
-        // back as the new owner's ReentrancyCount — depth 1 (fresh) would
-        // make the IL after Wait observe the wrong nesting.
-        let state = baseState () |> withThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-
-        let held : LockedSyncBlock =
-            {
-                LockingThread = t0
-                ReentrancyCount = 1
-                AcquireQueue = [ (t1, Some 5) ]
+    let private shrinkSchedule (schedule : Schedule) : Schedule seq =
+        let withChoices (choices : (int * int) list) : Schedule =
+            { schedule with
+                Choices = choices
             }
 
-        let state =
-            state
-            |> IlMachineState.setSyncBlock
-                addr
-                {
-                    Lock = SyncBlockLock.Held held
-                    WaitQueue = []
-                }
-            |> Scheduler.setThreadStatus t1 (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
+        let length = schedule.Choices.Length
 
-        let state = SyncBlockMonitor.wait t0 addr None state
+        seq {
+            if length > 1 then
+                yield withChoices (schedule.Choices |> List.truncate (length / 2))
+                yield withChoices (schedule.Choices |> List.skip (length / 2))
 
-        match (syncBlockOf addr state).Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t1
-            l.ReentrancyCount |> shouldEqual 5
-        | SyncBlockLock.Free -> failwith "expected Held after ownership transfer"
+            for i in length - 1 .. -1 .. 0 do
+                yield withChoices (schedule.Choices |> List.removeAt i)
+        }
+
+    /// What can happen next, each with its weight. A thread that sleeps does nothing until it has been
+    /// woken, and only the holder may wait or pulse.
+    let private possible (schedule : Schedule) (parameter : int) (model : AwareLockModel.State) : (int * Op) list =
+        let weights = schedule.Weights
+        let pick (options : 'a list) : 'a = options.[parameter % options.Length]
+
+        [
+            yield weights.Tick, Op.Tick (pick schedule.Ticks)
+
+            for KeyValue (thread, frame) in model.Frames do
+                match frame with
+                | _ when model.Ended |> Map.containsKey thread -> yield weights.Run, Op.Run thread
+                | AwareLockModel.Frame.SemEventWait _
+                | AwareLockModel.Frame.EventWait _ -> ()
+                | AwareLockModel.Frame.Managed ->
+                    yield
+                        weights.FastPath, Op.FastPath (thread, pick (None :: Some 0 :: List.map Some schedule.Timeouts))
+
+                    yield weights.Enter, Op.Enter (thread, None)
+                    yield weights.TryEnter, Op.Enter (thread, Some 0)
+                    yield weights.TimedEnter, Op.Enter (thread, Some (pick schedule.Timeouts))
+
+                    if model.m_HoldingThreadId = thread then
+                        yield weights.Exit * schedule.Threads, Op.Exit thread
+                        yield weights.Wait, Op.Wait (thread, None)
+                        yield weights.TimedWait, Op.Wait (thread, Some (pick (0 :: schedule.Timeouts)))
+                        yield weights.Pulse * schedule.Threads, Op.Pulse thread
+                        yield weights.PulseAll, Op.PulseAll thread
+                    else
+                        // An exit by a thread that does not hold the monitor, which changes nothing.
+                        yield 1, Op.Exit thread
+        ]
+        |> List.filter (fun (weight, _) -> weight > 0)
+
+    let private choose (choice : int) (options : (int * Op) list) : Op =
+        let rec go (remaining : int) (options : (int * Op) list) : Op =
+            match options with
+            | [] -> failwith "unreachable: the choice is less than the total weight"
+            | (weight, op) :: _ when remaining < weight -> op
+            | (weight, _) :: options -> go (remaining - weight) options
+
+        go (choice % (options |> List.sumBy fst)) options
+
+    /// The orders of events on which this monitor differs from one that hands itself to the first
+    /// thread queued for it, or from one that makes some other plausible mistake.
+    [<RequireQualifiedAccess>]
+    type private Reached =
+        /// A thread took the monitor before the one a release had woken for it.
+        | TookItAheadOfAWokenThread
+        /// The thread a release woke found the monitor taken, and queued again.
+        | WokenThreadLost
+        /// ... with others queued, so that where it joins the queue matters.
+        | WokenThreadLostToTheBackOfTheQueue
+        /// A pulsed thread got the monitor back while others were queued for it.
+        | PulsedThreadOvertookTheQueue
+        /// A pulsed thread could not have the monitor back, and queued.
+        | PulsedThreadQueued
+        /// A release reserved the monitor.
+        | Reserved
+        /// A thread about to spin reserved the monitor, though another held it.
+        | ReservedAHeldMonitor
+        /// A release left the monitor reserved without waking anybody, because a queued thread was
+        /// already awake.
+        | StayedReservedForAnAwakeThread
+        /// A thread was refused a monitor nobody held, because it was reserved.
+        | RefusedAReservedMonitor
+        /// A pulse was spent on a wait that had already timed out.
+        | PulseSpentOnATimeout
+        /// `TryEnter` returned `false` before its timeout had passed.
+        | GaveUpEarly
+        /// `TryEnter` returned `false` although nobody held the monitor.
+        | GaveUpOnAFreeMonitor
+        /// A wait gave back a monitor entered more than once.
+        | RestoredADeepMonitor
+        /// A thread began to queue, or got the monitor with others queued, when CoreCLR's clock read 0.
+        | TimedTheQueueFromZero
+        /// A release found that the clock had wrapped since the queue was timed from.
+        | ReleasedAfterTheClockWrapped
+
+    let private labels
+        (startedAt : Map<int, int64 * int>)
+        (op : Op)
+        (before : AwareLockModel.State)
+        (after : AwareLockModel.State)
+        (result : bool option)
+        : Reached list
+        =
+        let somebodyWoken = AwareLockModel.IsWaiterSignaledToWake before
+        let othersQueued = not before.SemEventWaiters.IsEmpty
+        let clockMs = uint32<int64> (before.NowTicks / 10_000L)
+
+        [
+            if
+                clockMs = 0u
+                && AwareLockModel.HasAnyWaiters after
+                && after.m_waiterStarvationStartTimeMs <> before.m_waiterStarvationStartTimeMs
+            then
+                yield Reached.TimedTheQueueFromZero
+
+            match op with
+            | Op.FastPath (thread, _)
+            | Op.Enter (thread, _) ->
+                if
+                    somebodyWoken
+                    && result = Some true
+                    && not (AwareLockModel.IsLocked before)
+                    && after.m_HoldingThreadId = thread
+                then
+                    yield Reached.TookItAheadOfAWokenThread
+
+                if
+                    AwareLockModel.ShouldNotPreemptWaiters before
+                    && not (AwareLockModel.IsLocked before)
+                then
+                    yield Reached.RefusedAReservedMonitor
+
+                if
+                    AwareLockModel.IsLocked before
+                    && not (AwareLockModel.ShouldNotPreemptWaiters before)
+                    && AwareLockModel.ShouldNotPreemptWaiters after
+                then
+                    yield Reached.ReservedAHeldMonitor
+            | Op.Run thread ->
+                match before.Frames.[thread], before.Ended.[thread] with
+                | AwareLockModel.Frame.SemEventWait (Some _, _, _), AwareLockModel.WAIT_TIMEOUT ->
+                    let started, timeoutMs = startedAt.[thread]
+
+                    if before.NowTicks - started < int64<int> timeoutMs * 10_000L then
+                        yield Reached.GaveUpEarly
+
+                    if not (AwareLockModel.IsLocked before) then
+                        yield Reached.GaveUpOnAFreeMonitor
+                | AwareLockModel.Frame.SemEventWait (None, _, _), AwareLockModel.WAIT_TIMEOUT ->
+                    failwith $"thread %d{thread} timed out of a wait without a timeout"
+                | AwareLockModel.Frame.SemEventWait _, AwareLockModel.WAIT_OBJECT_0 ->
+                    if result.IsNone then
+                        yield Reached.WokenThreadLost
+
+                        if othersQueued then
+                            yield Reached.WokenThreadLostToTheBackOfTheQueue
+                | AwareLockModel.Frame.EventWait _, AwareLockModel.WAIT_OBJECT_0 ->
+                    if result.IsNone then
+                        yield Reached.PulsedThreadQueued
+                    elif othersQueued then
+                        yield Reached.PulsedThreadOvertookTheQueue
+                | AwareLockModel.Frame.EventWait _, AwareLockModel.WAIT_TIMEOUT
+                | AwareLockModel.Frame.Managed, _ -> ()
+
+                if result.IsSome && after.m_HoldingThreadId = thread && after.m_Recursion > 1 then
+                    yield Reached.RestoredADeepMonitor
+            | Op.Pulse _ ->
+                match before.m_Link with
+                | first :: _ when before.Ended |> Map.containsKey first -> yield Reached.PulseSpentOnATimeout
+                | _ -> ()
+            | Op.Exit _
+            | Op.Wait _ ->
+                if
+                    AwareLockModel.ShouldNotPreemptWaiters after
+                    && not (AwareLockModel.IsLocked after)
+                then
+                    if not (AwareLockModel.ShouldNotPreemptWaiters before) then
+                        yield Reached.Reserved
+                    elif somebodyWoken then
+                        yield Reached.StayedReservedForAnAwakeThread
+
+                if
+                    AwareLockModel.HasAnyWaiters before
+                    && not (AwareLockModel.IsLocked after)
+                    && clockMs < before.m_waiterStarvationStartTimeMs
+                then
+                    yield Reached.ReleasedAfterTheClockWrapped
+            | Op.PulseAll _
+            | Op.Tick _ -> ()
+        ]
 
     [<Test>]
-    let ``wait by non-owner fails loud`` () : unit =
-        let state = baseState () |> withThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 1 addr state
+    let ``the monitor does what CoreCLR's does on every schedule`` () : unit =
+        let config = Config.QuickThrowOnFailure.WithMaxTest 1000
 
-        let exn =
-            Assert.Throws<System.Exception> (fun () -> SyncBlockMonitor.wait t1 addr None state |> ignore)
+        let property (cover : Reached -> unit) (schedule : Schedule) : unit =
+            let addr, subject =
+                subjectOn schedule.Processors schedule.Threads allocateHeapObject
 
-        exn.Message |> shouldContainText "does not own"
+            let subject, _ = apply addr (Op.Tick schedule.StartTicks) subject
 
-    [<Test>]
-    let ``wait on Free SyncBlock fails loud`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
+            let model =
+                AwareLockModel.initial
+                    schedule.Processors
+                    subject.State.Kernel.VirtualClockTicks
+                    (List.init schedule.Threads (fun i -> i + 1))
 
-        let exn =
-            Assert.Throws<System.Exception> (fun () -> SyncBlockMonitor.wait t0 addr None state |> ignore)
+            let trace = ResizeArray<Op> ()
 
-        exn.Message |> shouldContainText "Free"
+            let steps =
+                (schedule.Opening |> List.map Choice1Of2)
+                @ (schedule.Choices |> List.map Choice2Of2)
+
+            ((subject, model, Map.empty), steps)
+            ||> List.fold (fun (subject, model, startedAt) step ->
+                let op =
+                    match step with
+                    | Choice1Of2 op -> op
+                    | Choice2Of2 (choice, parameter) -> possible schedule parameter model |> choose choice
+
+                trace.Add op
+
+                let expectedModel, expected = applyToModel op model
+
+                let actualSubject, actual =
+                    try
+                        apply addr op subject
+                    with e ->
+                        failwith $"%s{e.Message}\nafter %A{Seq.toList trace}"
+
+                let expectedView = viewOfModel addr expectedModel
+                let actualView = viewOfSubject addr actualSubject
+
+                if expected <> actual || expectedView <> actualView then
+                    failwith
+                        $"CoreCLR returns %A{expected} and leaves %A{expectedView}\nbut PawPrint returns %A{actual} and leaves %A{actualView}\nafter %A{Seq.toList trace}"
+
+                let startedAt =
+                    match op with
+                    | Op.Enter (thread, Some timeoutMs) -> startedAt |> Map.add thread (model.NowTicks, timeoutMs)
+                    | _ -> startedAt
+
+                labels startedAt op model expectedModel expected |> List.iter cover
+                actualSubject, expectedModel, startedAt
+            )
+            |> ignore
+
+        let coverage =
+            CoverageSample.check config (Arb.fromGenShrink (genSchedule, shrinkSchedule)) property
+
+        for reached in
+            [
+                Reached.TookItAheadOfAWokenThread
+                Reached.WokenThreadLost
+                Reached.WokenThreadLostToTheBackOfTheQueue
+                Reached.PulsedThreadOvertookTheQueue
+                Reached.PulsedThreadQueued
+                Reached.Reserved
+                Reached.ReservedAHeldMonitor
+                Reached.StayedReservedForAnAwakeThread
+                Reached.RefusedAReservedMonitor
+                Reached.PulseSpentOnATimeout
+                Reached.GaveUpEarly
+                Reached.GaveUpOnAFreeMonitor
+                Reached.RestoredADeepMonitor
+                Reached.TimedTheQueueFromZero
+                Reached.ReleasedAfterTheClockWrapped
+            ] do
+            coverage.Count reached |> shouldBeGreaterThan 50
 
     // -------------------------------------------------------------------
-    // Pulse / PulseAll — basic shape
+    // The orders real .NET 10 shows, one at a time
     // -------------------------------------------------------------------
 
     [<Test>]
-    let ``pulse on empty wait queue is a no-op`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 1 addr state
+    let ``a thread that releases the monitor can have it back before the thread queued for it`` () : unit =
+        let block, results =
+            run
+                3
+                [
+                    Op.Enter (1, None)
+                    Op.Enter (2, None)
+                    Op.Enter (3, None)
+                    Op.Exit 1
+                    Op.Enter (1, None)
+                    Op.Run 2
+                ]
 
-        let before = syncBlockOf addr state
-        let state' = SyncBlockMonitor.pulse t0 addr state
-        let after = syncBlockOf addr state'
+        results
+        |> shouldEqual [ Some true ; None ; None ; Some true ; Some true ; None ]
 
-        // Lock unchanged; WaitQueue still empty; status unchanged.
-        after |> shouldEqual before
-        statusOf t0 state' |> shouldEqual ThreadStatus.Runnable
-
-    [<Test>]
-    let ``pulse moves a single waiter to the AcquireQueue tail and keeps owner`` () : unit =
-        // t1 parked in the WaitQueue at depth 3. t0 owns and calls Pulse.
-        let state = baseState () |> withThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t1 3 addr state
-        // t1 is now in WaitQueue; lock is Free. Hand the lock to t0.
-        let state = forceHeld t0 1 addr state
-
-        let state = SyncBlockMonitor.pulse t0 addr state
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t0
-            l.ReentrancyCount |> shouldEqual 1
-            // Snapshot from the WaitQueue entry survives onto the AcquireQueue.
-            l.AcquireQueue |> shouldEqual [ (t1, Some 3) ]
-        | SyncBlockLock.Free -> failwith "Pulse must not release the lock"
-
-        block.WaitQueue |> shouldEqual []
-        statusOf t0 state |> shouldEqual ThreadStatus.Runnable
-
-        statusOf t1 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
+        block.Lock |> shouldEqual (heldBy 1 1)
+        // Thread 2 was first, and lost its place by losing the monitor.
+        block.AcquireQueue |> shouldEqual [ ThreadId 3 ; ThreadId 2 ]
 
     [<Test>]
-    let ``pulse appends to existing AcquireQueue tail (FIFO)`` () : unit =
-        // Existing fresh acquirer (t2) is queued behind the owner; pulse
-        // moves the waiter (t1) onto the AcquireQueue *tail*, behind t2.
-        let state = baseState () |> withThreads [ t0 ; t1 ; t2 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t1 2 addr state
+    let ``a pulsed thread can have the monitor back before a thread that was already queued`` () : unit =
+        let block, results =
+            run
+                3
+                [
+                    Op.Enter (1, None)
+                    Op.Wait (1, None)
+                    Op.Enter (2, None)
+                    Op.Enter (3, None)
+                    Op.Pulse 2
+                    Op.Exit 2
+                    Op.Run 1
+                    Op.Run 3
+                ]
 
-        let held : LockedSyncBlock =
-            {
-                LockingThread = t0
-                ReentrancyCount = 1
-                AcquireQueue = [ (t2, None) ]
-            }
+        results
+        |> shouldEqual [ Some true ; None ; Some true ; None ; None ; Some true ; Some true ; None ]
 
-        let block = syncBlockOf addr state
-
-        let state =
-            state
-            |> IlMachineState.setSyncBlock
-                addr
-                { block with
-                    Lock = SyncBlockLock.Held held
-                }
-            |> Scheduler.setThreadStatus t0 ThreadStatus.Runnable
-            |> Scheduler.setThreadStatus t2 (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        let state = SyncBlockMonitor.pulse t0 addr state
-
-        match (syncBlockOf addr state).Lock with
-        | SyncBlockLock.Held l -> l.AcquireQueue |> shouldEqual [ (t2, None) ; (t1, Some 2) ]
-        | SyncBlockLock.Free -> failwith "Pulse must not release the lock"
+        block.Lock |> shouldEqual (heldBy 1 1)
+        block.AcquireQueue |> shouldEqual [ ThreadId 3 ]
 
     [<Test>]
-    let ``pulseAll drains the WaitQueue onto AcquireQueue preserving FIFO and snapshots`` () : unit =
-        let state = baseState () |> withThreads [ t0 ; t1 ; t2 ; t3 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t1 11 addr state
-        let state = parkInWaitAtDepth t2 22 addr state
-        let state = parkInWaitAtDepth t3 33 addr state
-        let state = forceHeld t0 1 addr state
+    let ``a pulse can be spent on a wait that has already timed out`` () : unit =
+        let block, results =
+            run
+                3
+                [
+                    Op.Enter (1, None)
+                    Op.Wait (1, Some 5)
+                    Op.Enter (2, None)
+                    Op.Wait (2, None)
+                    Op.Tick 50_000L
+                    Op.Enter (3, None)
+                    Op.Pulse 3
+                    Op.Exit 3
+                    Op.Run 1
+                ]
 
-        let state = SyncBlockMonitor.pulseAll t0 addr state
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t0
-            l.AcquireQueue |> shouldEqual [ (t1, Some 11) ; (t2, Some 22) ; (t3, Some 33) ]
-        | SyncBlockLock.Free -> failwith "PulseAll must not release the lock"
-
-        block.WaitQueue |> shouldEqual []
-
-        statusOf t1 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        statusOf t2 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        statusOf t3 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
+        // Thread 1's `Wait` returns `false`, and nothing has woken thread 2.
+        results |> List.last |> shouldEqual (Some false)
+        block.WaitQueue |> shouldEqual [ ThreadId 2 ]
+        block.Woken |> shouldEqual Map.empty
 
     [<Test>]
-    let ``pulseAll on empty wait queue is a no-op`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 1 addr state
+    let ``TryEnter gives up before its timeout if it loses the monitor often enough`` () : unit =
+        let loseOnce = [ Op.Exit 1 ; Op.Enter (1, None) ; Op.Run 2 ]
 
-        let before = syncBlockOf addr state
-        let state' = SyncBlockMonitor.pulseAll t0 addr state
-        let after = syncBlockOf addr state'
+        let block, results =
+            run
+                2
+                [
+                    yield Op.Enter (1, None)
+                    yield Op.Enter (2, Some 3)
+                    yield! loseOnce
+                    yield! loseOnce
+                    yield! loseOnce
+                    // No time has passed.
+                    yield Op.Tick 0L
+                    yield Op.Run 2
+                ]
 
-        after |> shouldEqual before
-
-    [<Test>]
-    let ``pulse by non-owner fails loud`` () : unit =
-        let state = baseState () |> withThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 1 addr state
-
-        let exn =
-            Assert.Throws<System.Exception> (fun () -> SyncBlockMonitor.pulse t1 addr state |> ignore)
-
-        exn.Message |> shouldContainText "does not own"
-
-    [<Test>]
-    let ``pulse on Free SyncBlock fails loud`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-
-        let exn =
-            Assert.Throws<System.Exception> (fun () -> SyncBlockMonitor.pulse t0 addr state |> ignore)
-
-        exn.Message |> shouldContainText "Free"
+        results |> List.last |> shouldEqual (Some false)
+        block.Lock |> shouldEqual (heldBy 1 1)
+        block.AcquireQueue |> shouldEqual []
 
     [<Test>]
-    let ``pulseAll by non-owner fails loud`` () : unit =
-        let state = baseState () |> withThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 1 addr state
+    let ``a release reserves the monitor for a thread that has been queued for 100 ms`` () : unit =
+        let releaseAfter (ticks : int64) : bool option list =
+            run
+                2
+                [
+                    // CoreCLR's clock runs 1 ms fast for a queue that began in the machine's first ms.
+                    Op.Tick 10_000L
+                    Op.Enter (1, None)
+                    Op.Enter (2, None)
+                    Op.Tick ticks
+                    Op.Exit 1
+                    Op.Enter (1, Some 0)
+                ]
+            |> snd
 
-        let exn =
-            Assert.Throws<System.Exception> (fun () -> SyncBlockMonitor.pulseAll t1 addr state |> ignore)
+        releaseAfter 990_000L |> List.last |> shouldEqual (Some true)
+        releaseAfter 1_000_000L |> List.last |> shouldEqual (Some false)
 
-        exn.Message |> shouldContainText "does not own"
+    [<TestCase(1, System.Threading.Timeout.Infinite, true)>]
+    [<TestCase(2, System.Threading.Timeout.Infinite, false)>]
+    [<TestCase(2, 1, false)>]
+    // A thread that is not going to wait leaves the monitor alone.
+    [<TestCase(2, 0, true)>]
+    let ``with a second processor, a thread about to wait reserves a starved monitor for its queue``
+        (processors : int, timeout : int, ownerGetsItBack : bool)
+        : unit
+        =
+        let addr, subject = subjectOn processors 3 allocateHeapObject
+        let timeoutMs = SyncBlockMonitor.timeoutOfMilliseconds "the test" timeout
 
-    [<Test>]
-    let ``pulseAll on Free SyncBlock fails loud`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
+        let ops : Op list =
+            [
+                // Thread 1 has the monitor back before thread 2, which it woke, has run.
+                Op.Tick 10_000L
+                Op.Enter (1, None)
+                Op.Enter (2, None)
+                Op.Exit 1
+                Op.Enter (1, None)
+                // Thread 3 arrives once the queue has starved.
+                Op.Tick 1_000_000L
+                Op.FastPath (3, timeoutMs)
+                Op.Exit 1
+            ]
 
-        let exn =
-            Assert.Throws<System.Exception> (fun () -> SyncBlockMonitor.pulseAll t0 addr state |> ignore)
+        let subject =
+            (subject, ops) ||> List.fold (fun subject op -> apply addr op subject |> fst)
 
-        exn.Message |> shouldContainText "Free"
+        apply addr (Op.FastPath (1, None)) subject
+        |> snd
+        |> shouldEqual (Some ownerGetsItBack)
 
     // -------------------------------------------------------------------
-    // Spurious wakeups — single-transition behaviour
+    // Refusals
     // -------------------------------------------------------------------
 
     [<Test>]
-    let ``spuriousWake on Free SyncBlock grants ownership at snapshot depth`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 4 addr state
+    let ``Wait, Pulse and PulseAll fail loudly for a thread that does not hold the monitor`` () : unit =
+        for name, op in [ "Wait", Op.Wait (2, None) ; "Pulse", Op.Pulse 2 ; "PulseAll", Op.PulseAll 2 ] do
+            let heldByAnother =
+                Assert.Throws<System.Exception> (fun () -> run 2 [ Op.Enter (1, None) ; op ] |> ignore)
 
-        let state = SyncBlockMonitor.spuriousWake addr t0 state
+            heldByAnother.Message |> shouldContainText $"Monitor.%s{name} on object"
+            heldByAnother.Message |> shouldContainText "does not own"
 
-        let block = syncBlockOf addr state
+            let heldByNobody =
+                Assert.Throws<System.Exception> (fun () -> run 2 [ op ] |> ignore)
 
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t0
-            // Snapshot must be restored verbatim — depth 1 would silently
-            // collapse nested-lock IL after Wait.
-            l.ReentrancyCount |> shouldEqual 4
-            l.AcquireQueue |> shouldEqual []
-        | SyncBlockLock.Free -> failwith "spuriousWake on Free must take ownership"
-
-        block.WaitQueue |> shouldEqual []
-        statusOf t0 state |> shouldEqual ThreadStatus.Runnable
+            heldByNobody.Message |> shouldContainText $"Monitor.%s{name} on object"
+            heldByNobody.Message |> shouldContainText "Free"
 
     [<Test>]
-    let ``spuriousWake on Held SyncBlock parks waiter at AcquireQueue tail with snapshot`` () : unit =
-        // t0 parks in Wait at depth 9; t1 then synthetically owns; spuriously
-        // waking t0 must queue it behind t1 carrying Some 9 so the eventual
-        // ownership transfer restores depth 9.
-        let state = baseState () |> withThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 9 addr state
-        let state = forceHeld t1 1 addr state
+    let ``a thread nothing has woken cannot carry on its call`` () : unit =
+        let exn =
+            Assert.Throws<System.Exception> (fun () ->
+                run 2 [ Op.Enter (1, None) ; Op.Enter (2, None) ; Op.Run 2 ] |> ignore
+            )
 
-        let state = SyncBlockMonitor.spuriousWake addr t0 state
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t1
-            l.AcquireQueue |> shouldEqual [ (t0, Some 9) ]
-        | SyncBlockLock.Free -> failwith "Held lock must remain Held"
-
-        block.WaitQueue |> shouldEqual []
-
-        statusOf t0 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        statusOf t1 state |> shouldEqual ThreadStatus.Runnable
+        exn.Message |> shouldContainText "nothing has woken it"
 
     [<Test>]
-    let ``spuriousWake fails loud when thread is not in the WaitQueue`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 1 addr state
+    let ``fireTimeout fails loudly for a thread that is not asleep on the monitor`` () : unit =
+        let addr, awake = subject 2 allocateHeapObject
 
         let exn =
-            Assert.Throws<System.Exception> (fun () -> SyncBlockMonitor.spuriousWake addr t0 state |> ignore)
+            Assert.Throws<System.Exception> (fun () ->
+                SyncBlockMonitor.fireTimeout (ThreadId 1) addr awake.State |> ignore
+            )
 
-        exn.Message |> shouldContainText "WaitQueue"
+        exn.Message |> shouldContainText "in neither of its queues"
+
+        let timedOut =
+            (awake, [ Op.Enter (1, None) ; Op.Wait (1, Some 1) ; Op.Tick 10_000L ])
+            ||> List.fold (fun subject op -> apply addr op subject |> fst)
+
+        let exn =
+            Assert.Throws<System.Exception> (fun () ->
+                SyncBlockMonitor.fireTimeout (ThreadId 1) addr timedOut.State |> ignore
+            )
+
+        exn.Message |> shouldContainText "already been woken"
 
     // -------------------------------------------------------------------
     // Allocation kind is irrelevant to monitors
@@ -628,73 +940,65 @@ module TestSyncBlockMonitor =
     // allocation kinds and assert the observable outcomes coincide.
     // -------------------------------------------------------------------
 
-    /// Every transition `SyncBlockMonitor` exposes that does not need real method
-    /// frames, expressed as a script we can replay against any allocation kind.
-    let private allTransitionScripts : (string * (ManagedHeapAddress -> IlMachineState -> IlMachineState)) list =
-        [
-            "wait", fun addr state -> state |> forceHeld t0 3 addr |> SyncBlockMonitor.wait t0 addr None
-
-            "wait then pulse",
-            fun addr state ->
-                state
-                |> parkInWaitAtDepth t0 5 addr
-                |> forceHeld t1 1 addr
-                |> SyncBlockMonitor.pulse t1 addr
-
-            "wait twice then pulseAll",
-            fun addr state ->
-                state
-                |> parkInWaitAtDepth t0 2 addr
-                |> parkInWaitAtDepth t1 4 addr
-                |> forceHeld t2 1 addr
-                |> SyncBlockMonitor.pulseAll t2 addr
-
-            "wait then spuriousWake",
-            fun addr state -> state |> parkInWaitAtDepth t0 6 addr |> SyncBlockMonitor.spuriousWake addr t0
-
-            "wait then applySpuriousWakeups AlwaysAll",
-            fun addr state ->
-                state
-                |> parkInWaitAtDepth t0 1 addr
-                |> parkInWaitAtDepth t1 2 addr
-                |> SyncBlockMonitor.applySpuriousWakeups SyncBlockSpuriousWakeupStrategy.AlwaysAll 0L
-        ]
-
     [<Test>]
     let ``monitor transitions are identical for array and non-array targets`` () : unit =
-        let run
-            (script : ManagedHeapAddress -> IlMachineState -> IlMachineState)
-            (allocate : IlMachineState -> ManagedHeapAddress * IlMachineState)
-            =
-            let state = baseState () |> withThreads [ t0 ; t1 ; t2 ]
-            let addr, state = allocate state
-            let state = script addr state
-            syncBlockOf addr state, (state.ThreadState |> Map.map (fun _ ts -> ts.Status))
+        let waiters : Op list =
+            [
+                Op.Enter (1, None)
+                Op.Enter (1, None)
+                Op.Wait (1, Some 7)
+                Op.Enter (2, None)
+                Op.Wait (2, None)
+                Op.Enter (3, None)
+            ]
 
-        for name, script in allTransitionScripts do
+        let scripts : (string * Op list) list =
+            [
+                "wait", waiters
+                "pulse", waiters @ [ Op.Pulse 3 ; Op.Run 1 ; Op.Exit 3 ; Op.Run 1 ]
+                "pulseAll", waiters @ [ Op.PulseAll 3 ; Op.Exit 3 ; Op.Run 2 ; Op.Run 1 ]
+                "timeout", waiters @ [ Op.Tick 70_000L ; Op.Exit 3 ; Op.Run 1 ]
+            ]
+
+        for name, script in scripts do
             // Both allocators hand out address 1 from a fresh heap, so the statuses —
             // which embed the address — are directly comparable.
-            let objBlock, objStatuses = run script allocateHeapObject
-            let arrBlock, arrStatuses = run script allocateHeapArray
+            let view (allocate : IlMachineState -> ManagedHeapAddress * IlMachineState) : View =
+                let addr, subject = subject 3 allocate
 
-            if arrBlock <> objBlock then
-                failwith
-                    $"script %s{name}: array target produced SyncBlock %A{arrBlock} but non-array target produced %A{objBlock}"
+                (subject, script)
+                ||> List.fold (fun subject op -> apply addr op subject |> fst)
+                |> viewOfSubject addr
 
-            if arrStatuses <> objStatuses then
+            let ofObject = view allocateHeapObject
+            let ofArray = view allocateHeapArray
+
+            if ofArray <> ofObject then
                 failwith
-                    $"script %s{name}: array target produced thread statuses %A{arrStatuses} but non-array target produced %A{objStatuses}"
+                    $"script %s{name}: array target produced %A{ofArray} but non-array target produced %A{ofObject}"
 
     [<Test>]
     let ``a freshly allocated array is an unlocked monitor target`` () : unit =
-        let state = baseState ()
-        let addr, state = allocateHeapArray state
+        let addr, state = allocateHeapArray (baseState.Force ())
 
-        syncBlockOf addr state |> shouldEqual SyncBlock.Empty
+        syncBlockOf addr state |> shouldEqual SyncBlock.empty
 
     // -------------------------------------------------------------------
-    // applySpuriousWakeups — strategy interpretation
+    // Spurious wakeups
     // -------------------------------------------------------------------
+
+    /// A monitor with threads 1 to `count` asleep in `Monitor.Wait` on it, in that order.
+    let private asleepInWait (count : int) : ManagedHeapAddress * IlMachineState =
+        let addr, subject = subject count allocateHeapObject
+
+        let subject =
+            (subject, [ 1..count ])
+            ||> List.fold (fun subject thread ->
+                let subject, _ = apply addr (Op.Enter (thread, None)) subject
+                apply addr (Op.Wait (thread, None)) subject |> fst
+            )
+
+        addr, subject.State
 
     /// Snapshot of just the parts of `IlMachineState` that
     /// `applySpuriousWakeups` is allowed to touch. ThreadState as a whole
@@ -707,11 +1011,46 @@ module TestSyncBlockMonitor =
         blocks, statuses
 
     [<Test>]
+    let ``spuriousWake wakes its thread as a pulse does`` () : unit =
+        let addr, asleep = asleepInWait 2
+
+        let woken = SyncBlockMonitor.spuriousWake addr (ThreadId 2) asleep
+
+        let block = syncBlockOf addr woken
+        block.WaitQueue |> shouldEqual [ ThreadId 1 ]
+        block.Woken |> shouldEqual (Map.ofList [ ThreadId 2, MonitorWake.Pulsed ])
+        statusOf (ThreadId 2) woken |> shouldEqual ThreadStatus.Runnable
+
+        statusOf (ThreadId 1) woken
+        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockWait (addr, None))
+
+        match SyncBlockMonitor.resume (ThreadId 2) addr (MonitorSleep.Waiting 4) woken with
+        | SyncBlockMonitor.Progress.Returns (result, state) ->
+            // Nothing distinguishes a spurious wake from a pulse in what `Monitor.Wait` returns.
+            result |> shouldEqual true
+            (syncBlockOf addr state).Lock |> shouldEqual (heldBy 2 4)
+        | SyncBlockMonitor.Progress.Sleeps (sleep, _) -> failwith $"nobody holds the monitor, but it slept: %O{sleep}"
+
+    [<Test>]
+    let ``spuriousWake fails loud when thread is not asleep in Wait`` () : unit =
+        let addr, asleep = asleepInWait 1
+
+        // One has left the wait queue. The other has not, though it is awake, because a pulse can still
+        // reach it.
+        let woken = SyncBlockMonitor.spuriousWake addr (ThreadId 1) asleep
+        let timedOut = SyncBlockMonitor.fireTimeout (ThreadId 1) addr asleep
+
+        for state in [ woken ; timedOut ] do
+            let exn =
+                Assert.Throws<System.Exception> (fun () ->
+                    SyncBlockMonitor.spuriousWake addr (ThreadId 1) state |> ignore
+                )
+
+            exn.Message |> shouldContainText "WaitQueue"
+
+    [<Test>]
     let ``applySpuriousWakeups Disabled is bit-identical to the input state`` () : unit =
-        let state = baseState () |> withThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 1 addr state
-        let state = parkInWaitAtDepth t1 2 addr state
+        let _, state = asleepInWait 2
 
         let state' =
             SyncBlockMonitor.applySpuriousWakeups SyncBlockSpuriousWakeupStrategy.Disabled 42L state
@@ -719,119 +1058,70 @@ module TestSyncBlockMonitor =
         wakeupVisibleState state' |> shouldEqual (wakeupVisibleState state)
 
     [<Test>]
-    let ``applySpuriousWakeups AlwaysAll drains WaitQueue in FIFO order with snapshots restored`` () : unit =
-        let state = baseState () |> withThreads [ t0 ; t1 ; t2 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 7 addr state
-        let state = parkInWaitAtDepth t1 8 addr state
-        let state = parkInWaitAtDepth t2 9 addr state
+    let ``applySpuriousWakeups AlwaysAll wakes every waiter, but none its timeout has woken`` () : unit =
+        let addr, subject = subject 3 allocateHeapObject
+
+        let subject =
+            (subject,
+             [
+                 Op.Enter (1, None)
+                 Op.Wait (1, Some 1)
+                 Op.Enter (2, None)
+                 Op.Wait (2, None)
+                 Op.Enter (3, None)
+                 Op.Wait (3, Some 9)
+                 Op.Tick 10_000L
+             ])
+            ||> List.fold (fun subject op -> apply addr op subject |> fst)
 
         let state =
-            SyncBlockMonitor.applySpuriousWakeups SyncBlockSpuriousWakeupStrategy.AlwaysAll 0L state
+            SyncBlockMonitor.applySpuriousWakeups SyncBlockSpuriousWakeupStrategy.AlwaysAll 0L subject.State
 
         let block = syncBlockOf addr state
+        block.WaitQueue |> shouldEqual [ ThreadId 1 ]
 
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            // FIFO: t0 wakes first into a Free lock and takes ownership at
-            // its snapshot depth; t1 and t2 then queue behind t0 carrying
-            // their own snapshots.
-            l.LockingThread |> shouldEqual t0
-            l.ReentrancyCount |> shouldEqual 7
-            l.AcquireQueue |> shouldEqual [ (t1, Some 8) ; (t2, Some 9) ]
-        | SyncBlockLock.Free -> failwith "AlwaysAll must wake t0 into ownership"
-
-        block.WaitQueue |> shouldEqual []
-        statusOf t0 state |> shouldEqual ThreadStatus.Runnable
-
-        statusOf t1 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        statusOf t2 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-    [<Test>]
-    let ``applySpuriousWakeups AlwaysAll processes objects in ascending address order`` () : unit =
-        // Two independent SyncBlocks, allocate so addr1 < addr2; AlwaysAll
-        // sees both queues but must process addr1 before addr2 (FIFO across
-        // objects). The order is observable via which thread takes
-        // ownership of each.
-        let state = baseState () |> withThreads [ t0 ; t1 ; t2 ; t3 ]
-        let addr1, state = allocateHeapObject state
-        let addr2, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 1 addr1 state
-        let state = parkInWaitAtDepth t1 2 addr1 state
-        let state = parkInWaitAtDepth t2 3 addr2 state
-        let state = parkInWaitAtDepth t3 4 addr2 state
-
-        let state =
-            SyncBlockMonitor.applySpuriousWakeups SyncBlockSpuriousWakeupStrategy.AlwaysAll 0L state
-
-        let b1 = syncBlockOf addr1 state
-        let b2 = syncBlockOf addr2 state
-
-        match b1.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t0
-            l.AcquireQueue |> shouldEqual [ (t1, Some 2) ]
-        | SyncBlockLock.Free -> failwith "expected b1 owned by t0"
-
-        match b2.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t2
-            l.AcquireQueue |> shouldEqual [ (t3, Some 4) ]
-        | SyncBlockLock.Free -> failwith "expected b2 owned by t2"
-
-        b1.WaitQueue |> shouldEqual []
-        b2.WaitQueue |> shouldEqual []
+        block.Woken
+        |> shouldEqual (
+            Map.ofList
+                [
+                    ThreadId 1, MonitorWake.TimedOut
+                    ThreadId 2, MonitorWake.Pulsed
+                    ThreadId 3, MonitorWake.Pulsed
+                ]
+        )
 
     [<Test>]
     let ``applySpuriousWakeups Scripted only fires at the named tick`` () : unit =
-        let state = baseState () |> withThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 1 addr state
-        let state = parkInWaitAtDepth t1 2 addr state
-
-        let script = SyncBlockSpuriousWakeupStrategy.Scripted [ 5L, addr, t1 ]
+        let addr, state = asleepInWait 2
+        let script = SyncBlockSpuriousWakeupStrategy.Scripted [ 5L, addr, ThreadId 2 ]
 
         // At tick 0: nothing scripted; state passes through.
         let state0 = SyncBlockMonitor.applySpuriousWakeups script 0L state
-        (syncBlockOf addr state0).WaitQueue |> shouldEqual [ t0, 1 ; t1, 2 ]
+        wakeupVisibleState state0 |> shouldEqual (wakeupVisibleState state)
 
-        // At tick 5: only t1 wakes (and takes ownership because lock is
-        // free); t0 remains parked.
+        // At tick 5: only thread 2 wakes.
         let state5 = SyncBlockMonitor.applySpuriousWakeups script 5L state
-        let block = syncBlockOf addr state5
+        (syncBlockOf addr state5).WaitQueue |> shouldEqual [ ThreadId 1 ]
+        statusOf (ThreadId 2) state5 |> shouldEqual ThreadStatus.Runnable
 
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t1
-            l.ReentrancyCount |> shouldEqual 2
-        | SyncBlockLock.Free -> failwith "Scripted wake must take ownership of Free lock"
-
-        block.WaitQueue |> shouldEqual [ t0, 1 ]
-        statusOf t1 state5 |> shouldEqual ThreadStatus.Runnable
-
-        statusOf t0 state5
+        statusOf (ThreadId 1) state5
         |> shouldEqual (ThreadStatus.BlockedOnSyncBlockWait (addr, None))
 
     [<Test>]
     let ``applySpuriousWakeups Scripted fails loud on a stale waiter`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let script = SyncBlockSpuriousWakeupStrategy.Scripted [ 0L, addr, t0 ]
+        let addr, subject = subject 1 allocateHeapObject
+        let script = SyncBlockSpuriousWakeupStrategy.Scripted [ 0L, addr, ThreadId 1 ]
 
         let exn =
-            Assert.Throws<System.Exception> (fun () -> SyncBlockMonitor.applySpuriousWakeups script 0L state |> ignore)
+            Assert.Throws<System.Exception> (fun () ->
+                SyncBlockMonitor.applySpuriousWakeups script 0L subject.State |> ignore
+            )
 
         exn.Message |> shouldContainText "WaitQueue"
 
     [<Test>]
     let ``applySpuriousWakeups Random with probability 0.0 is a no-op`` () : unit =
-        let state = baseState () |> withThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 1 addr state
-        let state = parkInWaitAtDepth t1 2 addr state
+        let _, state = asleepInWait 2
 
         let state' =
             SyncBlockMonitor.applySpuriousWakeups (SyncBlockSpuriousWakeupStrategy.Random (42UL, 0.0)) 7L state
@@ -840,11 +1130,7 @@ module TestSyncBlockMonitor =
 
     [<Test>]
     let ``applySpuriousWakeups Random with probability 1.0 matches AlwaysAll`` () : unit =
-        let state = baseState () |> withThreads [ t0 ; t1 ; t2 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 1 addr state
-        let state = parkInWaitAtDepth t1 2 addr state
-        let state = parkInWaitAtDepth t2 3 addr state
+        let _, state = asleepInWait 3
 
         let always =
             SyncBlockMonitor.applySpuriousWakeups SyncBlockSpuriousWakeupStrategy.AlwaysAll 0L state
@@ -856,13 +1142,7 @@ module TestSyncBlockMonitor =
 
     [<Test>]
     let ``applySpuriousWakeups Random is deterministic in (seed, tick)`` () : unit =
-        let state = baseState () |> withThreads [ t0 ; t1 ; t2 ; t3 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 1 addr state
-        let state = parkInWaitAtDepth t1 2 addr state
-        let state = parkInWaitAtDepth t2 3 addr state
-        let state = parkInWaitAtDepth t3 4 addr state
-
+        let _, state = asleepInWait 4
         let strategy = SyncBlockSpuriousWakeupStrategy.Random (123UL, 0.5)
 
         let r1 = SyncBlockMonitor.applySpuriousWakeups strategy 17L state
@@ -870,788 +1150,19 @@ module TestSyncBlockMonitor =
 
         wakeupVisibleState r1 |> shouldEqual (wakeupVisibleState r2)
 
-    [<Test>]
-    let ``applySpuriousWakeups Random rejects NaN probability`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 1 addr state
+    [<TestCase(System.Double.NaN, "NaN")>]
+    [<TestCase(1.5, "outside")>]
+    [<TestCase(-0.1, "outside")>]
+    let ``applySpuriousWakeups Random rejects a probability that is not one`` (probability : float, says : string) =
+        let _, state = asleepInWait 1
 
         let exn =
             Assert.Throws<System.Exception> (fun () ->
                 SyncBlockMonitor.applySpuriousWakeups
-                    (SyncBlockSpuriousWakeupStrategy.Random (1UL, System.Double.NaN))
+                    (SyncBlockSpuriousWakeupStrategy.Random (1UL, probability))
                     0L
                     state
                 |> ignore
             )
 
-        exn.Message |> shouldContainText "NaN"
-
-    [<Test>]
-    let ``applySpuriousWakeups Random rejects probability above 1.0`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 1 addr state
-
-        let exn =
-            Assert.Throws<System.Exception> (fun () ->
-                SyncBlockMonitor.applySpuriousWakeups (SyncBlockSpuriousWakeupStrategy.Random (1UL, 1.5)) 0L state
-                |> ignore
-            )
-
-        exn.Message |> shouldContainText "outside"
-
-    [<Test>]
-    let ``applySpuriousWakeups Random rejects negative probability`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = parkInWaitAtDepth t0 1 addr state
-
-        let exn =
-            Assert.Throws<System.Exception> (fun () ->
-                SyncBlockMonitor.applySpuriousWakeups (SyncBlockSpuriousWakeupStrategy.Random (1UL, -0.1)) 0L state
-                |> ignore
-            )
-
-        exn.Message |> shouldContainText "outside"
-
-    // -------------------------------------------------------------------
-    // Property tests
-    // -------------------------------------------------------------------
-
-    /// FIFO transfer oracle. Park `n` waiters via Wait, then PulseAll into a
-    /// fresh-owner Held lock. The resulting AcquireQueue must equal the
-    /// original WaitQueue in order, depths and all. Guest fairness across
-    /// `Monitor.PulseAll` rests on this — any reordering changes the
-    /// interleaving that wakes resume in.
-    [<Test>]
-    let ``Property: PulseAll preserves FIFO order and snapshot depths of WaitQueue`` () : unit =
-        let property (PositiveInt n) : bool =
-            let n = min 8 n
-            let waiters = [ 0 .. n - 1 ] |> List.map ThreadId
-            let owner = ThreadId 100
-            let allThreads = owner :: waiters
-
-            let state = baseState () |> withThreads allThreads
-            let addr, state = allocateHeapObject state
-
-            // Park each waiter at a distinct snapshot depth so we can
-            // observe both order AND payload preservation.
-            let state =
-                waiters
-                |> List.mapi (fun i tid -> tid, i + 2) // depth >= 2 so no collision with fresh-entrant depth 1
-                |> List.fold (fun s (tid, d) -> parkInWaitAtDepth tid d addr s) state
-
-            let expectedQueue = waiters |> List.mapi (fun i tid -> tid, Some (i + 2))
-
-            let state = forceHeld owner 1 addr state
-            let state = SyncBlockMonitor.pulseAll owner addr state
-
-            let block = syncBlockOf addr state
-
-            match block.Lock with
-            | SyncBlockLock.Held l ->
-                l.LockingThread = owner
-                && l.AcquireQueue = expectedQueue
-                && block.WaitQueue = []
-                && waiters
-                   |> List.forall (fun tid -> statusOf tid state = ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-            | SyncBlockLock.Free -> false
-
-        Check.One (config, property)
-
-    /// Symmetry oracle: pulse-then-exit drains the wait queue back to
-    /// the resumed-waiter state. Concretely: park `n` waiters; an owner
-    /// PulseAlls; the owner then "exits" by synthetically advancing the
-    /// AcquireQueue head into ownership. After `n` such transfers the lock
-    /// is owned by the original last waiter, AcquireQueue is empty,
-    /// WaitQueue is empty, and every previously-parked thread either owns
-    /// the lock or is queued behind in the canonical FIFO order.
-    [<Test>]
-    let ``Property: pulseAll then n ownership transfers drains to the last waiter`` () : unit =
-        let property (PositiveInt n) : bool =
-            let n = min 6 n
-            let waiters = [ 0 .. n - 1 ] |> List.map ThreadId
-            let owner = ThreadId 100
-
-            let state = baseState () |> withThreads (owner :: waiters)
-            let addr, state = allocateHeapObject state
-
-            let state =
-                waiters
-                |> List.mapi (fun i tid -> tid, i + 2)
-                |> List.fold (fun s (tid, d) -> parkInWaitAtDepth tid d addr s) state
-
-            let state = forceHeld owner 1 addr state
-            let state = SyncBlockMonitor.pulseAll owner addr state
-
-            // Synthetically advance ownership through the queue n times.
-            // Each step pops the AcquireQueue head and makes it the owner
-            // at its snapshot depth. We don't go through `wait` here
-            // because we're testing the post-pulseAll structure, not the
-            // wait transition itself.
-            let mutable st = state
-
-            for _ in 1..n do
-                let block = syncBlockOf addr st
-
-                match block.Lock with
-                | SyncBlockLock.Held l ->
-                    match l.AcquireQueue with
-                    | [] -> failwith "AcquireQueue drained early"
-                    | (next, snap) :: rest ->
-                        let depth = snap |> Option.defaultValue 1
-
-                        let held' : LockedSyncBlock =
-                            {
-                                LockingThread = next
-                                ReentrancyCount = depth
-                                AcquireQueue = rest
-                            }
-
-                        st <-
-                            st
-                            |> IlMachineState.setSyncBlock
-                                addr
-                                { block with
-                                    Lock = SyncBlockLock.Held held'
-                                }
-                            |> Scheduler.setThreadStatus next ThreadStatus.Runnable
-                | SyncBlockLock.Free -> failwith "lock became Free mid-drain"
-
-            let final = syncBlockOf addr st
-
-            match final.Lock with
-            | SyncBlockLock.Held l ->
-                l.LockingThread = List.last waiters
-                && l.ReentrancyCount = (n - 1) + 2
-                && l.AcquireQueue = []
-                && final.WaitQueue = []
-            | SyncBlockLock.Free -> false
-
-        Check.One (config, property)
-
-    /// Invariants-preserved oracle: AlwaysAll wakes every waiter, and the
-    /// final SyncBlock must satisfy:
-    ///   1. WaitQueue is empty.
-    ///   2. The directional invariant: Owner = None implies AcquireQueue = []
-    ///      (the forbidden state is parked acquirers with no owner).
-    ///   3. The multiset of (Owner ++ AcquireQueue threads) equals the
-    ///      original WaitQueue threads — no thread lost or duplicated.
-    ///   4. Each woken thread's restored depth equals its original snapshot
-    ///      (snapshots survive AlwaysAll verbatim).
-    [<Test>]
-    let ``Property: AlwaysAll preserves invariants and snapshot depths`` () : unit =
-        let property (PositiveInt n) : bool =
-            let n = min 6 n
-            let waiters = [ 0 .. n - 1 ] |> List.map ThreadId
-            let state = baseState () |> withThreads waiters
-            let addr, state = allocateHeapObject state
-
-            let depths = waiters |> List.mapi (fun i tid -> tid, i + 3)
-
-            let state =
-                depths |> List.fold (fun s (tid, d) -> parkInWaitAtDepth tid d addr s) state
-
-            let originalWaiters = (syncBlockOf addr state).WaitQueue
-
-            let state =
-                SyncBlockMonitor.applySpuriousWakeups SyncBlockSpuriousWakeupStrategy.AlwaysAll 0L state
-
-            let block = syncBlockOf addr state
-
-            let owners =
-                match block.Lock with
-                | SyncBlockLock.Free -> []
-                | SyncBlockLock.Held l -> [ l.LockingThread ]
-
-            let acquireQueueThreads =
-                match block.Lock with
-                | SyncBlockLock.Free -> []
-                | SyncBlockLock.Held l -> l.AcquireQueue |> List.map fst
-
-            // The directional invariant: AcquireQueue must be empty when
-            // Lock is Free. With non-empty parked acquirers and no owner
-            // the scheduler would have no one to transfer to.
-            let invariantHolds =
-                match block.Lock with
-                | SyncBlockLock.Free -> List.isEmpty acquireQueueThreads
-                | SyncBlockLock.Held _ -> true
-
-            let allRecovered = owners @ acquireQueueThreads
-            let originalSet = originalWaiters |> List.map fst |> Set.ofList
-            let recoveredSet = allRecovered |> Set.ofList
-
-            // Depth check: for each woken thread, find its restored depth
-            // (either as Owner.ReentrancyCount or as Some d in the
-            // AcquireQueue) and compare to its snapshot.
-            let restoredDepth =
-                match block.Lock with
-                | SyncBlockLock.Free -> Map.empty
-                | SyncBlockLock.Held l ->
-                    let inAcq =
-                        l.AcquireQueue
-                        |> List.choose (fun (t, d) -> d |> Option.map (fun d -> t, d))
-                        |> Map.ofList
-
-                    Map.add l.LockingThread l.ReentrancyCount inAcq
-
-            let snapshotsPreserved =
-                originalWaiters
-                |> List.forall (fun (t, snap) ->
-                    match Map.tryFind t restoredDepth with
-                    | Some d -> d = snap
-                    | None -> false
-                )
-
-            block.WaitQueue = []
-            && invariantHolds
-            && originalSet = recoveredSet
-            && snapshotsPreserved
-
-        Check.One (config, property)
-
-    // -------------------------------------------------------------------
-    // wait deadline plumbing
-    //
-    // `BlockedOnSyncBlockWait` carries an optional deadline. The
-    // scheduler in `RunningProgram.fireExpiredDeadlines` keys off this option to
-    // decide whether the thread is a `Monitor.Wait(obj, timeout)` waiter
-    // (finite Some) or an untimed `Monitor.Wait(obj)` waiter (None).
-    // -------------------------------------------------------------------
-
-    [<Test>]
-    let ``wait with no deadline records None on the BlockedOnSyncBlockWait status`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 1 addr state
-
-        let state = SyncBlockMonitor.wait t0 addr None state
-
-        statusOf t0 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockWait (addr, None))
-
-    [<Test>]
-    let ``wait with a finite deadline records Some on the BlockedOnSyncBlockWait status`` () : unit =
-        let state = baseState () |> withThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 1 addr state
-
-        let state = SyncBlockMonitor.wait t0 addr (Some 1234L) state
-
-        statusOf t0 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockWait (addr, Some 1234L))
-
-    [<Test>]
-    let ``wait deadline is recorded even when the waiter inherits ownership transfer`` () : unit =
-        // t0 owns; t1 is parked in AcquireQueue; t0 calls Wait(deadline).
-        // Ownership transfers to t1 and t0 joins the WaitQueue carrying its
-        // snapshot. The deadline payload must survive the transfer path
-        // (which writes the status from the same branch as the no-transfer
-        // case).
-        let state = baseState () |> withThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-
-        let held : LockedSyncBlock =
-            {
-                LockingThread = t0
-                ReentrancyCount = 1
-                AcquireQueue = [ (t1, None) ]
-            }
-
-        let state =
-            state
-            |> IlMachineState.setSyncBlock
-                addr
-                {
-                    Lock = SyncBlockLock.Held held
-                    WaitQueue = []
-                }
-            |> Scheduler.setThreadStatus t1 (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        let state = SyncBlockMonitor.wait t0 addr (Some 9999L) state
-
-        statusOf t0 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockWait (addr, Some 9999L))
-
-        statusOf t1 state |> shouldEqual ThreadStatus.Runnable
-        (syncBlockOf addr state).WaitQueue |> shouldEqual [ t0, 1 ]
-
-    // -------------------------------------------------------------------
-    // fireTimeout
-    //
-    // These tests need real frames so the eval-stack rewrite
-    // (`Int32 1 → Int32 0`) is observable. They simulate the
-    // park-time optimistic push by pushing `Int32 1` themselves before
-    // calling `fireTimeout`.
-    // -------------------------------------------------------------------
-
-    /// Park `thread` on `addr` with the given snapshot depth, a finite
-    /// deadline, and the park-time optimistic `Int32 1` already on its
-    /// eval stack — mirroring what the `Monitor_Wait` QCall handler does
-    /// at the IL boundary.
-    let private parkInTimedWaitAtDepth
-        (thread : ThreadId)
-        (depth : int)
-        (addr : ManagedHeapAddress)
-        (deadlineTicks : int64)
-        (state : IlMachineState)
-        : IlMachineState
-        =
-        let state = forceHeld thread depth addr state
-
-        let state =
-            state
-            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) thread
-
-        SyncBlockMonitor.wait thread addr (Some deadlineTicks) state
-
-    let private parkInTimedWait
-        (thread : ThreadId)
-        (addr : ManagedHeapAddress)
-        (deadlineTicks : int64)
-        (state : IlMachineState)
-        : IlMachineState
-        =
-        parkInTimedWaitAtDepth thread 1 addr deadlineTicks state
-
-    [<Test>]
-    let ``fireTimeout on free SyncBlock takes ownership at snapshot depth and rewrites Int32 1 to Int32 0`` () : unit =
-        let state = baseStateWithFrames () |> withRealThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = state |> parkInTimedWaitAtDepth t0 5 addr 100L
-
-        // Sanity: t0 parked at depth 5, lock Free, optimistic 1 on stack.
-        statusOf t0 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockWait (addr, Some 100L))
-
-        let block = syncBlockOf addr state
-        block.Lock |> shouldEqual SyncBlockLock.Free
-        block.WaitQueue |> shouldEqual [ t0, 5 ]
-
-        topOfStack t0 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 1))
-
-        let state = SyncBlockMonitor.fireWaitTimeout t0 addr state
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t0
-            // Depth restored from the snapshot — the resumed IL after Wait
-            // must observe the same nesting it had at the call site.
-            l.ReentrancyCount |> shouldEqual 5
-            l.AcquireQueue |> shouldEqual []
-        | SyncBlockLock.Free -> failwith "expected Held after fireTimeout against free lock"
-
-        block.WaitQueue |> shouldEqual []
-        statusOf t0 state |> shouldEqual ThreadStatus.Runnable
-        // Monitor.Wait returns false (Int32 0) = timed out.
-        topOfStack t0 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
-
-    [<Test>]
-    let ``fireTimeout on held SyncBlock parks at AcquireQueue tail with Some depth and rewrites Int32 1 to Int32 0``
-        ()
-        : unit
-        =
-        // t0 timed-waits at depth 3; t1 then takes ownership. Firing t0's
-        // timeout must not let t0 steal the lock — it queues behind t1
-        // with its snapshot preserved as `Some 3`.
-        let state = baseStateWithFrames () |> withRealThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = state |> parkInTimedWaitAtDepth t0 3 addr 100L
-        let state = forceHeld t1 1 addr state
-
-        let state = SyncBlockMonitor.fireWaitTimeout t0 addr state
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t1
-            l.ReentrancyCount |> shouldEqual 1
-            l.AcquireQueue |> shouldEqual [ (t0, Some 3) ]
-        | SyncBlockLock.Free -> failwith "expected Held after fireTimeout against held lock"
-
-        block.WaitQueue |> shouldEqual []
-
-        statusOf t0 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        statusOf t1 state |> shouldEqual ThreadStatus.Runnable
-
-        topOfStack t0 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
-
-    [<Test>]
-    let ``fireTimeout fails loud when the thread is not in WaitQueue`` () : unit =
-        let state = baseStateWithFrames () |> withRealThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 1 addr state
-        // t0 owns; it is not in the WaitQueue. Reaching `fireTimeout` for
-        // such a thread indicates a structural bug — the deadline must
-        // have been observed for a status the SyncBlock does not back.
-
-        let exn =
-            Assert.Throws<System.Exception> (fun () -> SyncBlockMonitor.fireWaitTimeout t0 addr state |> ignore)
-
-        exn.Message |> shouldContainText "WaitQueue"
-
-    [<Test>]
-    let ``fireTimeout preserves FIFO across multiple AcquireQueue parks`` () : unit =
-        // Two contenders already in AcquireQueue; t2 times out while
-        // parked in WaitQueue. The timeout-wake must push t2 to the
-        // *tail* of AcquireQueue, not the head, so an earlier owner
-        // hand-off doesn't accidentally jump t2 over t1.
-        let state = baseStateWithFrames () |> withRealThreads [ t0 ; t1 ; t2 ]
-        let addr, state = allocateHeapObject state
-
-        // Force t2 to own at depth 1 with t0 and t1 queued behind.
-        let held : LockedSyncBlock =
-            {
-                LockingThread = t2
-                ReentrancyCount = 1
-                AcquireQueue = [ (t0, None) ; (t1, None) ]
-            }
-
-        let state =
-            state
-            |> IlMachineState.setSyncBlock
-                addr
-                {
-                    Lock = SyncBlockLock.Held held
-                    WaitQueue = []
-                }
-            |> Scheduler.setThreadStatus t0 (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-            |> Scheduler.setThreadStatus t1 (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        // t2 calls Wait(deadline): pushes optimistic 1 then parks; ownership
-        // transfers to t0 (FIFO head of AcquireQueue) at fresh depth 1.
-        let state =
-            state
-            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) t2
-
-        let state = SyncBlockMonitor.wait t2 addr (Some 5L) state
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t0
-            l.AcquireQueue |> shouldEqual [ (t1, None) ]
-        | SyncBlockLock.Free -> failwith "expected Held after wait transfers ownership"
-
-        block.WaitQueue |> shouldEqual [ t2, 1 ]
-
-        let state = SyncBlockMonitor.fireWaitTimeout t2 addr state
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t0
-            // t2 lands at the *tail*, behind t1.
-            l.AcquireQueue |> shouldEqual [ (t1, None) ; (t2, Some 1) ]
-        | SyncBlockLock.Free -> failwith "expected Held after fireTimeout"
-
-        block.WaitQueue |> shouldEqual []
-
-        statusOf t2 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        topOfStack t2 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
-
-    [<Test>]
-    let ``fireTimeout in WaitQueue head-first order preserves FIFO across same-tick expiries`` () : unit =
-        // Pin the contract that `RunningProgram.fireExpiredDeadlines` must
-        // respect: when two `Monitor.Wait` waiters on the same SyncBlock
-        // expire in the same virtual-clock tick, firing them in
-        // WaitQueue order gives ownership to the FIFO head. The bug we
-        // guard against is iterating threads by ThreadId, which would
-        // let a later-parked waiter with a smaller id steal the lock.
-        //
-        // Setup: t1 parks *after* t2 so WaitQueue = [(t2, 1); (t1, 1)].
-        let state = baseStateWithFrames () |> withRealThreads [ t1 ; t2 ]
-        let addr, state = allocateHeapObject state
-        let state = state |> parkInTimedWait t2 addr 50L
-        let state = state |> parkInTimedWait t1 addr 50L
-
-        (syncBlockOf addr state).WaitQueue |> shouldEqual [ (t2, 1) ; (t1, 1) ]
-
-        // Fire in WaitQueue order (head first).
-        let state = SyncBlockMonitor.fireWaitTimeout t2 addr state
-        let state = SyncBlockMonitor.fireWaitTimeout t1 addr state
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t2
-            l.ReentrancyCount |> shouldEqual 1
-            l.AcquireQueue |> shouldEqual [ (t1, Some 1) ]
-        | SyncBlockLock.Free -> failwith "expected Held after timeouts grant ownership"
-
-        block.WaitQueue |> shouldEqual []
-        statusOf t2 state |> shouldEqual ThreadStatus.Runnable
-
-        statusOf t1 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        topOfStack t2 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
-
-        topOfStack t1 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
-
-    [<Test>]
-    let ``fireTimeout in ThreadId order (not WaitQueue order) reverses FIFO — guards against scheduler bug`` () : unit =
-        // Companion to the test above: explicitly demonstrate that firing
-        // in ThreadId order — which is what unsorted `Map.toSeq` dispatch
-        // would do — violates FIFO. This is the bug
-        // `RunningProgram.fireExpiredDeadlines` must avoid by sorting its
-        // expired list by SyncBlock-WaitQueue position.
-        let state = baseStateWithFrames () |> withRealThreads [ t1 ; t2 ]
-        let addr, state = allocateHeapObject state
-        // Same setup as the previous test: WaitQueue = [(t2, 1); (t1, 1)].
-        let state = state |> parkInTimedWait t2 addr 50L
-        let state = state |> parkInTimedWait t1 addr 50L
-
-        // Fire in ThreadId order (tail first).
-        let state = SyncBlockMonitor.fireWaitTimeout t1 addr state
-        let state = SyncBlockMonitor.fireWaitTimeout t2 addr state
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            // t1 stole the lock by firing first; t2 (the original head)
-            // is now queued behind. This is the FIFO violation.
-            l.LockingThread |> shouldEqual t1
-            l.AcquireQueue |> shouldEqual [ (t2, Some 1) ]
-        | SyncBlockLock.Free -> failwith "expected Held"
-
-        statusOf t1 state |> shouldEqual ThreadStatus.Runnable
-
-        statusOf t2 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-    [<Test>]
-    let ``fireTimeout preserves snapshot depth across ownership-transfer reacquire`` () : unit =
-        // Re-park scenario: t0 originally Wait()s at depth 7. While
-        // parked, the lock is held by t1. When t0's deadline fires,
-        // its `Some 7` snapshot must land in the AcquireQueue tail so
-        // that t1's eventual Exit transfers ownership back at depth 7.
-        let state = baseStateWithFrames () |> withRealThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = state |> parkInTimedWaitAtDepth t0 7 addr 100L
-        let state = forceHeld t1 1 addr state
-
-        let state = SyncBlockMonitor.fireWaitTimeout t0 addr state
-
-        match (syncBlockOf addr state).Lock with
-        | SyncBlockLock.Held l -> l.AcquireQueue |> shouldEqual [ (t0, Some 7) ]
-        | SyncBlockLock.Free -> failwith "expected Held"
-
-    [<Test>]
-    let ``fireTimeout leaves other threads' eval stacks untouched`` () : unit =
-        // Cross-thread isolation: rewriting t0's stack must not perturb
-        // t1's stack.
-        let state = baseStateWithFrames () |> withRealThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = state |> parkInTimedWait t0 addr 100L
-        // t1 is Runnable with a sentinel value on its stack.
-        let state =
-            state
-            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 42)) t1
-
-        let state = SyncBlockMonitor.fireWaitTimeout t0 addr state
-
-        topOfStack t0 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
-
-        topOfStack t1 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 42))
-
-    // -------------------------------------------------------------------
-    // fireAcquireTimeout — Monitor.TryEnter(obj, ms) slowpath deadlines
-    // -------------------------------------------------------------------
-
-    /// Drive `acquirer` into `BlockedOnSyncBlockAcquire (addr, Some deadlineTicks)`,
-    /// queued behind `owner`, with the optimistic `Int32 1` on `acquirer`'s eval
-    /// stack — mirroring the state `TryEnter_Slowpath` leaves the caller in when
-    /// the lock was contended.
-    let private parkInTimedAcquire
-        (owner : ThreadId)
-        (acquirer : ThreadId)
-        (addr : ManagedHeapAddress)
-        (deadlineTicks : int64)
-        (state : IlMachineState)
-        : IlMachineState
-        =
-        let state = forceHeld owner 1 addr state
-        let block = syncBlockOf addr state
-
-        let locked =
-            match block.Lock with
-            | SyncBlockLock.Held l -> l
-            | SyncBlockLock.Free -> failwith "parkInTimedAcquire: forceHeld returned Free"
-
-        let locked =
-            { locked with
-                AcquireQueue = locked.AcquireQueue @ [ (acquirer, None) ]
-            }
-
-        state
-        |> IlMachineState.setSyncBlock
-            addr
-            {
-                Lock = SyncBlockLock.Held locked
-                WaitQueue = block.WaitQueue
-            }
-        |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 1)) acquirer
-        |> Scheduler.setThreadStatus acquirer (ThreadStatus.BlockedOnSyncBlockAcquire (addr, Some deadlineTicks))
-
-    [<Test>]
-    let ``fireAcquireTimeout dequeues without transferring ownership and rewrites Int32 1 to Int32 0`` () : unit =
-        // t0 holds; t1 parked in AcquireQueue with a 100ms deadline.
-        // Firing t1's deadline must remove t1 from the queue, leave t0
-        // still owning at the same depth, and rewrite t1's optimistic
-        // `Int32 1` (acquired) to `Int32 0` (timed out). t1 flips to
-        // Runnable.
-        let state = baseStateWithFrames () |> withRealThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = state |> parkInTimedAcquire t0 t1 addr 100L
-
-        // Sanity: t1 parked with deadline, t0 holds, optimistic 1 on t1's stack.
-        statusOf t1 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, Some 100L))
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t0
-            l.AcquireQueue |> shouldEqual [ (t1, None) ]
-        | SyncBlockLock.Free -> failwith "expected Held before fire"
-
-        topOfStack t1 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 1))
-
-        let state = SyncBlockMonitor.fireAcquireTimeout t1 addr state
-
-        let block = syncBlockOf addr state
-
-        match block.Lock with
-        | SyncBlockLock.Held l ->
-            // Ownership unchanged — fireAcquireTimeout MUST NOT transfer
-            // the lock; the timed waiter just gives up.
-            l.LockingThread |> shouldEqual t0
-            l.ReentrancyCount |> shouldEqual 1
-            l.AcquireQueue |> shouldEqual []
-        | SyncBlockLock.Free -> failwith "expected Held after fireAcquireTimeout"
-
-        block.WaitQueue |> shouldEqual []
-        statusOf t1 state |> shouldEqual ThreadStatus.Runnable
-        statusOf t0 state |> shouldEqual ThreadStatus.Runnable
-        // TryEnter_Slowpath observes Int32 0 ⇒ BCL returns false.
-        topOfStack t1 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
-
-    [<Test>]
-    let ``fireAcquireTimeout preserves FIFO among other queued acquirers`` () : unit =
-        // t0 holds; t1 then t2 parked in AcquireQueue. Only t1's deadline
-        // fires (t2's is later). t2 must remain in the queue at the same
-        // position (head, now that t1 is gone) — its `None` snapshot and
-        // status untouched.
-        let state = baseStateWithFrames () |> withRealThreads [ t0 ; t1 ; t2 ]
-        let addr, state = allocateHeapObject state
-        let state = state |> parkInTimedAcquire t0 t1 addr 50L
-        // Add t2 to the queue without a deadline (mirrors `Monitor.Enter`).
-        let block = syncBlockOf addr state
-
-        let locked =
-            match block.Lock with
-            | SyncBlockLock.Held l -> l
-            | SyncBlockLock.Free -> failwith "expected Held"
-
-        let state =
-            state
-            |> IlMachineState.setSyncBlock
-                addr
-                {
-                    Lock =
-                        SyncBlockLock.Held
-                            { locked with
-                                AcquireQueue = locked.AcquireQueue @ [ (t2, None) ]
-                            }
-                    WaitQueue = block.WaitQueue
-                }
-            |> Scheduler.setThreadStatus t2 (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        let state = SyncBlockMonitor.fireAcquireTimeout t1 addr state
-
-        match (syncBlockOf addr state).Lock with
-        | SyncBlockLock.Held l ->
-            l.LockingThread |> shouldEqual t0
-            // t2 stays at the head (now the only entry).
-            l.AcquireQueue |> shouldEqual [ (t2, None) ]
-        | SyncBlockLock.Free -> failwith "expected Held"
-
-        statusOf t1 state |> shouldEqual ThreadStatus.Runnable
-
-        statusOf t2 state
-        |> shouldEqual (ThreadStatus.BlockedOnSyncBlockAcquire (addr, None))
-
-        topOfStack t1 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
-
-    [<Test>]
-    let ``fireAcquireTimeout fails loud when the thread is not in AcquireQueue`` () : unit =
-        // t0 holds; t1 is NOT in the AcquireQueue. Reaching the fire path
-        // for such a thread indicates a structural bug — the deadline-
-        // enumeration step in RunningProgram.fireExpiredDeadlines selects on
-        // BlockedOnSyncBlockAcquire status, so a thread in that status
-        // must still be queued.
-        let state = baseStateWithFrames () |> withRealThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = forceHeld t0 1 addr state
-
-        let exn =
-            Assert.Throws<System.Exception> (fun () -> SyncBlockMonitor.fireAcquireTimeout t1 addr state |> ignore)
-
-        exn.Message |> shouldContainText "AcquireQueue"
-
-    [<Test>]
-    let ``fireAcquireTimeout fails loud when the SyncBlock is Free`` () : unit =
-        // Free SyncBlock has no AcquireQueue; reaching the fire path
-        // means a parked acquirer outlived its lock owner — a structural
-        // invariant violation worth surfacing.
-        let state = baseStateWithFrames () |> withRealThreads [ t0 ]
-        let addr, state = allocateHeapObject state
-
-        let exn =
-            Assert.Throws<System.Exception> (fun () -> SyncBlockMonitor.fireAcquireTimeout t0 addr state |> ignore)
-
-        exn.Message |> shouldContainText "Free"
-
-    [<Test>]
-    let ``fireAcquireTimeout leaves other threads' eval stacks untouched`` () : unit =
-        // Cross-thread isolation: rewriting t1's stack must not perturb t0's.
-        let state = baseStateWithFrames () |> withRealThreads [ t0 ; t1 ]
-        let addr, state = allocateHeapObject state
-        let state = state |> parkInTimedAcquire t0 t1 addr 100L
-        // t0 has its own sentinel value on its stack.
-        let state =
-            state
-            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int32 (Int32Source.Verbatim 42)) t0
-
-        let state = SyncBlockMonitor.fireAcquireTimeout t1 addr state
-
-        topOfStack t1 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 0))
-
-        topOfStack t0 state
-        |> shouldEqual (EvalStackValue.Int32 (Int32Source.Verbatim 42))
+        exn.Message |> shouldContainText says

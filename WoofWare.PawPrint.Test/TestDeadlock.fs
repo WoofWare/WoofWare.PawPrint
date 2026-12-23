@@ -63,33 +63,41 @@ static class Program
 }
 """
 
-    /// `Main` waits on a lock with a timeout while the worker takes the lock and sleeps for ever, so
-    /// the timeout leaves `Main` waiting for a lock that is never let go. On .NET 10 the timeout is
-    /// still to come when the last thread blocks, and expires as the driver looks for a thread to
-    /// run.
+    /// `Main` waits on a low-level monitor with a timeout while the worker takes the monitor and
+    /// sleeps for ever, so the timeout leaves `Main` waiting for a monitor that is never let go. The
+    /// timeout is still to come when the last thread blocks, and expires as the driver looks for a
+    /// thread to run, without giving it one. (That of either runtime's `Monitor.Wait` would: its
+    /// thread runs, to ask for the lock back.)
     let private expiredWait : string =
         """
+using System.Runtime.InteropServices;
 using System.Threading;
 
 static class Program
 {
-    static readonly object Gate = new object();
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_LowLevelMonitor_Create")]
+    static extern nint Create();
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_LowLevelMonitor_Acquire")]
+    static extern void Acquire(nint monitor);
+
+    [DllImport("libSystem.Native", EntryPoint = "SystemNative_LowLevelMonitor_TimedWait")]
+    static extern int TimedWait(nint monitor, int timeoutMilliseconds);
+
+    static nint gate;
 
     static void Worker()
     {
-        lock (Gate)
-        {
-            Thread.Sleep(Timeout.Infinite);
-        }
+        Acquire(gate);
+        Thread.Sleep(Timeout.Infinite);
     }
 
     static int Main()
     {
-        lock (Gate)
-        {
-            new Thread(Worker).Start();
-            Monitor.Wait(Gate, 100000);
-        }
+        gate = Create();
+        Acquire(gate);
+        new Thread(Worker).Start();
+        TimedWait(gate, 100000);
         return 0;
     }
 }

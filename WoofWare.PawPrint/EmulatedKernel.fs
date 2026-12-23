@@ -113,7 +113,7 @@ type SyncBlockSpuriousWakeupStrategy =
     /// apply time if NaN or outside `[0.0, 1.0]`.
     | Random of seed : uint64 * probability : float
     /// Explicit `(tick, lockObject, threadId)` triples. Fully replayable.
-    /// A triple naming a thread not currently in the named SyncBlock's
+    /// A triple naming a thread not currently asleep in the named SyncBlock's
     /// `WaitQueue` at the named tick fails loudly — silent skip would let
     /// scripts drift unnoticed when the interleaving underneath them
     /// changes.

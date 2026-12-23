@@ -7741,7 +7741,8 @@ module NativeSystemNative =
                 | Some (NativeLocals.SendMessageHeader _)
                 | Some NativeLocals.SocketEventWaitLoop
                 | Some NativeLocals.AwaitingReturnToUser
-                | Some (NativeLocals.ReturnedToUser _) ->
+                | Some (NativeLocals.ReturnedToUser _)
+                | Some (NativeLocals.MonitorSleep _) ->
                     failwith
                         $"%s{operation}: thread %O{ctx.Thread}'s accept frame keeps another call's locals (this is an interpreter bug)."
                 | None ->
@@ -8850,7 +8851,8 @@ module NativeSystemNative =
             | Some (NativeLocals.PollEntries _)
             | Some NativeLocals.SocketEventWaitLoop
             | Some NativeLocals.AwaitingReturnToUser
-            | Some (NativeLocals.ReturnedToUser _) ->
+            | Some (NativeLocals.ReturnedToUser _)
+            | Some (NativeLocals.MonitorSleep _) ->
                 failwith
                     $"%s{operation}: thread %O{ctx.Thread}'s sendmsg frame keeps another call's locals (this is an interpreter bug)."
             | None ->
@@ -10634,7 +10636,8 @@ module NativeSystemNative =
             | Some (NativeLocals.SendMessageHeader _)
             | Some NativeLocals.SocketEventWaitLoop
             | Some NativeLocals.AwaitingReturnToUser
-            | Some (NativeLocals.ReturnedToUser _) ->
+            | Some (NativeLocals.ReturnedToUser _)
+            | Some (NativeLocals.MonitorSleep _) ->
                 failwith
                     $"%s{operation}: thread %O{ctx.Thread}'s poll frame keeps another call's locals (this is an interpreter bug)."
             | None ->
