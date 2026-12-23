@@ -627,6 +627,7 @@
     <Compile Include="TestOpenSslInitialisation.fs" />
     <Compile Include="TestSha3.fs" />
     <Compile Include="TestShake.fs" />
+    <Compile Include="TestHkdf.fs" />
     <Compile Include="TestCryptoNativeRandom.fs" />
     <Compile Include="TestInlineArrayLayout.fs" />
     <Compile Include="TestReinterpretCellAccess.fs" />

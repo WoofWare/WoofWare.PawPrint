@@ -82,6 +82,9 @@ type RuntimeHandles =
         Hmacs : HmacRegistry
         /// Every live `EVP_CIPHER_CTX` the OpenSSL cipher natives have handed out to the guest.
         EvpCiphers : EvpCipherRegistry
+        /// How many references to each `EVP_KDF` the guest holds: those the OpenSSL natives have given it,
+        /// less those it has given up. An algorithm is absent when there are none.
+        EvpKdfReferences : Map<EvpKdfAlgorithm, int>
         FieldHandles : FieldHandleRegistry
         MethodHandles : MethodHandleRegistry
         /// Cache of RuntimeAssembly heap objects keyed by assembly full name, so that
@@ -295,6 +298,10 @@ type IlMachineState =
     member this.EvpDigests : EvpDigestRegistry = this.Handles.EvpDigests
     member this.Hmacs : HmacRegistry = this.Handles.Hmacs
     member this.EvpCiphers : EvpCipherRegistry = this.Handles.EvpCiphers
+
+    member this.EvpKdfReferences : Map<EvpKdfAlgorithm, int> =
+        this.Handles.EvpKdfReferences
+
     member this.FieldHandles : FieldHandleRegistry = this.Handles.FieldHandles
     member this.MethodHandles : MethodHandleRegistry = this.Handles.MethodHandles
 
