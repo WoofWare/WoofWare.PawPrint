@@ -13,9 +13,7 @@ open WoofWare.PosixKernel
 module TestRaces =
     let private assy = typeof<RunResult>.Assembly
 
-    /// Compile a guest source once. PCT sweeps reuse the resulting image
-    /// across many seeds; recompiling per seed would dominate the test
-    /// duration without changing semantics.
+    /// Compile a guest source, for a run that is not one of a sweep's.
     let private compileImage (sourceName : string) : byte[] =
         let source = Assembly.getEmbeddedResourceAsString sourceName assy
         Roslyn.compile [ source ]
@@ -24,11 +22,6 @@ module TestRaces =
         FrameworkUnderTest.assembliesFor
             (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
             GuestApplication.InMemory
-
-    /// Everything about the simulated process except which of its schedules we
-    /// are exploring. Naming it separately from `HostConfig` is what lets the
-    /// seed-independent prefix of a sweep be computed without a seed in scope.
-    let private guestConfig : GuestConfig = GuestConfig.Default dotnetRuntimes
 
     /// Extract the guest's exit code from a completed run. Fails the test
     /// loudly on any non-normal exit: FailFast / signal / unhandled exception
@@ -72,28 +65,7 @@ module TestRaces =
     // only the post-fork suffix of a run.
     let private pctSeedSweep : uint64 list = [ 0UL .. 63UL ]
 
-    /// The snapshot at `image`'s first contended scheduling decision under `config`, from which
-    /// each seed of a sweep resumes (see `sweepPctEndings`). `prefixLoggerFactory` must outlive
-    /// every resume.
-    let private firstFork
-        (prefixLoggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
-        (config : GuestConfig)
-        (sourceName : string)
-        (image : byte[])
-        : Program.ForkSnapshot
-        =
-        use peImage = new MemoryStream (image)
-
-        match Program.runToFirstFork prefixLoggerFactory (Some sourceName) peImage config with
-        | Program.PrefixOutcome.ForkedAt snapshot -> snapshot
-        | Program.PrefixOutcome.NeverForked (RunEnd.Ended _) ->
-            failwith
-                $"%s{sourceName} ran to completion without ever having two threads Runnable at the same tick, so every seed produces the same execution and the sweep characterises nothing."
-        | Program.PrefixOutcome.NeverForked (RunEnd.Deadlocked (_, stuck)) ->
-            failwith
-                $"%s{sourceName} wedged before any scheduling choice arose; stuck threads: %s{GuestLocation.renderThreads stuck}"
-
-    /// Sweep `pctSeedSweep` over one guest under `config`, and return how each seed's run
+    /// Sweep `pctSeedSweep` over one guest on `machine`, and return how each seed's run
     /// ended: its exit code, or what it failed with.
     ///
     /// Everything up to the guest's first *contended* scheduling decision is
@@ -102,17 +74,16 @@ module TestRaces =
     /// round-robin policy and each seed resumes from the snapshot.
     /// `Program.resumeFork` makes such a run bit-identical to the from-scratch
     /// `PctSeed = Some s` run it replaces, which `TestScheduleFork` pins
-    /// directly for both guests swept here; the exact-coverage assertions below
-    /// are a second, independent check, since they are sensitive to the whole
-    /// seed-to-schedule mapping.
+    /// directly for every guest that it gives a snapshot of; the exact-coverage
+    /// assertions below are a second, independent check, since they are
+    /// sensitive to the whole seed-to-schedule mapping.
     ///
     /// A guest that never forks fails rather than answering the sweep in one
     /// run: these tests characterise the outcomes a *race* can produce, and a
     /// guest with no schedule space has no race left to characterise.
     let private sweepPctEndings
-        (config : GuestConfig)
+        (machine : TestScheduleFork.Machine)
         (sourceName : string)
-        (image : byte[])
         : (uint64 * Result<int, exn>) list
         =
         // Scoped to the whole sweep: `Program.resumeFork` documents that the
@@ -125,7 +96,7 @@ module TestRaces =
 
         use _prefixLoggerFactoryResource = prefixLoggerFactory
 
-        let snapshot = firstFork prefixLoggerFactory config sourceName image
+        let snapshot = TestScheduleFork.firstFork prefixLoggerFactory machine sourceName
 
         pctSeedSweep
         |> List.map (fun seed ->
@@ -148,10 +119,10 @@ module TestRaces =
             seed, ending
         )
 
-    /// The exit codes `sweepPctEndings` observes under `guestConfig`, failing on any run that
+    /// The exit codes `sweepPctEndings` observes on the default machine, failing on any run that
     /// does not exit.
-    let private sweepPctExitCodes (sourceName : string) (image : byte[]) : Set<int> =
-        sweepPctEndings guestConfig sourceName image
+    let private sweepPctExitCodes (sourceName : string) : Set<int> =
+        sweepPctEndings TestScheduleFork.Machine.Default sourceName
         |> List.map (fun (_, ending) ->
             match ending with
             | Ok exitCode -> exitCode
@@ -193,8 +164,7 @@ module TestRaces =
         // outside `readWriteRaceLegalOutcomes` (e.g. an uninitialised int
         // due to a memory-model bug in the interpreter) is caught here
         // rather than passing silently.
-        let image = compileImage "ReadWriteRace.cs"
-        let observed = sweepPctExitCodes "ReadWriteRace.cs" image
+        let observed = sweepPctExitCodes "ReadWriteRace.cs"
 
         if observed <> readWriteRaceLegalOutcomes then
             let missing = Set.difference readWriteRaceLegalOutcomes observed
@@ -211,7 +181,7 @@ module TestRaces =
         let sourceName = "PipeWriteMeetsSigtermAndClosedReader.cs"
         let image = compileImage sourceName
         runRealRuntime sourceName image |> shouldEqual 0
-        sweepPctExitCodes sourceName image |> shouldEqual (Set.singleton 0)
+        sweepPctExitCodes sourceName |> shouldEqual (Set.singleton 0)
 
     /// `AcceptMeetsSigterm.cs`: the connection and the SIGTERM both reach the sleeping accept
     /// before it finishes under some schedules.
@@ -222,30 +192,9 @@ module TestRaces =
         ()
         : unit
         =
-        // This needs a Darwin CoreLib, which outside the Nix devshell only a Darwin host has: a
-        // Linux CoreLib's thread pool waits on a futex, which a Darwin kernel has not got.
-        if HostPlatform.flavour () <> Some SimulatedUnixFlavour.Darwin then
-            FrameworkUnderTest.requireFrameworkPackDirectory SimulatedUnixFlavour.Darwin
-            |> ignore<string>
-
         // Under Darwin the signal beats the connection: the accept is interrupted, the handler
         // runs, and the accept restarts and takes the connection.
-        let image = compileImage acceptMeetsSigterm
-        runRealRuntime acceptMeetsSigterm image |> shouldEqual 0
-
-        let darwin =
-            { guestConfig with
-                DotnetRuntimeDirs =
-                    FrameworkUnderTest.assembliesFor
-                        (GuestFramework.PinnedPackOf SimulatedUnixPlatform.macOsArm64)
-                        GuestApplication.InMemory
-                Kernel =
-                    { guestConfig.Kernel with
-                        UnixPlatform = SimulatedUnixPlatform.macOsArm64
-                    }
-            }
-
-        sweepPctEndings darwin acceptMeetsSigterm image
+        sweepPctEndings TestScheduleFork.Machine.Darwin acceptMeetsSigterm
         |> List.map (fun (seed, ending) ->
             match ending with
             | Ok exitCode -> exitCode
@@ -253,6 +202,11 @@ module TestRaces =
         )
         |> Set.ofList
         |> shouldEqual (Set.singleton 0)
+
+        // Only after the sweep, which ignores this test on a host that has no Darwin CoreLib.
+        compileImage acceptMeetsSigterm
+        |> runRealRuntime acceptMeetsSigterm
+        |> shouldEqual 0
 
     /// Whether the leader, parked in an accept before a step, finished it in that step owing a
     /// return to user mode: the accept took a connection with a signal still to deliver.
@@ -275,9 +229,8 @@ module TestRaces =
     let private sweepPctNoticing
         (noticed : IlMachineState -> ThreadId -> IlMachineState -> bool)
         (seeds : uint64 list)
-        (config : GuestConfig)
+        (machine : TestScheduleFork.Machine)
         (sourceName : string)
-        (image : byte[])
         : (uint64 * int * bool) list
         =
         let _prefixMessages, prefixLoggerFactory =
@@ -285,7 +238,7 @@ module TestRaces =
 
         use _prefixLoggerFactoryResource = prefixLoggerFactory
 
-        let snapshot = firstFork prefixLoggerFactory config sourceName image
+        let snapshot = TestScheduleFork.firstFork prefixLoggerFactory machine sourceName
 
         seeds
         |> List.map (fun seed ->
@@ -321,15 +274,12 @@ module TestRaces =
         // `accept4` made with FD_CLOEXEC, and the thread takes the signal as the call returns.
         // Every schedule exits cleanly, and some schedule must finish the accept owing that
         // return, or this checks nothing.
-        let image = compileImage acceptMeetsSigterm
-
         let runs =
             sweepPctNoticing
                 (fun before _ after -> finishedAcceptOwingReturn before after)
                 pctSeedSweep
-                guestConfig
+                TestScheduleFork.Machine.Default
                 acceptMeetsSigterm
-                image
 
         for seed, exitCode, _ in runs do
             (seed, exitCode) |> shouldEqual (seed, 0)
@@ -367,20 +317,16 @@ module TestRaces =
         let image = compileImage sourceName
         runRealRuntime sourceName image |> shouldEqual 0
 
-        let config =
-            { guestConfig with
-                Kernel =
-                    { guestConfig.Kernel with
-                        ProcessorCount = 4
-                    }
-            }
-
         // Waiting threads spin for thousands of steps, so a seed costs far more here than in the other
         // sweeps.
         let seeds = List.take 4 pctSeedSweep
 
         let runs =
-            sweepPctNoticing (fun before thread _ -> multipliedToBackOff before thread) seeds config sourceName image
+            sweepPctNoticing
+                (fun before thread _ -> multipliedToBackOff before thread)
+                seeds
+                TestScheduleFork.Machine.FourProcessors
+                sourceName
 
         for seed, exitCode, _ in runs do
             (seed, exitCode) |> shouldEqual (seed, 0)
@@ -437,7 +383,7 @@ module TestRaces =
             // Each outcome is common here, and a seed costs tens of thousands of steps.
             | EmulatedRuntime.Net11 -> List.take 16 pctSeedSweep
 
-        sweepPctNoticing (fun _ _ _ -> false) seeds guestConfig sourceName image
+        sweepPctNoticing (fun _ _ _ -> false) seeds TestScheduleFork.Machine.Default sourceName
         |> List.map (fun (_, exitCode, _) -> exitCode)
         |> Set.ofList
         |> shouldEqual possible
@@ -504,8 +450,7 @@ module TestRaces =
         // resumption: a thread parked on the initialiser has to be woken and
         // has to re-execute its `newobj` correctly, under every interleaving
         // PCT reaches, not merely under the default round-robin.
-        let image = compileImage "NewobjCctorRace.cs"
-        let observed = sweepPctExitCodes "NewobjCctorRace.cs" image
+        let observed = sweepPctExitCodes "NewobjCctorRace.cs"
 
         if observed <> newobjCctorRaceLegalOutcomes then
             let missing = Set.difference newobjCctorRaceLegalOutcomes observed
@@ -554,8 +499,7 @@ module TestRaces =
         // The sweep is what turns "does not deadlock under round-robin" into "does not deadlock
         // under any interleaving PCT reaches": which thread closes the wait cycle, and whether
         // the other was speculatively woken in between, both depend on the schedule.
-        let image = compileImage "CyclicCctorAcrossThreads.cs"
-        let observed = sweepPctExitCodes "CyclicCctorAcrossThreads.cs" image
+        let observed = sweepPctExitCodes "CyclicCctorAcrossThreads.cs"
 
         if observed <> cyclicCctorAcrossThreadsLegalOutcomes then
             let missing = Set.difference cyclicCctorAcrossThreadsLegalOutcomes observed

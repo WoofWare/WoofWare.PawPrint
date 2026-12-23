@@ -47,8 +47,8 @@ module TestClockJitterFindsBugs =
             (GuestFramework.PinnedPackOf KernelConfig.Default.UnixPlatform)
             GuestApplication.InMemory
 
-    /// A compiled guest. Compilation is the expensive part of a sweep, so each
-    /// of these is a module-level binding and so happens once.
+    /// A guest, compiled for `runFromScratch`. Compilation is the expensive part
+    /// of a sweep, so each of these is a module-level binding and so happens once.
     type private Guest =
         {
             SourceName : string
@@ -128,20 +128,8 @@ module TestClockJitterFindsBugs =
         let _messages, prefixLoggerFactory = LoggerFactory.makeTest ()
         use _prefixLoggerFactoryResource = prefixLoggerFactory
 
-        use peImage = new MemoryStream (guest.Image)
-
         let snapshot =
-            match
-                Program.runToFirstFork
-                    prefixLoggerFactory
-                    (Some guest.SourceName)
-                    peImage
-                    (GuestConfig.Default (dotnetRuntimes ()))
-            with
-            | Program.PrefixOutcome.ForkedAt snapshot -> snapshot
-            | other ->
-                failwith
-                    $"%s{guest.SourceName} was expected to reach a fork point (it starts a worker and waits on it), but: %A{other}"
+            TestScheduleFork.firstFork prefixLoggerFactory TestScheduleFork.Machine.Default guest.SourceName
 
         let observed = ConcurrentBag<uint64 * Ending> ()
 
