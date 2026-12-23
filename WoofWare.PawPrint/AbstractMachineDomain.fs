@@ -152,14 +152,17 @@ type AesKeySize =
         | AesKeySize.Aes192 -> "AES-192"
         | AesKeySize.Aes256 -> "AES-256"
 
-/// A block cipher, whose key has the length the case says.
+/// A block cipher, with the length of its key.
 [<RequireQualifiedAccess>]
 type BlockCipher =
     | Aes of AesKeySize
+    /// Triple DES (FIPS 46-3) under three DES keys.
+    | TripleDes
 
     override this.ToString () =
         match this with
         | BlockCipher.Aes size -> string<AesKeySize> size
+        | BlockCipher.TripleDes -> "3DES"
 
 /// The modes of operation that make a cipher out of a block cipher without authenticating anything
 /// (NIST SP 800-38A).
@@ -169,7 +172,7 @@ type BlockCipherMode =
     | Cbc
     /// Cipher feedback, a byte at a time.
     | Cfb8
-    /// Cipher feedback, a whole block at a time: AES's CFB128.
+    /// Cipher feedback, a whole block at a time: AES's CFB128, and triple DES's CFB64.
     | CfbBlock
 
     override this.ToString () =

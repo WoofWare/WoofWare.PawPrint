@@ -60,6 +60,7 @@
     <Compile Include="Pbkdf2.fs" />
     <Compile Include="AesBlockCipher.fs" />
     <Compile Include="AesGcmState.fs" />
+    <Compile Include="TripleDesBlockCipher.fs" />
     <Compile Include="EvpCipherRegistry.fs" />
     <Compile Include="TypeHandleRegistry.fs" />
     <Compile Include="FieldHandleRegistry.fs" />
