@@ -4794,7 +4794,7 @@ and CliValueType =
         )
 
     /// `native`, or if PawPrint cannot classify the field, a form at least as large and as aligned as
-    /// the one CoreCLR gives it. That is an `Error` still for a field which may be of any size.
+    /// the one CoreCLR gives it in the native layout of a type which is not blittable. That is an `Error` still for a field which may be of any size.
     ///
     /// No type's native layout shrinks when a field of it grows or becomes more aligned, so laying a
     /// type out with these forms gives an upper bound on its native size.
@@ -4808,12 +4808,16 @@ and CliValueType =
         =
         match native with
         | Result.Ok _ -> native
-        | Result.Error _ ->
+        | Result.Error reason ->
 
         match field.MarshallingDescriptor, field.Contents with
         // An inline buffer which is itself over the limit, or whose elements PawPrint does not size.
         | Some (FieldMarshalDescriptor.ByValTStr _), _
         | Some (FieldMarshalDescriptor.ByValArray _), _ -> native
+        // CoreCLR asks `MarshalInfo` about each field of the type and of its bases, blittable ones
+        // included (`ParseNativeType`, fieldmarshaler.cpp).
+        | _, CliType.ValueType vt when CliValueType.ExceedsMarshalInfoLimit vt ->
+            Result.Ok (MarshalFieldNative.Illegal reason)
         | _, CliType.ValueType vt ->
             match vt._Storage with
             | CliValueTypeStorage.RawBytes _ ->
@@ -4878,19 +4882,10 @@ and CliValueType =
             let largest =
                 levels
                 |> List.map (fun (level, fields) ->
-                    // A type with an illegal field is not blittable, so CoreCLR asks `MarshalInfo`
-                    // about its other fields.
-                    let isConverted = (CliValueType.FirstIllegalField fields).IsSome
-
                     level,
                     fields
                     |> List.map (fun (field, native) ->
-                        match native, field.Contents with
-                        | Result.Error reason, CliType.ValueType vt when
-                            isConverted && CliValueType.ExceedsMarshalInfoLimit vt
-                            ->
-                            field, Result.Ok (MarshalFieldNative.Illegal reason)
-                        | _, _ -> field, CliValueType.LargestNative concreteTypes assemblies corelib field native
+                        field, CliValueType.LargestNative concreteTypes assemblies corelib field native
                     )
                 )
 

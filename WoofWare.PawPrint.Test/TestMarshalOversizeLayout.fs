@@ -315,6 +315,32 @@ module TestMarshalOversizeLayout =
                     illegal
                 ]
 
+            // The same, with the illegal field and the oversized one in different classes of a chain.
+            for name, bytes, expected in [ "Below", 1L, Expected.Agree ; "Over", 6L, Expected.OutOfMemory ] do
+                let large =
+                    [
+                        "public Fieldless F;"
+                        byValArray "long" 0xffffffdL "L"
+                        byValArray "byte" bytes "B"
+                    ]
+
+                let packedClass = declare "LayoutKind.Sequential, Pack = 1" "class"
+
+                let derived (name : string) (parent : string) (fields : string list) : Shape =
+                    let fields = String.concat " " fields
+
+                    {
+                        Name = name
+                        Declaration =
+                            $"[StructLayout(LayoutKind.Sequential, Pack = 1)] public class %s{name} : %s{parent} {{ %s{fields} }}"
+                        Expected = expected
+                    }
+
+                packedClass $"IllegalBase%s{name}" Expected.Agree [ illegal ]
+                derived $"LargeOverIllegalBase%s{name}" $"IllegalBase%s{name}" large
+                packedClass $"LargeIllegalBase%s{name}" expected (large @ [ illegal ])
+                derived $"EmptyOverLargeIllegalBase%s{name}" $"LargeIllegalBase%s{name}" []
+
             // Each is laid out exactly at the limit, or just below it, with a field PawPrint does not
             // size: by its declared size, and by fields that overlap.
             for size in [ limit - 1L ; limit ] do
