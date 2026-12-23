@@ -31,12 +31,12 @@ using System.Runtime.InteropServices;
 //
 // What no guest can see — that the orphan's *ancestors* stay alive, and that
 // they are collected together — is asserted on the terminal state; see
-// `TestImpureCases.assertRmDirOrphanChainSurvives`.
+// `assertRmDirOrphanChainSurvives` in RmDirOrphanSeeded.fs.
 //
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): work/inner/ (empty), and the current directory is
+// Seed (see RmDirOrphanSeeded.fs): work/inner/ (empty), and the current directory is
 // "/work/inner".
 class Program
 {

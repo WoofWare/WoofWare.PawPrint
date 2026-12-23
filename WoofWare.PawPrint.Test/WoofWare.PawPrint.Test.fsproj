@@ -79,6 +79,8 @@
     <Compile Include="TestParkedOn.fs" />
     <Compile Include="DifferentialOracle.fs" />
     <Compile Include="ImpureCase.fs" />
+    <Compile Include="ImpureGuestDiscovery.fs" />
+    <Compile Include="TestImpureGuestDiscovery.fs" />
     <Compile Include="TestDifferentialOracle.fs" />
     <Compile Include="TestBoundedRun.fs" />
     <Compile Include="TestUnsafeAccessorSharedGenericVirtual.fs" />
@@ -631,6 +633,8 @@
     <Compile Include="TestPureCases.fs" />
     <Compile Include="TestFSharpPureCases.fs" />
     <Compile Include="TestConsumerCases.fs" />
+    <!-- In no particular order: see ImpureGuestsAttribute. -->
+    <Compile Include="sourcesImpure\*.fs" />
     <Compile Include="TestImpureCases.fs" />
     <Compile Include="TestSignalTerminatedCases.fs" />
     <Compile Include="TestLibcKillRefusals.fs" />

@@ -22,7 +22,7 @@ using System.Runtime.InteropServices;
 // The exit code is the index of the first check that failed; 0 means all
 // passed. Kept below 128, since an exit code is eight bits.
 //
-// Seed (see TestImpureCases): d/ (empty), f (a file), ld -> d, dang -> nx,
+// Seed (see RmDirWiringSeeded.fs): d/ (empty), f (a file), ld -> d, dang -> nx,
 // cyc -> cyc, lroot -> "/", stamped/ (empty), nowrite/ (0o555, holding kdir/
 // and kid). The
 // current directory is "/".
