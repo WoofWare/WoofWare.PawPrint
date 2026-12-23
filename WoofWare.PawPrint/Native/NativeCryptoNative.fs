@@ -7,7 +7,7 @@ open System.Collections.Immutable
 /// The `libSystem.Security.Cryptography.Native.OpenSsl` shim: the EVP digest entry points
 /// `System.Security.Cryptography` reaches on Linux (`Interop.EVP.cs`,
 /// `Interop.EVP.DigestAlgs.cs`), the HMAC ones (`Interop.Hmac.cs`), `CryptoNative_Pbkdf2`, the
-/// `EVP_KDF` ones for HKDF (`Interop.EVP.Kdf.cs`), and the
+/// `EVP_KDF` ones for HKDF and KBKDF (`Interop.EVP.Kdf.cs`), and the
 /// EVP cipher ones for AES, triple DES and ChaCha20-Poly1305 (`Interop.EVP.Cipher.cs`). Also
 /// the `CryptoNative_EnsureOpenSslInitialized` call that `Interop.CryptoInitializer`'s class
 /// constructor makes before any of them (every other `Interop.Crypto` member is preceded by that
@@ -1234,13 +1234,31 @@ module NativeCryptoNative =
         | ExpandOnly
         | ExtractOnly
 
-    /// A pointer and the number of bytes at it, as an `Hkdf` entry point is given them.
-    type private HkdfInput =
+    /// A pointer and the number of bytes at it, as a key derivation entry point is given them.
+    type private KdfInput =
         {
             Name : string
             Pointer : CliType
             Length : int
         }
+
+    /// Checks that `kdf` is the `EVP_KDF*` for `algorithm`, and that the guest still holds a reference to it.
+    let private requireKdf
+        (operation : string)
+        (algorithm : EvpKdfAlgorithm)
+        (kdf : CliType)
+        (state : IlMachineState)
+        : unit
+        =
+        match openSslPointerArgument operation "kdf" kdf with
+        | OpenSslPointerArgument.Pointer (OpenSslPointer.EvpKdf actual) when actual = algorithm ->
+            requireKdfReferences operation algorithm state |> ignore<int>
+        | OpenSslPointerArgument.Null ->
+            failwith
+                $"%s{operation}: kdf is a null EVP_KDF. CoreLib derives keys for itself when there is no %O{algorithm}, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model."
+        | OpenSslPointerArgument.Pointer other ->
+            failwith
+                $"%s{operation}: kdf is %O{other} rather than the EVP_KDF for %O{algorithm}. Pass the pointer CryptoNative_EvpKdfFetch returns for \"%O{algorithm}\"."
 
     /// `HkdfCore`, which the three entry points share: `EVP_KDF_derive`. Whatever it cannot do answers 0
     /// and writes nothing, and so does an OpenSSL without it, whatever the arguments are.
@@ -1249,11 +1267,11 @@ module NativeCryptoNative =
         (operation : string)
         (mode : HkdfMode)
         (kdf : CliType)
-        (key : HkdfInput)
+        (key : KdfInput)
         (algorithm : CliType)
-        (salt : HkdfInput option)
-        (info : HkdfInput option)
-        (destination : HkdfInput)
+        (salt : KdfInput option)
+        (info : KdfInput option)
+        (destination : KdfInput)
         : NativeHandlerResult
         =
         let state = ctx.State
@@ -1262,21 +1280,13 @@ module NativeCryptoNative =
             pushInt32 0 ctx state
         else
 
-        match openSslPointerArgument operation "kdf" kdf with
-        | OpenSslPointerArgument.Pointer (OpenSslPointer.EvpKdf EvpKdfAlgorithm.Hkdf) ->
-            requireKdfReferences operation EvpKdfAlgorithm.Hkdf state |> ignore<int>
-        | OpenSslPointerArgument.Null ->
-            failwith
-                $"%s{operation}: kdf is a null EVP_KDF. CoreLib derives keys for itself when there is no HKDF, so this is a hand-rolled P/Invoke. The shim's C passes the null on to OpenSSL, whose answer PawPrint does not model."
-        | OpenSslPointerArgument.Pointer other ->
-            failwith
-                $"%s{operation}: kdf is %O{other} rather than the EVP_KDF for HKDF. Pass the pointer CryptoNative_EvpKdfFetch returns for \"HKDF\"."
+        requireKdf operation EvpKdfAlgorithm.Hkdf kdf state
 
         let algorithm =
             stringArgument ctx operation "algorithm" algorithm state
             |> digestOfName operation
 
-        let isNull (input : HkdfInput) : bool =
+        let isNull (input : KdfInput) : bool =
             NativeSystemNative.bufferPointerArgument operation input.Name input.Pointer = BufferPointer.RawAddress 0UL
 
         for input in [ key ; destination ] do
@@ -1289,16 +1299,16 @@ module NativeCryptoNative =
                 $"%s{operation}: %s{key.Name} is null, and %s{key.Name}Length is %d{key.Length}. CoreLib passes a span, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
 
         // The C leaves out a salt or an info that is null or whose length is not positive.
-        let optional (input : HkdfInput option) : HkdfInput option =
+        let optional (input : KdfInput option) : KdfInput option =
             input |> Option.filter (fun input -> input.Length > 0 && not (isNull input))
 
         let salt = optional salt
         let info = optional info
 
-        let bytesOf (input : HkdfInput) : ImmutableArray<byte> =
+        let bytesOf (input : KdfInput) : ImmutableArray<byte> =
             bytesArgument ctx operation input.Name input.Pointer $"%s{input.Name}Length" input.Length state
 
-        let bytesOfOptional (input : HkdfInput option) : ImmutableArray<byte> =
+        let bytesOfOptional (input : KdfInput option) : ImmutableArray<byte> =
             input |> Option.map bytesOf |> Option.defaultValue ImmutableArray<byte>.Empty
 
         // OpenSSL takes the key, the salt and the info in turn, and reads no more after one it cannot use. It
@@ -1350,7 +1360,7 @@ module NativeCryptoNative =
         |> NativeSystemNative.writeBytesThrough ctx operation storage output
         |> pushInt32 1 ctx
 
-    let private hkdfInput (operation : string) (name : string) (pointer : CliType) (length : CliType) : HkdfInput =
+    let private kdfInput (operation : string) (name : string) (pointer : CliType) (length : CliType) : KdfInput =
         {
             Name = name
             Pointer = pointer
@@ -1385,11 +1395,11 @@ module NativeCryptoNative =
                 operation
                 HkdfMode.ExtractAndExpand
                 args.[0]
-                (hkdfInput operation "ikm" args.[1] args.[2])
+                (kdfInput operation "ikm" args.[1] args.[2])
                 args.[3]
-                (Some (hkdfInput operation "salt" args.[4] args.[5]))
-                (Some (hkdfInput operation "info" args.[6] args.[7]))
-                (hkdfInput operation "destination" args.[8] args.[9])
+                (Some (kdfInput operation "salt" args.[4] args.[5]))
+                (Some (kdfInput operation "info" args.[6] args.[7]))
+                (kdfInput operation "destination" args.[8] args.[9])
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, byte*, byte*, int, byte*, int, byte*, int)"
 
     let private hkdfExpand (ctx : NativeCallContext) : NativeHandlerResult =
@@ -1417,11 +1427,11 @@ module NativeCryptoNative =
                 operation
                 HkdfMode.ExpandOnly
                 args.[0]
-                (hkdfInput operation "prk" args.[1] args.[2])
+                (kdfInput operation "prk" args.[1] args.[2])
                 args.[3]
                 None
-                (Some (hkdfInput operation "info" args.[4] args.[5]))
-                (hkdfInput operation "destination" args.[6] args.[7])
+                (Some (kdfInput operation "info" args.[4] args.[5]))
+                (kdfInput operation "destination" args.[6] args.[7])
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, byte*, byte*, int, byte*, int)"
 
     let private hkdfExtract (ctx : NativeCallContext) : NativeHandlerResult =
@@ -1449,12 +1459,96 @@ module NativeCryptoNative =
                 operation
                 HkdfMode.ExtractOnly
                 args.[0]
-                (hkdfInput operation "ikm" args.[1] args.[2])
+                (kdfInput operation "ikm" args.[1] args.[2])
                 args.[3]
-                (Some (hkdfInput operation "salt" args.[4] args.[5]))
+                (Some (kdfInput operation "salt" args.[4] args.[5]))
                 None
-                (hkdfInput operation "destination" args.[6] args.[7])
+                (kdfInput operation "destination" args.[6] args.[7])
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, byte*, byte*, int, byte*, int)"
+
+    let private kbkdfHmacOneShot (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int32_t CryptoNative_KbkdfHmacOneShot(EVP_KDF* kdf, uint8_t* key, int32_t keyLength, char*
+        // algorithm, uint8_t* label, int32_t labelLength, uint8_t* context, int32_t contextLength, uint8_t*
+        // destination, int32_t destinationLength)`: `EVP_KDF_derive`. The C screens nothing, but asserts
+        // that no length is negative, that none is 0 for the output, and that no pointer is null unless
+        // its length is 0. It makes an empty key a zero byte, which is the same key to HMAC.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32) ->
+            let operation = "CryptoNative_KbkdfHmacOneShot"
+            let args = instruction.Arguments
+
+            if not (OpenSslVersion.hasEvpKdf state.Kernel.OpenSslVersion) then
+                // The C has nothing to call, and does not look at its arguments.
+                pushInt32 0 ctx state
+            else
+
+            requireKdf operation EvpKdfAlgorithm.Kbkdf args.[0] state
+            let destination = kdfInput operation "destination" args.[8] args.[9]
+
+            if destination.Length < 1 || destination.Length > Kbkdf.LongestOutput then
+                failwith
+                    $"%s{operation}: destinationLength is %d{destination.Length}. CoreLib asks for 1 to %d{Kbkdf.LongestOutput} bytes, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+            let bytesOf (name : string) (pointer : CliType) (length : CliType) : ImmutableArray<byte> =
+                let input = kdfInput operation name pointer length
+
+                if input.Length < 0 then
+                    failwith
+                        $"%s{operation}: %s{name}Length is %d{input.Length}, which is negative. CoreLib passes a span's length, so this is a hand-rolled P/Invoke, and PawPrint does not model what OpenSSL does with it."
+
+                if
+                    input.Length > 0
+                    && NativeSystemNative.bufferPointerArgument operation name pointer = BufferPointer.RawAddress 0UL
+                then
+                    failwith
+                        $"%s{operation}: %s{name} is null, and %s{name}Length is %d{input.Length}. CoreLib passes a span, so this is a hand-rolled P/Invoke, and PawPrint does not model OpenSSL's answer."
+
+                bytesArgument ctx operation name pointer $"%s{name}Length" input.Length state
+
+            let key = bytesOf "key" args.[1] args.[2]
+
+            let algorithm =
+                stringArgument ctx operation "algorithm" args.[3] state
+                |> digestOfName operation
+
+            let label = bytesOf "label" args.[4] args.[5]
+            let context = bytesOf "context" args.[6] args.[7]
+
+            let storage =
+                NativeSystemNative.bufferPointerArgument operation destination.Name destination.Pointer
+                |> NativeSystemNative.requireUnscreenedStorage operation destination.Name
+
+            // Refused before the derivation rather than after it, which can be long.
+            NativeSystemNative.requireBufferRoom
+                ctx
+                operation
+                NativeSystemNative.BufferTransfer.Into
+                storage
+                destination.Length
+                state
+
+            state
+            |> NativeSystemNative.writeBytesThrough
+                ctx
+                operation
+                storage
+                (Kbkdf.derive algorithm key label context destination.Length)
+            |> pushInt32 1 ctx
+        | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, byte*, byte*, int, byte*, int, byte*, int)"
 
     /// The handle an `EVP_CIPHER_CTX*` argument names, for an entry point whose C screens a null one,
     /// which is `None`.
@@ -2318,6 +2412,8 @@ module NativeCryptoNative =
             hkdfExpand
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_HkdfExtract"),
             hkdfExtract
+            NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_KbkdfHmacOneShot"),
+            kbkdfHmacOneShot
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes128Ecb"),
             evpCipher (EvpCipherAlgorithm.Block (BlockCipher.Aes AesKeySize.Aes128, BlockCipherMode.Ecb))
             NativeIdentity.PInvoke ("libSystem.Security.Cryptography.Native.OpenSsl", "CryptoNative_EvpAes128Cbc"),
