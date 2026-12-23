@@ -853,16 +853,10 @@ module TestStoreWidthThroughFieldByref =
         with ex when refusalDiagnostics |> List.exists ex.Message.Contains ->
             None
 
-    /// What became of a store that real .NET performs.
-    [<RequireQualifiedAccess>]
-    type private Outcome =
-        | Served
-        | Refused
-
-    /// The store of `case`, made after a pointer has been stored in the field it names. A pointer
-    /// has no bytes, so PawPrint may refuse the store; if it serves it, the storage is what real
-    /// .NET leaves, every field of its declared type.
-    let private checkStoreOverAPointerIsExactOrRefused (shape : PointerShape) (case : Case) : Outcome =
+    /// The store of `case`, made after a pointer has been stored in the field it names. Real .NET
+    /// performs it. The pointer's bytes are not numbers, so PawPrint has no bytes to leave where
+    /// the store does not reach, and none to give up where it does: it refuses the store.
+    let private checkStoreOverAPointerIsRefused (shape : PointerShape) (case : Case) : unit =
         let state, roots = allocate case
         let dest = destination case roots
 
@@ -876,23 +870,15 @@ module TestStoreWidthThroughFieldByref =
 
         let state = IlMachineState.writeManagedByrefWithBase bct state dest pointer
 
-        let stored = storedBytes case
-        let expected = containerImage case
-        Array.blit stored 0 expected (storeAddress case) stored.Length
-
-        let written = servedOrRefused (fun () -> write case state dest)
-
-        match written with
-        | None -> Outcome.Refused
-        | Some state ->
-            assertStorageIs case roots state expected
-            Outcome.Served
+        match servedOrRefused (fun () -> write case state dest) with
+        | None -> ()
+        | Some _ -> failwith $"served a store of another width over a pointer the field held: %O{case}"
 
     /// A store wider or narrower than the field its byref names, over a pointer the field held.
     /// Half the cases store zero bytes, the one run of bytes that storage with no byte image can
     /// be cleared by.
     [<Test>]
-    let ``a store of another width over a pointer the field held is exact or refused`` () : unit =
+    let ``a store of another width over a pointer the field held is refused`` () : unit =
         let caseGen : Gen<PointerShape * bool * Case> =
             gen {
                 let! shape = Gen.elements [ PointerShape.Bare ; PointerShape.Wrapped ]
@@ -920,7 +906,7 @@ module TestStoreWidthThroughFieldByref =
                 (Config.QuickThrowOnFailure.WithMaxTest 2000)
                 (Arb.fromGen caseGen)
                 (fun (cover : RootKind * bool * bool -> unit) (shape : PointerShape, zero : bool, case : Case) ->
-                    checkStoreOverAPointerIsExactOrRefused shape case |> ignore<Outcome>
+                    checkStoreOverAPointerIsRefused shape case
                     cover (case.RootKind, zero, (storedBytes case).Length > 8)
                 )
 
@@ -936,9 +922,9 @@ module TestStoreWidthThroughFieldByref =
 
     /// `stobj` of a struct wider than an array element, through a bare byref to the element, after
     /// a pointer has been stored in a field of it. The store runs on into the next element, and
-    /// the array serves it. Half the cases store zero bytes.
+    /// is refused for the pointer it would write over. Half the cases store zero bytes.
     [<Test>]
-    let ``a store wider than an array element over a pointer a field of it held is exact or refused`` () : unit =
+    let ``a store wider than an array element over a pointer a field of it held is refused`` () : unit =
         let caseGen : Gen<PointerShape * bool * Case> =
             gen {
                 let! shape = Gen.elements [ PointerShape.Bare ; PointerShape.Wrapped ]
@@ -970,9 +956,8 @@ module TestStoreWidthThroughFieldByref =
                 return shape, zero, case
             }
 
-        let check (shape : PointerShape) (case : Case) : Outcome =
+        let check (shape : PointerShape) (case : Case) : unit =
             let state, roots = allocate case
-            let _, size = outerLayout case
 
             let element : AddressedByref =
                 {
@@ -983,24 +968,16 @@ module TestStoreWidthThroughFieldByref =
             let state =
                 IlMachineState.writeManagedByrefWithBase bct state (destination case roots) (pointerTo shape element)
 
-            let stored = storedBytes case
-            let expected = containerImage case
-            Array.blit stored 0 expected (rootIndex case * size) stored.Length
-
-            let written = servedOrRefused (fun () -> write case state element)
-
-            match written with
-            | None -> Outcome.Refused
-            | Some state ->
-                assertStorageIs case roots state expected
-                Outcome.Served
+            match servedOrRefused (fun () -> write case state element) with
+            | None -> ()
+            | Some _ -> failwith $"served a store wider than an array element over a pointer it held: %O{case}"
 
         let coverage =
             CoverageSample.check
                 (Config.QuickThrowOnFailure.WithMaxTest 1000)
                 (Arb.fromGen caseGen)
                 (fun (cover : PointerShape * bool -> unit) (shape : PointerShape, zero : bool, case : Case) ->
-                    check shape case |> ignore<Outcome>
+                    check shape case
                     cover (shape, zero)
                 )
 
