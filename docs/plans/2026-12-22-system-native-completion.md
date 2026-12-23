@@ -40,8 +40,9 @@ Names omit the `SystemNative_` prefix. Groups 1 to 3 are done.
 3. **Paths and metadata.** `UTimensat`, `FUTimens`, `LChflags`, `FChflags`, `MkFifo`, and .NET 11's `OpenAt`,
    `MkDirAt`, `UnlinkAt`.
 4. **Vectored files.** `PReadV`, `PWriteV`, and .NET 11's `ReadV`, `WriteV`, `ReadFromNonblocking`,
-   `WriteToNonblocking`. One `preadv` is not several `pread`s: whether another thread can run between the vectors, and
-   which fault stops it, are the kernel's to say. Decide between a kernel `preadv` and a composition proved equal to it.
+   `WriteToNonblocking`. The first two are done, over the kernel's `preadv` and `pwritev`: one `preadv` is not several
+   `pread`s, since another thread could run between them. `ReadV` and `WriteV` need the kernel to gain `readv` and
+   `writev`, which unlike the first two can sleep. The other two are the shim's loops over `read` or `write` and `poll`.
 5. **libc compositions over system calls the kernel has.** `RealPath`, `MkdTemp`, `MksTemps`, `GetSocketType`,
    `GetRawSockOpt`, `SetRawSockOpt`, `GetBootTimeTicks`, `SetEUid`. `mkdtemp`'s and `mkstemps`' names are random on a
    real system, so they must come from the emulated entropy.

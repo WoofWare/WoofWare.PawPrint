@@ -979,6 +979,116 @@ module NativeSystemNative =
             failwith
                 $"%s{operation}: the kernel asked for %d{range.ByteCount} bytes of %O{buffer}, which names no storage it copies from (this is a bug in the kernel library)."
 
+    /// The cell `offset` bytes into the caller's storage `structure`, read as
+    /// `template`, as `ldind` reads one: a struct holding pointers has no byte
+    /// image, and a pointer read as bytes would lose the storage it names.
+    let private storageCell
+        (ctx : NativeCallContext)
+        (operation : string)
+        (structure : ManagedPointerSource)
+        (offset : int)
+        (template : CliType)
+        (state : IlMachineState)
+        : CliType
+        =
+        // The offset is taken as a byte cursor even when it is 0: the bare
+        // pointer names the whole struct, not its first field.
+        structure
+        |> ManagedPointerByteView.addByteOffset
+            state
+            (NativeCall.requiredByteConcreteType operation ctx.BaseClassTypes state)
+            offset
+        |> ManagedPointerSource.requireAddressed
+        |> IlMachineState.readManagedByrefAs ctx.BaseClassTypes state template
+        |> CliType.unwrapPrimitiveLikeDeep
+
+    let private nativeIntTemplate : CliType =
+        CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
+
+    /// The `uintptr_t` `offset` bytes into the caller's storage `structure`,
+    /// which `name` says to a reader of a refusal.
+    let private uintptrCell
+        (ctx : NativeCallContext)
+        (operation : string)
+        (structure : ManagedPointerSource)
+        (offset : int)
+        (name : string)
+        (state : IlMachineState)
+        : uint64
+        =
+        match storageCell ctx operation structure offset nativeIntTemplate state with
+        | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim value)) -> uint64 value
+        | other ->
+            failwith
+                $"%s{operation}: `%s{name}` is %O{other}, which is not a verbatim uintptr_t. The kernel takes the count's bits, and PawPrint cannot materialise a provenance-tracked value to them."
+
+    /// The pointer `offset` bytes into the caller's storage `structure`, which
+    /// `name` says to a reader of a refusal.
+    let private pointerCell
+        (ctx : NativeCallContext)
+        (operation : string)
+        (structure : ManagedPointerSource)
+        (offset : int)
+        (name : string)
+        (state : IlMachineState)
+        : BufferPointer
+        =
+        storageCell ctx operation structure offset nativeIntTemplate state
+        |> bufferPointerArgument operation name
+
+    /// The first `count` of the shim's `IOVector`s, `{ uint8_t* Base; uintptr_t
+    /// Count; }`, at `vectors`, which `struct iovec` lays out alike. `name` is
+    /// what the C calls the array.
+    ///
+    /// Fails loudly for any `vectors` but guest storage.
+    let private ioVectorsAt
+        (ctx : NativeCallContext)
+        (operation : string)
+        (name : string)
+        (vectors : UserBuffer<KernelAddress>)
+        (count : int)
+        (state : IlMachineState)
+        : ImmutableArray<IoVector<KernelAddress>>
+        =
+        match vectors with
+        | UserBuffer.Mapped (KernelAddress.Guest storage) ->
+            let array = ManagedPointerSource.Byref storage
+
+            Seq.init
+                count
+                (fun i ->
+                    let element = bufferFieldAt ctx operation array (16 * i) state
+
+                    {
+                        VectorBase =
+                            pointerCell ctx operation element 0 $"%s{name}[%d{i}].Base" state
+                            |> BufferPointer.toUserBuffer
+                        VectorLength = uintptrCell ctx operation element 8 $"%s{name}[%d{i}].Count" state
+                    }
+                )
+            |> ImmutableArray.CreateRange
+        | other ->
+            failwith
+                $"%s{operation}: the kernel asked for %d{count} iovecs from %O{other}, which names no storage it copies from (this is a bug in the kernel library)."
+
+    /// The bytes of each iovec the kernel names, an empty range read from
+    /// nothing: an iovec of no bytes may have no storage at all.
+    let private gatherIoVectors
+        (ctx : NativeCallContext)
+        (operation : string)
+        (ranges : ImmutableArray<UserBuffer<KernelAddress> * CopyRange>)
+        (state : IlMachineState)
+        : ImmutableArray<ImmutableArray<byte>>
+        =
+        ranges
+        |> Seq.map (fun (buffer, range) ->
+            if range.ByteCount = 0 then
+                ImmutableArray.Empty
+            else
+                readAtKernelAddress ctx operation buffer range state
+        )
+        |> ImmutableArray.CreateRange
+
     /// `IsInBounds(sockAddr, socketAddressLen, &sockAddr->sa_family,
     /// sizeof_member(sockaddr, sa_family))` (pal_networking.c:692), which every
     /// entry point below applies before it reads or writes a blob's family.
@@ -5542,6 +5652,233 @@ module NativeSystemNative =
                 |> NativeHandlerResult.completed
         | _ -> NativeCall.refuseDeclaration ctx "int (nint, byte*, int, long)"
 
+    /// The iovec count the shim's `GetAllowedVectorCount` (pal_io.c) hands the
+    /// kernel for the caller's `vectorCount` of them: at most `IOV_MAX`, 1024 on
+    /// both platforms, and on Darwin only as many as total `INT_MAX` bytes,
+    /// which means reading their lengths.
+    let private allowedVectorCount
+        (ctx : NativeCallContext)
+        (operation : string)
+        (vectors : BufferPointer)
+        (vectorCount : int)
+        (state : IlMachineState)
+        : int
+        =
+        let allowed = min vectorCount 1024
+
+        match SimulatedUnixPlatform.flavour state.Kernel.UnixPlatform with
+        | SimulatedUnixFlavour.Linux -> allowed
+        | SimulatedUnixFlavour.Darwin ->
+
+        if allowed <= 0 then
+            allowed
+        else
+
+        let array =
+            match BufferPointer.dereferenceable vectors with
+            | Some storage -> storage
+            | None ->
+                failwith
+                    $"%s{operation}: `vectors` is %O{vectors}, which names no storage, with a vectorCount of %d{vectorCount}. Darwin's shim reads each vector's length itself, screening nothing, so a real run would fault; PawPrint does not model that fault. Pass a real array."
+
+        let rec within (index : int) (total : uint64) : int =
+            if index = allowed then
+                allowed
+            else
+
+            let element = bufferFieldAt ctx operation array (16 * index) state
+            // A `size_t` sum, which the C lets wrap.
+            let total =
+                total + uintptrCell ctx operation element 8 $"vectors[%d{index}].Count" state
+
+            if total > uint64 System.Int32.MaxValue then
+                index
+            else
+                within (index + 1) total
+
+        within 0 0UL
+
+    let private pReadV (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int64_t SystemNative_PReadV(intptr_t fd, IOVector* vectors, int32_t
+        // vectorCount, int64_t fileOffset)` (pal_io.c): an EINTR-retrying
+        // `preadv(2)` of as many iovecs as `GetAllowedVectorCount` allows.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
+            let operation = "SystemNative_PReadV"
+            let fd = fdArgument operation instruction.Arguments.[0]
+            let vectors = bufferPointerArgument operation "vectors" instruction.Arguments.[1]
+            let vectorCount = NativeCall.int32Argument operation instruction.Arguments.[2]
+            let fileOffset = NativeCall.int64Argument operation instruction.Arguments.[3]
+
+            let kernelCall (call : unit -> 'a) : 'a =
+                try
+                    call ()
+                with :? UnmodelledException as e ->
+                    KernelRefusal.failAdvising $"%s{operation}: fd %d{fd}" (BufferPointer.unmodelledHint vectors) e
+
+            let allowed = allowedVectorCount ctx operation vectors vectorCount state
+
+            let progress =
+                kernelCall (fun () ->
+                    UnixReadWrite.preadv
+                        (state.Kernel.Caller ctx.Thread)
+                        fd
+                        (BufferPointer.toUserBuffer vectors)
+                        allowed
+                        fileOffset
+                        state.Kernel.System
+                )
+
+            let filled, (answer, system) =
+                match progress with
+                | CallProgress.Answered answered -> ImmutableArray.Empty, answered
+                | CallProgress.NeedsCopyIn paused ->
+                    let copied =
+                        ioVectorsAt
+                            ctx
+                            operation
+                            "vectors"
+                            (BufferPointer.toUserBuffer vectors)
+                            (PausedPReadV.count paused)
+                            state
+
+                    copied, kernelCall (fun () -> UnixReadWrite.preadvWithVectors copied paused)
+
+            match answer with
+            | ReadFailed error ->
+                withErrno ctx error system state
+                |> IlMachineState.pushToEvalStack' (EvalStackValue.Int64 (Int64Source.Verbatim -1L)) ctx.Thread
+                |> NativeHandlerResult.completed
+            | Moved bytes ->
+
+            let moved = bytes.Length
+
+            // Each iovec is filled before the next takes a byte, and one the
+            // read does not reach is not resolved.
+            let state, stored =
+                ((withAnswered system state, 0), filled)
+                ||> Seq.fold (fun (state, stored) vector ->
+                    let taken = int (min vector.VectorLength (uint64 (moved - stored)))
+
+                    if taken = 0 then
+                        state, stored
+                    else
+
+                    match vector.VectorBase with
+                    | UserBuffer.Mapped (KernelAddress.Guest storage) ->
+                        let destination = ManagedPointerSource.Byref storage
+
+                        // Before the range is built, as `writeCopiedOutThrough` has it.
+                        requireBufferRoom ctx operation BufferTransfer.Into destination taken state
+
+                        writeBytesThrough ctx operation destination (CopyOutBytes.range stored taken bytes) state,
+                        stored + taken
+                    | other ->
+                        failwith
+                            $"%s{operation}: fd %d{fd}: the kernel read %d{taken} bytes into an iovec at %O{other}, which names no storage. Every such read is answered or refused before the transfer (this is an interpreter bug)."
+                )
+
+            if stored <> moved then
+                failwith
+                    $"%s{operation}: fd %d{fd}: the kernel read %d{moved} bytes into iovecs with room for %d{stored} (this is a bug in the kernel library)."
+
+            state
+            |> IlMachineState.pushToEvalStack' (EvalStackValue.Int64 (Int64Source.Verbatim (int64 moved))) ctx.Thread
+            |> NativeHandlerResult.completed
+        | _ -> NativeCall.refuseDeclaration ctx "long (nint fd, IOVector* vectors, int vectorCount, long fileOffset)"
+
+    let private pWriteV (ctx : NativeCallContext) : NativeHandlerResult =
+        let state = ctx.State
+        let instruction = ctx.Instruction
+        let signature = instruction.ExecutingMethod.Signature
+
+        match signature.ParameterTypes, signature.ReturnType with
+        // `int64_t SystemNative_PWriteV(intptr_t fd, IOVector* vectors, int32_t
+        // vectorCount, int64_t fileOffset)` (pal_io.c): as `SystemNative_PReadV`,
+        // of `pwritev(2)`.
+        | [ ConcreteIntPtr state.TypeSystem.ConcreteTypes
+            ConcretePointer _
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int32
+            ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64 ],
+          MethodReturnType.Returns (ConcretePrimitive state.TypeSystem.ConcreteTypes PrimitiveType.Int64) ->
+            let operation = "SystemNative_PWriteV"
+            let fd = fdArgument operation instruction.Arguments.[0]
+            let vectors = bufferPointerArgument operation "vectors" instruction.Arguments.[1]
+            let vectorCount = NativeCall.int32Argument operation instruction.Arguments.[2]
+            let fileOffset = NativeCall.int64Argument operation instruction.Arguments.[3]
+
+            let kernelCall (call : unit -> 'a) : 'a =
+                try
+                    call ()
+                with :? UnmodelledException as e ->
+                    KernelRefusal.failAdvising
+                        $"%s{operation}: fd %d{fd}"
+                        (KernelRefusal.advising
+                            [
+                                BufferPointer.unmodelledHint vectors
+                                "If the kernel says the file would be longer than it can represent: that is reachable from the BCL, since `RandomAccess.Write` passes the guest's own offset through; represent file contents sparsely (issue #956) before answering it."
+                                darwinRowAdvice state.Kernel.UnixPlatform
+                            ])
+                        e
+
+            let finish
+                (answer : WriteAnswer, system : UnixSystem<ThreadId, NativeSignalHandler, KernelAddress>)
+                : NativeHandlerResult
+                =
+                match answer with
+                | WriteAnswer.Failed error ->
+                    withErrno ctx error system state
+                    |> IlMachineState.pushToEvalStack' (EvalStackValue.Int64 (Int64Source.Verbatim -1L)) ctx.Thread
+                    |> NativeHandlerResult.completed
+                | WriteAnswer.Completed written ->
+                    withAnswered system state
+                    |> IlMachineState.pushToEvalStack' (EvalStackValue.Int64 (Int64Source.Verbatim written)) ctx.Thread
+                    |> NativeHandlerResult.completed
+
+            let allowed = allowedVectorCount ctx operation vectors vectorCount state
+
+            let progress =
+                kernelCall (fun () ->
+                    UnixReadWrite.pwritev
+                        (state.Kernel.Caller ctx.Thread)
+                        fd
+                        (BufferPointer.toUserBuffer vectors)
+                        allowed
+                        fileOffset
+                        state.Kernel.System
+                )
+
+            match progress with
+            | CallProgress.Answered answered -> finish answered
+            | CallProgress.NeedsCopyIn paused ->
+
+            let copied =
+                ioVectorsAt
+                    ctx
+                    operation
+                    "vectors"
+                    (BufferPointer.toUserBuffer vectors)
+                    (PausedPWriteV.count paused)
+                    state
+
+            match kernelCall (fun () -> UnixReadWrite.pwritevWithVectors copied paused) with
+            | CallProgress.Answered answered -> finish answered
+            | CallProgress.NeedsCopyIn paused ->
+
+            let bytes =
+                gatherIoVectors ctx operation (PausedPWriteVBytes.copyRanges paused) state
+
+            kernelCall (fun () -> UnixReadWrite.pwritevWithBytes bytes paused) |> finish
+        | _ -> NativeCall.refuseDeclaration ctx "long (nint fd, IOVector* vectors, int vectorCount, long fileOffset)"
+
     let private iNotifyInit (ctx : NativeCallContext) : NativeHandlerResult =
         let state = ctx.State
         let instruction = ctx.Instruction
@@ -8143,77 +8480,13 @@ module NativeSystemNative =
                 with :? UnmodelledException as e ->
                     refusing fd finishing e
 
-            // The cell at `offset` bytes into the caller's storage `structure`, read
-            // as `template`, as `ldind` reads one: a struct holding pointers has no
-            // byte image, and a pointer read as bytes would lose the storage it
-            // names. The offset is taken as a byte cursor even when it is 0: the
-            // bare pointer names the whole struct, not its first field.
-            let cellAt (structure : ManagedPointerSource) (offset : int) (template : CliType) : CliType =
-                structure
-                |> ManagedPointerByteView.addByteOffset
-                    state
-                    (NativeCall.requiredByteConcreteType operation ctx.BaseClassTypes state)
-                    offset
-                |> ManagedPointerSource.requireAddressed
-                |> IlMachineState.readManagedByrefAs ctx.BaseClassTypes state template
-                |> CliType.unwrapPrimitiveLikeDeep
-
             let int32At (structure : ManagedPointerSource) (offset : int) (name : string) : int =
-                match cellAt structure offset (CliType.Numeric (CliNumericType.Int32 0)) with
+                match storageCell ctx operation structure offset (CliType.Numeric (CliNumericType.Int32 0)) state with
                 | CliType.Numeric (CliNumericType.Int32 value) -> value
                 | other -> failwith $"%s{operation}: `%s{name}` read as %O{other}, not an int32_t"
 
-            let nativeIntTemplate =
-                CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim 0L))
-
-            let uintptrAt (structure : ManagedPointerSource) (offset : int) (name : string) : uint64 =
-                match cellAt structure offset nativeIntTemplate with
-                | CliType.Numeric (CliNumericType.NativeInt (NativeIntSource.Verbatim value)) -> uint64 value
-                | other ->
-                    failwith
-                        $"%s{operation}: `%s{name}` is %O{other}, which is not a verbatim uintptr_t. The kernel takes the count's bits, and PawPrint cannot materialise a provenance-tracked value to them."
-
             let pointerAt (structure : ManagedPointerSource) (offset : int) (name : string) : BufferPointer =
-                cellAt structure offset nativeIntTemplate
-                |> bufferPointerArgument operation name
-
-            // The first `count` of the caller's `IOVector`s, `{ uint8_t* Base;
-            // uintptr_t Count; }`, which `struct iovec` lays out alike.
-            let vectorsAt
-                (vectors : UserBuffer<KernelAddress>)
-                (count : int)
-                : ImmutableArray<IoVector<KernelAddress>>
-                =
-                match vectors with
-                | UserBuffer.Mapped (KernelAddress.Guest storage) ->
-                    let array = ManagedPointerSource.Byref storage
-
-                    Seq.init
-                        count
-                        (fun i ->
-                            let element = bufferFieldAt ctx operation array (16 * i) state
-
-                            {
-                                VectorBase = pointerAt element 0 $"IOVectors[%d{i}].Base" |> BufferPointer.toUserBuffer
-                                VectorLength = uintptrAt element 8 $"IOVectors[%d{i}].Count"
-                            }
-                        )
-                    |> ImmutableArray.CreateRange
-                | other ->
-                    failwith
-                        $"%s{operation}: the kernel asked for %d{count} iovecs from %O{other}, which names no storage it copies from (this is a bug in the kernel library)."
-
-            // The bytes of each iovec the kernel names, an empty range read from
-            // nothing: an iovec of no bytes may have no storage at all.
-            let gathered (ranges : ImmutableArray<UserBuffer<KernelAddress> * CopyRange>) =
-                ranges
-                |> Seq.map (fun (buffer, range) ->
-                    if range.ByteCount = 0 then
-                        ImmutableArray.Empty
-                    else
-                        readAtKernelAddress ctx operation buffer range state
-                )
-                |> ImmutableArray.CreateRange
+                pointerCell ctx operation structure offset name state
 
             /// What `fate` leaves the guest with, as `SystemNative_Send`'s
             /// `finish` does, storing through `sent`. `header` is the shim's
@@ -8315,12 +8588,20 @@ module NativeSystemNative =
                     kernelCall fd false (fun () -> UnixReadWrite.sendmsgWithName name paused)
                     |> advance fd header
                 | CallProgress.NeedsCopyIn (SendMsgCopy.Vectors paused) ->
-                    let vectors = vectorsAt header.MessageVectors (PausedSendMsgVectors.count paused)
+                    let vectors =
+                        ioVectorsAt
+                            ctx
+                            operation
+                            "IOVectors"
+                            header.MessageVectors
+                            (PausedSendMsgVectors.count paused)
+                            state
 
                     kernelCall fd false (fun () -> UnixReadWrite.sendmsgWithVectors vectors paused)
                     |> advance fd header
                 | CallProgress.NeedsCopyIn (SendMsgCopy.Bytes paused) ->
-                    let bytes = gathered (PausedSendMsgBytes.copyRanges paused)
+                    let bytes =
+                        gatherIoVectors ctx operation (PausedSendMsgBytes.copyRanges paused) state
 
                     kernelCall fd false (fun () -> UnixReadWrite.sendmsgWithBytes bytes paused)
                     |> finish fd header
@@ -8376,7 +8657,8 @@ module NativeSystemNative =
                 | CallProgress.NeedsCopyIn paused ->
                     // From the iovecs the send slept holding, which the kernel
                     // names.
-                    let bytes = gathered (PausedSendMsgBytes.copyRanges paused)
+                    let bytes =
+                        gatherIoVectors ctx operation (PausedSendMsgBytes.copyRanges paused) state
 
                     kernelCall fd true (fun () -> UnixReadWrite.sendmsgWithBytes bytes paused)
                     |> finish fd header
@@ -11077,6 +11359,8 @@ module NativeSystemNative =
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_FLock"), fLock
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_PRead"), pRead
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_PWrite"), pWrite
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_PReadV"), pReadV
+            NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_PWriteV"), pWriteV
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_INotifyInit"), iNotifyInit
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_INotifyAddWatch"), iNotifyAddWatch
             NativeIdentity.PInvoke ("libSystem.Native", "SystemNative_INotifyRemoveWatch"), iNotifyRemoveWatch

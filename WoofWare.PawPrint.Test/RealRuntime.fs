@@ -921,7 +921,7 @@ module RealRuntime =
                 match entry with
                 | SeedEntry.CharacterDevice (number, _, _) ->
                     failwith
-                        $"The filesystem seed declares %s{prefix}/%s{name} as the character device %O{number}. Only the device filesystem's contents may hold a device node (`UnixBootImage.withFileSystem` refuses a seed that does), and this oracle could not make one without privileges it does not have."
+                        $"The filesystem seed declares %s{prefix}/%s{name} as the character device %O{number}. Only the device filesystem's contents may hold a device node (no machine boots with a seed that does), and this oracle could not make one without privileges it does not have."
                 | SeedEntry.File (_, permissions, _) ->
                     requireOraclePermissions $"%s{prefix}/%s{name}" false permissions
                 | SeedEntry.Directory (children, permissions, _) ->
