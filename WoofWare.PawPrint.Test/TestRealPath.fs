@@ -501,3 +501,31 @@ module TestRealPath =
         // Copying what is left at each component would take about 16 times as much for four times
         // the length.
         allocated 8000 |> shouldBeSmallerThan (6L * allocated 2000)
+
+    [<Test>]
+    let ``Darwin leaves the errno of a failed statfs on coming back from another device`` () : unit =
+        // Measured on Darwin 27.3 with a disk image mounted beside these entries. Real macOS has the
+        // same only where it can have links beside `/dev`.
+        let entries =
+            [
+                "pawF", RealPathEntry.File
+                "pawD", RealPathEntry.Dir []
+                "pawL", RealPathEntry.Link "pawD"
+                // `realpath` takes the file's name off again, and `statfs` answers ENOTDIR.
+                "pawP", RealPathEntry.Link "pawF/.."
+            ]
+
+        // ENOTDIR is 20.
+        for path, resolved, errno in
+            [
+                "/dev/../pawP", "/", 20
+                "/dev/../pawP/pawD", "/pawD", 20
+                "/dev/../pawL", "/pawD", 0
+                "/dev/../pawF", "/pawF", 0
+                // The device is already the root's again by the time of the link.
+                "/dev/../pawD/../pawP", "/", 0
+                "/pawP", "/", 0
+                "/dev", "/dev", 0
+            ] do
+            inModel path (kernelHolding SimulatedUnixFlavour.Darwin "/" entries)
+            |> shouldEqual (Some resolved, errno)
