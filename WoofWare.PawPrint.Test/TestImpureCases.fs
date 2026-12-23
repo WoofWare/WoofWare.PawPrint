@@ -635,7 +635,7 @@ module TestImpureCases =
         flagsOf second 0x08000010 |> shouldEqual 0x1000
         flagsOf second 0x08000011 |> shouldEqual 0x1000
 
-    /// The cases parked on at least one runtime, each with why it is parked, what would un-park it, and
+    /// The cases listed here that are parked on at least one runtime, each with why it is parked, what would un-park it, and
     /// how it was verified to behave on real .NET.
     let parkedSomewhere : ImpureRegistration list =
         [
@@ -645,11 +645,6 @@ module TestImpureCases =
             ImpureRegistration.parkedEverywhere
                 """`ldtoken` of a created type's generic method definition, emitted through the created type's `MethodInfo`, measured on .NET 10 to exit 0: the operand is a MemberRef `G` under the type's TypeDef, and the handle names `G`. The emit succeeds (stage 5r); the `ldtoken` then stops at `MethodTokenBinding`'s refusal, which a MemberRef with any parent reaches: "TODO: ldtoken of a bare MemberReference to generic method G names the typical instantiation, which needs open generic RuntimeMethodHandle support". Un-parked by an open generic `RuntimeMethodHandle` for a generic method definition."""
                 { ImpureCase.make "ModuleBuilderLdtokenOwnGenericMethodDefinition.cs" OraclePolicy.Never with
-                    AppContext = ImpureCase.dynamicCodeSupported
-                }
-            ImpureRegistration.parkedEverywhere
-                """`TypeBuilder.DefinePInvokeMethod`, measured on .NET 10 to exit 0. Its first `MetadataToken` defines a P/Invoke row through `TypeBuilder_DefineMethod`, which refuses it with a TODO: `TypeBuilder_SetPInvokeData` writes the import in an ImplMap row afterwards, an emit scope has no ImplMap table yet, and `MethodInfo.read` refuses a P/Invoke row without one. Un-parked by implementing `TypeBuilder_SetPInvokeData` and reading a P/Invoke row whose import is not written yet."""
-                { ImpureCase.make "TypeBuilderDefinePInvokeMethod.cs" OraclePolicy.Never with
                     AppContext = ImpureCase.dynamicCodeSupported
                 }
             ImpureRegistration.parkedEverywhere
@@ -1252,66 +1247,6 @@ module TestImpureCases =
                 name "d", SeedEntry.directory (Map.ofList [ name "e", file "one" ; name "\u4e2d\u4e2d", file "three" ])
             ]
 
-    /// Shared by the two `rmdir` wiring guests, so that the only thing that
-    /// differs between them is the configured flavour and the constants each
-    /// expects.
-    let private rmDirWiringSeed : Map<DirectoryEntryName, SeedEntry> =
-        let name (s : string) =
-            DirectoryEntryName.parseOrFail "test seed" s
-
-        let target (s : string) = SymlinkTarget.parseOrFail "test seed" s
-
-        let mode (raw : int) =
-            PermissionBits.parseOrFail "test seed" raw
-
-        Map.ofList
-            [
-                name "f", SeedEntry.file (Text.Encoding.UTF8.GetBytes "hello" |> ImmutableArray.CreateRange)
-                // Empty, so that Darwin's walk -- which follows `ld` under a
-                // trailing separator -- really can remove it. That row is the
-                // destructive divergence, and a non-empty `d` would hide it
-                // behind ENOTEMPTY.
-                name "d", SeedEntry.directory Map.empty
-                name "ld", SeedEntry.Symlink (target "d", None)
-                name "dang", SeedEntry.Symlink (target "nx", None)
-                name "cyc", SeedEntry.Symlink (target "cyc", None)
-                // Followed to the root by Darwin's walk, giving EISDIR where
-                // Linux never looks and answers ENOTDIR.
-                name "lroot", SeedEntry.Symlink (target "/", None)
-                // Opened, removed, and `fstat`ed on either side of the removal:
-                // the one guest-readable half of
-                // `RmDirRules.RemovedDirectoryEffect`.
-                name "stamped", SeedEntry.directory Map.empty
-                // Searchable but not writable, holding one of each kind: the
-                // file is EACCES on Linux and ENOTDIR on Darwin, which is the
-                // pair of orderings the two guests exist to tell apart.
-                name "nowrite",
-                SeedEntry.Directory (
-                    Map.ofList
-                        [
-                            name "kdir", SeedEntry.directory Map.empty
-                            name "kid",
-                            SeedEntry.file (Text.Encoding.UTF8.GetBytes "inside" |> ImmutableArray.CreateRange)
-                        ],
-                    mode 0o555,
-                    None
-                )
-            ]
-
-    /// The `rmdir` wiring guests each remove a directory nothing is left holding,
-    /// so the inode must be gone rather than merely nameless.
-    ///
-    /// Not a fact any guest can read — freeing an inode is not something a
-    /// process can watch — and the orphan guests cannot check it either, since
-    /// everything they remove stays pinned. Without this, a handler that never
-    /// called `ObjectLifetime.forgetIfUnheld` would pass every other assertion
-    /// in this slice.
-    let private assertRmDirLeftNoOrphan (state : IlMachineState) : unit =
-        VirtualFileSystem.checkInvariants Set.empty (UnixSystem.fileSystem state.Kernel.System)
-        |> shouldEqual []
-
-        EmulatedKernel.checkInvariants state.Kernel |> shouldEqual []
-
     /// Every directory stream the enumeration guests opened has been closed, and
     /// so has every descriptor and native block behind it.
     ///
@@ -1339,78 +1274,6 @@ module TestImpureCases =
 
         VirtualFileSystem.checkInvariants Set.empty (UnixSystem.fileSystem kernel.System)
         |> shouldEqual []
-
-        EmulatedKernel.checkInvariants kernel |> shouldEqual []
-
-    /// Two nested directories, the inner of which the orphan guests stand in and
-    /// then remove.
-    let private rmDirOrphanSeed : Map<DirectoryEntryName, SeedEntry> =
-        let name (s : string) =
-            DirectoryEntryName.parseOrFail "test seed" s
-
-        Map.ofList
-            [
-                name "work", SeedEntry.directory (Map.ofList [ name "inner", SeedEntry.directory Map.empty ])
-            ]
-
-    let private rmDirOrphanCurrentDirectory : AbsoluteUnixPath =
-        AbsoluteUnixPath.parseOrFail "test seed" "/work/inner"
-
-    /// The `rmdir` orphan guests have removed the directory they stand in, and
-    /// then its parent. Both inodes must survive — the current directory holds
-    /// the first, and the first's ".." holds the second, which is what both
-    /// kernels were measured doing — while the directory the guest went on to
-    /// create at the root must be ordinarily reachable.
-    ///
-    /// Not a fact any guest can read: freeing an inode is not something a
-    /// process can watch, and the failure mode of getting it wrong is a
-    /// `DirectoryContent.Parent` naming an inode the graph no longer contains.
-    let private assertRmDirOrphanChainSurvives (state : IlMachineState) : unit =
-        let kernel = state.Kernel
-        let filesystem = (UnixSystem.fileSystem kernel.System)
-        let root = VirtualFileSystem.root filesystem
-        let pinned = ObjectLifetime.pinnedInodes kernel.System
-
-        let survivors =
-            VirtualFileSystem.inodes filesystem
-            |> Map.toList
-            |> List.map fst
-            |> List.filter (fun inode -> inode <> root)
-            // The device filesystem the kernel mounts at boot is not the guest's.
-            |> List.filter (fun inode -> (VirtualFileSystem.mountedRootOf inode filesystem).IsNone)
-
-        let orphaned =
-            survivors
-            |> List.filter (fun inode -> VirtualFileSystem.bindingCount inode filesystem = 0)
-
-        // The current directory, and the parent it climbs to.
-        match orphaned with
-        | [ _ ; _ ] -> ()
-        | other ->
-            failwith
-                $"expected exactly two orphaned inodes to survive -- the removed current directory and its removed parent -- but %d{other.Length} did: %A{other}. Freeing the parent would leave the orphan's \"..\" dangling; freeing neither means the cascade never fires."
-
-        List.contains (UnixSystem.currentDirectoryInode kernel.ProcessId kernel.System) orphaned
-        |> shouldEqual true
-
-        for inode in orphaned do
-            Set.contains inode pinned |> shouldEqual true
-
-        // The directory created at the root afterwards is reachable, so the
-        // orphaning did not simply break creation everywhere.
-        survivors
-        |> List.filter (fun inode -> VirtualFileSystem.bindingCount inode filesystem > 0)
-        |> List.length
-        |> shouldEqual 1
-
-        VirtualFileSystem.checkInvariants pinned filesystem |> shouldEqual []
-
-        // ...and the pin is what excuses them, rather than the rule having gone
-        // quiet: without its pin, each is a defect of its own.
-        for inode in orphaned do
-            VirtualFileSystem.checkInvariants (Set.remove inode pinned) filesystem
-            |> List.length
-            |> shouldEqual 1
 
         EmulatedKernel.checkInvariants kernel |> shouldEqual []
 
@@ -4331,7 +4194,7 @@ module TestImpureCases =
                 )
         }
 
-    /// The cases that run on every runtime. One parked on any runtime is in `parkedSomewhere` instead.
+    /// The cases listed here that run on every runtime. One parked on any runtime is in `parkedSomewhere` instead.
     let registeredEverywhere : EndToEndTestCase list =
         [
             // Both of these have a current directory whose UTF-8 encoding
@@ -6139,75 +6002,6 @@ module TestImpureCases =
                 Oracle = OraclePolicy.Never
                 ExpectsUnhandledException = false
                 AssertTerminalState = Some assertEnumerationClosedEverything
-            }
-            {
-                // `rmdir`'s flavour-dependent facts under a **Linux** kernel,
-                // paired with the Darwin case below. Neither alone can catch a
-                // handler that hardcodes one platform's answers -- and here that
-                // would not merely answer wrongly, it would destroy a different
-                // object.
-                FileName = "RmDirWiringLinuxSeeded.cs"
-                ExpectedReturnCode = 0
-                KernelConfig =
-                    { KernelConfig.Default with
-                        UserId = Some 1000u
-                        FileSystem = rmDirWiringSeed
-                    }
-                AppContext = AppContextProperties.empty
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = Some assertRmDirLeftNoOrphan
-            }
-            {
-                // The same checks under the Darwin flavour, whose walk resolves
-                // a trailing separator -- including the row that follows `ld` to
-                // an empty directory and removes *that*, where Linux answers
-                // ENOTDIR and removes nothing.
-                FileName = "RmDirWiringDarwinSeeded.cs"
-                ExpectedReturnCode = 0
-                KernelConfig =
-                    { KernelConfig.Default with
-                        UnixPlatform = SimulatedUnixPlatform.macOsArm64
-                        UserId = Some 1000u
-                        FileSystem = rmDirWiringSeed
-                    }
-                AppContext = AppContextProperties.empty
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = Some assertRmDirLeftNoOrphan
-            }
-            {
-                // Standing in a directory that has been removed: what still
-                // works there, what does not, and -- on the terminal state --
-                // that its ancestors stay alive while it does.
-                FileName = "RmDirOrphanLinuxSeeded.cs"
-                ExpectedReturnCode = 0
-                KernelConfig =
-                    { KernelConfig.Default with
-                        FileSystem = rmDirOrphanSeed
-                        CurrentDirectory = rmDirOrphanCurrentDirectory
-                    }
-                AppContext = AppContextProperties.empty
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = Some assertRmDirOrphanChainSurvives
-            }
-            {
-                // The same, under Darwin -- whose `getcwd` reports a too-small
-                // buffer where Linux reports the removed directory. Everything
-                // else about an orphan is measured identical on the two.
-                FileName = "RmDirOrphanDarwinSeeded.cs"
-                ExpectedReturnCode = 0
-                KernelConfig =
-                    { KernelConfig.Default with
-                        UnixPlatform = SimulatedUnixPlatform.macOsArm64
-                        FileSystem = rmDirOrphanSeed
-                        CurrentDirectory = rmDirOrphanCurrentDirectory
-                    }
-                AppContext = AppContextProperties.empty
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = Some assertRmDirOrphanChainSurvives
             }
             {
                 // The directory search bit at an unprivileged uid, and its uid-0
@@ -9442,9 +9236,11 @@ module TestImpureCases =
             }
         ]
 
-    /// Every case of this fixture.
+    /// Every case of this fixture: those registered beside their guests, then those listed here.
     let registrations : ImpureRegistration list =
-        parkedSomewhere @ List.map ImpureRegistration.runs registeredEverywhere
+        ImpureGuestDiscovery.registrationsIn (assy.GetTypes ())
+        @ parkedSomewhere
+        @ List.map ImpureRegistration.runs registeredEverywhere
 
     /// Which cases run on `runtime`, and which are parked there.
     let onRuntime (runtime : EmulatedRuntime) : ImpureCasesOnRuntime =
