@@ -50,13 +50,32 @@ module TestScheduleFork =
             Did : string
         }
 
+    /// The ways a run can end.
+    [<RequireQualifiedAccess>]
+    type EndingKind =
+        | Exit
+        | Aborted
+        | SignalTerminated
+        | UnhandledException
+        | Deadlock
+
+    /// How a run ended. Not the `RunEnd` itself, because every one of those carries an entire
+    /// `IlMachineState`, which is neither comparable nor printable at any sane size.
+    type private Ending =
+        {
+            Kind : EndingKind
+            /// What there is to say beyond the kind, such as the exit code, or where each thread
+            /// is stuck.
+            Detail : string
+        }
+
     /// A run's whole observable identity. Deliberately excludes `IlMachineState.Scheduling`:
     /// that is interpreter-internal, not guest-visible, and for a never-forking guest it
     /// legitimately differs between a `RoundRobin` prefix run and a seeded from-scratch run.
     type private RunTrace =
         {
             Steps : Step list
-            Ending : string
+            Ending : Ending
             FinalStepCounter : int64
             FinalClockTicks : int64
             Stdout : byte list
@@ -74,19 +93,23 @@ module TestScheduleFork =
         | WhatWeDid.Aborted fatal -> $"aborted(%O{fatal.Code})"
         | WhatWeDid.UnhandledException exn -> $"unhandledException(%O{exn.ExceptionObject})"
 
-    /// Collapse a run's end to a string. Rendered rather than kept structurally because every
-    /// `RunEnd` carries an entire `IlMachineState`, which is neither comparable nor printable at
-    /// any sane size.
-    let private describeOutcome (runEnd : RunEnd) : string =
+    let private describeOutcome (runEnd : RunEnd) : Ending =
+        let ending (kind : EndingKind) (detail : string) : Ending =
+            {
+                Kind = kind
+                Detail = detail
+            }
+
         match runEnd with
         | RunEnd.Ended (RunOutcome.NormalExit (state, _, _))
-        | RunEnd.Ended (RunOutcome.ProcessExit (state, _, _)) -> $"exit %d{state.LatchedExitCode}"
+        | RunEnd.Ended (RunOutcome.ProcessExit (state, _, _)) -> ending EndingKind.Exit $"%d{state.LatchedExitCode}"
         | RunEnd.Ended (RunOutcome.Aborted (_, _, fatal, _)) ->
             let message = fatal.Message |> Option.defaultValue "<none>"
-            $"aborted %O{fatal.Code} %s{message}"
-        | RunEnd.Ended (RunOutcome.SignalTerminated (_, signal, _)) -> $"signal %O{signal}"
-        | RunEnd.Ended (RunOutcome.GuestUnhandledException (_, _, _, _)) -> "unhandled exception"
-        | RunEnd.Deadlocked (_, stuck) -> $"deadlock %s{GuestLocation.renderThreads stuck}"
+            ending EndingKind.Aborted $"%O{fatal.Code} %s{message}"
+        | RunEnd.Ended (RunOutcome.SignalTerminated (_, signal, _)) -> ending EndingKind.SignalTerminated $"%O{signal}"
+        | RunEnd.Ended (RunOutcome.GuestUnhandledException (state, _, exn, _)) ->
+            ending EndingKind.UnhandledException (UnhandledExceptionReport.describe state exn)
+        | RunEnd.Deadlocked (_, stuck) -> ending EndingKind.Deadlock (GuestLocation.renderThreads stuck)
 
     let private bytesOf (role : FileDescriptorRole) (state : IlMachineState) : byte list =
         OutputLogEntry.bytesFor role state.Kernel.OutputLog |> List.ofSeq
@@ -176,63 +199,80 @@ module TestScheduleFork =
         | Program.PrefixOutcome.ForkedAt snapshot -> snapshot
         | other -> failwith $"%s{sourceName} was expected to reach a fork point, but: %A{other}"
 
+    /// A guest that reaches a fork point.
+    type ForkingGuest =
+        {
+            SourceName : string
+            /// The ending this guest is in the corpus to bring, if it is one that a run reaches only
+            /// under some schedules. A sweep of the guest must reach it.
+            Brings : EndingKind option
+        }
+
+        override this.ToString () : string = this.SourceName
+
     /// Guests that reach a fork point, each chosen for a distinct shape of prefix — plus the
     /// whole `sourcesConcurrencyBugs` corpus, because `TestConcurrencyBugs` and `TestRaces`
     /// fan their seed sweeps out from a fork snapshot rather than re-running the guest per seed.
     /// Those sweeps cannot check the fanout themselves: they assert only that *some* seed finds
     /// the bug, which a resume exploring a subtly different schedule space would still satisfy.
     /// So the commuting square has to be pinned here, over exactly the guests they sweep.
-    let private forkingGuests : string list =
+    let private forkingGuests : ForkingGuest list =
+        let guest (sourceName : string) : ForkingGuest =
+            {
+                SourceName = sourceName
+                Brings = None
+            }
+
         [
             // Two threads racing on a shared int: the plainest fork there is.
-            "ReadWriteRace.cs"
+            guest "ReadWriteRace.cs"
             // Contends on a type initialiser, so the prefix ends inside class-init machinery.
-            "NewobjCctorRace.cs"
+            guest "NewobjCctorRace.cs"
             // The entry type's static constructor starts the second thread, so the fork is in
             // `Main`'s prologue, before any of `Main`'s body.
-            "ForkInCctor.cs"
+            guest "ForkInCctor.cs"
             // Yields while single-threaded. If `chargeYieldDebt` ever draws with nobody else
             // Runnable, this is the guest whose traces diverge.
-            "ForkAfterSoloYield.cs"
+            guest "ForkAfterSoloYield.cs"
             // Sleeps while single-threaded, so the prefix contains a jump-to-deadline inside a
             // tick preamble — the phase a fork detector probing the inter-tick state would miss.
-            "ForkAfterSoloSleep.cs"
+            guest "ForkAfterSoloSleep.cs"
 
-            // The `TestConcurrencyBugs` corpus. These bring the only endings other than "exit n"
-            // that this fixture sees: `SimultaneousCounter` throws under some of the seeds below
-            // and `InvertedMonitorDeadlock` wedges under seed 17, so between them they pin that a
-            // resumed run reproduces an *ending*, not merely a matching exit code. Which seed
-            // produces which ending was measured, not assumed — see the comment on `seeds`.
-            "LostUpdate.cs"
-            "JustABoolNotAMutex.cs"
-            "TwoCountersSeparated.cs"
-            "SimultaneousCounter.cs"
-            "InvertedMonitorDeadlock.cs"
-            "QueueIsNotThreadSafe.cs"
+            // Swept by `TestConcurrencyBugs`. Two of these are also here for an ending other than
+            // "exit n", so that between them they pin that a resumed run reproduces an *ending*,
+            // not merely a matching exit code.
+            guest "LostUpdate.cs"
+            guest "JustABoolNotAMutex.cs"
+            guest "TwoCountersSeparated.cs"
+            {
+                SourceName = "SimultaneousCounter.cs"
+                Brings = Some EndingKind.UnhandledException
+            }
+            {
+                SourceName = "InvertedMonitorDeadlock.cs"
+                Brings = Some EndingKind.Deadlock
+            }
+            guest "QueueIsNotThreadSafe.cs"
 
             // Swept the same way by `TestClockJitterFindsBugs`, whose negative half — that no
             // schedule reaches its bug — is a claim about the whole schedule space and so rests
             // on the fanout being faithful.
-            "JoinTimeoutIgnored.cs"
-            "LeaseOutlivedByWait.cs"
+            guest "JoinTimeoutIgnored.cs"
+            guest "LeaseOutlivedByWait.cs"
         ]
 
     /// Fixed rather than randomly generated, so a failure is reproducible without a shrink
     /// report, but drawn from across the whole `uint64` range rather than from 0..n: the RNG is
     /// splitmix64 over a 64-bit state, and small seeds exercise only one corner of it.
     ///
-    /// 17 is the exception, and is here for a measured reason rather than for spread. Without it
-    /// every guest in the corpus ends every one of these runs in `exit n` or a thrown exception,
-    /// so `traceFrom`'s deadlock arm — and with it the claim that a resumed run reproduces a
-    /// *wedge* identically, which `TestConcurrencyBugs`' `BadOutcome.Deadlock` scenario rests on —
-    /// would never execute. 17 is the lowest seed under which `InvertedMonitorDeadlock.cs`
-    /// actually deadlocks (found by scanning 0..200; 131 and 137 also do).
+    /// None of these is here for the ending it gives: which seeds reach a rare ending changes
+    /// whenever anything alters how many steps the guest takes. A sweep that must reach one looks
+    /// for a seed that does, with `tryFindSeedEndingIn`.
     let private seeds : uint64 list =
         [
             0UL
             1UL
             7UL
-            17UL
             0xC0FFEEUL
             0xDEADBEEFCAFEBABEUL
             0xFFFFFFFFFFFFFFFFUL
@@ -240,8 +280,34 @@ module TestScheduleFork =
             0x5555555555555555UL
         ]
 
+    /// The seeds that a sweep looks through for one that reaches a rare ending. If one seed in a
+    /// hundred reaches it, the chance that none of these does is about one in thirty thousand.
+    let private searchedSeeds : uint64 list = [ 0UL .. 1023UL ]
+
+    /// The first of `searchedSeeds` under which the run resumed from `snapshot` ends in `kind`, or
+    /// `None` if it does under none of them.
+    let private tryFindSeedEndingIn
+        (loggerFactory : Microsoft.Extensions.Logging.ILoggerFactory)
+        (kind : EndingKind)
+        (snapshot : Program.ForkSnapshot)
+        : uint64 option
+        =
+        let logger = loggerFactory.CreateLogger "TestScheduleFork"
+
+        searchedSeeds
+        |> List.tryFind (fun seed ->
+            let ending =
+                Program.resumeFork loggerFactory (Some seed) snapshot
+                |> Program.pumpPrepared loggerFactory logger
+                |> describeOutcome
+
+            ending.Kind = kind
+        )
+
     [<TestCaseSource(nameof forkingGuests)>]
-    let ``resuming a fork point reproduces the from-scratch run exactly`` (sourceName : string) : unit =
+    let ``resuming a fork point reproduces the from-scratch run exactly`` (guest : ForkingGuest) : unit =
+        let sourceName = guest.SourceName
+
         let _messages, loggerFactory =
             LoggerFactory.makeTestWithProperties [ "source_file", sourceName ]
 
@@ -269,46 +335,70 @@ module TestScheduleFork =
             snapshot.State.ThreadState.[contender].Status
             |> shouldEqual ThreadStatus.Runnable
 
-        for seed in seeds do
-            let expected = fromScratch loggerFactory sourceName image (Some seed)
+        // The search costs little, because it runs only what comes after the fork. It need not be
+        // trusted: the sweep compares the run it finds with one from scratch, like any other.
+        let sweep =
+            match guest.Brings with
+            | None -> seeds
+            | Some kind ->
+                let found = tryFindSeedEndingIn loggerFactory kind snapshot
+                TestContext.Out.WriteLine $"%s{sourceName}: the first seed to end in %O{kind}: %A{found}"
+                seeds @ Option.toList found |> List.distinct
 
-            let resumed =
-                traceFrom loggerFactory (Program.resumeFork loggerFactory (Some seed) snapshot)
+        let endings =
+            sweep
+            |> List.map (fun seed ->
+                let expected = fromScratch loggerFactory sourceName image (Some seed)
 
-            // The resumed run starts at the fork, so compare it against the corresponding suffix
-            // of the from-scratch run. Everything before `forkAt` is the shared prefix, and the
-            // prefix's own equality is what P2 in the scheduler fixture pins.
-            let expectedSuffix =
-                expected.Steps |> List.filter (fun step -> step.StepCounter > forkAt)
+                let resumed =
+                    traceFrom loggerFactory (Program.resumeFork loggerFactory (Some seed) snapshot)
 
-            resumed.Steps |> shouldEqual expectedSuffix
-            resumed.Ending |> shouldEqual expected.Ending
-            resumed.FinalStepCounter |> shouldEqual expected.FinalStepCounter
-            resumed.FinalClockTicks |> shouldEqual expected.FinalClockTicks
-            resumed.Stdout |> shouldEqual expected.Stdout
-            resumed.Stderr |> shouldEqual expected.Stderr
+                // The resumed run starts at the fork, so compare it against the corresponding suffix
+                // of the from-scratch run. Everything before `forkAt` is the shared prefix, and the
+                // prefix's own equality is what P2 in the scheduler fixture pins.
+                let expectedSuffix =
+                    expected.Steps |> List.filter (fun step -> step.StepCounter > forkAt)
 
-            // `pumpPrepared` finds the end that stepping by hand does, a deadlock's state included.
-            Program.resumeFork loggerFactory (Some seed) snapshot
-            |> Program.pumpPrepared loggerFactory (loggerFactory.CreateLogger "TestScheduleFork")
-            |> endOf
-            |> shouldEqual
-                { resumed with
-                    Steps = []
-                }
+                resumed.Steps |> shouldEqual expectedSuffix
+                resumed.Ending |> shouldEqual expected.Ending
+                resumed.FinalStepCounter |> shouldEqual expected.FinalStepCounter
+                resumed.FinalClockTicks |> shouldEqual expected.FinalClockTicks
+                resumed.Stdout |> shouldEqual expected.Stdout
+                resumed.Stderr |> shouldEqual expected.Stderr
 
-            // Not redundant with the trace comparison: it pins that the *first* resumed tick is
-            // the contended one, so a snapshot taken a tick early or late — which would still
-            // produce matching suffixes if the surrounding ticks happened to be forced — fails.
-            match resumed.Steps with
-            | first :: _ -> first.StepCounter |> shouldEqual (forkAt + 1L)
-            | [] -> failwith "resumed run retired no steps at all"
+                // `pumpPrepared` finds the end that stepping by hand does, a deadlock's state included.
+                Program.resumeFork loggerFactory (Some seed) snapshot
+                |> Program.pumpPrepared loggerFactory (loggerFactory.CreateLogger "TestScheduleFork")
+                |> endOf
+                |> shouldEqual
+                    { resumed with
+                        Steps = []
+                    }
+
+                // Not redundant with the trace comparison: it pins that the *first* resumed tick is
+                // the contended one, so a snapshot taken a tick early or late — which would still
+                // produce matching suffixes if the surrounding ticks happened to be forced — fails.
+                match resumed.Steps with
+                | first :: _ -> first.StepCounter |> shouldEqual (forkAt + 1L)
+                | [] -> failwith "resumed run retired no steps at all"
+
+                expected.Ending
+            )
+
+        match guest.Brings with
+        | None -> ()
+        | Some kind ->
+            if endings |> List.forall (fun ending -> ending.Kind <> kind) then
+                failwith
+                    $"No run of %s{sourceName} in this sweep ended in %O{kind}, so nothing checked that a resumed run reproduces such an ending, which is what the guest is here for. The search for a seed that reaches one tried %d{List.length searchedSeeds} and found none. The sweep's endings: %A{List.distinct endings}"
 
     [<TestCaseSource(nameof forkingGuests)>]
-    let ``resuming with no seed reproduces the round-robin run`` (sourceName : string) : unit =
+    let ``resuming with no seed reproduces the round-robin run`` (guest : ForkingGuest) : unit =
         // The degenerate case, and the one that checks `LastRan` survived the snapshot: round
         // robin's whole choice is "lowest id above `LastRan`", so a snapshot that dropped it
         // would pick a different thread at the fork and diverge immediately.
+        let sourceName = guest.SourceName
+
         let _messages, loggerFactory =
             LoggerFactory.makeTestWithProperties [ "source_file", sourceName ]
 
