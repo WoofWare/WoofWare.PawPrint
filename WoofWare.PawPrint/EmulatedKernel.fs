@@ -1411,9 +1411,9 @@ module EmulatedKernel =
         image |> KernelImage.mapProcess (launchWithEnvironment context entries)
 
     /// Set the filesystem the guest sees (`UnixBootImage.withFileSystem`), and
-    /// the directory the simulated process starts
-    /// in (`ProcessLaunch.withCurrentDirectory`), together: the two
-    /// `KernelConfig` knobs that have to agree. The directory is resolved when
+    /// the directory the simulated process starts in
+    /// (`ProcessLaunch.withCurrentDirectory`), together: the two `KernelConfig`
+    /// knobs that have to agree. The directory is resolved when
     /// the image boots, which is where a directory the filesystem does not hold
     /// is refused.
     ///
@@ -1433,8 +1433,16 @@ module EmulatedKernel =
         let directory =
             AbsoluteUnixPath.assertValid "EmulatedKernel.CurrentDirectory" directory
 
+        // The setter throws at once for a seed holding a forged value, and leaves
+        // the rest to the boot.
+        let machine =
+            try
+                UnixBootImage.withFileSystem createdAt owner seed image.Machine
+            with :? System.ArgumentException as e ->
+                KernelRefusal.fail "KernelConfig.FileSystem" e
+
         {
-            Machine = UnixBootImage.withFileSystem createdAt owner seed image.Machine
+            Machine = machine
             Process = ProcessLaunch.withCurrentDirectory directory image.Process
         }
 
