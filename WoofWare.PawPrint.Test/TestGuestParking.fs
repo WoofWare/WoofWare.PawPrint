@@ -349,42 +349,69 @@ module TestGuestParking =
                             $"On %O{runtime}, the library %s{library} of %s{guest.ProjectName} has running scenarios but no running scenario that shows a generated type"
 
     [<Test>]
-    let ``Impure cases parked everywhere are so on every runtime, and every registered case runs or is parked``
-        ()
-        : unit
-        =
+    let ``Every impure case listed as parked is parked on some runtime, with a reason`` () : unit =
+        for registration in TestImpureCases.parkedSomewhere do
+            let reasons =
+                everyRuntime
+                |> List.choose (fun runtime ->
+                    GuestParking.reasonOn runtime registration.Parking
+                    |> Option.map (fun reason -> $"%s{registration.Case.FileName} on %O{runtime}", reason)
+                )
+
+            if reasons.IsEmpty then
+                failwith $"%s{registration.Case.FileName} is listed as parked, but parked on no runtime"
+
+            assertReasonsNotBlank "Impure cases" reasons
+
+    [<Test>]
+    let ``GuestParking.everywhere parks on every runtime, and nowhere on none`` () : unit =
         for runtime in everyRuntime do
-            let cases = TestImpureCases.onRuntime runtime
+            GuestParking.reasonOn runtime (GuestParking.everywhere "reason")
+            |> shouldEqual (Some "reason")
 
-            let contains (case : EndToEndTestCase) (within : EndToEndTestCase list) : bool =
-                within |> List.exists (fun other -> Object.ReferenceEquals (case, other))
+            GuestParking.reasonOn runtime GuestParking.nowhere |> shouldEqual None
 
-            let parked = List.map fst cases.Parked
+    [<Test>]
+    let ``Each impure registration runs or is parked on a runtime, as its parking says of that runtime`` () : unit =
+        // A registration is generated as its reason on .NET 10 and on .NET 11.
+        let property (reasons : (string option * string option) list) : unit =
+            let registrations =
+                reasons
+                |> List.mapi (fun i (net10, net11) ->
+                    {
+                        Case = ImpureCase.make $"Case%d{i}.cs" OraclePolicy.Never
+                        Parking =
+                            {
+                                Net10 = net10
+                                Net11 = net11
+                            }
+                    }
+                )
 
-            for case, reason in TestImpureCases.parkedEverywhere do
-                if
-                    not (
-                        cases.Parked
-                        |> List.exists (fun (other, otherReason) ->
-                            Object.ReferenceEquals (case, other) && otherReason = reason
-                        )
-                    )
-                then
-                    failwith
-                        $"%O{runtime}: %s{case.FileName} is parked everywhere, but not parked, or parked differently, here"
+            let check (runtime : EmulatedRuntime) (reasonsHere : string option list) : unit =
+                let named = reasonsHere |> List.mapi (fun i reason -> $"Case%d{i}.cs", reason)
+                let actual = ImpureRegistration.onRuntime runtime registrations
 
-            for case in TestImpureCases.registeredEverywhere do
-                if not (contains case cases.Run || contains case parked) then
-                    failwith
-                        $"%O{runtime}: %s{case.FileName} is registered everywhere, but neither runs nor is parked here"
+                actual.Run
+                |> List.map _.FileName
+                |> shouldEqual (named |> List.filter (fun (_, reason) -> reason.IsNone) |> List.map fst)
 
-            for case in cases.Run do
-                if contains case parked then
-                    failwith $"%O{runtime}: %s{case.FileName} both runs and is parked"
+                actual.Parked
+                |> List.map (fun (case, reason) -> case.FileName, reason)
+                |> shouldEqual (
+                    named
+                    |> List.choose (fun (name, reason) -> reason |> Option.map (fun reason -> name, reason))
+                )
 
-            assertReasonsNotBlank
-                $"%O{runtime}"
-                (cases.Parked |> List.map (fun (case, reason) -> case.FileName, reason))
+            check EmulatedRuntime.Net10 (List.map fst reasons)
+            check EmulatedRuntime.Net11 (List.map snd reasons)
+
+        let genReason : Gen<string option> = Gen.elements [ None ; Some "a" ; Some "b" ]
+
+        Check.One (
+            Config.QuickThrowOnFailure,
+            Prop.forAll (Arb.fromGen (Gen.listOf (Gen.zip genReason genReason))) property
+        )
 
     [<Test>]
     let ``Every impure case names an impure source`` () : unit =

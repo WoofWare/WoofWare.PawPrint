@@ -249,14 +249,14 @@ module TestOraclePolicy =
                 ExpectsUnhandledException = true
             }
 
-        let exn = Assert.Throws<System.Exception> (fun () -> TestImpureCases.runTest forced)
+        let exn = Assert.Throws<System.Exception> (fun () -> ImpureCase.run forced)
 
         exn.Message |> shouldContainText "AssemblyLocationEmpty.cs"
         exn.Message |> shouldContainText "ExpectsUnhandledException"
 
     [<Test>]
     let ``a divergent case registered as compared is caught`` () : unit =
-        // The wiring, not the decision: proof that `TestImpureCases.runTest` really does
+        // The wiring, not the decision: proof that `ImpureCase.run` really does
         // consult the policy and really does run the oracle when it says so.
         //
         // `AssemblyLocationEmpty.cs` is a documented divergence — PawPrint reports every
@@ -280,7 +280,7 @@ module TestOraclePolicy =
                 Oracle = OraclePolicy.Always
             }
 
-        let exn = Assert.Throws<System.Exception> (fun () -> TestImpureCases.runTest forced)
+        let exn = Assert.Throws<System.Exception> (fun () -> ImpureCase.run forced)
 
         // Names the guest and both runtimes' answers, so a failure that happened to
         // come from somewhere else in the harness would not satisfy this.
@@ -308,7 +308,7 @@ module TestOraclePolicy =
                 ExpectedReturnCode = 2
             }
 
-        let exn = Assert.Throws<System.Exception> (fun () -> TestImpureCases.runTest forced)
+        let exn = Assert.Throws<System.Exception> (fun () -> ImpureCase.run forced)
 
         exn.Message |> shouldContainText "PawPrint exited with code 0"
         exn.Message |> shouldContainText "the real runtime exited with 2"

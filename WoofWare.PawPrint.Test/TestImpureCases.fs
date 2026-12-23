@@ -621,357 +621,119 @@ module TestImpureCases =
         flagsOf second 0x08000010 |> shouldEqual 0x1000
         flagsOf second 0x08000011 |> shouldEqual 0x1000
 
-    /// The cases parked on every runtime, each with why it is parked, what would un-park it, and
-    /// how it was verified to behave on real .NET. `onRuntime` folds these into every runtime's
-    /// parks.
-    let parkedEverywhere : (EndToEndTestCase * string) list =
+    /// The cases parked on at least one runtime, each with why it is parked, what would un-park it, and
+    /// how it was verified to behave on real .NET.
+    let parkedSomewhere : ImpureRegistration list =
         [
-            {
-                FileName = "RuntimeAsyncAsyncVersionAsTask.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext = AppContextProperties.empty
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """An await of an async version whose IL ends in the `AsTask` tail shape (stage 4c of `docs/plans/2026-11-11-runtime-async.md`), reached through `TarFile.CreateFromDirectoryAsync` of a directory the guest makes, which is why it is impure. It stops before any await, on both runtimes: `TarWriter.ConstructEntryForWriting` names a file entry's owner from the passwd database whatever the entry's format, and "Unimplemented native method (PInvokeImpl libSystem.Native!SystemNative_GetPwUidR)" (measured). Un-park when `SystemNative_GetPwUidR`, and the group lookup after it, are implemented. Verified to exit 0 on real .NET 10 and 11."""
-            {
-                FileName = "ModuleBuilderLdtokenOwnGenericMethodDefinition.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """`ldtoken` of a created type's generic method definition, emitted through the created type's `MethodInfo`, measured on .NET 10 to exit 0: the operand is a MemberRef `G` under the type's TypeDef, and the handle names `G`. The emit succeeds (stage 5r); the `ldtoken` then stops at `MethodTokenBinding`'s refusal, which a MemberRef with any parent reaches: "TODO: ldtoken of a bare MemberReference to generic method G names the typical instantiation, which needs open generic RuntimeMethodHandle support". Un-parked by an open generic `RuntimeMethodHandle` for a generic method definition."""
-            {
-                FileName = "TypeBuilderDefinePInvokeMethod.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """`TypeBuilder.DefinePInvokeMethod`, measured on .NET 10 to exit 0. Its first `MetadataToken` defines a P/Invoke row through `TypeBuilder_DefineMethod`, which refuses it with a TODO: `TypeBuilder_SetPInvokeData` writes the import in an ImplMap row afterwards, an emit scope has no ImplMap table yet, and `MethodInfo.read` refuses a P/Invoke row without one. Un-parked by implementing `TypeBuilder_SetPInvokeData` and reading a P/Invoke row whose import is not written yet."""
-            {
-                FileName = "TypeBuilderNonIlImplementationFlags.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """`MethodBuilder.SetImplementationFlags` with `Native` and then `Unmanaged` on a method with no body, measured on .NET 10 to exit 0. `TypeBuilder_SetMethodImpl` refuses each with a TODO, because `MethodInfo.read` refuses a bodiless method that is not managed IL, abstract, an InternalCall or runtime-provided. Un-parked by letting the dynamic image hold such a row until `CreateType`."""
-            {
-                FileName = "TypeBuilderDefineParameterStrandedRows.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """What real .NET does once a `DefineParameter` has stranded MethodDef rows (#2253): CoreCLR's `FixParamSequence` starts `ParamPtr` when a parameter slides ahead of an earlier one of its method, and leaves the `ParamList` of every later MethodDef row as `END_OF_TABLE`, after which real .NET refuses or misreports those methods' parameters. Measured on .NET 10 and 11 to exit 0, and a control inverting the third module's name exits 22 on both. It stops at the first module's `X.0`, the call that strands, at the handler's TODO (measured): "TODO: TypeBuilder_SetParamInfo: the parameter at sequence 0 of MethodDef 0x06000001 would slide ahead of an earlier one while no ParamPtr exists and MethodDef 0x06000002 to 0x06000002 have no parameters". Un-parked by a model of the stranded rows, or by an upstream fix in every supported runtime."""
-            {
-                FileName = "TypeBuilderDefineParameterWide.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = Some assertWideParamRows
-            },
-            """Positions that do not fit the Param row's two-byte Sequence column, on a method of 65537 parameters; `assertWideParamRows` reads the column. Measured on .NET 10 and 11 to exit 0, and a control expecting no row at position 256 exits 2 on both. It passes under PawPrint, terminal-state check included, but only with a larger step budget: it ran out of the harness's 20,000,000 steps in `SignatureHelper.AddOneArgTypeHelperWorker` while building the signature, and passed in 5 m 29 s with the budget raised to 4,000,000,000 (measured on the test build). Un-parked when one case can be given a larger budget, or when the interpreter builds such a signature within the default one. `TestEmitScopeParams` covers the truncation to sixteen bits in the meantime."""
-            {
-                FileName = "DynamicMethodEmitCallReflected.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """`ILGenerator.EmitCall` naming a reflected method, measured on .NET 10 to exit 0. The emit succeeds and stores a `VarArgMethod` whose `m_dynamicMethod` is null; the call then stops when `ResolveToken` reaches that entry: "TODO: Call names DynamicScope entry 2, a VarArgMethod whose m_dynamicMethod is null, so it wraps a reflected method; PawPrint does not yet resolve the reflected method such a wrapper names". Un-parked by resolving such a wrapper through its `m_method`."""
-            {
-                FileName = "TypeBuilderGenericParamStructFlag.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """A dynamic type's parameter with the `struct` flag and no GenericParamConstraint row naming `System.ValueType`, measured on .NET 10 to exit 0: `GetGenericParameterConstraints` reports only the rows. PawPrint exits 1, reporting `ValueType` as well: `GenericParameter.readAll` drops a `ValueType` row beside the flag, as Roslyn writes one, and `NativeRuntimeTypeHelpers.genericParameterConstraintTargets` appends `ValueType` for the flag whether or not the metadata had the row. Any image without the row diverges alike, a static one too. Un-parked by reporting the rows as the metadata holds them."""
-            {
-                FileName = "TypeBuilderEnumLiteralWithoutConstant.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """An `EnumBuilder` whose second literal `DefineLiteral("B", 2L)` is refused, which leaves the field `B` without a constant, and an `EnumBuilder` over `char` (#2281). Measured on .NET 10 and 11 to exit 0: real .NET lists `B` with the value 0 (`B,A,C`) and reads the `char` enum; a control expecting `EMis`'s values to be `A:1,C:3` exits 3 on both. PawPrint stores each constant as real .NET does, and stops at `EMis`'s first read, in `Enum_GetValuesAndNames` (measured): "Enum.GetValuesAndNames: static literal enum field B had no metadata constant"; the `char` enum after it is not reached, and `NativeEnum` refuses its underlying type (read). Un-parked by #2281: `Enum_GetValuesAndNames` reading a literal without a constant as 0, as CoreCLR's `ReflectionInvocation::GetEnumValuesAndNames` does, and a `char` underlying type."""
-            {
-                FileName = "TypeBuilderPseudoAttributeGenericParamRetry.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """`CreateType` retried after its bake threw for a pseudo-attribute on the type's generic parameter, measured on .NET 10 and 11 to exit 0; a control expecting the type created after the second call exits 4 on both. Real .NET defines the generic parameter again on the second call and throws again. PawPrint raises the first `ArgumentException` and then stops at the second definition of the parameter: "EmitScope.addGenericParam: parameter 0 of TypeDef (TypeDefRid 2), which has 1; CoreCLR's managed callers create an owner's parameters once each, in position order". Un-parked by modelling a retried `CreateType`'s second GenericParam row."""
-            {
-                FileName = "TypeBuilderValidatedPseudoAttributeUnreadable.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """Rows that the emitter keeps but `GetCustomAttributes` cannot read back (type-builder stage 5z-2), each alone on its owner, measured on .NET 10 and 11 to exit 0; a control expecting the last row read exits 8 on both. Real .NET throws `CustomAttributeFormatException` for each. PawPrint stores each row as real .NET does (`TypeBuilderValidatedPseudoAttributes.cs` checks them, and reads their data), but its attribute reader stops where CoreCLR's throws, on three paths, each measured row by row: a named-argument count with nothing after it ("CustomAttribute.CreatePropertyOrFieldData: failed to parse named arg from CustomAttrib blob: CustomAttrib blob: NamedArg begins at offset 0 but blob has only 0 bytes", the first stop here, and "byte 0xBE at offset 0 is n..." for junk after it); a fixed argument cut short ("CustomAttribute.CreateCustomAttributeInstance: failed to parse fixed args from CustomAttrib blob: CustomAttrib blob: primitive of size 4 ...", and "has 1 byte(s) after fixed args, but the named-arg count requires 2 bytes"); and an `AllowPartiallyTrustedCallers` blob `FF FF` ("TODO: byte-view read past array bounds at cell 2 of length 2 while gathering 4 bytes"). The root cause is `TypeBuilderCustomAttributeMalformedInstance.cs`'s. Un-parked by raising `CustomAttributeFormatException` from PawPrint's attribute reader where CoreCLR's `CustomAttribute_CreateCustomAttribute` and `CustomAttribute_CreatePropertyOrFieldData` throw it."""
-            {
-                FileName = "TypeBuilderPseudoCustomAttributes.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """What CoreCLR's emitter does with each pseudo-attribute and with its two security names: flags, rows of other tables, rows kept after validation, `ArgumentException` for a wrong target or a bad value, and impostors in the module, in another assembly and nested treated as the real attribute. Measured on .NET 10 and 11 to exit 0; a control inverting the first type's `IsSerializable` exits 7 on both. Its first two calls, `Serializable` and `SpecialName` on a type, set their flags (type-builder stage 5z-1); it stops at its third, at the security name's TODO (measured): "TODO: TypeBuilder_DefineCustomAttribute: System.Security.SuppressUnmanagedCodeSecurityAttribute on 0x02000002 sets the owner's HasSecurity flag, as well as storing the row". Un-parked by the rest of the pseudo-attributes and the security names, which later stages of the type-builder plan take in groups."""
-            {
-                FileName = "TypeBuilderCustomAttributeAfterCreate.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """An ordinary attribute on a created type, on one of its methods and on a parameter of that method, measured on .NET 10 and 11 to exit 0: real .NET writes each row and reflection shows it at once, through the objects obtained before; a control expecting the type's two rows in the other order exits 1 on both. It stops at the first, at the created-owner TODO (measured): "TODO: TypeBuilder_DefineCustomAttribute: the owner 0x02000002 belongs to TypeDef 0x02000002, which is created". Un-parked by admitting a row on a created owner whose attribute the runtime does not read."""
-            {
-                FileName = "TypeBuilderAssemblyRuntimeAttributes.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """Friend attributes on an `AssemblyBuilder` whose names the friend cache cannot parse, which throw out of the QCall after their rows are written, and `DebuggableAttribute` with a short blob and with none, which real .NET accepts. Measured on .NET 10 and 11 to exit 0 (an empty name throws `ArgumentException` on .NET 10 and `FileLoadException` on .NET 11); a control swapping those two exits 6 on both. It stops at its first malformed friend attribute, at the friend TODO (measured): "TODO: TypeBuilder_DefineCustomAttribute: the assembly F0, ... now holds a friend attribute that PawPrint's friend scan rejects". Un-parked by modelling the friend cache's exception and the debugger bits."""
-            {
-                FileName = "TypeBuilderDuplicateRuntimeAttributes.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """Two `InlineArray` attributes on one struct in modules of 25 CustomAttribute rows or more, of which CoreCLR's type loader takes the last added, counted when the type is created (#2258). Measured on .NET 10 and 11 to exit 0; a control expecting the first added exits 1 on both. PawPrint answers wrongly and does not stop: it takes the first added, and exits 1 (measured). Un-parked by modelling the 25-row rule in the readers that look an attribute up by name."""
-            {
-                FileName = "TypeBuilderCustomAttributeEmptyBlobInstance.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """An emitted row with an empty blob, instantiated through `GetCustomAttributes`, which real .NET refuses with `CustomAttributeFormatException`; measured on .NET 10 and 11 to exit 0, and a control expecting `ArgumentException` exits 2 on both. It stops at the instantiation (measured): "TODO: CustomAttribute.CreateCustomAttributeInstance *ppBlob (start) pointer is null". Un-parked by modelling an empty blob in `NativeCustomAttribute`."""
-            {
-                FileName = "TypeBuilderCustomAttributeMalformedInstance.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """Emitted rows whose blobs do not parse (a bad prolog, a truncated string, bytes after the arguments), instantiated through `GetCustomAttributes`, which real .NET refuses with `CustomAttributeFormatException`; measured on .NET 10 and 11 to exit 0, and a control expecting no exception for the third exits 3 on both. It stops at the first instantiation, with no guest exception (measured): "CustomAttribute.CreateCustomAttributeInstance: failed to parse fixed args from CustomAttrib blob: CustomAttrib blob has unexpected prolog 0x0002 (expected 0x0001)". Un-parked by raising `CustomAttributeFormatException` in the guest for a blob that does not parse."""
-            {
-                FileName = "TypeBuilderDuplicateStaticVirtualOverride.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """PawPrint does not verify a dynamic type's MethodImpl rows at `CreateType`. Two `DefineMethodOverride` rows name one static abstract interface method, each with its own body; on real .NET 10 and 11, `CreateType` throws `TypeLoadException` (message "Undefined resource string ID:0x80004005"), and the guest exits 0 (measured; a control with the second row removed exits 1). PawPrint creates the type and the guest exits 1, "CreateType threw nothing" (measured, on both runtimes). Un-parked by verifying the rows at `CreateType`."""
-            {
-                FileName = "TypeBuilderDuplicateInstanceOverride.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """PawPrint does not verify a dynamic type's MethodImpl rows at `CreateType`. Two `DefineMethodOverride` rows name one instance interface method, with different bodies; on real .NET 10 and 11, `CreateType` throws `TypeLoadException` ("Method 'B2' on type 'C' ... is overriding a method that has been overridden"), and the guest exits 0 (measured; a control with the second row removed exits 1). PawPrint creates the type and the guest exits 1, "CreateType threw nothing" (measured, on both runtimes). Un-parked by verifying the rows at `CreateType`."""
-            {
-                FileName = "DynamicMethodCompileFailureTiming.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """Where an instruction operand the JIT refuses is raised for a restricted-skip-visibility `DynamicMethod`: from its `CreateDelegate` on real .NET, which compiles it there, and from its first invocation under PawPrint, which binds each operand when its instruction executes (docs/divergences.md, "What a restricted-skip-visibility method's `CreateDelegate` compiles"). Measured to exit 0 on real .NET 10 and 11, and a control expecting the restricted method to hear a rewritten literal exits 7 on both. It exits 1 under PawPrint (measured): the unrestricted control of every check behaves as on real .NET, and the restricted method of every check does not, each raising at its first invocation, or hearing the rewrite. The checks are ordered by the stage of docs/plans/2026-10-24-jit-import-at-method-entry.md that would retire each, so the exit code moves forward as those stages land. Un-parked when the last of them, Stage 8, binds a restricted method's operands at `CreateDelegate`."""
-            {
-                FileName = "DynamicMethodInvalidIlAtCreateDelegate.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """Invalid IL is never an `InvalidProgramException` under PawPrint (#2278): where the JIT refuses a body (a `pop` of an empty stack, a branch past the end or into an instruction), PawPrint stops the run when the offset executes, for a metadata method and a dynamic one alike, and a restricted-skip-visibility method's `CreateDelegate` returns where real .NET raises. Measured to exit 0 on real .NET 10 and 11, and a control expecting another HResult exits 1 on both. Each check exercises the unrestricted control first, so the run stops at its first invocation: "stack shape: Invalid (Dynamic { RegistryId = 1L }) is executing offset 0, which is invalid IL: StackUnderflow (0, Nullary Pop, 0)" (measured; the registry id is 8 on .NET 11). Un-parked by raising invalid IL as the JIT does, at `CreateDelegate` for the restricted method; no stage of docs/plans/2026-10-24-jit-import-at-method-entry.md does that."""
-            {
-                FileName = "DynamicBaseInterfaceMember.cs"
-                ExpectedReturnCode = 0
-                KernelConfig = KernelConfig.Default
-                AppContext =
-                    AppContextProperties.ofMap (
-                        Map.ofList
-                            [
-                                "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", "true"
-                            ]
-                    )
-                Oracle = OraclePolicy.Never
-                ExpectsUnhandledException = false
-                AssertTerminalState = None
-            },
-            """C# `dynamic` calling, with a dynamic argument, a method that the receiver's static interface type has only through a base interface (`ICollection<T>.Contains` on an `IList<int>` holding an `int[]`; a user `IBase<T>.Get`, implemented explicitly, on an `IDerived<int>`), so that neither binds by looking on the run-time class. The binder looks the member up on the interface's definition, whose interfaces are open constructions since #2309, and reflection asks each for its fields: "TODO: open constructed types are not handled at Native/NativeRuntimeTypeQCall.fs" (`RuntimeTypeHandle.GetFields`, #2348; measured on .NET 10's and 11's CoreLib). Nothing past that stop has been measured. When this passes, it must be shown to fail with a definition's interfaces answered empty, as `DynamicMemberAccess.cs`'s inference check does. Verified to exit 0 on real .NET 10 and 11."""
+            ImpureRegistration.parkedEverywhere
+                """An await of an async version whose IL ends in the `AsTask` tail shape (stage 4c of `docs/plans/2026-11-11-runtime-async.md`), reached through `TarFile.CreateFromDirectoryAsync` of a directory the guest makes, which is why it is impure. It stops before any await, on both runtimes: `TarWriter.ConstructEntryForWriting` names a file entry's owner from the passwd database whatever the entry's format, and "Unimplemented native method (PInvokeImpl libSystem.Native!SystemNative_GetPwUidR)" (measured). Un-park when `SystemNative_GetPwUidR`, and the group lookup after it, are implemented. Verified to exit 0 on real .NET 10 and 11."""
+                (ImpureCase.make "RuntimeAsyncAsyncVersionAsTask.cs" OraclePolicy.Never)
+            ImpureRegistration.parkedEverywhere
+                """`ldtoken` of a created type's generic method definition, emitted through the created type's `MethodInfo`, measured on .NET 10 to exit 0: the operand is a MemberRef `G` under the type's TypeDef, and the handle names `G`. The emit succeeds (stage 5r); the `ldtoken` then stops at `MethodTokenBinding`'s refusal, which a MemberRef with any parent reaches: "TODO: ldtoken of a bare MemberReference to generic method G names the typical instantiation, which needs open generic RuntimeMethodHandle support". Un-parked by an open generic `RuntimeMethodHandle` for a generic method definition."""
+                { ImpureCase.make "ModuleBuilderLdtokenOwnGenericMethodDefinition.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """`TypeBuilder.DefinePInvokeMethod`, measured on .NET 10 to exit 0. Its first `MetadataToken` defines a P/Invoke row through `TypeBuilder_DefineMethod`, which refuses it with a TODO: `TypeBuilder_SetPInvokeData` writes the import in an ImplMap row afterwards, an emit scope has no ImplMap table yet, and `MethodInfo.read` refuses a P/Invoke row without one. Un-parked by implementing `TypeBuilder_SetPInvokeData` and reading a P/Invoke row whose import is not written yet."""
+                { ImpureCase.make "TypeBuilderDefinePInvokeMethod.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """`MethodBuilder.SetImplementationFlags` with `Native` and then `Unmanaged` on a method with no body, measured on .NET 10 to exit 0. `TypeBuilder_SetMethodImpl` refuses each with a TODO, because `MethodInfo.read` refuses a bodiless method that is not managed IL, abstract, an InternalCall or runtime-provided. Un-parked by letting the dynamic image hold such a row until `CreateType`."""
+                { ImpureCase.make "TypeBuilderNonIlImplementationFlags.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """What real .NET does once a `DefineParameter` has stranded MethodDef rows (#2253): CoreCLR's `FixParamSequence` starts `ParamPtr` when a parameter slides ahead of an earlier one of its method, and leaves the `ParamList` of every later MethodDef row as `END_OF_TABLE`, after which real .NET refuses or misreports those methods' parameters. Measured on .NET 10 and 11 to exit 0, and a control inverting the third module's name exits 22 on both. It stops at the first module's `X.0`, the call that strands, at the handler's TODO (measured): "TODO: TypeBuilder_SetParamInfo: the parameter at sequence 0 of MethodDef 0x06000001 would slide ahead of an earlier one while no ParamPtr exists and MethodDef 0x06000002 to 0x06000002 have no parameters". Un-parked by a model of the stranded rows, or by an upstream fix in every supported runtime."""
+                { ImpureCase.make "TypeBuilderDefineParameterStrandedRows.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """Positions that do not fit the Param row's two-byte Sequence column, on a method of 65537 parameters; `assertWideParamRows` reads the column. Measured on .NET 10 and 11 to exit 0, and a control expecting no row at position 256 exits 2 on both. It passes under PawPrint, terminal-state check included, but only with a larger step budget: it ran out of the harness's 20,000,000 steps in `SignatureHelper.AddOneArgTypeHelperWorker` while building the signature, and passed in 5 m 29 s with the budget raised to 4,000,000,000 (measured on the test build). Un-parked when one case can be given a larger budget, or when the interpreter builds such a signature within the default one. `TestEmitScopeParams` covers the truncation to sixteen bits in the meantime."""
+                { ImpureCase.make "TypeBuilderDefineParameterWide.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                    AssertTerminalState = Some assertWideParamRows
+                }
+            ImpureRegistration.parkedEverywhere
+                """`ILGenerator.EmitCall` naming a reflected method, measured on .NET 10 to exit 0. The emit succeeds and stores a `VarArgMethod` whose `m_dynamicMethod` is null; the call then stops when `ResolveToken` reaches that entry: "TODO: Call names DynamicScope entry 2, a VarArgMethod whose m_dynamicMethod is null, so it wraps a reflected method; PawPrint does not yet resolve the reflected method such a wrapper names". Un-parked by resolving such a wrapper through its `m_method`."""
+                { ImpureCase.make "DynamicMethodEmitCallReflected.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """A dynamic type's parameter with the `struct` flag and no GenericParamConstraint row naming `System.ValueType`, measured on .NET 10 to exit 0: `GetGenericParameterConstraints` reports only the rows. PawPrint exits 1, reporting `ValueType` as well: `GenericParameter.readAll` drops a `ValueType` row beside the flag, as Roslyn writes one, and `NativeRuntimeTypeHelpers.genericParameterConstraintTargets` appends `ValueType` for the flag whether or not the metadata had the row. Any image without the row diverges alike, a static one too. Un-parked by reporting the rows as the metadata holds them."""
+                { ImpureCase.make "TypeBuilderGenericParamStructFlag.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """An `EnumBuilder` whose second literal `DefineLiteral("B", 2L)` is refused, which leaves the field `B` without a constant, and an `EnumBuilder` over `char` (#2281). Measured on .NET 10 and 11 to exit 0: real .NET lists `B` with the value 0 (`B,A,C`) and reads the `char` enum; a control expecting `EMis`'s values to be `A:1,C:3` exits 3 on both. PawPrint stores each constant as real .NET does, and stops at `EMis`'s first read, in `Enum_GetValuesAndNames` (measured): "Enum.GetValuesAndNames: static literal enum field B had no metadata constant"; the `char` enum after it is not reached, and `NativeEnum` refuses its underlying type (read). Un-parked by #2281: `Enum_GetValuesAndNames` reading a literal without a constant as 0, as CoreCLR's `ReflectionInvocation::GetEnumValuesAndNames` does, and a `char` underlying type."""
+                { ImpureCase.make "TypeBuilderEnumLiteralWithoutConstant.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """`CreateType` retried after its bake threw for a pseudo-attribute on the type's generic parameter, measured on .NET 10 and 11 to exit 0; a control expecting the type created after the second call exits 4 on both. Real .NET defines the generic parameter again on the second call and throws again. PawPrint raises the first `ArgumentException` and then stops at the second definition of the parameter: "EmitScope.addGenericParam: parameter 0 of TypeDef (TypeDefRid 2), which has 1; CoreCLR's managed callers create an owner's parameters once each, in position order". Un-parked by modelling a retried `CreateType`'s second GenericParam row."""
+                { ImpureCase.make "TypeBuilderPseudoAttributeGenericParamRetry.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """Rows that the emitter keeps but `GetCustomAttributes` cannot read back (type-builder stage 5z-2), each alone on its owner, measured on .NET 10 and 11 to exit 0; a control expecting the last row read exits 8 on both. Real .NET throws `CustomAttributeFormatException` for each. PawPrint stores each row as real .NET does (`TypeBuilderValidatedPseudoAttributes.cs` checks them, and reads their data), but its attribute reader stops where CoreCLR's throws, on three paths, each measured row by row: a named-argument count with nothing after it ("CustomAttribute.CreatePropertyOrFieldData: failed to parse named arg from CustomAttrib blob: CustomAttrib blob: NamedArg begins at offset 0 but blob has only 0 bytes", the first stop here, and "byte 0xBE at offset 0 is n..." for junk after it); a fixed argument cut short ("CustomAttribute.CreateCustomAttributeInstance: failed to parse fixed args from CustomAttrib blob: CustomAttrib blob: primitive of size 4 ...", and "has 1 byte(s) after fixed args, but the named-arg count requires 2 bytes"); and an `AllowPartiallyTrustedCallers` blob `FF FF` ("TODO: byte-view read past array bounds at cell 2 of length 2 while gathering 4 bytes"). The root cause is `TypeBuilderCustomAttributeMalformedInstance.cs`'s. Un-parked by raising `CustomAttributeFormatException` from PawPrint's attribute reader where CoreCLR's `CustomAttribute_CreateCustomAttribute` and `CustomAttribute_CreatePropertyOrFieldData` throw it."""
+                { ImpureCase.make "TypeBuilderValidatedPseudoAttributeUnreadable.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """What CoreCLR's emitter does with each pseudo-attribute and with its two security names: flags, rows of other tables, rows kept after validation, `ArgumentException` for a wrong target or a bad value, and impostors in the module, in another assembly and nested treated as the real attribute. Measured on .NET 10 and 11 to exit 0; a control inverting the first type's `IsSerializable` exits 7 on both. Its first two calls, `Serializable` and `SpecialName` on a type, set their flags (type-builder stage 5z-1); it stops at its third, at the security name's TODO (measured): "TODO: TypeBuilder_DefineCustomAttribute: System.Security.SuppressUnmanagedCodeSecurityAttribute on 0x02000002 sets the owner's HasSecurity flag, as well as storing the row". Un-parked by the rest of the pseudo-attributes and the security names, which later stages of the type-builder plan take in groups."""
+                { ImpureCase.make "TypeBuilderPseudoCustomAttributes.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """An ordinary attribute on a created type, on one of its methods and on a parameter of that method, measured on .NET 10 and 11 to exit 0: real .NET writes each row and reflection shows it at once, through the objects obtained before; a control expecting the type's two rows in the other order exits 1 on both. It stops at the first, at the created-owner TODO (measured): "TODO: TypeBuilder_DefineCustomAttribute: the owner 0x02000002 belongs to TypeDef 0x02000002, which is created". Un-parked by admitting a row on a created owner whose attribute the runtime does not read."""
+                { ImpureCase.make "TypeBuilderCustomAttributeAfterCreate.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """Friend attributes on an `AssemblyBuilder` whose names the friend cache cannot parse, which throw out of the QCall after their rows are written, and `DebuggableAttribute` with a short blob and with none, which real .NET accepts. Measured on .NET 10 and 11 to exit 0 (an empty name throws `ArgumentException` on .NET 10 and `FileLoadException` on .NET 11); a control swapping those two exits 6 on both. It stops at its first malformed friend attribute, at the friend TODO (measured): "TODO: TypeBuilder_DefineCustomAttribute: the assembly F0, ... now holds a friend attribute that PawPrint's friend scan rejects". Un-parked by modelling the friend cache's exception and the debugger bits."""
+                { ImpureCase.make "TypeBuilderAssemblyRuntimeAttributes.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """Two `InlineArray` attributes on one struct in modules of 25 CustomAttribute rows or more, of which CoreCLR's type loader takes the last added, counted when the type is created (#2258). Measured on .NET 10 and 11 to exit 0; a control expecting the first added exits 1 on both. PawPrint answers wrongly and does not stop: it takes the first added, and exits 1 (measured). Un-parked by modelling the 25-row rule in the readers that look an attribute up by name."""
+                { ImpureCase.make "TypeBuilderDuplicateRuntimeAttributes.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """An emitted row with an empty blob, instantiated through `GetCustomAttributes`, which real .NET refuses with `CustomAttributeFormatException`; measured on .NET 10 and 11 to exit 0, and a control expecting `ArgumentException` exits 2 on both. It stops at the instantiation (measured): "TODO: CustomAttribute.CreateCustomAttributeInstance *ppBlob (start) pointer is null". Un-parked by modelling an empty blob in `NativeCustomAttribute`."""
+                { ImpureCase.make "TypeBuilderCustomAttributeEmptyBlobInstance.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """Emitted rows whose blobs do not parse (a bad prolog, a truncated string, bytes after the arguments), instantiated through `GetCustomAttributes`, which real .NET refuses with `CustomAttributeFormatException`; measured on .NET 10 and 11 to exit 0, and a control expecting no exception for the third exits 3 on both. It stops at the first instantiation, with no guest exception (measured): "CustomAttribute.CreateCustomAttributeInstance: failed to parse fixed args from CustomAttrib blob: CustomAttrib blob has unexpected prolog 0x0002 (expected 0x0001)". Un-parked by raising `CustomAttributeFormatException` in the guest for a blob that does not parse."""
+                { ImpureCase.make "TypeBuilderCustomAttributeMalformedInstance.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """PawPrint does not verify a dynamic type's MethodImpl rows at `CreateType`. Two `DefineMethodOverride` rows name one static abstract interface method, each with its own body; on real .NET 10 and 11, `CreateType` throws `TypeLoadException` (message "Undefined resource string ID:0x80004005"), and the guest exits 0 (measured; a control with the second row removed exits 1). PawPrint creates the type and the guest exits 1, "CreateType threw nothing" (measured, on both runtimes). Un-parked by verifying the rows at `CreateType`."""
+                { ImpureCase.make "TypeBuilderDuplicateStaticVirtualOverride.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """PawPrint does not verify a dynamic type's MethodImpl rows at `CreateType`. Two `DefineMethodOverride` rows name one instance interface method, with different bodies; on real .NET 10 and 11, `CreateType` throws `TypeLoadException` ("Method 'B2' on type 'C' ... is overriding a method that has been overridden"), and the guest exits 0 (measured; a control with the second row removed exits 1). PawPrint creates the type and the guest exits 1, "CreateType threw nothing" (measured, on both runtimes). Un-parked by verifying the rows at `CreateType`."""
+                { ImpureCase.make "TypeBuilderDuplicateInstanceOverride.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """Where an instruction operand the JIT refuses is raised for a restricted-skip-visibility `DynamicMethod`: from its `CreateDelegate` on real .NET, which compiles it there, and from its first invocation under PawPrint, which binds each operand when its instruction executes (docs/divergences.md, "What a restricted-skip-visibility method's `CreateDelegate` compiles"). Measured to exit 0 on real .NET 10 and 11, and a control expecting the restricted method to hear a rewritten literal exits 7 on both. It exits 1 under PawPrint (measured): the unrestricted control of every check behaves as on real .NET, and the restricted method of every check does not, each raising at its first invocation, or hearing the rewrite. The checks are ordered by the stage of docs/plans/2026-10-24-jit-import-at-method-entry.md that would retire each, so the exit code moves forward as those stages land. Un-parked when the last of them, Stage 8, binds a restricted method's operands at `CreateDelegate`."""
+                { ImpureCase.make "DynamicMethodCompileFailureTiming.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """Invalid IL is never an `InvalidProgramException` under PawPrint (#2278): where the JIT refuses a body (a `pop` of an empty stack, a branch past the end or into an instruction), PawPrint stops the run when the offset executes, for a metadata method and a dynamic one alike, and a restricted-skip-visibility method's `CreateDelegate` returns where real .NET raises. Measured to exit 0 on real .NET 10 and 11, and a control expecting another HResult exits 1 on both. Each check exercises the unrestricted control first, so the run stops at its first invocation: "stack shape: Invalid (Dynamic { RegistryId = 1L }) is executing offset 0, which is invalid IL: StackUnderflow (0, Nullary Pop, 0)" (measured; the registry id is 8 on .NET 11). Un-parked by raising invalid IL as the JIT does, at `CreateDelegate` for the restricted method; no stage of docs/plans/2026-10-24-jit-import-at-method-entry.md does that."""
+                { ImpureCase.make "DynamicMethodInvalidIlAtCreateDelegate.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
+            ImpureRegistration.parkedEverywhere
+                """C# `dynamic` calling, with a dynamic argument, a method that the receiver's static interface type has only through a base interface (`ICollection<T>.Contains` on an `IList<int>` holding an `int[]`; a user `IBase<T>.Get`, implemented explicitly, on an `IDerived<int>`), so that neither binds by looking on the run-time class. The binder looks the member up on the interface's definition, whose interfaces are open constructions since #2309, and reflection asks each for its fields: "TODO: open constructed types are not handled at Native/NativeRuntimeTypeQCall.fs" (`RuntimeTypeHandle.GetFields`, #2348; measured on .NET 10's and 11's CoreLib). Nothing past that stop has been measured. When this passes, it must be shown to fail with a definition's interfaces answered empty, as `DynamicMemberAccess.cs`'s inference check does. Verified to exit 0 on real .NET 10 and 11."""
+                { ImpureCase.make "DynamicBaseInterfaceMember.cs" OraclePolicy.Never with
+                    AppContext = ImpureCase.dynamicCodeSupported
+                }
         ]
 
     /// Is this the concrete handle for `System.Runtime.ExceptionServices.ExceptionDispatchInfo`?
@@ -4514,8 +4276,7 @@ module TestImpureCases =
                 )
         }
 
-    /// The cases registered on every runtime, each with its expected ending there. On each runtime
-    /// `onRuntime` runs every one that runtime does not park.
+    /// The cases that run on every runtime. One parked on any runtime is in `parkedSomewhere` instead.
     let registeredEverywhere : EndToEndTestCase list =
         [
             // Both of these have a current directory whose UTF-8 encoding
@@ -9622,63 +9383,13 @@ module TestImpureCases =
             }
         ]
 
-    /// The registered cases on one runtime. Each case carries its own expected ending, so a case
-    /// that ends differently on two runtimes is registered once in each runtime's arm.
-    type ImpureCasesOnRuntime =
-        {
-            /// The cases that run under PawPrint on this runtime.
-            Run : EndToEndTestCase list
-            /// The cases PawPrint is not expected to run correctly on this runtime, each with why
-            /// it is parked, what would un-park it, and how it was verified to behave on real .NET.
-            Parked : (EndToEndTestCase * string) list
-        }
-
-    /// The cases of `registeredEverywhere` parked on .NET 11, by file name, each with why it is parked
-    /// there and what would un-park it.
-    let parkedOnNet11 : Map<string, string> = Map.empty
-
-    /// The cases of `registeredEverywhere` parked on .NET 11 only in their registration for a Linux
-    /// kernel, by file name: each Darwin registration ends before it reaches the blocker.
-    let parkedOnNet11OnLinux : Map<string, string> = Map.empty
-
-    /// Why `case` is parked on .NET 11, if it is.
-    let private net11Park (case : EndToEndTestCase) : string option =
-        match Map.tryFind case.FileName parkedOnNet11 with
-        | Some reason -> Some reason
-        | None ->
-            match SimulatedUnixPlatform.flavour case.KernelConfig.UnixPlatform with
-            | SimulatedUnixFlavour.Linux -> Map.tryFind case.FileName parkedOnNet11OnLinux
-            | SimulatedUnixFlavour.Darwin -> None
+    /// Every case of this fixture.
+    let registrations : ImpureRegistration list =
+        parkedSomewhere @ List.map ImpureRegistration.runs registeredEverywhere
 
     /// Which cases run on `runtime`, and which are parked there.
     let onRuntime (runtime : EmulatedRuntime) : ImpureCasesOnRuntime =
-        match runtime with
-        | EmulatedRuntime.Net10 ->
-            {
-                Run = registeredEverywhere
-                Parked = parkedEverywhere
-            }
-        | EmulatedRuntime.Net11 ->
-            let unparked =
-                Seq.append (Map.keys parkedOnNet11) (Map.keys parkedOnNet11OnLinux)
-                |> Seq.filter (fun name ->
-                    not (
-                        registeredEverywhere
-                        |> List.exists (fun case -> case.FileName = name && (net11Park case).IsSome)
-                    )
-                )
-                |> List.ofSeq
-
-            if not unparked.IsEmpty then
-                failwith $"Net11 parks name cases that park no registration in registeredEverywhere: %A{unparked}"
-
-            {
-                Run = registeredEverywhere |> List.filter (fun case -> (net11Park case).IsNone)
-                Parked =
-                    parkedEverywhere
-                    @ (registeredEverywhere
-                       |> List.choose (fun case -> net11Park case |> Option.map (fun reason -> case, reason)))
-            }
+        ImpureRegistration.onRuntime runtime registrations
 
     /// The cases that run on the runtime under test.
     let cases () : EndToEndTestCase list =
@@ -9687,136 +9398,6 @@ module TestImpureCases =
     /// The cases parked on the runtime under test.
     let unimplemented () : EndToEndTestCase list =
         (onRuntime (FrameworkUnderTest.runtime ())).Parked |> List.map fst
-
-    /// Run `case` under PawPrint with its framework assemblies bound from `dotnetRuntimes`, the
-    /// first directory holding an assembly's name winning, and on the real runtime too where the
-    /// case's `Oracle` compares on this host. The real run binds from the host's own framework
-    /// whatever `dotnetRuntimes` says.
-    let private runTestOn (dotnetRuntimes : ImmutableArray<string>) (case : EndToEndTestCase) : unit =
-        // This fixture ends by reading an exit code off the terminating thread's
-        // evaluation stack, which a guest that died of an escaping exception never
-        // reaches -- so `ExpectsUnhandledException` has no meaning here, and a case
-        // that set it would fail below whatever the oracle thought. Refused rather
-        // than quietly ignored, because the field *is* consulted a few lines down
-        // when the oracle runs, and a case could otherwise be compared as though the
-        // declaration were honoured throughout.
-        if case.ExpectsUnhandledException then
-            failwith
-                $"%s{case.FileName} sets ExpectsUnhandledException, which the impure harness cannot honour: it asserts an exit code, and a guest that threw has none. A case whose point is the escaping exception belongs in sourcesPure, whose fixture compares the two runtimes' exceptions instead."
-
-        // Asked before the guest runs, so that a case which cannot be compared at all
-        // fails on its declaration rather than after a full interpreted run.
-        let comparesHere = OraclePolicy.comparesHere case
-
-        if comparesHere then
-            DifferentialOracle.assertComparable case
-
-        let source = Assembly.getEmbeddedResourceAsString case.FileName assy
-        let image = Roslyn.compile [ source ]
-
-        let messages, loggerFactory =
-            LoggerFactory.makeTestWithProperties [ "source_file", case.FileName ]
-
-        use _loggerFactoryResource = loggerFactory
-
-        use peImage = new MemoryStream (image)
-
-        let skipped : string option ref = ref None
-
-        try
-            let interpretGuest () =
-                BoundedRun.run
-                    loggerFactory
-                    case.FileName
-                    (Some case.FileName)
-                    peImage
-                    { HostConfig.Default dotnetRuntimes with
-                        Guest =
-                            { GuestConfig.Default dotnetRuntimes with
-                                Kernel = case.KernelConfig
-                                AppContext = case.AppContext
-                            }
-                    }
-
-            // A case that is compared runs its oracle alongside the interpreted guest
-            // rather than after it (see `DifferentialOracle.alongsideInterpreted`); one
-            // that is not compared starts no second run at all.
-            let realResult, pawPrintResult =
-                if comparesHere then
-                    // The case's own seed, environment overlay and standard streams
-                    // drive the oracle too, exactly as they do for a `sourcesPure`
-                    // case, so both runtimes see one description of a filesystem, of
-                    // the variables the case names, and of the standard streams.
-                    let realResult, pawPrintResult =
-                        DifferentialOracle.alongsideInterpreted
-                            (fun () ->
-                                HostSocketFilter.runOracle
-                                    case.FileName
-                                    (fun () ->
-                                        RealRuntime.executeWithSeed
-                                            case.KernelConfig.FileSystem
-                                            case.KernelConfig.Environment
-                                            case.KernelConfig.StandardStreams
-                                            [||]
-                                            image
-                                    )
-                            )
-                            interpretGuest
-
-                    match realResult with
-                    | Ok realResult -> Some realResult, pawPrintResult
-                    | Error reason ->
-                        skipped.Value <- Some reason
-                        None, pawPrintResult
-                else
-                    None, interpretGuest ()
-
-            // Compared only once both runtimes have answered: a divergence is then
-            // reported by `DifferentialOracle` with both answers side by side, which is
-            // more use than this fixture's own one-sided failure on the PawPrint half.
-            match realResult with
-            | Some realResult ->
-                DifferentialOracle.compareOutcomes
-                    case.FileName
-                    case.ExpectedReturnCode
-                    case.ExpectsUnhandledException
-                    realResult
-                    pawPrintResult
-            | None -> ()
-
-            let terminalState =
-                match ExpectRun.ended pawPrintResult with
-                | RunOutcome.GuestUnhandledException (finalState, _, exn, _) ->
-                    failwith $"Guest threw unhandled exception:\n%s{UnhandledExceptionReport.describe finalState exn}"
-                | RunOutcome.Aborted (_, _, fatal, _) ->
-                    let m = fatal.Message |> Option.defaultValue "<no message>"
-                    failwith $"Guest aborted (%O{fatal.Code}): %s{m}"
-                | RunOutcome.SignalTerminated (_, signal, _) ->
-                    failwith $"Guest was terminated by POSIX signal %O{signal}"
-                | RunOutcome.NormalExit (state, _, _) -> state
-                | RunOutcome.ProcessExit (state, _, _) -> state
-
-            terminalState.LatchedExitCode |> shouldEqual case.ExpectedReturnCode
-
-            match case.AssertTerminalState with
-            | None -> ()
-            | Some assertion -> assertion terminalState
-        with _ ->
-            LoggerFactory.writeToTestOutput messages
-
-            reraise ()
-
-        // Last, so that a skip says PawPrint's own run passed everything above.
-        match skipped.Value with
-        | None -> ()
-        | Some reason -> Assert.Ignore reason
-
-    let runTest (case : EndToEndTestCase) : unit =
-        runTestOn
-            (FrameworkUnderTest.assembliesFor
-                (GuestFramework.PinnedPackOf case.KernelConfig.UnixPlatform)
-                GuestApplication.InMemory)
-            case
 
     [<Test>]
     let ``a Darwin guest whose File.Copy reaches fcopyfile stops, naming it`` () : unit =
@@ -9883,7 +9464,7 @@ module TestImpureCases =
         FrameworkUnderTest.requireFrameworkPackDirectory SimulatedUnixFlavour.Darwin
         |> ignore<string>
 
-        runTest case
+        ImpureCase.run case
 
     /// Runs `LibobjcCalledDirectly.cs` on `platform` with `argv`, which calls libobjc's entry
     /// points itself, and returns the exception the run stopped with.
@@ -10132,13 +9713,13 @@ module TestImpureCases =
         // FileSystemWatcher is FSEvents; production and CI run the Linux one, over inotify.
         let frameworkDir = FrameworkUnderTest.requireLinuxFrameworkDirectory ()
 
-        runTestOn
+        ImpureCase.runOn
             (LinuxCoreLibFlavour.runtimeDirsPreferringLinux frameworkDir)
             (fileSystemWatcherLinuxCase frameworkDir)
 
     [<TestCaseSource(nameof unimplemented)>]
     [<Explicit>]
-    let ``Can evaluate C# files, unimplemented`` (case : EndToEndTestCase) = runTest case
+    let ``Can evaluate C# files, unimplemented`` (case : EndToEndTestCase) = ImpureCase.run case
 
     [<TestCaseSource(nameof cases)>]
-    let ``Can evaluate C# files`` (case : EndToEndTestCase) = runTest case
+    let ``Can evaluate C# files`` (case : EndToEndTestCase) = ImpureCase.run case
