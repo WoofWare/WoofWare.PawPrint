@@ -394,7 +394,8 @@ module NullaryIlOp =
             | EvalStackValue.NativeInt (NativeIntSource.WaitHandlePtr _)
             | EvalStackValue.NativeInt (NativeIntSource.EvpMdPtr _)
             | EvalStackValue.NativeInt (NativeIntSource.EvpMdCtxPtr _)
-            | EvalStackValue.NativeInt (NativeIntSource.AssemblyBinderPtr _) ->
+            | EvalStackValue.NativeInt (NativeIntSource.AssemblyBinderPtr _)
+            | EvalStackValue.NativeInt (NativeIntSource.ObjcPtr _) ->
                 failwith $"Localloc: refusing to use pointer-like value %O{value} as a byte count"
             | EvalStackValue.NativeInt (NativeIntSource.OpaqueHashBits bits) ->
                 failwith $"Localloc: refusing to use synthesised pointer-hash bits 0x%x{bits} as a byte count"
@@ -633,6 +634,7 @@ module NullaryIlOp =
             | NativeIntSource.EvpMdPtr algorithm -> failwith $"Neg: refusing to negate EVP_MD for %O{algorithm}"
             | NativeIntSource.EvpMdCtxPtr handle -> failwith $"Neg: refusing to negate %O{handle}"
             | NativeIntSource.AssemblyBinderPtr binder -> failwith $"Neg: refusing to negate %O{binder}"
+            | NativeIntSource.ObjcPtr handle -> failwith $"Neg: refusing to negate %O{handle}"
             | NativeIntSource.OpaqueHashBits bits ->
                 // Negating synthesised hash bits is a bit-mixing operation
                 // that stays in the synthesis domain; the result keeps the
@@ -771,6 +773,8 @@ module NullaryIlOp =
                 failwith $"Conv_ovf_u: refusing to convert %O{handle} to unsigned native int"
             | NativeIntSource.AssemblyBinderPtr binder ->
                 failwith $"Conv_ovf_u: refusing to convert %O{binder} to unsigned native int"
+            | NativeIntSource.ObjcPtr handle ->
+                failwith $"Conv_ovf_u: refusing to convert %O{handle} to unsigned native int"
             | NativeIntSource.AssemblyHandle assemblyName ->
                 failwith $"Conv_ovf_u: refusing to convert assembly handle %s{assemblyName} to unsigned native int"
             | NativeIntSource.ModuleHandle moduleName ->
@@ -871,6 +875,8 @@ module NullaryIlOp =
                 failwith $"Conv_ovf_i: refusing to convert %O{handle} to signed native int"
             | NativeIntSource.AssemblyBinderPtr binder ->
                 failwith $"Conv_ovf_i: refusing to convert %O{binder} to signed native int"
+            | NativeIntSource.ObjcPtr handle ->
+                failwith $"Conv_ovf_i: refusing to convert %O{handle} to signed native int"
             | NativeIntSource.AssemblyHandle assemblyName ->
                 failwith $"Conv_ovf_i: refusing to convert assembly handle %s{assemblyName} to signed native int"
             | NativeIntSource.ModuleHandle moduleName ->
@@ -1021,6 +1027,8 @@ module NullaryIlOp =
                 failwith $"Conv_ovf_i_un: refusing to convert %O{handle} to signed native int"
             | NativeIntSource.AssemblyBinderPtr binder ->
                 failwith $"Conv_ovf_i_un: refusing to convert %O{binder} to signed native int"
+            | NativeIntSource.ObjcPtr handle ->
+                failwith $"Conv_ovf_i_un: refusing to convert %O{handle} to signed native int"
             | NativeIntSource.AssemblyHandle assemblyName ->
                 failwith $"Conv_ovf_i_un: refusing to convert assembly handle %s{assemblyName} to signed native int"
             | NativeIntSource.ModuleHandle moduleName ->

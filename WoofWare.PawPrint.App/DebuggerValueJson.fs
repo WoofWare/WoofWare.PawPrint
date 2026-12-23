@@ -67,8 +67,8 @@ type internal DebuggerValueContext =
 /// `perInstInfo` / `perInstDict` (`type`), `methodHandle` / `fieldHandle` / `eventPipeProvider`
 /// / `eventPipeEvent` / `evpMdCtx` (`id`, decimal string), `assembly` / `module` /
 /// `metadataImport` (`name`), `gcHandle` (`handle`, `tag`), `lowLevelMonitor` / `waitHandle`
-/// (`id`), `evpMd` (`algorithm`), `crossStorageOffset` (as above), or `opaqueHashBits`
-/// (`value`). A type `target` has `type`, the description of a closed type or null for an open
+/// (`id`), `evpMd` (`algorithm`), `objc` (one of `class`, `selector` and `object`, naming it),
+/// `crossStorageOffset` (as above), or `opaqueHashBits` (`value`). A type `target` has `type`, the description of a closed type or null for an open
 /// one, and `text`.
 [<RequireQualifiedAccess>]
 module internal DebuggerValueJson =
@@ -501,6 +501,13 @@ module internal DebuggerValueJson =
 
             match binder with
             | AssemblyBinder.Default -> writer.WriteString ("binder", "default")
+        | NativeIntSource.ObjcPtr handle ->
+            writer.WriteString ("kind", "objc")
+
+            match handle with
+            | ObjcHandle.NSProcessInfoClass -> writer.WriteString ("class", "NSProcessInfo")
+            | ObjcHandle.Selector name -> writer.WriteString ("selector", name)
+            | ObjcHandle.ProcessInfo -> writer.WriteString ("object", "processInfo")
         | NativeIntSource.SyntheticCrossArrayOffset offset ->
             writer.WriteString ("kind", "crossStorageOffset")
             writeCrossStorageOffsetProperties writer offset
