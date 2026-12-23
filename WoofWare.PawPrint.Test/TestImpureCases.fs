@@ -4027,6 +4027,12 @@ module TestImpureCases =
             AssertTerminalState = None
         }
 
+    /// `SocketRawOptions.cs` under `platform`: 0 on Linux and 100 on Darwin.
+    let private socketRawOptionsCase (platform : SimulatedUnixPlatform) : EndToEndTestCase =
+        { socketOptionsCase platform with
+            FileName = "SocketRawOptions.cs"
+        }
+
     /// `SocketPeerName.cs` under `platform`: `getpeername(2)` through the
     /// managed `RemoteEndPoint` and by hand, which exits 0 for Linux's ENOTCONN
     /// on a refused socket and 100 for Darwin's EINVAL
@@ -4530,6 +4536,8 @@ module TestImpureCases =
             socketConnectDestinationsCase SimulatedUnixPlatform.macOsArm64
             socketOptionsCase SimulatedUnixPlatform.linuxX64
             socketOptionsCase SimulatedUnixPlatform.macOsArm64
+            socketRawOptionsCase SimulatedUnixPlatform.linuxX64
+            socketRawOptionsCase SimulatedUnixPlatform.macOsArm64
             socketPeerNameCase SimulatedUnixPlatform.linuxX64
             socketPeerNameCase SimulatedUnixPlatform.macOsArm64
             socketDualModeCase SimulatedUnixPlatform.linuxX64
